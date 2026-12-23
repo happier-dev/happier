@@ -135,6 +135,7 @@ const { GlassNavigationThemeProvider } = await import('@/components/ui/glass/Gla
 const { SafeAreaProvider, initialWindowMetrics } = await import('react-native-safe-area-context');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+const { WorkflowEventsFilterProvider } = await import('@/components/workflows/events/workflowEventsFilter');
 const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
 const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/setup/TeamSetupPlanProvider');
 const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
@@ -464,9 +465,6 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'settings/roles/[roleId]':
             // The Demo Account's role catalog is the built-in roles; the page draws the one the sweep addresses.
             return content.includes(BUILT_IN_ROLES_V1[BUILT_IN_ROLE_IDS_V1[0]].name);
-        case 'settings/prompts/stacks/profiles':
-            // The Demo Account saves no launch profiles, so the list is its own empty state.
-            return has('promptStacks.profiles.empty');
         case 'share/artifact/[lookupId]':
             // The story's signed-in link opens to its own prompt; joining it is the recipient's press.
             return has('artifact-signed-in-link-open');
@@ -554,8 +552,6 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
             return params.profileId === missingRecordId
                 && content.includes(t('workflows.triggers.guided.profile.notFoundTitle'))
                 && content.includes(t('workflows.triggers.guided.profile.notFoundDescription'));
-        case 'settings/prompts/stacks/profiles/[id]':
-            return params.id === missingRecordId && body.querySelector('[data-testid="promptStack.readState"]') !== null;
         case 'settings/profiles/[profileId]':
             return params.profileId === missingRecordId
                 && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null
@@ -656,14 +652,15 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                                     <AuthenticatedTeamSetupPlanProvider>
                                         <MainAppTabStateProvider>
                                             <InboxSummaryProvider>
-                                                <CommandPaletteProvider>
+                                                {/* The shell's sidebar holds the Events filter for every route it draws. */}
+                                                <WorkflowEventsFilterProvider><CommandPaletteProvider>
                                                     {/* The root layout draws a signed-out route's Welcome (the recovery page) here, above the outlet. */}
                                                     <WelcomeHost>
                                                         <div data-demo-qa-route-body>
                                                             <RootLayoutRedirectGate>{outlet}</RootLayoutRedirectGate>
                                                         </div>
                                                     </WelcomeHost>
-                                                </CommandPaletteProvider>
+                                                </CommandPaletteProvider></WorkflowEventsFilterProvider>
                                             </InboxSummaryProvider>
                                         </MainAppTabStateProvider>
                                     </AuthenticatedTeamSetupPlanProvider>

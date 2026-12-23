@@ -107,6 +107,88 @@ test('uses borrowed dependencies through the preparation entry point', async () 
   assert.deepEqual(report.rows, [{ file, status: 'pass' }], output);
 });
 
+test('changed tests share the judged Server client preparation and preserve independent CLI results', async t => {
+  const checkout = fileURLToPath(new URL('../..', import.meta.url));
+  const fixture = await mkdtemp(join(tmpdir(), 'happier-changed-prisma-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const files = [
+    'apps/cli/src/home.composed.test.ts',
+    'apps/cli/src/independent.test.ts',
+    'apps/server/sources/client.integration.spec.ts',
+    'apps/ui/sources/client.real.integration.test.tsx',
+  ];
+  const requiresClient = testImport => `
+    import { test, expect } from 'vitest';
+    import { readClient } from '${testImport}';
+    test('reads the judged schema client', async () => expect(await readClient()).toBe('judged-schema'));
+  `;
+  // Only the package-manager process is replaced. Its fixture writes to its cwd,
+  // so using the lending installation or running twice is observable.
+  const packageManager = join(fixture, 'pnpm.mjs');
+  await writeFile(packageManager, `
+    import assert from 'node:assert/strict';
+    import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+    assert.ok(process.argv.includes('generate:providers'));
+    await appendFile('provider-invocations.txt', 'x');
+    if (process.env.FIXTURE_PRISMA_REFUSES === '1') process.exit(37);
+    await mkdir('apps/server/generated/sqlite-client', { recursive: true });
+    await writeFile('apps/server/generated/sqlite-client/client.txt', 'judged-schema', { flag: 'wx' });
+  `);
+  const inputs = {
+    'package.json': '{"name":"verification-fixture","type":"module","workspaces":["apps/*"]}',
+    'pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n",
+    'packages/protocol/src/features/catalog.ts': await readFile(join(checkout, 'packages/protocol/src/features/catalog.ts')),
+    'apps/server/package.json': JSON.stringify({ name: '@happier-dev/server', type: 'module', scripts: {
+      'test:integration': 'vitest run -c vitest.integration.config.ts', 'generate:providers': 'prisma-generate-fixture',
+    } }),
+    'apps/server/vitest.integration.config.ts': "export default { test: { include: ['sources/*.integration.spec.ts'] } };",
+    'apps/server/scripts/prismaInstallLayout.mjs': await readFile(join(checkout, 'apps/server/scripts/prismaInstallLayout.mjs')),
+    'apps/server/sources/testkit/client.ts': `
+      import { readFile } from 'node:fs/promises';
+      export const readClient = () => readFile(new URL('../../generated/sqlite-client/client.txt', import.meta.url), 'utf8');
+    `,
+    'apps/cli/package.json': '{"name":"@fixture/cli","type":"module","scripts":{"test":"vitest run"}}',
+    'apps/cli/vitest.config.ts': "export default { test: { include: ['src/*.test.ts'] } };",
+    'apps/ui/package.json': '{"name":"@fixture/ui","type":"module","scripts":{"test:integration":"vitest run -c vitest.integration.config.ts"}}',
+    'apps/ui/vitest.integration.config.ts': "export default { test: { include: ['sources/*.integration.test.tsx'] } };",
+    [files[0]]: requiresClient('./home.composed.testkit'),
+    'apps/cli/src/home.composed.testkit.ts': "export { readClient } from '../../server/sources/testkit/client';",
+    [files[1]]: "import { test, expect } from 'vitest'; test('ordinary CLI', () => expect(true).toBe(true));",
+    [files[2]]: requiresClient('./testkit/client'),
+    [files[3]]: requiresClient('../../server/sources/testkit/client'),
+  };
+  for (const [mode, statuses] of [
+    ['ready', ['pass', 'pass', 'pass', 'pass']],
+    ['refused', ['unavailable', 'pass', 'unavailable', 'unavailable']],
+    ['independent', ['pass']],
+  ]) {
+    const worktree = join(fixture, mode);
+    for (const [file, contents] of Object.entries(inputs)) {
+      const target = join(worktree, file);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, contents);
+    }
+    await mkdir(join(worktree, 'scripts'));
+    await cp(join(checkout, 'scripts/testing'), join(worktree, 'scripts/testing'), { recursive: true });
+    for (const dir of ['workspaces', 'ci']) {
+      await symlink(join(checkout, 'scripts', dir), join(worktree, 'scripts', dir), 'junction');
+    }
+    await mkdir(join(worktree, 'apps/stack'));
+    await symlink(join(checkout, 'apps/stack/scripts'), join(worktree, 'apps/stack/scripts'), 'junction');
+    const selection = mode === 'independent' ? [files[1]] : files;
+    const { report, output } = runFixture(checkout, worktree, selection, undefined, {
+      npm_execpath: packageManager, FIXTURE_PRISMA_REFUSES: mode === 'ready' ? '0' : '1',
+    });
+    assert.deepEqual(report.rows.map(row => row.status), statuses, output);
+    const invocations = join(worktree, 'provider-invocations.txt');
+    if (mode === 'independent') await assert.rejects(readFile(invocations), { code: 'ENOENT' });
+    else assert.equal(await readFile(invocations, 'utf8'), 'x');
+    for (const row of report.rows.filter(row => row.status === 'unavailable')) {
+      assert.match(row.detail, /Server provider preparation|generate:providers/u);
+    }
+  }
+});
+
 test('the exact-tree runner uses the owning projects and separates assertion and collection failures', async t => {
   const checkout = fileURLToPath(new URL('../..', import.meta.url));
   const worktree = await mkdtemp(join(tmpdir(), 'happier-changed-vitest-'));

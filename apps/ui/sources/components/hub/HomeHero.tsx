@@ -19,6 +19,7 @@ import type { HomePlanetHero } from '@/components/atmosphere/HomePlanet';
 import type { HomeOrbitRect } from '@/components/atmosphere/orbit/homeOrbitScene';
 import { resolveAgentInputRestingCardTopInset } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useHeaderHeight } from '@/utils/platform/responsive';
 import {
   HOME_HERO_COMPOSER_GAP_PX,
@@ -37,6 +38,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { HubComposerSection } from './composer/HubComposerSection';
+import { isHomeArrivalMotionPending } from './homeArrival';
 import { AtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 
 type Measured = Readonly<{ x: number; y: number; width: number; height: number }>;
@@ -46,9 +48,19 @@ type Frame = Readonly<{
   composer: Measured | null;
   suggestions: Measured | null;
   next: Measured | null;
+  /** What must stand above a phone's floating bar under the hero: the status row and Set up Voice. */
+  foldLead: Measured | null;
+  /** The hero's whole column: it ends below the composer's card, whose own padding follows it. */
+  column: Measured | null;
 }>;
 
 const bottomOf = (box: Measured) => box.y + box.height;
+
+/**
+ * Where Home last stood in this window. Leaving Home unmounts it; coming back starts from here, so the first paint is
+ * already in place. The mount still measures, and a pane that changed meanwhile moves to its new placement.
+ */
+let lastPlacedFrame: Frame | null = null;
 
 function sameMeasurement(left: Measured | null, right: Measured | null): boolean {
   return left === right || (left !== null && right !== null
@@ -88,22 +100,28 @@ export function useHomeHeroFrame(
   const composerRef = React.useRef<View>(null);
   const suggestionsRef = React.useRef<View>(null);
   const nextRef = React.useRef<View>(null);
+  const foldLeadRef = React.useRef<View>(null);
+  const columnRef = React.useRef<View>(null);
   const scrollY = React.useRef(0);
   const fallbackHeight = useWindowDimensions().height;
-  const [pane, setPane] = React.useState<HomePane>({
-    width: 0,
-    height: fallbackHeight,
-  });
-  const [frame, setFrame] = React.useState<Frame | null>(null);
+  // Arriving from Welcome measures its own way: what Home mounts during that move follows from where the hero stands.
+  const [frame, setFrame] = React.useState<Frame | null>(() => isHomeArrivalMotionPending() ? null : lastPlacedFrame);
+  const [pane, setPane] = React.useState<HomePane>(() => frame
+    ? { width: frame.rect.width, height: frame.rect.height }
+    : { width: 0, height: fallbackHeight });
+  React.useEffect(() => {
+    // A hidden pane measures nothing; it is no placement to come back to.
+    if (frame?.headline && frame.rect.width > 0 && frame.rect.height > 0) lastPlacedFrame = frame;
+  }, [frame]);
   const generation = React.useRef(0);
   const writing = React.useRef(false);
   const measure = React.useCallback(() => {
     const current = ++generation.current;
     void Promise.all(
-      [paneRef, headlineRef, composerRef, suggestionsRef, nextRef].map((ref) =>
+      [paneRef, headlineRef, composerRef, suggestionsRef, nextRef, foldLeadRef, columnRef].map((ref) =>
         measureInWindow(ref.current),
       ),
-    ).then(([paneBox, headline, composer, suggestions, next]) => {
+    ).then(([paneBox, headline, composer, suggestions, next, foldLead, column]) => {
       if (current !== generation.current || !paneBox) return;
       // Page coordinates: where each thing sits in the scrolled content, independent of the scroll.
       const page = (
@@ -123,6 +141,8 @@ export function useHomeHeroFrame(
         composer: page(composer),
         suggestions: page(suggestions),
         next: page(next),
+        foldLead: page(foldLead),
+        column: page(column),
       };
       // Composer-derived atmosphere geometry stays still for the entire focus interval, including
       // shrinking a prefilled draft. Content lays out normally; blur or a resized pane takes a new frame.
@@ -135,7 +155,9 @@ export function useHomeHeroFrame(
         if (sameRect && sameMeasurement(previous.headline, next_.headline)
           && sameMeasurement(previous.composer, next_.composer)
           && sameMeasurement(previous.suggestions, next_.suggestions)
-          && sameMeasurement(previous.next, next_.next)) return previous;
+          && sameMeasurement(previous.next, next_.next)
+          && sameMeasurement(previous.foldLead, next_.foldLead)
+          && sameMeasurement(previous.column, next_.column)) return previous;
         return next_;
       });
     });
@@ -212,6 +234,12 @@ export function useHomeHeroFrame(
     composerRef,
     suggestionsRef,
     nextRef,
+    foldLeadRef,
+    columnRef,
+    /** Where the hero's column ends on the page, or null before it is measured. */
+    columnBottom: frame?.column ? bottomOf(frame.column) : null,
+    /** The measured height of what leads the page under the hero, or null before it is measured. */
+    foldLeadHeight: frame?.foldLead?.height ?? null,
     pane,
     /** Where the pane stands in the window. */
     rect: frame?.rect ?? null,
@@ -250,8 +278,10 @@ export function HomeHero(
   // Rise's foot ends where the lab keeps the first section, just above the fold; a hero without its
   // composer (and any phone hero) ends one foot under its last line, where its band ends too.
   const aboveBottom = frame.hero?.aboveBottom ?? null;
+  const coveredBelow = useFloatingChromeClearance();
+  const fold = props.phone && frame.foldLeadHeight !== null ? { coveredBelow, leadHeight: frame.foldLeadHeight } : undefined;
   const foot = props.rise
-    ? homeRiseFoot({ paneHeight: props.paneHeight, aboveBottom: aboveBottom ?? 0 })
+    ? homeRiseFoot({ paneHeight: props.paneHeight, aboveBottom: (fold ? frame.columnBottom : null) ?? aboveBottom ?? 0, fold })
     : props.phone ? HOME_PHONE_HERO_FOOT_PX : props.showComposer ? HERO_COMPOSER_FOOT_PX : HOME_HERO_FOOT_PX;
   React.useLayoutEffect(() => { frame.measure(); }, [frame.measure, props.rise, top, foot]);
   const atmosphereBoundary = React.useMemo(() => ({
@@ -273,7 +303,7 @@ export function HomeHero(
       pointerEvents="box-none"
       style={{ paddingTop: top, paddingBottom: foot }}
     >
-      <View pointerEvents="box-none" style={[styles.column, props.phone && styles.phoneColumn]}>
+      <View testID="home-hero.column" ref={frame.columnRef} pointerEvents="box-none" style={[styles.column, props.phone && styles.phoneColumn]}>
         <View ref={frame.headlineRef} onLayout={frame.measure} style={props.titleAccessory ? styles.headlineRow : null}>
           <Text accessibilityRole="header" aria-level={1} style={styles.headline}>
             {props.title}

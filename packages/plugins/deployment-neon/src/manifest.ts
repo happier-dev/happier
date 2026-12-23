@@ -28,6 +28,8 @@ export const plugin = definePlugin({
     declaration: { title: 'Neon',
       description: 'Create a management API key at https://console.neon.tech: open Settings > API keys in your profile or selected organization. Choose its organization and optionally one existing project. Project-scoped keys cannot create organization projects. Setup verifies the selected scope; Neon checks permission for each operation.',
       authentication: { account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', title: 'Management API key', apiKey: true,
+        // 2026-12-18: Chromium blocked the organization verification GET. Neon
+        // returned 204 to OPTIONS without Access-Control-Allow-Origin.
         browserReachability: 'unreachable',
         setup: {
           url: 'https://console.neon.tech',

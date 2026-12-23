@@ -1,5 +1,6 @@
 const EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: typeof import('@happier-dev/protocol/actions/actionIds').EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID = 'sessions.external.transcript.readAfter';
 import type { z } from 'zod/mini';
+import { isWorkflowRunSummaryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -81,6 +82,10 @@ let machinesModulePromise: Promise<typeof import('./machines.js')> | undefined;
 function loadMachinesModule() {
   machinesModulePromise ??= import('./machines.js');
   return machinesModulePromise;
+}
+
+function loadHomeReportedPlainModule() {
+  return import('./homeReportedPlain.js');
 }
 
 let embedModulePromise: Promise<typeof import('./fluent/embed.js')> | undefined;
@@ -511,14 +516,16 @@ type ClientCloseCleanup = () => Promise<void>;
 type ClientLifecycle = Readonly<{
   controller: AbortController;
   http: HttpExchange;
+  socketOptions: NonNullable<HappierConnectOptions['transport']>['socketOptions'];
   isClosed: () => boolean;
   close: () => Promise<void>;
   registerCloseCleanup: (cleanup: ClientCloseCleanup) => () => void;
 }>;
 
-function createClientLifecycle(disposeCredential: () => void): ClientLifecycle {
+function createClientLifecycle(disposeCredential: () => void, transport?: HappierConnectOptions['transport']): ClientLifecycle {
   const controller = new AbortController();
-  const http = createHttpExchange();
+  const http = createHttpExchange(transport?.fetch);
+  const { socketOptions, dispose: disposeTransport } = transport ?? {};
   const cleanup = new Set<ClientCloseCleanup>();
   let closePromise: Promise<void> | undefined;
 
@@ -540,7 +547,11 @@ function createClientLifecycle(disposeCredential: () => void): ClientLifecycle {
     void (async () => {
       try {
         await waitForClientCleanupGrace(Promise.allSettled([...cleanup].map((finalizer) => finalizer())));
-        await http.close();
+        try {
+          await http.close();
+        } finally {
+          await disposeTransport?.();
+        }
         resolveClose?.();
       } catch (error) {
         rejectClose?.(error);
@@ -554,6 +565,7 @@ function createClientLifecycle(disposeCredential: () => void): ClientLifecycle {
   return {
     controller,
     http,
+    socketOptions,
     isClosed: () => controller.signal.aborted,
     close,
     registerCloseCleanup,
@@ -704,6 +716,7 @@ function createClient(
     signal?: AbortSignal;
     allowAfterClose?: boolean;
     protectedResponse?: boolean;
+    readEmbedRecipient?: boolean;
   }>): Promise<unknown> => {
     if (lifecycle.isClosed() && params.allowAfterClose !== true) {
       throw new HappierClientClosedError(params.requestId);
@@ -713,9 +726,13 @@ function createClient(
       : combinedSignal(params.signal, lifecycle.controller.signal);
     let response: HttpResponse;
     try {
+      const base = params.body === undefined ? baseHeaders : jsonHeaders;
+      const headers = params.readEmbedRecipient
+        ? { ...base, [(await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes')).SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' }
+        : base;
       response = await lifecycle.http.request(new URL(params.path, endpoint), {
         method: params.method,
-        headers: params.body === undefined ? baseHeaders : jsonHeaders,
+        headers,
         ...(params.body === undefined ? {} : { body: params.body }),
         ...(requestSignal === undefined ? {} : { signal: requestSignal }),
       });
@@ -779,8 +796,11 @@ function createClient(
         params.requestId,
       );
       const code = transportError.code;
+      const { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } =
+        await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
       throw new HappierTransportError(
         code === 'present_user_required' ? API_TOKEN_PRESENT_USER_REFUSAL
+          : isSessionWithoutRequesterSignInCauseV1(transportError.failureCause) ? SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1
           : `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {
         code,
         status: response.statusCode,
@@ -811,35 +831,85 @@ function createClient(
   const invalidApiTokenOutput = () => new HappierTransportError('The Home returned an invalid API-token response.', {
     code: 'invalid_api_token_output',
   });
+  const createChildToken = async (
+    input: Parameters<HappierApiTokens['createChild']>[0],
+    options?: Readonly<{ signal?: AbortSignal; accountEncryptionMode?: AccountApiTokenSelfV1['accountEncryptionMode'] }>,
+  ): Promise<AccountApiTokensCreateActionOutputV1> => {
+    const [
+      {
+        ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema,
+        accountApiTokenLabelBindingV1,
+      },
+      { sealPrivateLabelV1 },
+      childCreateSchema,
+    ] = await Promise.all([
+      loadAccountApiTokens(),
+      loadPrivateLabelV1Module(),
+      getChildTokenCreateInputSchema(),
+    ]);
+    const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
+    const tokenId = globalThis.crypto.randomUUID();
+    const binding = accountApiTokenLabelBindingV1(tokenId);
+    const accountEncryptionMode = options?.accountEncryptionMode ?? (await apiTokens.self(options)).accountEncryptionMode;
+    let label: ReturnType<typeof sealPrivateLabelV1>;
+    if (accountEncryptionMode === 'plain') {
+      const { admitReportedAccountMode, PLAIN_ACCOUNT_KEYS_HELD_REFUSAL, refuseUnverifiedPlain } = await loadHomeReportedPlainModule();
+      refuseUnverifiedPlain(() => admitReportedAccountMode({ reported: 'plain',
+        custody: credential.encryption ? 'active' : 'absent' }), PLAIN_ACCOUNT_KEYS_HELD_REFUSAL);
+      label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label, binding });
+    } else {
+      const unavailable = () => new HappierTransportError('This API token cannot seal an encrypted child label.', {
+        code: 'private_label_unavailable',
+      });
+      // Only the Embed path can carry the already-read parent mode. It asks Home
+      // for a purpose-specific public recipient and receives no Account secrets.
+      if (options?.accountEncryptionMode === undefined) throw unavailable();
+      const {
+        ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1,
+        AccountApiTokenSelfResponseV1Schema,
+      } = await loadAccountApiTokens();
+      const self = AccountApiTokenSelfResponseV1Schema.safeParse(await requestApiToken(
+        `${ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1}?recipient=${ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1}`,
+        'GET', undefined, options.signal,
+      ));
+      if (!self.success) throw invalidApiTokenOutput();
+      if (!('childLabelRecipient' in self.data)) throw unavailable();
+      const { accountId, childLabelRecipient } = self.data;
+      const [{ decodeBase64 }, { sealAccountRecipientDataKey }] = await Promise.all([
+        import('@happier-dev/protocol/crypto/base64'),
+        import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
+      ]);
+      const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
+      const dataKey = randomBytes(32);
+      try {
+        const { recipientAccountId, encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+          purpose: 'private-label', dataKey, randomBytes,
+          recipient: { kind: 'other', recipient: {
+            recipientAccountId: accountId,
+            publicKey: decodeBase64(childLabelRecipient.publicKey, 'base64'),
+            bindingFingerprint: childLabelRecipient.bindingFingerprint,
+          } },
+        });
+        label = sealPrivateLabelV1({
+          mode: 'e2ee', value: parsedInput.label, binding, dataKey, randomBytes,
+          recipients: [{
+            accountId: recipientAccountId,
+            envelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
+          }],
+        });
+      } finally {
+        dataKey.fill(0);
+      }
+    }
+    const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
+      ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId }, options?.signal,
+    ));
+    if (!result.success || result.data.apiToken.tokenId !== tokenId) throw invalidApiTokenOutput();
+    return result.data;
+  };
   const apiTokens = Object.freeze({
     async createChild(input, options) {
-      const [
-        { ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema },
-        { sealPrivateLabelV1 },
-        childCreateSchema,
-      ] = await Promise.all([
-        loadAccountApiTokens(),
-        loadPrivateLabelV1Module(),
-        getChildTokenCreateInputSchema(),
-      ]);
-      const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
-      const tokenId = globalThis.crypto.randomUUID();
-      // The Home admits a label only in the Account's persisted mode. An E2EE
-      // label needs the Account's recipient census, which API-token credentials
-      // cannot read, so refuse before sending anything unsealed.
-      const { accountEncryptionMode } = await apiTokens.self(options);
-      if (accountEncryptionMode !== 'plain') {
-        throw new HappierTransportError('This Account seals API-token labels end to end; an API token cannot seal one.', {
-          code: 'private_label_unavailable',
-        });
-      }
-      const label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label,
-        binding: { entity: 'account_api_token', field: 'label', id: tokenId } });
-      const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
-        ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId }, options?.signal,
-      ));
-      if (!result.success || result.data.apiToken.tokenId !== tokenId) throw invalidApiTokenOutput();
-      return result.data;
+      return await createChildToken(input, options === undefined ? undefined : { signal: options.signal });
     },
     async revokeChild(tokenId, options) {
       const {
@@ -976,15 +1046,23 @@ function createClient(
         code: transcriptAddress.errorCode, requestId,
       });
     }
+    const surfaceClaim = options.surface === 'mcp' ? { surface: options.surface } : {};
     const requestBody = {
       v: 1 as const,
+      ...surfaceClaim,
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(requestId === undefined ? {} : { requestId }),
       ...(effectiveTarget === undefined ? {} : { target: effectiveTarget }),
       input: requestInput,
     };
 
-    let protectedInvocation;
+    let protectedInvocation: (Readonly<{
+      material: import('@happier-dev/protocol/actions/externalActionEncryption').ExternalActionEncryptionMaterialV2;
+      binding: import('@happier-dev/protocol/actions/externalActionEncryption').ExternalActionEncryptionBindingV2;
+      request: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelopeV2;
+      authorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+    }>) | undefined;
+    let invocationSecret: Uint8Array | undefined;
     let releaseMachineMaterial: (() => void) | undefined;
     let cachedMachineTargetKey: string | undefined;
     try {
@@ -995,7 +1073,7 @@ function createClient(
           : (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(effectiveTarget))
         : undefined;
       if (encryption && target && !target.success) {
-        if (!await executedAtHomeFromClearInput()) {
+        if (!isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });
@@ -1053,12 +1131,14 @@ function createClient(
               target: target.data,
               homeServerIdentityId: encryption.pins.serverIdentityId,
               accountId: encryption.pins.accountId,
+              // Only a credential carrying Account content keys has `encryption`.
+              accountE2eeCustody: 'active',
               accountMaterial,
             });
-            let resolution = resolveMaterial();
+            let resolution = await resolveMaterial();
             if (resolution.kind === 'account' || resolution.kind === 'needs_account_material') {
               const accountMaterial = await getAccountMaterial();
-              resolution = resolveMaterial(accountMaterial);
+              resolution = await resolveMaterial(accountMaterial);
               if (resolution.kind === 'account') {
                 return {
                   kind: 'account',
@@ -1106,6 +1186,10 @@ function createClient(
             actionId, requestId: requestId!, target: target.data };
           let writePolicy: Parameters<typeof sealExternalActionRequestV2>[0]['writePolicy'] = 'invocation';
           if (usingAccountMaterial) {
+            const { contentRoot } = material;
+            const contentRefusal = () => new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
+              code: 're_link_required', requestId,
+            });
             const [{ AccountEncryptionCurrentnessResponseSchema }, { admitAccountWritePolicy },
               fingerprint, witness] = await Promise.all([
               loadAccountEncryptionMode(),
@@ -1114,6 +1198,8 @@ function createClient(
               requestJson({ path: 'v1/account/encryption/currentness', method: 'GET', signal: options.signal,
                 requestId, allowAfterClose }).then(value => ({ kind: 'currentness' as const, value }), (error: unknown) => {
                 if (isMachineBootstrapNotServed(error)) return { kind: 'predecessor' as const };
+                // Home withholds this read from a limited token, which never holds the current root.
+                if (!contentRoot && error instanceof HappierTransportError && error.code === 'present_user_required') throw contentRefusal();
                 throw error;
               }),
             ]);
@@ -1132,44 +1218,127 @@ function createClient(
             const hasInitialEnrollment = currentness?.data.pqEnrollmentAvailable === true
               && rotatedFingerprint === undefined && writePolicy.writeRule === 'current';
             if ((!hasInitialEnrollment && rotatedFingerprint !== fingerprint)
-                || writePolicy.writeRule === 'current' && !material.contentRoot) {
-              throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
-                code: 're_link_required', requestId,
-              });
+                || writePolicy.writeRule === 'current' && !contentRoot) {
+              throw contentRefusal();
             }
           }
-          let sessionSpawnAdmission;
-          try {
-            if (actionId === 'session.spawn_new' && target.data.kind === 'machine') {
-              const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema }] = await Promise.all([
-                loadApiTokenGrantModule(),
-                loadSessionSpawnNewInputV2Module(),
-              ]);
-              sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewActionInputV2(
-                SessionSpawnNewActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
-                  serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
-                } }),
-              ));
+          if (usingAccountMaterial && material.contentRoot && writePolicy !== 'invocation' && writePolicy.writeRule === 'current'
+              && target.data.kind === 'session'
+              && (await import('@happier-dev/protocol/actions/externalActionBindingAuthority')).isApiTokenSessionInputTargetV1(actionId, target.data)) {
+            const [
+              { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionTokenSessionInvocationRecipientV1Schema },
+              { isExternalActionAuthorizationBoundToEnvelope },
+            ] = await Promise.all([
+              loadExternalActionApi(),
+              import('@happier-dev/protocol/actions/externalActionExecutionAuthorization'),
+            ]);
+            const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
+            invocationSecret = randomBytes(32);
+            const invocationMaterial = { type: 'contentRoot' as const, contentRoot: invocationSecret };
+            const request = { ...sealExternalActionRequestV2({
+              projectMachineRuntimeDemand: (candidate, input, address) => candidate === actionId
+                ? projectActionSpecMachineRuntimeDemand(actionSpec, input, address) : undefined,
+              binding, input: requestInput, material: invocationMaterial, writePolicy, randomBytes,
+            }), ...surfaceClaim };
+            const projected = await requestJson({
+              path: bindExternalActionExecutionAuthorizationHttpPathV1(actionId).slice(1), method: 'POST',
+              body: JSON.stringify({ v: 1, recipient: 'session', envelope: request }),
+              requestId, allowAfterClose, signal: options.signal, protectedResponse: true,
+            }).then(value => ExternalActionTokenSessionInvocationRecipientV1Schema.safeParse(value),
+              (error: unknown) => {
+                if (error instanceof HappierTransportError && !error.code && isMachineBootstrapNotServed(error)) return undefined;
+                if (error instanceof HappierTransportError && error.status === 400 && error.code === 'invalid_envelope'
+                    && !error.details && !error.failureCause) return undefined;
+                throw error;
+              });
+            if (projected && !projected.success) {
+              throw new HappierTransportError('The Home returned an invalid installation selection.', {
+                code: 'invalid_encrypted_envelope', requestId,
+              });
             }
-            const contentDemand = readActionSpecRequesterAccountContentDemand(actionSpec, requestInput, target.data);
-            const apiTokenContentAccess = allowsApiTokenContentDelegation(contentDemand, usingAccountMaterial)
-              ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')
-              : null;
-            protectedInvocation = { material, binding, request: sealExternalActionRequestV2({
-              projectMachineRuntimeDemand: (reqActionId, reqInput, reqTarget) => (
-                reqActionId === actionId
-                  ? projectActionSpecMachineRuntimeDemand(actionSpec, reqInput, reqTarget)
-                  : undefined
-              ),
-              binding, input: requestInput, material, writePolicy,
-              ...(apiTokenContentAccess ? { apiTokenContentAccess } : {}),
-              ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
-              randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
-            }) };
-          } catch {
-            throw new HappierTransportError('The encrypted Action request could not be prepared.', {
-              code: 'invalid_encrypted_envelope', requestId,
-            });
+            if (projected?.data.kind === 'installation') {
+              const recipient = projected.data;
+              const selected = recipient.authorization.binding;
+              if ('authentication' in selected || selected.credentialId !== binding.credentialId
+                  || selected.serverIdentityId !== binding.serverIdentityId || selected.accountId !== binding.accountId
+                  || !isExternalActionAuthorizationBoundToEnvelope(selected, { actionId, machineId: selected.machineId, envelope: request })) {
+                throw new HappierTransportError('The Home returned an invalid installation selection.', {
+                  code: 'invalid_encrypted_envelope', requestId,
+                });
+              }
+              const [{ readExecutorKeyPinFromMachineContentV1, sealExternalActionApiTokenInvocationV1 },
+                { StoredMachinePublishedMetadataV1Schema }, { createSessionContentEncryption, openSessionDataKey, openSharedMachineDataKey },
+                { decodeBase64 }] = await Promise.all([
+                import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1'),
+                import('@happier-dev/protocol/machines/machinePublishedContentV1'),
+                import('./live/openSessionDataKey.js'),
+                import('@happier-dev/protocol/crypto/base64'),
+              ]);
+              const machineKey = recipient.machineDataEncryptionKey && recipient.machineMetadata
+                ? await openSharedMachineDataKey(recipient.machineDataEncryptionKey, material.contentRoot, options.signal) : null;
+              let sessionDataKey: Uint8Array | undefined;
+              try {
+                const metadata = machineKey && recipient.machineMetadata
+                  ? StoredMachinePublishedMetadataV1Schema.safeParse(await createSessionContentEncryption(machineKey).decryptRaw(recipient.machineMetadata))
+                  : undefined;
+                const executorKeyPin = readExecutorKeyPinFromMachineContentV1({
+                  machineId: selected.machineId, contentMode: 'e2ee',
+                  installationPublicKey: metadata?.success ? metadata.data.installationPublicKey : null,
+                }) ?? null;
+                if (executorKeyPin && recipient.sessionDataEncryptionKey) {
+                  sessionDataKey = await openSessionDataKey(recipient.sessionDataEncryptionKey, material, options.signal).catch(error => {
+                    options.signal?.throwIfAborted();
+                    if (error instanceof HappierTransportError && error.code === 'session_content_locked') return undefined;
+                    throw error;
+                  });
+                }
+                const authorization = sealExternalActionApiTokenInvocationV1({
+                  authorization: recipient.authorization, executorKeyPin,
+                  installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+                  invocationSecret, ...(sessionDataKey ? { sessionDataKey } : {}), randomBytes,
+                });
+                protectedInvocation = { material: invocationMaterial, binding, request, authorization };
+              } finally {
+                machineKey?.fill(0);
+                sessionDataKey?.fill(0);
+              }
+            }
+          }
+          if (!protectedInvocation) {
+            let sessionSpawnAdmission;
+            try {
+              if (actionId === 'session.spawn_new' && target.data.kind === 'machine') {
+                const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema }] = await Promise.all([
+                  loadApiTokenGrantModule(),
+                  loadSessionSpawnNewInputV2Module(),
+                ]);
+                sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(
+                  SessionSpawnNewMachineActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
+                    serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
+                  } }),
+                ));
+              }
+              const contentDemand = readActionSpecRequesterAccountContentDemand(actionSpec, requestInput, target.data);
+              const apiTokenContentAccess = allowsApiTokenContentDelegation(contentDemand, usingAccountMaterial)
+                ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')
+                : null;
+              const sealedRequest = sealExternalActionRequestV2({
+                projectMachineRuntimeDemand: (reqActionId, reqInput, reqTarget) => (
+                  reqActionId === actionId
+                    ? projectActionSpecMachineRuntimeDemand(actionSpec, reqInput, reqTarget)
+                    : undefined
+                ),
+                binding, input: requestInput, material, writePolicy,
+                ...(apiTokenContentAccess ? { apiTokenContentAccess } : {}),
+                ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
+                randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
+              });
+              protectedInvocation = { material, binding, request: { ...sealedRequest, ...surfaceClaim } };
+            } catch {
+              throw new HappierTransportError('The encrypted Action request could not be prepared.', {
+                code: 'invalid_encrypted_envelope', requestId,
+              });
+            }
           }
         }
       }
@@ -1184,8 +1353,10 @@ function createClient(
       const linkedTranscript = transcriptAddress?.sessionTarget
         ? (await loadExternalSessionDaemonRpc()).ExternalSessionTranscriptReadAfterRequestSchema.safeParse(requestInput)
         : undefined;
-      const transportBody = linkedTranscript?.success
-        ? { v: 1, machineId: linkedTranscript.data.machineId, envelope } : envelope;
+      const authorization = protectedInvocation?.authorization;
+      const transportBody = authorization
+        ? { v: 1, machineId: authorization.binding.machineId, envelope, executionAuthorization: authorization }
+        : linkedTranscript?.success ? { v: 1, machineId: linkedTranscript.data.machineId, envelope } : envelope;
       let body: unknown;
       try {
         body = await requestJson({
@@ -1335,6 +1506,7 @@ function createClient(
       }
       return output.data as PublicActionExecutionResult<K>;
     } finally {
+      invocationSecret?.fill(0);
       releaseMachineMaterial?.();
     }
   };
@@ -1430,13 +1602,20 @@ function createClient(
         ...executionOptions, target,
       });
       return loadSessionControllerModule().then(({ createSessionController }) => createSessionController({
-        endpoint: endpoint.origin, token: credential.bearer, sessionId: id,
+        endpoint: `${endpoint.origin}${endpoint.pathname}`, token: credential.bearer, sessionId: id,
+        socketOptions: lifecycle.socketOptions,
         hasContentCredential: credential.encryption !== undefined,
-        read: (path, signal) => requestJson({ path, method: 'GET', signal }),
+        read: (path, signal) => requestJson({ path: path.replace(/^\//u, ''), method: 'GET', signal }),
         execute: scopedExecute,
         release: async (leaseId) => { await executeRequest('transcript.unfollow', { sessionId: id, leaseId }, { target }, true); },
         openContent: async (session, signal) => {
-          if (session.encryptionMode === 'plain') return { context: { mode: 'plain' }, dispose: () => undefined };
+          if (session.encryptionMode === 'plain') {
+            const { admitReportedSessionMode, refuseUnverifiedPlain } = await loadHomeReportedPlainModule();
+            // The SDK keeps no Session mode record, so the row's own envelope is the witness, as in the CLI.
+            refuseUnverifiedPlain(() => admitReportedSessionMode({ reported: 'plain',
+              dataEncryptionKey: session.dataEncryptionKey, admittedE2ee: false }));
+            return { context: { mode: 'plain' }, dispose: () => undefined };
+          }
           if (!credential.encryption) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
           const [{ createSessionContentEncryption, openSessionDataKey }, material] = await Promise.all([
             loadOpenSessionDataKeyModule(),
@@ -1546,10 +1725,13 @@ function createClient(
   const getEmbed = () => {
     embedInstancePromise ??= loadEmbedModule().then(({ createEmbed }) => createEmbed({
       apiTokens,
+      createChildToken,
       machineSessions: (machineId) => machine(machineId).sessions,
       sessions,
       requireSessionId,
-      readSession: (sessionId, signal) => requestJson({ path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal }),
+      readSession: (sessionId, signal, readEmbedRecipient) => requestJson({
+        path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal, readEmbedRecipient,
+      }),
       getAccountMaterial: encryption === undefined ? undefined : (signal) => waitForClientMaterial(
         encryption.getMaterial(async () => {
           const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
@@ -1592,6 +1774,9 @@ function createClient(
 
 export function connect(options: HappierConnectOptions): HappierClient {
   const endpoint = normalizeEndpoint(options.endpoint);
+  if (options.transport && (endpoint.username || endpoint.password)) {
+    throw new TypeError('endpoint must not include credentials when supplying a transport');
+  }
   const credential = createClientCredential(options.token);
-  return createClient(endpoint, credential, createClientLifecycle(credential.dispose));
+  return createClient(endpoint, credential, createClientLifecycle(credential.dispose, options.transport));
 }

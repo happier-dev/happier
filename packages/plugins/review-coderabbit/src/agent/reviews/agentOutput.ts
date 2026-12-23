@@ -1,5 +1,8 @@
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import { redactReviewCommentSensitiveText } from '@happier-dev/plugin-sdk/reviews';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
+import { parseCompactDurationMs } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const SEVERITIES = {
   critical: 'blocker', major: 'high', minor: 'medium', trivial: 'nit', info: 'low', none: 'low',
@@ -15,7 +18,50 @@ type AgentCompletion = Readonly<{
   persistence?: Readonly<{ status: 'failed' }>;
 }>;
 
-type AgentError = Readonly<{ errorType?: string }>;
+/** Only bounded facts survive: native `message`, `policyGuidance` and `waitTime` text are never published. */
+type AgentError = Readonly<{ errorType?: string; code?: string; action?: string; retryable?: boolean; waitMs?: number }>;
+
+const IDENTIFIER = /^[a-z][a-z0-9_]*$/i;
+
+function identifier(value: unknown): string | undefined {
+  return typeof value === 'string' && IDENTIFIER.test(value) ? value : undefined;
+}
+
+function minutes(ms: number): string {
+  const count = Math.max(1, Math.ceil(ms / 60_000));
+  return `${count} minute${count === 1 ? '' : 's'}`;
+}
+
+function errorGuidance(error: AgentError): string {
+  if (error.errorType === 'action_required') {
+    return error.action === 'rerun_with_use_credits'
+      ? 'CodeRabbit reached its review limit. On-demand credits are available: run the review again with the CodeRabbit CLI --use-credits option to pay with credits, or wait for the limit to reset.'
+      : 'CodeRabbit needs a confirmation before it can review. Run the review in the CodeRabbit CLI to answer it.';
+  }
+  if (error.errorType === 'rate_limit' || error.errorType === 'rate_limit_exceeded') {
+    return `CodeRabbit reached its quota. Wait for the vendor reset window, then start another review.${
+      error.waitMs === undefined ? '' : ` The limit resets in about ${minutes(error.waitMs)}.`}`;
+  }
+  if (error.errorType === 'auth' || error.code === 'reauthentication_required') {
+    return 'CodeRabbit needs you to sign in again. Run `coderabbit auth login` for the selected account, then retry.';
+  }
+  return error.retryable === true
+    ? 'CodeRabbit hit a temporary failure. Try the review again shortly.'
+    : 'CodeRabbit could not complete the review. Check CLI authentication and service availability before retrying.';
+}
+
+/**
+ * The run failure the host classifies for the account pool. A reached review limit (with its CLI wait) and the
+ * paid-credits prompt are usage limits; CodeRabbit may meter the organization or workspace, so the scope stays
+ * unknown (research-closed-source-agent-limits.md Agent 11 §1-3; sol-s3 §3.14).
+ */
+function failureDiagnostic(code: string, message: string, error: AgentError | undefined): PluginDiagnosticData {
+  const limit = error?.errorType === 'rate_limit' || error?.errorType === 'rate_limit_exceeded'
+    || (error?.errorType === 'action_required' && error.action === 'rerun_with_use_credits');
+  if (limit) return { ...buildAgentProviderLimitDiagnostic({ message, limitCategory: 'usage_limit', retryAfterMs: error.waitMs ?? null }), code };
+  if (error?.errorType === 'auth' || error?.code === 'reauthentication_required') return { ...buildAgentProviderAuthDiagnostic(message), code };
+  return { code, severity: 'error', message };
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -91,8 +137,20 @@ export function createCodeRabbitAgentOutput() {
         return;
       }
       case 'error': {
-        const errorType = typeof event.errorType === 'string' && /^[a-z][a-z0-9_]*$/i.test(event.errorType) ? event.errorType : undefined;
-        errors.push({ errorType }); return;
+        // `metadata.waitTime` is a server duration such as "4 minutes and 30 seconds" (CLI 0.9.5).
+        const waitMs = parseCompactDurationMs(record(event.metadata)?.waitTime) ?? undefined;
+        const code = identifier(event.code);
+        errors.push({ errorType: identifier(event.errorType), ...(code ? { code } : {}),
+          ...(typeof event.retryable === 'boolean' ? { retryable: event.retryable } : {}),
+          ...(waitMs === undefined ? {} : { waitMs }) });
+        return;
+      }
+      // With on-demand billing available and no --use-credits, CLI 0.9.5 asks for confirmation instead of
+      // reporting the rate limit: {type:"action_required", action:"rerun_with_use_credits", ...}.
+      case 'action_required': {
+        const action = identifier(event.action);
+        errors.push({ errorType: 'action_required', ...(action ? { action } : {}) });
+        return;
       }
       // Context/status events and future informational types do not establish completion.
       default: return;
@@ -112,7 +170,7 @@ export function createCodeRabbitAgentOutput() {
 
   return {
     write(bytes: Uint8Array) { consume(decoder.decode(bytes, { stream: true })); },
-    finish(exitCode: number | null) {
+    finish(exitCode: number | null, processFailure?: PluginDiagnosticData) {
       consume(decoder.decode());
       acceptLine(pending.join(''));
       pending = [];
@@ -132,15 +190,15 @@ export function createCodeRabbitAgentOutput() {
         terminal?.reused ? 'CodeRabbit reused an earlier review result.' : undefined,
         terminal?.gate?.status ? `Severity gate: ${terminal.gate.status}.` : undefined,
         terminal?.persistence?.status === 'failed' ? 'Local findings could not be saved. Check local storage permissions and free space.' : undefined,
-        errors.length > 0 ? errorType === 'rate_limit' || errorType === 'rate_limit_exceeded'
-          ? 'CodeRabbit reached its quota. Wait for the vendor reset window, then start another review.'
-          : 'CodeRabbit could not complete the review. Check CLI authentication and service availability before retrying.' : undefined,
+        errors[0] ? errorGuidance(errors[0]) : undefined,
         invalidOutput ? 'CodeRabbit did not provide valid terminal review evidence.' : undefined,
         !completed && errors.length === 0 && !invalidOutput ? `CodeRabbit exited with code ${exitCode ?? 'unavailable'}.` : undefined,
       ].filter(Boolean).join('\n\n');
       return { hasReviewResult: !invalidOutput && errors.length === 0 && terminal !== null, code, message: details,
+        diagnostic: failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]),
         output: JSON.stringify({ reviewOutcome, summary, overviewMarkdown: details, findings, questions: [], assumptions: [],
-          ...(reviewOutcome === 'failed' ? { error: { code } } : {}),
+          ...(reviewOutcome === 'failed' ? { error: { code: processFailure?.code ?? code } } : {}),
+          ...(processFailure ? { diagnostics: [processFailure] } : {}),
           proposedComments: findings.map(finding => ({ findingId: finding.id, body: finding.summary,
             anchor: finding.startLine === undefined ? { kind: 'file', filePath: finding.filePath }
               : finding.endLine !== undefined && finding.endLine > finding.startLine

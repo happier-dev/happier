@@ -3,6 +3,16 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
 import type { ProtectedActionMaterial } from './machines.js';
+import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
+
+type EmbedSessionRecipient = Readonly<{
+  recipient: XWingDraft11Recipient;
+  serverIdentityId: string;
+  accountId: string;
+  tokenId: string;
+}>;
+
+export type ClientAccountMaterial = ProtectedActionMaterial & Readonly<{ embedSessionRecipient?: EmbedSessionRecipient }>;
 
 export type ClientMachineMaterial =
   | Readonly<{ kind: 'plain' }>
@@ -23,7 +33,7 @@ export function createClientCredential(token: string) {
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
   const accountXWingPublicKey = parsed.accountXWingPublicKey;
-  let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array }> | undefined;
+  let material: ClientAccountMaterial | undefined;
   let initialization: Promise<NonNullable<typeof material>> | undefined;
   /**
    * Per-credential target material cache (scoped strictly to this root client's
@@ -46,7 +56,7 @@ export function createClientCredential(token: string) {
     if (material) return Promise.resolve(material);
     initialization ??= (async () => {
       try {
-        const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 }, rawResponse] = await Promise.all([
+        const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { createApiTokenEmbedSessionRecipientV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 }, rawResponse] = await Promise.all([
           import('@happier-dev/protocol/auth/accountApiTokens'),
           import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),
           retrieve(),
@@ -54,6 +64,7 @@ export function createClientCredential(token: string) {
         const response = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(rawResponse);
         if (disposed) throw new HappierClientClosedError();
         let opened: { contentPrivateKey: Uint8Array; contentRoot?: Uint8Array } | null = null;
+        let embedSessionRecipient: EmbedSessionRecipient | undefined;
         if (response.success && response.data.accountId === pins.accountId && response.data.tokenId === pins.tokenId) {
           const encryptionAccess = response.data.encryptionAccess;
           if (accountXWingPublicKey && encryptionAccess.v === 2) {
@@ -62,19 +73,37 @@ export function createClientCredential(token: string) {
             });
           } else if (!accountXWingPublicKey && encryptionAccess.v === 1) {
             const contentPrivateKey = openApiTokenEncryptionAccessV1({ context: pins, wrappingSecret, encryptionAccess });
-            if (contentPrivateKey) opened = { contentPrivateKey };
+            if (contentPrivateKey) {
+              opened = { contentPrivateKey };
+              const publicKey = encryptionAccess.embedSessionRecipientPublicKey;
+              if (publicKey) {
+                try {
+                  const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+                  if (encodeBase64(recipient.publicKey, 'base64url') !== publicKey) {
+                    recipient.secretKey.fill(0);
+                    throw new HappierTransportError('The Embed recipient does not match this credential.', { code: 'invalid_encrypted_envelope' });
+                  }
+                  embedSessionRecipient = { recipient, serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, tokenId: pins.tokenId };
+                } catch (error) {
+                  contentPrivateKey.fill(0);
+                  throw error;
+                }
+              }
+            }
           }
         }
         if (disposed) {
           opened?.contentPrivateKey.fill(0);
           opened?.contentRoot?.fill(0);
+          embedSessionRecipient?.recipient.secretKey.fill(0);
           throw new HappierClientClosedError();
         }
         if (!opened) throw new HappierTransportError('The API credential encryption material could not be opened.', {
           code: 'invalid_encrypted_envelope',
         });
         material = { type: 'dataKey', machineKey: opened.contentPrivateKey,
-          ...(opened.contentRoot ? { contentRoot: opened.contentRoot } : {}) };
+          ...(opened.contentRoot ? { contentRoot: opened.contentRoot } : {}),
+          ...(embedSessionRecipient ? { embedSessionRecipient } : {}) };
         return material;
       } catch (error) {
         initialization = undefined;
@@ -149,6 +178,7 @@ export function createClientCredential(token: string) {
       wrappingSecret.fill(0);
       material?.machineKey.fill(0);
       material?.contentRoot?.fill(0);
+      material?.embedSessionRecipient?.recipient.secretKey.fill(0);
       for (const pending of machineMaterial.values()) {
         void pending.then((resolved) => {
           if (resolved.kind !== 'plain') resolved.material.machineKey.fill(0);

@@ -31,8 +31,7 @@ import { useSettingActionWriter } from '@/components/settings/catalog/useSetting
 import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { t } from '@/text';
@@ -376,20 +375,22 @@ export function ExpressionPicker(
   const { accountLifetime } = props;
   const usesAmbientAccount = accountLifetime === undefined;
   const boundScope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
-  const focusedScope = useAccountSettingsScope(!usesAmbientAccount);
-  const usesFocusedSettings = usesAmbientAccount || areServerAccountScopesEqual(focusedScope, boundScope);
+  const { usesFocusedSettings, settings: preferences } = useScopedAccountSettingsValues(
+    usesAmbientAccount ? undefined : boundScope, EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true },
+  );
   const { source, context } = useExpressionGifSource(usesAmbientAccount
     || (props.mode === 'compose' && boundScope !== null && usesFocusedSettings));
   const ambientLifetime = context.accountLifetime;
   const scope = usesAmbientAccount && ambientLifetime?.isCurrent() ? ambientLifetime.scope : boundScope;
-  const focusedSettings = useSettingsValues(usesFocusedSettings ? EXPRESSION_PREFERENCE_KEYS : []);
-  const retainedSettings = usePersistedAccountSettingsValues(usesFocusedSettings ? null : scope,
-    EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true });
-  const preferences = usesFocusedSettings ? focusedSettings : retainedSettings;
   const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs
     ?? settingsDefaults.askBeforeLoadingExternalGifs;
   const skinTone = preferences?.expressionSkinTone ?? settingsDefaults.expressionSkinTone;
-  const storeInstalledPacks = useInstalledAssetPacks(props.installedPacks === undefined, accountLifetime);
+  const storeInstalledPacks = useInstalledAssetPacks(
+    props.installedPacks === undefined && (props.mode === 'react' || props.attachments !== false),
+    accountLifetime,
+    undefined,
+    props.mode === 'react' ? 'emoji' : undefined,
+  );
   const writeSetting = useSettingActionWriter({ accountLifetime });
   const writePreference = React.useCallback((setting: Parameters<typeof writeSetting>[0],
     value: Parameters<typeof writeSetting>[1]) => {

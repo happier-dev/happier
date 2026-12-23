@@ -3,21 +3,17 @@ import { describe, expect, it, vi } from 'vitest';
 // Observe the third-party SDK module boundary while retaining its real schemas
 // and transports. Startup must not evaluate them merely to register services.
 const evaluated = vi.hoisted(() => new Set<string>());
-vi.mock('@modelcontextprotocol/sdk/types.js', async (importOriginal) => {
+vi.mock('@modelcontextprotocol/core', async (importOriginal) => {
   evaluated.add('types');
-  return await importOriginal<typeof import('@modelcontextprotocol/sdk/types.js')>();
+  return await importOriginal<typeof import('@modelcontextprotocol/core')>();
 });
-vi.mock('@modelcontextprotocol/sdk/client/index.js', async (importOriginal) => {
+vi.mock('@modelcontextprotocol/client', async (importOriginal) => {
   evaluated.add('client');
-  return await importOriginal<typeof import('@modelcontextprotocol/sdk/client/index.js')>();
+  return await importOriginal<typeof import('@modelcontextprotocol/client')>();
 });
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js', async (importOriginal) => {
+vi.mock('@modelcontextprotocol/client/stdio', async (importOriginal) => {
   evaluated.add('stdio');
-  return await importOriginal<typeof import('@modelcontextprotocol/sdk/client/stdio.js')>();
-});
-vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', async (importOriginal) => {
-  evaluated.add('http');
-  return await importOriginal<typeof import('@modelcontextprotocol/sdk/client/streamableHttp.js')>();
+  return await importOriginal<typeof import('@modelcontextprotocol/client/stdio')>();
 });
 
 describe('daemon MCP import demand', () => {

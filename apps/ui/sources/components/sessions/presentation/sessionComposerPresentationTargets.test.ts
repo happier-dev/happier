@@ -17,6 +17,7 @@ import { type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributio
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { createElement, Fragment } from 'react';
 import { act } from 'react-test-renderer';
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 
@@ -611,7 +612,7 @@ describe('composer presentation targets', () => {
             expect(await executor.execute('composer.transaction.apply', admission.effect.input,
                 { surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId }))
                 .toMatchObject({ ok: true, result: { status: 'applied' } });
-            expect(document.readCurrent().references.at(-1)).toMatchObject({ kind, ref: mentionRef, label });
+            expect(document.readCurrent().references).toContainEqual(expect.objectContaining({ kind, ref: mentionRef, label }));
         }
         for (const href of ['/discussions/talk-3?serverId=other-home', '/discussions/new?serverId=entity-home', '/boards']) {
             expect(drop({ kind: 'destination', scope, href }, 'Not an entity').status).toBe('refused');
@@ -1087,14 +1088,11 @@ describe('composer presentation targets', () => {
         vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
         cleanups.push(() => { vi.unstubAllGlobals(); });
         const handle = { offsetAtPoint: vi.fn(async () => 7), setDropCaret: vi.fn() };
-        const mounted = await renderHook(() => {
-            const runtime = useEntityDragDropRuntime();
-            ComposerEntityDropTarget({ id: 'composer-drop', scope, refValue: document.readCurrent().ref,
+        const mounted = await renderHook(() => useEntityDragDropRuntime(), { wrapper: ({ children }) => createElement(Fragment, null, children,
+            createElement(ComposerEntityDropTarget, { id: 'composer-drop', scope, refValue: document.readCurrent().ref,
                 bounds: () => ({ x: 0, y: 0, width: 200, height: 100 }), presented: true, editable: true,
                 kinds: ['file'], fileScope: { serverId: scope.serverId, machineId: 'machine-a', rootPath: '/repo' },
-                inputRef: { current: handle } });
-            return runtime;
-        });
+                inputRef: { current: handle } })) });
         const runtime = mounted.getCurrent();
         cleanups.push(runtime.registerSource({ id: 'dropped-file', scope, isCurrent: () => true,
             getItem: () => ({ kind: 'repository-file', scope, machineId: 'machine-a', path: '/repo/a.ts' }) }));
@@ -1195,7 +1193,7 @@ describe('composer presentation targets', () => {
             { kind: 'text.insert', text: '[Release checks](happier-ref:workflow:release) ' },
             { kind: 'reference.insert', reference: { kind: 'happier.workflow', ref: 'workflow:release', label: 'Release checks' } },
         ] } } } });
-        for (const item of [{ kind: 'artifact', scope, artifactId: 'a' }, { kind: 'todo', scope, todoId: 't' },
+        for (const item of [{ kind: 'todo', scope, todoId: 't' },
             { kind: 'work-board-item', scope, boardId: 'b', item: { kind: 'session', qualifiedId: { serverId: scope.serverId, id: 's' } } },
             { kind: 'companion-item', scope, address: { serverId: scope.serverId, sessionId: 's' }, item: { kind: 'widget', widgetId: 'w' } }] as const) {
             expect(resolveComposerEntityDrop(item, context)).toMatchObject({ status: 'refused', reason: { code: 'referenceUnavailable' } });

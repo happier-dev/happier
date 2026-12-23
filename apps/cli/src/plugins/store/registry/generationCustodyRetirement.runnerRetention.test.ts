@@ -1,4 +1,5 @@
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -403,20 +404,41 @@ describe('live Runner Agent generation retention', () => {
       'generation-dependency-g',
     ]);
 
-    await expect(
-      readExactLiveRunnerRetainedPluginGenerationIds({
-        listSessionMarkers: async () => [marker],
-        verifySessionMarkerProcessLiveness: async (candidate) =>
-          await verifyMarkerProcessLiveness(candidate, {
-            readRunState: async () => {
-              throw Object.assign(
-                new Error('operation not permitted'),
-                { code: 'EPERM' },
-              );
-            },
+    const readRunState = vi.fn(async () => {
+      throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    });
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retirement-marker-census-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    try {
+      env.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+      vi.resetModules();
+      const { writeSessionMarker } = await import('@/daemon/sessionRegistry');
+      const { readExactLiveRunnerRetainedPluginGenerationIds: readPersistedRetainedGenerations } =
+        await import('./generationCustodyRetirement');
+      const { happyHomeDir: _storedHome, ...managedMarker } = marker;
+      await writeSessionMarker(managedMarker);
+      for (let index = 0; index < 20; index += 1) {
+        const pid = 5_000 + index;
+        await writeSessionMarker({
+          pid,
+          trackingKey: legacyPidSessionTrackingKey(pid),
+          happySessionId: `unrelated-session-${index}`,
+          processStartTimeMs: 30_000 + index,
+        });
+      }
+      await expect(readPersistedRetainedGenerations({
+        verifySessionMarkerProcessLiveness: (candidate) =>
+          verifyMarkerProcessLiveness(candidate, {
+            readProcessIdentityByPidFn: async () => null,
+            readRunState,
           }),
-      }),
-    ).resolves.toEqual(retainedIds);
+      })).resolves.toEqual(retainedIds);
+      expect(readRunState).toHaveBeenCalledTimes(1);
+    } finally {
+      env.restore();
+      vi.resetModules();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
 
     await expect(
       readExactLiveRunnerRetainedPluginGenerationIds({

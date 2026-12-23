@@ -4,6 +4,7 @@ import { posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveVitestForwardArgs } from '../../../../../scripts/testing/vitestForwardArgs.mjs';
 import { withDependencyConsumption } from '../proc/dependency_refresh.mjs';
+import { VITEST_HEARTBEAT_RUNNER } from './command_resources.mjs';
 
 // Evidence-backed compiler consumers shared by both command dispatchers.
 export const COMPILER_NATIVE_TEST_FILES = Object.freeze([
@@ -61,11 +62,12 @@ export const COMPILER_TEST_SUITES = Object.freeze([
   ].map(suite => Object.freeze({ ...suite, configs: Object.freeze(suite.configs), compilerFiles: Object.freeze(suite.compilerFiles) })));
 
 // Placed-Session tests that read the Session target artifacts (the Linux musl
-// holders and target custody helpers). Other CLI source selections prepare
+// holders and target custody helpers). Other source CLI selections prepare
 // only this Machine's artifacts. A test missing here refuses stale artifacts
 // itself (`assertSessionTargetArtifactsCurrent`), so an omission fails loudly.
 export const SESSION_TARGET_TEST_FILES = Object.freeze({
     'apps/cli': Object.freeze(['src/subprocess/supervision/sessionHolder.target.test.ts']),
+    'packages/tests': Object.freeze(['suites/core-e2e/machines.sandboxJourneys.composed.slow.e2e.test.ts']),
   });
 
 /** Vitest selects a file when a filter is a substring of its path (or an absolute prefix of it). */
@@ -83,13 +85,18 @@ function selectsAnyFile(files, filters, packageRoot) {
   });
 }
 
+export function selectsDefaultCompilerTest(component, filters, packageRoot) {
+  return COMPILER_TEST_SUITES.some(suite => suite.component === component && suite.configs.includes('vitest.config.ts')
+    && (suite.compilerSetup || selectsAnyFile(suite.compilerFiles, filters, packageRoot)));
+}
+
 export function sourceTestNativeScope(component, filters, packageRoot) {
   const targets = SESSION_TARGET_TEST_FILES[component];
   if (targets && filters.length && !selectsAnyFile(targets, filters, packageRoot)) return 'host-native';
 }
 
 const requireVitest = createRequire(new URL('../../../../../apps/ui/package.json', import.meta.url));
-export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skipCompilerSetup = false, env = process.env) {
+export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skipCompilerSetup = false) {
   if (facts.admissionWrapper === '1') return;
   const focusedSource = policy.kind === 'source-test' && policy.workerTool === 'vitest'
     && policy.heavyClass === 'validation';
@@ -97,7 +104,7 @@ export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skip
   const suite = COMPILER_TEST_SUITES.find(candidate =>
     candidate.component === facts.component && candidate.configs.includes(facts.config));
   if (!focusedSource && (!suite || (suite.compilerSetup && !skipCompilerSetup))) return;
-  const filters = await readVitestFileFilters(facts, env);
+  const filters = await readVitestFileFilters(facts);
   if (!filters.length) return;
   const packageRoot = posix.join(repoRoot.replaceAll('\\', '/'), facts.component);
   if (policy.kind === 'source-test' && !policy.preparationScope) {
@@ -111,8 +118,9 @@ export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skip
   }
   // Owner ruling 2026-11-16 ("small suites local"): an explicit selection of
   // up to ten existing test files is focused in every package. Directories,
-  // missing files and larger selections keep the suite class.
+  // missing files, larger selections and the composed heartbeat runner keep their suite class.
   if (policy.kind === 'source-test' && policy.workerTool === 'vitest' && policy.heavyClass === 'validation'
+    && facts.entryRepositoryPath !== VITEST_HEARTBEAT_RUNNER
     && filters.length <= FOCUSED_TEST_FILE_LIMIT
     && filters.every(filter => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(filter)
       && existsSync(resolve(repoRoot, facts.component, filter)))) {
@@ -126,13 +134,15 @@ const FOCUSED_TEST_CLASS_BY_COMPONENT = Object.freeze({
   'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli',
 });
 
-async function readVitestFileFilters(facts, env) {
+async function readVitestFileFilters(facts) {
   let args = facts.vitestArguments;
   if (facts.entry === 'runVitestShards.mjs' && facts.component === 'apps/cli') {
     args = resolveVitestForwardArgs(['node', facts.entry, ...args]);
   }
   if (!args.length) return [];
-  return await withDependencyConsumption({ installDir: fileURLToPath(new URL('../../../../../', import.meta.url)), env }, async () => {
+  // Vitest loads from this process's tooling checkout. The command being
+  // classified can carry a different environment and dependency custody.
+  return await withDependencyConsumption({ installDir: fileURLToPath(new URL('../../../../../', import.meta.url)) }, async () => {
     // Preserve ESM loading: the source-runtime loader cannot require Vitest's
     // import-only dependency graph. Hold consumption through module evaluation.
     const { parseCLI } = await import(pathToFileURL(requireVitest.resolve('vitest/node')).href);

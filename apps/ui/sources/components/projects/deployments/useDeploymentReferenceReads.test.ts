@@ -9,9 +9,8 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 const homes = createHomeGovernanceHarness();
@@ -111,17 +110,14 @@ describe('deployment reference reads', () => {
     it.each(['plain', 'e2ee'] as const)('opens %s labels through the existing public receipt and Environment owners', async mode => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
         const secret = new Uint8Array(32).fill(11);
-        const serverId = await homes.addHome({ name: 'ReferenceNames', serverUrl: 'https://reference-names.test',
+        const serverId = await homes.addHome({ name: 'ReferenceNames', serverUrl: 'https://reference-names.test', serverIdentityId: 'srv_reference_names',
             accountId: 'account-owner', accountEncryptionMode: mode,
             ...(mode === 'e2ee' ? { credentials: { token, secret: encodeBase64(secret, 'base64url') } } : {}) });
-        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
-            updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-        } });
+        // An enrolled Account's Home answers with its signed recipient; what the Account writes is sealed to it.
+        if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_reference_names', accountId: 'account-owner' }) });
         const account = await captureLazyActionAccountContext(serverId);
-        const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+        const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: account.serverId }) });
         const receipt = retainedReceipt();
         const environmentPath = `/v1/deployments/environments/${environment.environment.id}`;
         const receiptPath = `/v1/deployments/receipts/${receipt.deployment.id}`;

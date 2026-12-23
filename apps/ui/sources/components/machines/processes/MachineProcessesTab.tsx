@@ -2,14 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  Collection,
-  useHappierCollection,
   type CollectionHeaderSlots,
   type CollectionSummaryRow,
 } from '@happier-dev/plugin-ui';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinePageState } from '@/components/machines/page/machinePageContext';
+import { useMachinePagePresenceOnline } from '@/components/machines/page/machinePagePresence';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type {
   MachinePageTabBarAccessoryProps,
@@ -26,7 +25,6 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -40,13 +38,13 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { ProcessDetail } from './ProcessDetail';
+import { ProcessesDetailView } from './ProcessesDetailView';
+import { ProcessesCollection, useProcessesCollectionModel } from './ProcessesCollection';
 import { ProcessesOwnerPage } from './ProcessesOwnerPage';
 import { ProcessesStateCard } from './ProcessesStateCard';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import {
   ProcessesShowDetailsContext,
-  useProcessRowActions,
 } from './ProcessRowMenu';
 import { ProcessesTiles } from './ProcessesTiles';
 import { MachineGuardLine } from '@/components/machines/guard/MachineGuardLine';
@@ -60,10 +58,8 @@ import {
 } from './processesCollectionAnatomy';
 import { useProcessOwnerTitles } from './processOwnerIdentity';
 import {
-  applyProcessOrder,
   buildMachineProcessesView,
   listMachineProcessesKinds,
-  mergeStableProcessOrder,
   PROCESS_OWNER_KIND_TITLE_KEYS,
   selectMachineProcessesTotals,
   type ProcessOwnerKind,
@@ -76,13 +72,10 @@ import {
   ProcessesControllerContext,
   useProcessesController
 } from './useProcessesController';
+import { useStableProcessOrder } from './useStableProcessOrder';
 
 type ProcessesParams = Extract<MachinePageTabParams, { id: 'processes' }>;
 type Scope = 'happier' | 'all';
-
-/** A live sample never reorders rows under the pointer: the order holds until it has rested this long. */
-const ORDER_HOLD_AFTER_POINTER_MS = 5_000;
-const TABLE_MIN_WIDTH_PX = 520;
 
 /** The owners a person opened, per machine, for this app session (lab `rp` ST: the tree keeps what was open). */
 const OPEN_OWNERS_THIS_SESSION = new Map<string, readonly string[]>();
@@ -122,8 +115,6 @@ export const ProcessesBarAccessory = React.memo(function ProcessesBarAccessory(p
   );
 });
 
-const keyOf = (item: ProcessesItem) => item.key;
-const parentKeyOf = (item: ProcessesItem) => item.parentKey;
 const groupOf = (item: ProcessesItem) => item.group;
 
 /** Reads the tab's params from the route query; unknown values fall back to the defaults. */
@@ -158,41 +149,6 @@ export function parseMachineProcessesParams(
             ...(raw.owner ? { owner: raw.owner } : {}),
           }
         : {}),
-  };
-}
-
-/**
- * Order recomputes when the sort changes, when the tab opens, or after the pointer has rested
- * {@link ORDER_HOLD_AFTER_POINTER_MS}; until then rows keep their place and new ones join the end of their level.
- */
-function useStableProcessOrder(
-  freshKeys: readonly string[],
-  signature: string,
-) {
-  const [held, setHeld] = React.useState<readonly string[] | null>(null);
-  const fresh = React.useRef(freshKeys);
-  fresh.current = freshKeys;
-  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  React.useEffect(() => {
-    setHeld(null);
-  }, [signature]);
-  React.useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  const onPointerMove = React.useCallback(() => {
-    setHeld((current) => current ?? fresh.current);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(
-      () => setHeld(null),
-      ORDER_HOLD_AFTER_POINTER_MS,
-    );
-  }, []);
-  return {
-    order: held ? mergeStableProcessOrder(held, freshKeys) : null,
-    onPointerMove,
   };
 }
 
@@ -235,17 +191,22 @@ export const MachineProcessesTab = React.memo(function MachineProcessesTab(
 ) {
   const params: ProcessesParams =
     props.params.id === 'processes' ? props.params : { id: 'processes' };
+  // The pushed pages and the list replace each other, so this owner carries keyboard focus back to the row.
+  const returnTo = React.useRef<string | null>(null);
+  const onReturnToList = React.useCallback((key: string) => { returnTo.current = key; }, []);
   if (params.page === 'owner' || params.page === 'process' || params.page === 'app')
-    return <ProcessesOwnerPage {...props} params={params} />;
-  return <MachineProcessesTree {...props} params={params} />;
+    return <ProcessesOwnerPage {...props} params={params} onReturnToList={onReturnToList} />;
+  return <MachineProcessesTree {...props} params={params} returnTo={returnTo} />;
 });
 
 function MachineProcessesTree(
   props: Omit<MachinePageTabBodyProps, 'params'> &
-    Readonly<{ params: ProcessesParams }>,
+    Readonly<{ params: ProcessesParams; returnTo: React.RefObject<string | null> }>,
 ) {
   const language = usePreferredLanguage();
-  const { serverId, machineId, machineName, online, setParams } = props;
+  const { serverId, machineId, machineName, online: pageOnline, setParams } = props;
+  // The Processes read and its states follow presence; a failed request is the read's own, with its Retry.
+  const online = useMachinePagePresenceOnline(pageOnline);
   const openGuard = React.useCallback(() => setParams({ id: 'guard' }), [setParams]);
   const { theme } = useUnistyles();
   const compact = useDeviceType() === 'phone';
@@ -263,9 +224,11 @@ function MachineProcessesTree(
     () => new Set(),
   );
   const [detailRef, setDetailRef] = React.useState<string | null>(null);
+  const { returnTo } = props;
   const [focusRequest, setFocusRequest] = React.useState<
     Readonly<{ key: string }> | undefined
-  >(undefined);
+  >(() => returnTo.current ? { key: returnTo.current } : undefined);
+  React.useEffect(() => { returnTo.current = null; }, [returnTo]);
   const sort: ProcessesSort = React.useMemo(
     () => ({ key: props.params.sort ?? 'memory', direction: 'descending' }),
     [props.params.sort],
@@ -285,7 +248,7 @@ function MachineProcessesTree(
     ...(detailRef ? { detailToken: detailRef } : {}),
   });
   const answer = processes.answer?.state === 'live' ? processes.answer : null;
-  const { sample, cpuBusyPct } = useMachineSample(serverId, machineId, online);
+  const { sample, cpuBusyPct } = useMachineSample(serverId, machineId, pageOnline);
   const titles = useProcessOwnerTitles(answer?.owners, serverId);
   const recipient = answer?.othersWork !== undefined;
   // `filter=leftBehind` (a widget's Clean up): only Left behind, while there is any; otherwise the whole list.
@@ -319,9 +282,10 @@ function MachineProcessesTree(
     publishProcessesFreshness(freshnessKey, freshness);
     return () => publishProcessesFreshness(freshnessKey, null);
   }, [freshness, freshnessInBar, freshnessKey]);
+  // Actions follow whether the Machine answers requests: presence chooses the state card, a failed request blocks them.
   const unavailableReason = online === null ? t('common.unknown') : online === false
     ? t('machineProcesses.states.offlineTitle', { machine: machineName })
-    : stale
+    : stale || pageOnline === false
       ? t('machineProcesses.menu.unavailable', { machine: machineName })
       : null;
 
@@ -365,12 +329,11 @@ function MachineProcessesTree(
     [answer, controller.hidden, kind, leftBehindOnly, query, sort, titles, unfolded, wireScope],
   );
   const fresh = React.useMemo(() => view?.items ?? [], [view]);
-  const freshKeys = React.useMemo(() => fresh.map(keyOf), [fresh]);
   const stableOrder = useStableProcessOrder(
-    freshKeys,
+    fresh,
     `${sort.key}:${sort.direction}:${wireScope}:${query}:${kind ?? ''}`,
   );
-  const items = React.useMemo(() => (allOff ? [] : applyProcessOrder(fresh, stableOrder.order)), [allOff, fresh, stableOrder.order]);
+  const items = React.useMemo(() => (allOff ? [] : stableOrder.items), [allOff, stableOrder.items]);
   itemsRef.current = items;
 
   // A phone's band names the group and its count; what the rows share is said on the owner's page (lab `rp` Hp).
@@ -400,7 +363,7 @@ function MachineProcessesTree(
   );
 
   const modelRef = React.useRef<ReturnType<
-    typeof useHappierCollection<ProcessesItem>
+    typeof useProcessesCollectionModel
   > | null>(null);
   const onOpenChange = React.useCallback(
     (key: string | null) => {
@@ -455,11 +418,9 @@ function MachineProcessesTree(
     [compact, props.params.sort, setParams],
   );
   const openMemoryKey = `${serverId}\u0000${machineId}`;
-  const model = useHappierCollection<ProcessesItem>({
+  const model = useProcessesCollectionModel({
     initialOpenBranches: OPEN_OWNERS_THIS_SESSION.get(openMemoryKey) ?? [],
     items,
-    keyOf,
-    parentKey: parentKeyOf,
     groups,
     openKey: null,
     onOpenChange,
@@ -552,7 +513,7 @@ function MachineProcessesTree(
       },
       peek: (item: ProcessesItem) =>
         item.kind === 'process' || item.kind === 'leftBehind' ? (
-          <ProcessDetail
+          <ProcessesDetailView
             row={item.row}
             owner={item.kind === 'process' ? item.owner.owner : item.row.owner}
             ownerTitle={
@@ -1044,8 +1005,7 @@ function MachineProcessesTree(
           <ListPresentationProvider value="page">
           <ItemGroup header="none" surface="none">
           <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
-          <CoreCollectionScope>
-            <Collection<ProcessesItem>
+            <ProcessesCollection
               testID="machine-processes-table"
               // A phone keeps the search on the list's own row; a wide table places it in the toolbar.
               header={compact ? renderHeader(PHONE_HEADER_SLOTS) : renderHeader}
@@ -1057,8 +1017,6 @@ function MachineProcessesTree(
               presentation={compact ? 'list' : 'table'}
               detail="none"
               scroll="page"
-              minListWidth={TABLE_MIN_WIDTH_PX}
-              minDetailWidth={TABLE_MIN_WIDTH_PX}
               preferredListRatio={1}
               search={
                 allOff
@@ -1076,10 +1034,8 @@ function MachineProcessesTree(
               groupAction={groupAction}
               loading={answer === null && !allOff}
               empty={empty}
-              useRowActions={useProcessRowActions}
               selection={focusRequest ? { focusRequest } : {}}
             />
-          </CoreCollectionScope>
           </HappierColumnEdgeContext.Provider>
           </ItemGroup>
           </ListPresentationProvider>

@@ -1,13 +1,28 @@
-import type { DatabaseDescriptorV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent } from './subPath.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
+
+export { databaseFacts } from './engines.js';
+export { workbenchTargetKey } from '../../targetIdentity.js';
 
 /** Read the Environment address carried by a Workbench route intent. */
 export function readEnvironmentWorkbenchAddress(view: string, subPath: string) {
     if (view !== ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID) return null;
     const { target } = decodeWorkbenchSubPath(subPath);
     return target && 'environment' in target ? target.environment : null;
+}
+
+type WorkbenchPageRoute = Readonly<{ destination: string; subPath: string }>;
+
+function workbenchPageRoute(
+    descriptor: DatabaseDescriptorV1,
+    place?: WorkbenchPlace,
+    savedQuery?: WorkbenchSavedQueryIntent,
+): WorkbenchPageRoute {
+    return 'environment' in descriptor.target
+        ? { destination: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment') }
+        : { destination: WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'app', savedQuery) };
 }
 
 /**
@@ -18,10 +33,10 @@ export function workbenchPageDestination(
     descriptor: DatabaseDescriptorV1,
     place?: WorkbenchPlace,
     savedQuery?: WorkbenchSavedQueryIntent,
-): Readonly<{ destination: string; subPath: string }> {
-    return 'environment' in descriptor.target
-        ? { destination: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment') }
-        : { destination: WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'app', savedQuery) };
+): WorkbenchPageRoute & Readonly<{ backLocation?: string }> {
+    const page = workbenchPageRoute(descriptor, place, savedQuery);
+    const root = workbenchPageRoute(descriptor);
+    return { ...page, ...(root.subPath === page.subPath ? {} : { backLocation: root.subPath }) };
 }
 
 /** Open a database's place on the page `workbenchPageDestination` names: the Open workbench Action's one rule. */
@@ -34,9 +49,8 @@ export async function openWorkbenchDescriptorPage(
     if (signal?.aborted) return { status: 'unavailable' };
     const page = workbenchPageDestination(descriptor, place);
     // A place stands on its database's root, the rail a phone shows, so Back reaches the tables before leaving.
-    const root = workbenchPageDestination(descriptor).subPath;
     await ui.openSurface(page.destination, undefined, { subPath: page.subPath,
-      ...(root === page.subPath ? {} : { backLocation: root }), ...(signal ? { signal } : {}) });
+      ...(page.backLocation === undefined ? {} : { backLocation: page.backLocation }), ...(signal ? { signal } : {}) });
     return { status: 'opened', subPath: page.subPath };
 }
 
@@ -64,7 +78,7 @@ export async function openEnvironmentWorkbenchPage(
 /** Send a location intent through the same surface navigation port on the panel and the Action. */
 export async function openWorkbenchPage(
     ui: Pick<PluginUiHostApi, 'openSurface'>,
-    target: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
+    target: Parameters<typeof encodeWorkbenchPageSubPath>[0],
     place?: WorkbenchPlace,
     signal?: AbortSignal,
     savedQuery?: WorkbenchSavedQueryIntent,

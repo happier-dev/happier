@@ -5,11 +5,12 @@ import type {
   AgentProviderBindingMaterializeInput,
   AgentProviderBindingPrepareInput,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
+import { isLiteralInlineConfigCredential, isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 
 export const KILO_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_KILO_PROVIDER_API_KEY';
 // Keep the existing host-declared variable name for the companion slot.
 const KILO_PROVIDER_COMPANION_SECRET_ENV_KEY = 'HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY';
+export const KILO_PROVIDER_COMPANION_CAPACITY = 1;
 const DRIVERS = {
   'openai-chat': '@ai-sdk/openai-compatible',
   'openai-responses': '@ai-sdk/openai',
@@ -64,9 +65,12 @@ function credentialValue(input: AgentProviderBindingMaterializeInput): Readonly<
     || (destination.format !== 'raw' && destination.format !== 'bearer')) {
     throw new Error('Kilo provider binding does not support this credential transport');
   }
+  if (!isLiteralInlineConfigCredential(value)) {
+    throw new Error('Kilo provider binding credential cannot be passed literally through native config');
+  }
   const additional = input.credential.additionalCredentials ?? [];
   const declared = transport.additionalCredentials ?? [];
-  if (declared.length > 1 || additional.length !== declared.length) {
+  if (declared.length > KILO_PROVIDER_COMPANION_CAPACITY || additional.length !== declared.length) {
     throw new Error('Kilo provider binding companion credentials do not match the selected transport');
   }
   const credentialHeaders: Record<string, string> = {};
@@ -83,6 +87,9 @@ function credentialValue(input: AgentProviderBindingMaterializeInput): Readonly<
     if (supplied?.slotId !== companion.slotId || !supplied.value || companion.destination.kind !== 'httpHeader'
       || (companion.destination.format !== 'raw' && companion.destination.format !== 'bearer')) {
       throw new Error('Kilo provider binding companion credential is unsupported');
+    }
+    if (!isLiteralInlineConfigCredential(supplied.value)) {
+      throw new Error('Kilo provider binding companion credential cannot be passed literally through native config');
     }
     companionSecret = supplied.value;
     const companionNative = protocol === 'anthropic'

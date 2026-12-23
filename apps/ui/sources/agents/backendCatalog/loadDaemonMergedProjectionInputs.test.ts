@@ -1570,6 +1570,46 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(projectionDescribeMock.mock.calls.at(-1)?.[1].payload).not.toHaveProperty('knownProjectionDigest');
     });
 
+    it.each(['parse', 'digest'] as const)('carries a deferred projection %s failure through to the catalog cache', async failure => {
+        const { loadDaemonMergedProjectionCacheEntry, readDaemonMergedProjectionRetryDelayMs } = await import('./loadDaemonMergedProjectionInputs');
+        const account = createAccountLifetime('account-a');
+        onTestFinished(() => account.retire());
+        const params = { ...projectionScope, accountLifetime: account.lifetime, sections: 'complete' as const };
+        const secret = 'private-package-identifier';
+        const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 7 },
+        });
+        const invalid = failure === 'parse'
+            ? buildDeferredDaemonProjectionSections({ ...response, projection: { ...response.projection,
+                installedPackagesById: { [secret]: { id: secret, displayName: secret, enabled: true,
+                    source: { kind: 'local', locator: secret, [secret]: secret } } },
+            } })
+            : buildDeferredDaemonProjectionSections(response);
+        const manifest = failure === 'digest' ? { ...invalid.manifest, projectionDigest: 'b'.repeat(64) } : invalid.manifest;
+        network.setRpcAckResponder(async request => {
+            const payload = request.payload as { sectionRead?: { digest: string; offset: number; includeDigests: string[] } };
+            const page = payload.sectionRead;
+            return { ok: true, result: page ? invalid.read(page.digest, page.offset, page.includeDigests) : manifest };
+        });
+        const result = await loadDaemonMergedProjectionCacheEntry(params);
+        expect(result).toMatchObject({
+            kind: 'error', reason: 'invalid-response',
+            deferredHydrationRejection: failure === 'parse' ? 'projection-parse' : 'projection-digest-mismatch',
+            ...(failure === 'parse' ? { deferredProjectionIssuePaths: ['projection.installedPackagesById'] } : {}),
+        });
+        expect(JSON.stringify(result)).not.toContain(secret);
+        expect(readDaemonMergedProjectionRetryDelayMs(result)).toBeNull();
+        expect(await loadDaemonMergedProjectionCacheEntry({ ...params, shareRetryCadence: true })).toBe(result);
+
+        const valid = buildDeferredDaemonProjectionSections(response);
+        network.setRpcAckResponder(async request => {
+            const payload = request.payload as { sectionRead?: { digest: string; offset: number; includeDigests: string[] } };
+            const page = payload.sectionRead;
+            return { ok: true, result: page ? valid.read(page.digest, page.offset, page.includeDigests) : valid.manifest };
+        });
+        expect(await loadDaemonMergedProjectionCacheEntry({ ...params, reuseFreshReady: false })).toMatchObject({ kind: 'ready' });
+    });
+
     it.each(['raw', 'unsupported-version', 'bad-page'] as const)('reads %s index frames through the real loader and daemon handler', async encoding => {
         const { RpcHandlerManager } = await import(new URL('../../../../cli/src/api/rpc/RpcHandlerManager.ts', import.meta.url).href);
         const { registerDaemonContributionRegistryProjectionHandler } = await import(new URL('../../../../cli/src/rpc/handlers/daemonContributionRegistryProjection.ts', import.meta.url).href);

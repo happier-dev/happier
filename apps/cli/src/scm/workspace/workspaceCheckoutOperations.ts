@@ -57,6 +57,7 @@ async function realizeWorkspaceCheckoutWithResolvedScmSelection(input: Readonly<
             targetPath: materialized ? materialized.targetPath : input.targetPath,
             branchName: materialized ? materialized.branchName : workspaceCheckoutRealization.displayName,
             created: materialized ? materialized.created : true,
+            ...(materialized?.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
         });
     }
 

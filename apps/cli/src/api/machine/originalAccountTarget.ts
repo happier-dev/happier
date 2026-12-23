@@ -2,6 +2,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/pr
 import type { MachineAccessRefusalCode } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { StoredCredentials } from '@/persistence';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RECIPIENT_KEY_PENDING_MESSAGE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { CurrentAccountMachineInventoryItem } from './resolveCurrentAccountMachineTarget';
 
 /** Classify the already-read requester inventory before disclosing or dispatching an Action. */
@@ -26,7 +27,8 @@ export async function resolveOriginalAccountMachineTarget(input: Readonly<{
     execution: {
       ok: false as const,
       errorCode,
-      error: errorCode,
+      // The code stays typed; the text says what the member can do about a key the Machine doesn't have yet.
+      error: errorCode === 'recipient_key_pending' ? RECIPIENT_KEY_PENDING_MESSAGE : errorCode,
       effectAttempted: false,
       ...(details ? { details } : {}),
       failureCause: projectActionFailureCauseV1({ code: errorCode }, 'dispatch.machine_selection', { allowUnknownErrorCode: true }),

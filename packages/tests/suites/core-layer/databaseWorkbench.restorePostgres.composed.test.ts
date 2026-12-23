@@ -24,7 +24,11 @@ describe('own-server archive restore on PostgreSQL 16.16', () => {
     const stagingDatabase = `stage_${scenario}`;
     const recoveryDatabase = `recovery_${scenario}`;
     await pg.sql('postgres', `CREATE DATABASE ${sourceDatabase}; CREATE DATABASE "${database}";`);
-    await pg.sql(sourceDatabase, 'CREATE EXTENSION amcheck; CREATE TABLE restored_record(id int PRIMARY KEY); INSERT INTO restored_record VALUES (7);');
+    await pg.sql(sourceDatabase, `CREATE EXTENSION amcheck;
+      CREATE TABLE restored_record(id int PRIMARY KEY);
+      COMMENT ON TABLE restored_record IS 'Snapshot table comment';
+      COMMENT ON COLUMN restored_record.id IS 'Snapshot column comment';
+      INSERT INTO restored_record VALUES (7);`);
     if (scenario === 'denied') await pg.sql(sourceDatabase, 'CREATE EXTENSION file_fdw;');
     const databaseIdentity = 'SELECT oid FROM pg_database WHERE datname = current_database()';
     const incumbentOid = await pg.sql(database, databaseIdentity);
@@ -36,6 +40,7 @@ describe('own-server archive restore on PostgreSQL 16.16', () => {
         ...Object.entries(environment ?? {}).flatMap(([key, value]) => ['-e', `${key}=${value}`]), pg.containerId, ...argv], { input });
     const archive = native(['pg_dump', '-Fc', '--no-owner', '--no-acl', '--dbname', sourceDatabase]);
     if (archive.status !== 0) throw new Error(`PostgreSQL fixture dump failed (${archive.status})`);
+    if (scenario === 'verified') await pg.sql(database, 'CREATE TABLE after_snapshot(id int);');
     const digest = createHash('sha256').update(archive.stdout).digest('hex');
     const capture: DeploymentRestorePrepareInputV1['source'] = {
       schemaVersion: 1, environmentId: 'source', sourceId: 'main', kind: 'dump', configRevision: 1,
@@ -95,6 +100,11 @@ describe('own-server archive restore on PostgreSQL 16.16', () => {
       expect(outcome).toMatchObject({ kind: 'restored', verified: true, nextAction: 'none' });
       expect(checks).toEqual([stagingDatabase, database]);
       expect(await pg.sql(database, 'SELECT id FROM restored_record')).toBe('7');
+      expect(await pg.sql(database, "SELECT obj_description('restored_record'::regclass), col_description('restored_record'::regclass, 1)"))
+        .toBe('Snapshot table comment|Snapshot column comment');
+      expect(await pg.sql(database, "SELECT to_regclass('after_snapshot') IS NULL")).toBe('t');
+      expect(await pg.sql(recoveryDatabase, "SELECT to_regclass('after_snapshot') IS NOT NULL")).toBe('t');
+      expect(await pg.sql(database, "SELECT tableowner FROM pg_tables WHERE tablename = 'restored_record'")).toBe(stagingDatabase);
       expect(await pg.sql(recoveryDatabase, databaseIdentity)).toBe(incumbentOid);
       expect(await pg.sql(database, AMCHECK_SQL)).toBe('t');
     } else {

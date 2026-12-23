@@ -55,6 +55,9 @@ export const ACCOUNT_SETTINGS = defineSettingsPage({
             titleKey: 'settingsAccount.devices',
             settings: { devices: {} },
         },
+        automaticWork: {
+            settings: { paidAutomaticWork: {} },
+        },
         privacy: {
             titleKey: 'settingsAccount.privacy',
             settings: {

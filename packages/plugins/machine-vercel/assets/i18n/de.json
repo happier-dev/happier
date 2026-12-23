@@ -27,5 +27,8 @@
   "machineVercel.customSize": "Eigene Größe",
   "machineVercel.signIn": "Mit Vercel anmelden",
   "machineVercel.signInTeamIdDescription": "Leer lassen, um nach der Anmeldung aus deinen Teams zu wählen.",
-  "machineVercel.projectRequired": "Wähle ein Vercel-Projekt für Sandboxes"
+  "machineVercel.projectRequired": "Wähle ein Vercel-Projekt für Sandboxes",
+  "plugins.machine.vercel.actions.prepare-build": "Vorbereiteten Vercel-Snapshot erstellen",
+  "plugins.machine.vercel.actions.prepare-inspect": "Vorbereiteten Vercel-Snapshot prüfen",
+  "plugins.machine.vercel.actions.prepare-destroy": "Vorbereiteten Vercel-Snapshot löschen"
 }

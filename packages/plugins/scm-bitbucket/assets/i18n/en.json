@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "No changed files",
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket reports that this pull request changes no files.",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket has no diff for this file.",
-  "plugins.bitbucket.ui.fileDiffShortened": "This diff is too long to show here. The rest is on Bitbucket."
+  "plugins.bitbucket.ui.fileDiffShortened": "This diff is too long to show here. The rest is on Bitbucket.",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Prepare a Bitbucket Cloud pull-request review workspace"
 }

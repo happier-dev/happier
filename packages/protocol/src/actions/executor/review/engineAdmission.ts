@@ -1,12 +1,12 @@
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionPreparedMachineTargetV1 } from '../types.js';
+import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionPreparedMachineTargetV1, ExecutionRunProtocolV2ReadEvidence, ExecutionRunProtocolV2Requirement, ReviewEngineInventoryQuery } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
 import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
 import { requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import { reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../../../reviews/reviewEngines.js';
+import { resolveReviewCostConsentDefaultV1, reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
@@ -14,19 +14,77 @@ import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompl
 /** One native launch's selected inventory, retained privately through approval and dispatch. */
 export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsentRequired: boolean;
   importTarget?: ActionPreparedMachineTargetV1;
+  defaultCostConsent?: boolean;
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
+
+export type ReviewEngineAdmissionReadsV1 = Readonly<{
+  readInventory(query: ReviewEngineInventoryQuery, context: ActionExecutorContext,
+    read: (query: ReviewEngineInventoryQuery) => Promise<unknown>): Promise<unknown>;
+  checkProtocol(requirement: ExecutionRunProtocolV2Requirement, context: ActionExecutorContext,
+    target: Readonly<{ machineId?: string | null; serverId?: string | null }>,
+    read: () => Promise<ExecutionRunProtocolV2ReadEvidence>): Promise<ExecutionRunProtocolV2ReadEvidence>;
+}>;
+
+function readSharedEvidence<T>(reads: Map<string, Promise<T>>, key: string, read: () => Promise<T>,
+  reusable: (value: T) => boolean): Promise<T> {
+  const pending = reads.get(key);
+  if (pending) return pending.then(value => reusable(value) ? value : read(), () => read());
+  const evidence = read();
+  reads.set(key, evidence);
+  void evidence.then(value => { if (!reusable(value)) reads.delete(key); }, () => { reads.delete(key); });
+  return evidence;
+}
+
+/** Share successful passive evidence within a parallel admission. Each leaf still owns its selection and launch. */
+export function createReviewEngineAdmissionReadsV1(signal: AbortSignal | undefined): ReviewEngineAdmissionReadsV1 {
+  const inventory = new Map<string, Promise<unknown>>();
+  const protocol = new Map<string, Promise<ExecutionRunProtocolV2ReadEvidence>>();
+
+  function readScope(context: ActionExecutorContext, machineId: string | null | undefined, serverId: string | null | undefined) {
+    // Signed operation roots can restrict individual operands and keep their own reads.
+    if (!machineId || signal?.aborted || context.signal !== signal || context.actionCaller?.kind !== 'workflowRun'
+      || context.externalActionCredential || context.externalActionExecutionAuthorization) return undefined;
+    const project = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project : undefined;
+    if (!project?.directory) return undefined;
+    const requester = context.admittedHostWorkflowRequester ?? context.machineAdmission;
+    return [context.actionCaller.runId, machineId, serverId, context.serverId, project.directory, project.workspaceRefId,
+      context.authority, context.expectedAccountId, context.runtimeAccountId, requester?.actorAccountId,
+      requester?.custodianAccountId, requester?.machineId, requester?.installationId, requester?.role];
+  }
+
+  return {
+    readInventory(query, context, read) {
+      const load = () => read(query);
+      const scope = readScope(context, query.machineId, context.admittedMachineTarget?.serverId ?? context.serverId);
+      if (!scope || query.sessionId !== null || query.includeNarrationCapabilities || query.profileSelections?.length) return load();
+      // Inventory can Detect and read connected routes for the named rows. Never grow the request from sibling declarations.
+      return readSharedEvidence(inventory, JSON.stringify([scope, query]), load, () => true);
+    },
+    checkProtocol(requirement, context, target, read) {
+      const scope = readScope(context, target.machineId, target.serverId);
+      return scope ? readSharedEvidence(protocol, JSON.stringify([scope, requirement]), read, result => result.ok) : read();
+    },
+  };
+}
 
 /** Selection is shared by paid admission, availability, narration and execution. */
 export function selectReviewEngineItemV1(engineId: string, profileId: string | undefined,
-  defaults: ReturnType<typeof readReviewNarratorOptions>, profiles: ReturnType<typeof readReviewNarratorOptions>) {
-  return (profileId ? profiles : defaults).find(item => item.value === normalizeExecutionBackendOptionValue(engineId)
-    && (!profileId || item.profileId === profileId));
+  defaults: ReturnType<typeof readReviewNarratorOptions>, profiles: ReturnType<typeof readReviewNarratorOptions>,
+  profileSourceCustody?: ReviewEngineProfileSelection['profileSourceCustody']) {
+  const engine = normalizeExecutionBackendOptionValue(engineId);
+  const matchesEngine = (item: ReturnType<typeof readReviewNarratorOptions>[number]) => item.value === engine;
+  return profileId ? selectReviewEngineProfileRowV1(profiles, { profileId, profileSourceCustody }, matchesEngine)
+    : defaults.find(matchesEngine);
 }
 
 export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps, input: ReviewStartInput,
   context: ActionExecutorContext, targetMachineId?: string | null): Promise<
     Readonly<{ ok: true; inventory: unknown }> | Readonly<{ ok: false; result: ActionExecuteResult }>> {
   const detached = input.target?.kind === 'detached' || context.actionCaller?.kind === 'workflowRun';
+  const signedRoot = context.externalActionExecutionAuthorization?.binding;
+  // The signed detached route checks Run readiness through Describe before Start.
+  const usesPassiveRunReadiness = detached && signedRoot?.actionId === REVIEW_START_ACTION_ID_V1
+    && signedRoot.target.kind === 'machine' && signedRoot.machineId === targetMachineId;
   const reviewers = input.steps?.flatMap(step => step.reviewers) ?? input.reviewers;
   const composition = requiresReviewWorkflowCompositionV1(input);
   const profileSelections = reviewers.flatMap((selection, index) => {
@@ -35,14 +93,22 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
     return launch.profileId ? [{ engineId: selection.engineId, profileId: launch.profileId,
       ...(launch.profileSourceCustody ? { profileSourceCustody: launch.profileSourceCustody } : {}) }] : [];
   });
+  const includeNarrationCapabilities = input.outputs?.includes('walkthrough') === true;
+  const engineIds = new Set(reviewers.flatMap(selection => selection.kind === 'engine' ? [selection.engineId] : []));
+  if (includeNarrationCapabilities && input.narrator) engineIds.add(input.narrator.engineId);
   try {
-    const inventory = await deps.reviewEnginesList!({ sessionId: detached ? null : resolveSessionIdFromInput(input, context),
+    const query: ReviewEngineInventoryQuery = { sessionId: detached ? null : resolveSessionIdFromInput(input, context),
       // Selected rows retain the inventory owner's refusal instead of becoming unknown engines.
       ...(detached && targetMachineId ? { machineId: targetMachineId } : {}), includeDisabled: true,
-      engineIds: [...new Set(reviewers.flatMap(selection => selection.kind === 'engine' ? [selection.engineId] : []))],
+      engineIds: [...engineIds],
       ...(profileSelections.length > 0 ? { profileSelections } : {}), scope: reviewScopeForInput(input),
-      includeNarrationCapabilities: input.outputs?.includes('walkthrough') === true,
-    }, context);
+      includeNarrationCapabilities,
+      ...(usesPassiveRunReadiness ? { requireNativeStartReadiness: false } : {}),
+    };
+    const read = (selection: ReviewEngineInventoryQuery) => deps.reviewEnginesList!(selection, context);
+    const inventory = context.reviewEngineAdmissionReads
+      ? await context.reviewEngineAdmissionReads.readInventory(query, context, read)
+      : await read(query);
     return { ok: true, inventory };
   } catch (error) {
     const refusal = readActionFailureEnvelope(error);
@@ -103,8 +169,11 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
     if (selection.kind !== 'engine') return [];
     const launch = { ...review, ...selection, ...context.reviewReviewerLaunchInputs?.[index] };
     return [[review.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index),
-      selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles)] as const];
+      selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles, launch.profileSourceCustody)] as const];
   }));
   const costConsentRequired = [...selectedItems.values()].some(item => item?.disabled !== true && item?.costConsent !== undefined);
-  return { ok: true, admission: { inventory, selectedItems, costConsentRequired } };
+  const defaultCostConsent = costConsentRequired && context.paidAutomaticWorkV1
+    ? resolveReviewCostConsentDefaultV1(undefined, context.paidAutomaticWorkV1) : undefined;
+  return { ok: true, admission: { inventory, selectedItems, costConsentRequired,
+    ...(defaultCostConsent === undefined ? {} : { defaultCostConsent }) } };
 }

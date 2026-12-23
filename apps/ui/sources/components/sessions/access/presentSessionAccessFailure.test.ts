@@ -22,7 +22,7 @@ describe('session access failure presentation', () => {
         session_access_self_grant_invalid: [400, () => t('session.access.selfGrantManaged')],
         session_access_permission_delegation_forbidden: [403, () => t('session.access.delegationForbidden')],
         session_access_permission_delegation_requires_edit: [400, () => t('session.access.delegationRequiresEdit', {
-            view: t('session.access.view'), edit: t('session.access.edit'), admin: t('session.access.admin'),
+            view: t('shareSheet.levels.canView'), edit: t('session.access.edit'), admin: t('session.access.admin'),
         })],
         session_access_team_policy_required: [409, () => t('session.access.teamPolicyRequired')],
         session_access_authentication_required: [403, () => t('session.access.authenticationRequired')],

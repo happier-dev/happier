@@ -273,6 +273,8 @@ Home verifies signed webhook deliveries and drops duplicates. For a Plain Accoun
 
 Home can renew Plain Account subscriptions on public MCP 2026 HTTP endpoints that need no Machine credentials. Encrypted subscriptions renew through their declaring Machine. Trigger History shows when a subscription is expiring and needs its Machine to come online.
 
+Turning off or removing a trigger takes effect in Happier immediately. If Happier warns that it could not confirm removal at the MCP server, the old subscription may still be active. Revoke it at the MCP provider.
+
 Happier negotiates `2025-11-25` and `2026-07-28`, including legacy resource watches alongside 2026 discovery and events.
 
 ## Happier as an MCP server

@@ -157,6 +157,12 @@ export type HappierSelectionActionBarProps = Readonly<{
    * spread across the width).
    */
   shape?: 'pill' | 'capsule';
+  /**
+   * What verbs that keep their words do on a bar too narrow for all of them. `scroll` (the default) keeps every one on
+   * the strip; `more` moves the ones that don't fit whole into ⋯, for a few answers of which none may be cut. The
+   * chosen answer stays on the bar.
+   */
+  overflowBehavior?: 'scroll' | 'more';
   /** The bar's resolved placement and scrolling presentation. Changes publish once per placement. */
   onLayoutChange?: (layout: HappierSelectionActionBarLayout) => void;
   /**
@@ -196,7 +202,7 @@ const GEOMETRY = {
 } as const;
 const ACTION_GAP = 2;
 
-/** Pinned verbs stay inline; the shared bar owner chooses labels, glyphs, then horizontal scroll. */
+/** Pinned verbs stay inline; the shared bar owner chooses labels, glyphs, then horizontal scroll (or, when asked, ⋯). */
 export function resolveHappierSelectionActionBarLayout(input: Readonly<{
   actions: readonly HappierSelectionActionBarAction[];
   containerWidth: number;
@@ -204,14 +210,31 @@ export function resolveHappierSelectionActionBarLayout(input: Readonly<{
   glyphWidth: number;
   canHideLabels: boolean;
   glyphSlotWidth?: number;
+  overflowBehavior?: 'scroll' | 'more';
+  /** Each verb's drawn width with its words, by id. Until every one is known the bar scrolls. */
+  labeledVerbWidths?: ReadonlyMap<string, number>;
 }>): HappierSelectionActionBarLayout {
-  const fit = resolveHappierBarFit(input.actions.filter(action => action.placement !== 'menu'),
+  const pinned = input.actions.filter(action => action.placement !== 'menu');
+  const widths = input.labeledVerbWidths;
+  const folds = input.overflowBehavior === 'more' && !input.canHideLabels && pinned.every(action => widths?.has(action.id));
+  const fitOf = (verbs: readonly HappierSelectionActionBarAction[]) => resolveHappierBarFit(verbs,
     input.actions.filter(action => action.placement === 'menu'), {
       availableSize: input.containerWidth, itemSize: input.glyphSlotWidth ?? GEOMETRY.pill.action + ACTION_GAP,
-      overflowBehavior: 'scroll', presentation: {
+      overflowBehavior: folds ? 'more' : 'scroll', ...(folds ? { itemSizes: verbs.map(action => widths!.get(action.id)! + ACTION_GAP) } : {}),
+      presentation: {
         labeledSize: input.labeledWidth, glyphSize: input.glyphWidth, canHideLabels: input.canHideLabels,
       },
     });
+  let fit = fitOf(pinned);
+  const chosen = folds ? fit.overflow.find(action => action.selected === true && action.placement !== 'menu') : undefined;
+  if (chosen) {
+    // The chosen answer takes the last place that fits it.
+    const others = pinned.filter(action => action !== chosen);
+    for (let place = fit.shown.length; place >= 0; place -= 1) {
+      fit = fitOf([...others.slice(0, place), chosen, ...others.slice(place)]);
+      if (fit.shown.includes(chosen)) break;
+    }
+  }
   return { labels: fit.labels, scrolling: fit.mode === 'scroll', inline: fit.shown, overflow: fit.overflow };
 }
 
@@ -291,6 +314,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const [containerWidth, setContainerWidth] = useState(0);
   const [labeledWidth, setLabeledWidth] = useState(0);
   const [glyphWidth, setGlyphWidth] = useState(0);
+  const [labeledVerbWidths, setLabeledVerbWidths] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const onLabeledVerbLayout = props.overflowBehavior === 'more' ? (id: string, width: number) => {
+    setLabeledVerbWidths(current => current.get(id) === width ? current : new Map(current).set(id, width));
+  } : undefined;
   // Each inline verb's own box, handed to its held menu as the anchor.
   const verbAnchors = useRef(new Map<string, { current: unknown }>()).current;
   const verbAnchor = (id: string) => {
@@ -340,6 +367,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     glyphWidth,
     canHideLabels: presented?.count !== undefined,
     glyphSlotWidth: geometry.action + ACTION_GAP,
+    overflowBehavior: props.overflowBehavior,
+    labeledVerbWidths,
   });
   const reportedLayout = useRef<HappierSelectionActionBarLayout | null>(null);
   useEffect(() => {
@@ -432,7 +461,9 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       <View onLayout={onLayout} style={rowStyle}>
         {presented.label !== undefined ? <View style={countBoxStyle}>{countFace(labels)}</View> : null}
         {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
-        {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, labels)}>{actionFace(action, labels)}</View>)}
+        {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, labels)}
+          {...(labels === 'shown' && onLabeledVerbLayout ? { onLayout: (event: LayoutChangeEvent) => onLabeledVerbLayout(action.id, event.nativeEvent.layout.width) } : {})}
+        >{actionFace(action, labels)}</View>)}
         {menuOnly ? <View style={glyphBox}>{props.host.renderGlyph('more', foreground, geometry.glyph)}</View> : null}
         {collapse ? <View style={glyphBox}>{collapseFace}</View> : null}
         {dismiss ? <View style={dismissBoxStyle}>{dismissFace}</View> : null}

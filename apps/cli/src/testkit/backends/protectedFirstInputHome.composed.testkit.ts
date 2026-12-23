@@ -25,6 +25,7 @@ import { materializeNextPendingQueueV2Message } from '@/api/session/pendingQueue
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { decryptResult } from '@/api/encryption';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import type { Metadata, SessionCreateOrLoadResult } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
@@ -97,7 +98,7 @@ export async function createProtectedFirstInputHomeHarness() {
             enqueueImmediately?: boolean;
             enqueueViaAccountHttp?: boolean;
             pairedTerminal?: boolean;
-            sealedStart?: true;
+            sealedStart?: true | 'terminal';
             metadata?: Partial<Metadata>;
             start?: ProtectedSessionStart;
         }> = {}) {
@@ -258,9 +259,18 @@ export async function createProtectedFirstInputHomeHarness() {
                             receive = receiveStart;
                             const request = projectSessionSpawnNewApiRequest(input);
                             if (options.sealedStart) {
+                                const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+                                const invocation = options.sealedStart === 'terminal' ? projectExternalActionRequesterInvocationV1({
+                                    actionId, context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
+                                    account: { accountId: account.id, serverId: pairedMachine.homeId, serverIdentityId: pairedMachine.homeId },
+                                    target: request.target, authentication: { kind: 'terminal' },
+                                }) : undefined;
+                                if (options.sealedStart === 'terminal' && !invocation) throw new Error('Expected the signed CLI Start invocation');
                                 return await dispatchOriginalAccountAction({
-                                    actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: randomUUID(), ...request,
-                                    credentials, serverHttpBaseUrl, serverIdentityId: pairedMachine.homeId, authority: 'present_user',
+                                    actionId, requestId: randomUUID(), ...request,
+                                    credentials: invocation ? machineCredentials : credentials, serverHttpBaseUrl,
+                                    serverIdentityId: pairedMachine.homeId, authority: 'present_user',
+                                    ...(invocation ? { invocation } : {}),
                                 });
                             }
                             const response = await injectJson(app, { method: 'POST', url: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_SPAWN_NEW_ACTION_ID_V1}`,
@@ -412,8 +422,11 @@ export async function createProtectedFirstInputHomeHarness() {
                     return { status: response.statusCode, data: response.json() };
                 }
                 if (pathname === `/v1/sessions/${sessionId}/turns/mutations`) {
-                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname, headers: authHeaders, payload });
-                    if (response.statusCode !== 200) throw new Error(`Turn publication HTTP ${response.statusCode}: ${response.body}`);
+                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname,
+                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders }, payload });
+                    if (response.statusCode !== 200) throw Object.assign(new Error(`Turn HTTP ${pathname} failed: ${response.statusCode}`), {
+                        isAxiosError: true, response: { status: response.statusCode, data: response.json() },
+                    });
                     return { status: response.statusCode, data: response.json() };
                 }
                 if (!priorPost) throw new Error(`Unexpected Pending POST ${pathname}`);
@@ -435,6 +448,11 @@ export async function createProtectedFirstInputHomeHarness() {
                         ownerMetadata: row.ownerMetadata === null ? null : SessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(row.ownerMetadata)),
                         agentState: row.agentState, agentStateVersion: row.agentStateVersion, share: null, seq: row.seq,
                         pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion }) } };
+                }
+                if (pathname === `/v1/sessions/${sessionId}/turns`) {
+                    const response = await pendingApp.inject({ method: 'GET', url: pathname,
+                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
+                    return { status: response.statusCode, data: response.json() };
                 }
                 if (pathname.startsWith('/v1/account/encryption') || pathname === `/v1/sessions/${sessionId}/messages` || pathname.startsWith(`/v2/sessions/${sessionId}/messages/`)) {
                     const response = await pendingApp.inject({ method: 'GET', url: pathname,

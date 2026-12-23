@@ -14,6 +14,7 @@ import { readBundledSpeechSettingsDescriptorFromEntry } from '@/voice/settings/p
 import { resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerSelection';
 import type { VoiceProviderSettings } from '@happier-dev/protocol/plugins/contributions/voice';
+import { HAPPIER_HOSTED_VOICE_CONTRIBUTION } from '@happier-dev/protocol/voice/settings/hostedConversation';
 
 type LocalizedDisclosure = string | Readonly<{ key: string; fallback: string }>;
 
@@ -130,11 +131,7 @@ export function projectVoiceProcessingDisclosures(
     add('hosted', 'stt', {
       key: 'settingsVoice.pages.dictation.hostedDisclosure',
       fallback: 'Happier Voice sends microphone audio to the hosted speech provider to transcribe your dictation.',
-    }, 'settingsVoice.pages.dictation.hostedTitle', {
-      audioDestination: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
-      processor: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
-      retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
-    });
+    }, 'settingsVoice.pages.dictation.hostedTitle', HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration.settings?.privacyFacts ?? null);
   } else {
     addSpeechProvider(resolveLocalVoiceAdapterSettings(dictation.settings).config.stt.provider, 'stt');
   }

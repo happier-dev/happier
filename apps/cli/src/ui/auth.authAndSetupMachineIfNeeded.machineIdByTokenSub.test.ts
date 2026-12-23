@@ -1,4 +1,7 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -107,7 +110,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     app.get('/v1/account/encryption', async () => ({ mode: homeBoundary.accountMode, updatedAt: 1 }));
     const readFeatures = async () => ({
       features: {},
-      capabilities: homeBoundary.descriptor ? { serverIdentity: { serverIdentityId: homeBoundary.descriptor.homeServerIdentityId } } : {},
+      capabilities: homeBoundary.descriptor ? { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeBoundary.descriptor.homeServerIdentityId } } : {},
       ...(homeBoundary.descriptor ? { homeConnectionDescriptor: homeBoundary.descriptor } : {}),
     });
     app.get('/v1/features', readFeatures);
@@ -289,6 +292,11 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       const control = { status: 'present', revision: 1, content: { t: 'plain', v: {
         v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
       app.get('/v1/artifacts', async (request) => artifactListResponse(request.url, []));
+      app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async (request, reply) => {
+        const response = absentAccountPluginAvailabilityHttpResponse(new URL(request.url, homeBoundary.origin).href, request.body);
+        if (!response) throw new Error('Expected the Account availability list route');
+        return reply.code(response.status).send(response.data);
+      });
       app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
       app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
@@ -690,6 +698,9 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     process.env.HAPPIER_SERVER_URL = 'https://legacy-home.example.test';
     homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
     homeBoundary.accountMode = 'e2ee';
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1, updatedAt: 1,
+      signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content', accountScopedWriteV2At: null,
+      recipientEnvelopeReadiness: { status: 'available' } }));
     const token = makeJwtWithSub('acct-legacy-material-readiness');
 
     try {

@@ -13,6 +13,7 @@ export const ARCHIVED_BOARD_PATH = '.project/reviews/2026-10-02-lane12-replan/HA
 const CHARTER_PATH = path.join(path.dirname(BOARD_PATH), 'CHARTER.md');
 const ACTIVE_LEADS_PATH = path.join(path.dirname(BOARD_PATH), 'ACTIVE-LEADS.md');
 const LIVE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_ORCHESTRATOR = 'P03 ORCH';
 const actionAddressee = entry => entry.role === 'act' && !isAllLeads(entry);
 const liveNameKey = name => name.trim().toLowerCase();
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -239,7 +240,7 @@ export async function listReportSurfaces(repo = repoRoot) {
 }
 
 function laneReportVerdict(line) {
-  return /^(DONE|IMPLEMENTED_NOT_VERIFIED|BLOCKED|IN PROGRESS)\b/u
+  return /^(DONE|PARKED|IMPLEMENTED_NOT_VERIFIED|BLOCKED|IN PROGRESS)\b/u
     .exec(line.replace(/^\uFEFF/u, '').replace(/^#+\s*/u, '').replace(/^status:?\s*/iu, ''))?.[1];
 }
 
@@ -269,24 +270,25 @@ export async function liveBoardArchives(board, cutoff, { covered = false } = {})
 /** Known names come from existing sources only: report and lane-folder names on the report
  * surfaces above, plan brief names, board senders (the board posted to and the archive), and
  * CHARTER leads. Action routing uses recent authorship or the active roster. */
-async function inspectNames(board, headings, entries, actions) {
-  const exactNames = new Set(entries.map(item => actionAddressee(item) ? item.base : item.raw));
+async function inspectNames(board, headings, entries, actions, attributionLane) {
+  const exactNames = new Set(entries.map(item => liveNameKey(actionAddressee(item) ? item.base : item.raw)));
+  const actionNames = new Set(actions.map(item => liveNameKey(item.base)));
+  const attributionKey = attributionLane && liveNameKey(attributionLane);
+  if (attributionKey) actionNames.add(attributionKey);
   const known = new Set();
   const suggestions = new Set();
   const ended = new Map();
   const surfaces = await listReportSurfaces('.');
   for (const name of surfaces.names) known.add(nameKey(name));
-  for (const file of surfaces.reports) {
-    const lane = path.basename(file, '.md');
-    known.add(nameKey(lane));
-    suggestions.add(lane);
-    if (!exactNames.has(lane)) continue;
+  const readEndedReport = async (file, key, action) => {
     let handle;
     try {
       handle = await fs.open(file);
       for await (const line of handle.readLines()) {
         const verdict = laneReportVerdict(line);
-        if (verdict && verdict !== 'IN PROGRESS') ended.set(lane, { file, line });
+        if (verdict && verdict !== 'IN PROGRESS' && (verdict !== 'PARKED' || action)) {
+          ended.set(key, { file, line, verdict });
+        }
         break;
       }
     } catch (error) {
@@ -294,10 +296,34 @@ async function inspectNames(board, headings, entries, actions) {
     } finally {
       await handle?.close();
     }
+  };
+  for (const file of surfaces.reports) {
+    const lane = path.basename(file, '.md');
+    known.add(nameKey(lane));
+    suggestions.add(lane);
+    const key = liveNameKey(lane);
+    if (exactNames.has(key)) await readEndedReport(file, key, actionNames.has(key));
   }
   const read = async (file) => {
     try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
   };
+  const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
+  const charter = [...(await read(CHARTER_PATH)).matchAll(tables)].map(([, lead]) => lead);
+  const roster = await read(ACTIVE_LEADS_PATH);
+  const orchByLane = new Map();
+  const orchestrators = new Set(charter.map(liveNameKey));
+  const rosterNames = [];
+  let orchestrator;
+  for (const [, section, member] of roster.matchAll(/^##[ \t]+(.+?)\s*$|^[-*][ \t]+(.+?)\s*$/gmu)) {
+    if (section) {
+      orchestrator = section;
+      orchestrators.add(liveNameKey(section));
+    } else {
+      const lane = member.replace(/^\*\*(.+)\*\*$/u, '$1');
+      rosterNames.push(lane);
+      if (orchestrator) orchByLane.set(liveNameKey(lane), orchestrator);
+    }
+  }
   const claims = [];
   const live = new Map();
   const now = Date.now();
@@ -308,16 +334,31 @@ async function inspectNames(board, headings, entries, actions) {
     if (!isAllLeads(item)) for (const name of item.names) missing.add(nameKey(name));
   }
   for (const name of missing) if (known.has(name)) missing.delete(name);
-  const missingLive = new Set(actions.map(item => liveNameKey(item.base)));
+  const missingLive = new Set(actionNames);
+  const latest = new Map();
+  const boardOwners = new Map();
+  const recordBoardEnd = (key, parsed, file) => {
+    const verdict = laneReportVerdict(parsed.kind) ?? laneReportVerdict(parsed.subject);
+    if (verdict === 'DONE' || verdict === 'PARKED') ended.set(key, { file, line: verdict, verdict });
+  };
   // Rotation moves only posts older than its cutoff, so once the live board holds a post from
   // before the lookback, every archive is older still: archives are read only when it does not.
   let covered = false;
   const files = async function* () {
     yield board;
-    if (actions.length && (!covered || missingLive.size)) {
-      yield* await liveBoardArchives(board, cutoff, { covered });
+    const recent = missingLive.size || ended.has(attributionKey)
+      ? await liveBoardArchives(board, cutoff, { covered }) : [];
+    yield* recent.sort().reverse();
+    // An outdated roster entry can otherwise revive a lane after its final post rotates.
+    const needsRosterStatus = () => [...actionNames].some(key =>
+      orchByLane.has(key) && !ended.has(key) && !latest.has(key));
+    if (needsRosterStatus()) {
+      for (const archive of (await liveBoardArchives(board, 0)).sort().reverse()) {
+        if (!recent.includes(archive)) yield archive;
+        if (!needsRosterStatus()) break;
+      }
     }
-    yield ARCHIVED_BOARD_PATH;
+    if (ended.size || missing.size) yield ARCHIVED_BOARD_PATH;
   };
   history: for await (const file of files()) {
     // The main board precedes the rotation archive for successor suggestions.
@@ -337,6 +378,19 @@ async function inspectNames(board, headings, entries, actions) {
         const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
         const key = liveNameKey(parsed.sender);
         if (file === board && when < cutoff) covered = true;
+        // The writer prepends publications, including ones whose heading is backdated.
+        if (file !== ARCHIVED_BOARD_PATH && when <= now
+          && (actionNames.has(key) || (attributionLane && when >= cutoff))) {
+          if (!latest.has(key)) {
+            latest.set(key, { parsed, file });
+            if (key === attributionKey) recordBoardEnd(key, parsed, file);
+          }
+          if (!boardOwners.has(key)) {
+            const owner = parsed.entries.map(item => item.role ? item.base : item.raw)
+              .find(name => orchestrators.has(liveNameKey(name)) || /\borch(?:estrator)?\b/iu.test(name));
+            if (owner) boardOwners.set(key, owner);
+          }
+        }
         if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) {
           live.set(key, parsed.sender);
           missingLive.delete(key);
@@ -347,20 +401,47 @@ async function inspectNames(board, headings, entries, actions) {
       await handle.close();
     }
   }
-  const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
-  const charter = [...(await read(CHARTER_PATH)).matchAll(tables)].map(([, lead]) => lead);
-  const roster = await read(ACTIVE_LEADS_PATH);
-  const names = [...charter, ...[...roster.matchAll(tables)].map(([, lead]) => lead),
-    ...[...roster.matchAll(/^[-*]\s+(.+?)\s*$/gmu)].map(([, lead]) => lead.replace(/^\*\*(.+)\*\*$/u, '$1'))];
+  for (const [key, { parsed, file }] of latest) recordBoardEnd(key, parsed, file);
+  const names = [...charter, ...[...roster.matchAll(tables)].map(([, lead]) => lead), ...rosterNames];
   for (const lead of names) {
     known.add(nameKey(lead));
     suggestions.add(lead);
     live.set(liveNameKey(lead), lead);
   }
-  for (const lane of ended.keys()) live.delete(liveNameKey(lane));
+  for (const key of ended.keys()) live.delete(key);
   const successor = (lane) => claims.find((sender) => sender.toLowerCase() === `${lane} (fresh)`.toLowerCase());
-  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, live };
+  // A lane that never named its orchestrator still reports in its program's folder. The lanes beside
+  // it name one, on the roster or as the addressee of their own posts.
+  const programOrchestrator = key => {
+    const folders = new Set(surfaces.reports.filter(file => liveNameKey(path.basename(file, '.md')) === key).map(file => path.dirname(file)));
+    const counts = new Map();
+    for (const file of surfaces.reports) {
+      if (!folders.has(path.dirname(file))) continue;
+      const sibling = liveNameKey(path.basename(file, '.md'));
+      const owner = orchByLane.get(sibling) ?? boardOwners.get(sibling);
+      if (owner && liveNameKey(owner) !== liveNameKey(DEFAULT_ORCHESTRATOR)) counts.set(owner, (counts.get(owner) ?? 0) + 1);
+    }
+    return [...counts].sort(([, a], [, b]) => b - a)[0]?.[0];
+  };
+  const orchestratorFor = lane => {
+    const key = liveNameKey(lane);
+    return orchByLane.get(key) ?? boardOwners.get(key) ?? programOrchestrator(key);
+  };
+  const attributionRecipient = async lane => {
+    for (const candidate of [successor(lane), orchestratorFor(lane), DEFAULT_ORCHESTRATOR]) {
+      if (!candidate) continue;
+      const key = liveNameKey(candidate);
+      if (!live.has(key)) continue;
+      for (const file of surfaces.reports) {
+        if (liveNameKey(path.basename(file, '.md')) === key) await readEndedReport(file, key, true);
+      }
+      if (!ended.has(key)) return candidate;
+    }
+  };
+  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, orchestratorFor, live, attributionRecipient };
 }
+
+const rollingVerdictKey = text => /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
 
 function validateEntry(entry) {
   // OWNER-RULINGS: Usage economy and board conventions (2026-10-31).
@@ -398,31 +479,62 @@ async function screenEntry(board, entry) {
   const headings = readBoardHeadings(text);
   const entriesToScreen = headings.flatMap(parsed => parsed.entries);
   const actions = entriesToScreen.filter(actionAddressee);
+  const [notice] = headings;
+  const [recipient] = entriesToScreen;
+  const generatedRed = notice?.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT'
+    && /^Rolling generated outputs RED at [a-f0-9]{11}$/u.test(notice.subject);
+  const attributionLane = headings.length === 1 && entriesToScreen.length === 1 && !recipient.role
+    && rollingVerdictKey(text) && (
+      generatedRed || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'ASK' && /^Please fix forward [a-f0-9]{11}$/u.test(notice.subject))
+      || (notice.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT' && /^(?:new type errors from [a-f0-9]{11}|\d+ new type error\(s\) at [a-f0-9]{11}|Your commit calls code that is not on v0\.3: .+)$/u.test(notice.subject))
+      || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'CLAIM' && /^Rolling new diagnostics for \S+ at [a-f0-9]{11}$/u.test(notice.subject))
+    ) ? recipient.raw : undefined;
   let names;
   try {
-    names = await inspectNames(board, headings, entriesToScreen, actions);
+    names = await inspectNames(board, headings, entriesToScreen, actions, attributionLane);
   } catch (error) {
     if (actions.length) throw new Error(`Cannot verify (act) addressees against the board and active roster: ${error.message}`, { cause: error });
+    if (attributionLane) throw error;
     console.error(`Warning: could not inspect lane names and reports (${error.code ?? error.name}); name and ended-lane checks skipped.`);
   }
   for (const parsed of headings) {
     const { heading, sender, kind, subject } = parsed;
     let { entries } = parsed;
     if (names) {
-      const endedEntries = entries.filter(item => names.ended.has(actionAddressee(item) ? item.base : item.raw));
+      const endedEntries = entries.filter(item => names.ended.has(liveNameKey(actionAddressee(item) ? item.base : item.raw)));
       const describe = item => {
         const name = actionAddressee(item) ? item.base : item.raw;
-        const report = names.ended.get(name);
+        const report = names.ended.get(liveNameKey(name));
         const successor = names.successor(name);
         return `${name} has ended (${report.file}: ${report.line})${successor ? `; its successor is ${successor}` : ''}`;
       };
       for (const item of entries.filter(actionAddressee)) {
-        if (!endedEntries.includes(item) && names.live.has(liveNameKey(item.base))) continue;
+        const key = liveNameKey(item.base);
+        const status = names.ended.get(key)?.verdict;
+        if (status === 'DONE' || status === 'PARKED') {
+          const orchestrator = names.orchestratorFor(item.base);
+          const redirect = orchestrator ? `${orchestrator} (act)` : `${DEFAULT_ORCHESTRATOR} (act) for orchestrator routing`;
+          throw new Error(`Refusing (act) for ${item.base}: ${status}. Address ${redirect} instead.`);
+        }
+        if (!endedEntries.includes(item) && names.live.has(key)) continue;
         const live = [...names.live.values()];
         const closest = closestNames(item.base, live, false);
         const suggestions = closest.length ? ` Closest live names: ${closest.join(', ')}.` : '';
         if (endedEntries.includes(item)) throw new Error(`${describe(item)}.${suggestions}`);
         throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
+      }
+      if (attributionLane) {
+        const live = names.live.get(liveNameKey(attributionLane));
+        const owner = endedEntries.length || (generatedRed && !live)
+          ? await names.attributionRecipient(attributionLane) : live;
+        if (generatedRed && !owner) throw new Error('No live recipient for rolling generated failure');
+        if (owner) {
+          text = text.replace(heading, () => heading.replace(` → ${parsed.to} — `, () => ` → ${owner} (act) — `));
+          if (endedEntries.length) {
+            text = text.replace(`\n- ${attributionLane}: fix forward`, () => `\n- ${owner}: route the fix forward from ${attributionLane}`);
+          }
+          continue;
+        }
       }
       if (endedEntries.length && endedEntries.length === entries.length) {
         throw new Error(`Refusing a post whose addressees have all ended: ${endedEntries.map(describe).join('; ')}. Address the successor or route to a live owner.`);
@@ -572,16 +684,23 @@ export function commitMessageLane(git, message) {
   return singleCommitLane(values);
 }
 
-const laneFormat = '%(trailers:key=Lane,valueonly,unfold,separator=%x00)';
+const trailerFormat = key => `%(trailers:key=${key},valueonly,unfold,separator=%x00)`;
+const laneFormat = trailerFormat('Lane');
 
 export function commitLane(git, commit) {
   const values = git(['show', '-s', '--format=' + laneFormat, commit]);
   return singleCommitLane(values.split('\0'));
 }
 
-export function commitLanesSince(git, base, head) {
+export function commitSecurityReview(git, commit) {
+  const values = git(['show', '-s', '--format=' + trailerFormat('Security-Review'), commit]).split('\0');
+  return values.length === 1 ? values[0].trim() || undefined : undefined;
+}
+
+export function commitLanesSince(git, base, head, inputs = []) {
   const range = base ? [base + '..' + head] : ['-1', head];
-  return git(['log', '--first-parent', '--format=%H%x09' + laneFormat, ...range]).trimEnd().split('\n').map(row => {
+  const rows = git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H%x09' + laneFormat, ...range, '--', ...inputs]);
+  return rows.trimEnd().split('\n').filter(Boolean).map(row => {
     const [commit, ...values] = row.split('\t');
     return { commit, lane: singleCommitLane(values.join('\t').split('\0')) };
   });
@@ -635,8 +754,8 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
     const read = await readBoardUnderLock(boardPath);
     const { current } = read;
     const text = entry.toString('utf8');
-    const verdictKey = /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
-    if (verdictKey && parseBoardHeading(text.split('\n')[0])?.sender === 'P03-COMMIT-CHECKS') {
+    const verdictKey = rollingVerdictKey(text);
+    if (verdictKey && ['P03-COMMIT-CHECKS', 'ROLLING-VERIFIER-1208'].includes(parseBoardHeading(text.split('\n')[0])?.sender)) {
       if (current.includes(verdictKey)) return;
       for (const archive of await liveBoardArchives(boardPath, 0)) {
         if ((await fs.readFile(archive)).includes(verdictKey)) return;

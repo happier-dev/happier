@@ -1,3 +1,4 @@
+import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { createServer, type Server } from 'node:http';
 import { Server as SocketIoServer } from 'socket.io';
 import { randomUUID } from 'node:crypto';
@@ -53,13 +54,13 @@ afterEach(async () => {
     }
 });
 
-function makeToken(accountId: string, kind: 'account' | 'terminal' = 'account') {
-    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    return `${encode({ alg: 'none' })}.${encode({
-        sub: accountId,
-        tokenEpoch: 7,
-        provenance: { v: 1, kind, authority: kind === 'account' ? 'present_user' : 'account_automation' },
-    })}.signature`;
+function createObserverIdentities() {
+    return createRequesterHopFixture({
+        installed: { accountId: 'installed-observer-owner', kind: 'terminal', tokenEpoch: 7 },
+        requester: { accountId: 'requester-bob', kind: 'account', tokenEpoch: 7, storedSession: true },
+        foreign: { accountId: 'outsider-eve', kind: 'account', tokenEpoch: 7, storedSession: true },
+        sessionId: 'sess-bob-agent-1',
+    });
 }
 
 function readSub(authorizationHeader: string | undefined): string | null {
@@ -112,7 +113,7 @@ async function createAdoptedSource(sourceConfig: HealthCheckSourceConfigV1, obse
     };
     const sourceCustody = { kind: 'managed' as const, immutableGenerationId: 'generation', installSource: 'archive' as const };
     const owner = createAutomationEventAdoptedDefinitionSetHostV1({
-        credentials: { token: makeToken('installed-observer-owner', 'terminal'), encryption: null },
+        credentials: createObserverIdentities().installed.credentials,
         caller,
         occurrenceId: 'occurrence',
         sourceCustody,
@@ -371,6 +372,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
     };
 
     it('reaches the exact subject service from a second observer Machine using admitted requester context (distinct from installed Account) and preserves Agent Session caller', async () => {
+        const identities = createObserverIdentities();
         const observedDetails: Array<{ requesterAccountId: string; input: unknown; authorization?: ExternalActionExecutionAuthorizationV1 }> = [];
         const home = await createSubjectHomeServer({
             homeId,
@@ -401,20 +403,16 @@ describe('saved health-check observer -> subject machines.services.detail reques
                     caller: { kind: 'host' as const },
                     surface: 'agent' as const,
                     authority: 'present_user' as const,
-                    defaultSessionId: 'sess-bob-agent-1',
+                    defaultSessionId: identities.agentSession.sessionId,
                 },
-                actionCaller: { kind: 'session' as const, sessionId: 'sess-bob-agent-1' },
+                actionCaller: identities.agentSession,
             },
         ] as const;
 
         for (const scenario of scenarios) {
             observedDetails.length = 0;
             home.authHeaders.length = 0;
-            const bobCredentials: StoredCredentials = {
-                token: makeToken('requester-bob', 'account'),
-                encryption: null,
-                credentialProvenance: 'stored_session',
-            };
+            const bobCredentials: StoredCredentials = identities.atHop.credentials;
             const f = await createAdoptedSource({
                 v: 1,
                 subject: { kind: 'machineService', machineId: subjectMachineId, serviceId },
@@ -457,7 +455,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
                     ...createUnavailableActionTransportDeps(),
                     machineServiceAction: async ({ input, context }) => {
                         await callExactMachineRpc({
-                            credentials: { token: makeToken('installed-observer-owner', 'terminal'), encryption: null },
+                            credentials: identities.installed.credentials,
                             machineId: input.machineId,
                             method: RPC_METHODS.MACHINES_SERVICE_DETAIL,
                             request: input,
@@ -582,6 +580,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
     });
 
     it('refuses cross-person requester without subject Machine access or service visibility, and fails closed without requester custody', async () => {
+        const identities = createObserverIdentities();
         const probeRequests: string[] = [];
         const http = createPluginHttpFixture({
             requestStream: async ({ url }) => {
@@ -624,7 +623,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const actions = { execute: vi.fn(async () => { throw new Error('Should not fall back to observer actions.execute'); }) } as unknown as Parameters<typeof healthHost.bind>[1]['actions'];
 
         // 1. Cross-person without access to subject Machine at Home
-        const eveNoAccessCreds: StoredCredentials = { token: makeToken('outsider-eve', 'account'), encryption: null, credentialProvenance: 'stored_session' };
+        const eveNoAccessCreds: StoredCredentials = identities.foreign.credentials;
         const eveRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'eve-observer-proof',
@@ -669,7 +668,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         }
 
         // 2. Cross-person refused by O-MACH machines.services.detail visibility
-        const eveDeniedCreds: StoredCredentials = { token: makeToken('eve-visibility-denied', 'account'), encryption: null, credentialProvenance: 'stored_session' };
+        const eveDeniedCreds: StoredCredentials = createRequesterHopAccount({ accountId: 'eve-visibility-denied', kind: 'account', tokenEpoch: 7, storedSession: true }).credentials;
         const eveDeniedAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             ...eveRootAuth,
             binding: { ...eveRootAuth.binding, accountId: 'eve-visibility-denied', requestId: `eve-denied-${randomUUID()}` },
@@ -740,7 +739,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
             subject: { kind: 'machineService', machineId: subjectMachineId, serviceId },
             checks: [check],
         }, observerMachineId);
-        const bobCreds: StoredCredentials = { token: makeToken('requester-bob', 'account'), encryption: null, credentialProvenance: 'stored_session' };
+        const bobCreds: StoredCredentials = createObserverIdentities().requester.credentials;
         const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'observer-root-proof',
@@ -925,11 +924,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
             allowedAccounts: new Set(['requester-bob']),
             onDetail: () => ({ ok: true, result: makeServiceDetail(serviceId) }),
         });
-        const bobCredentials: StoredCredentials = {
-            token: makeToken('requester-bob', 'account'),
-            encryption: null,
-            credentialProvenance: 'stored_session',
-        };
+        const bobCredentials: StoredCredentials = createObserverIdentities().requester.credentials;
         const f = await createAdoptedSource({
             v: 1,
             subject: { kind: 'machineService', machineId: subjectMachineId, serviceId },

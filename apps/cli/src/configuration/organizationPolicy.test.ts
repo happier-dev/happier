@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadOrganizationPolicy, loadOrganizationPolicyDraft, readMacosManagedPreference, resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
+import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 describe('machine organization policy file', () => {
@@ -33,6 +34,17 @@ describe('machine organization policy file', () => {
     expect(result).toEqual({ status: 'invalid', error: { path: '$', code: 'path_unavailable' } });
     expect(readFile).not.toHaveBeenCalled();
   });
+
+  it.runIf(process.platform === 'win32' && !process.versions.bun && Boolean(resolveProcessCustodySupportExecutable()))(
+    'resolves the machine policy location when the Windows CLI runs from source under Node',
+    async () => {
+      const { configuration } = await import('@/configuration');
+      expect(configuration.organizationPolicy).not.toMatchObject({
+        status: 'invalid',
+        error: { code: 'path_unavailable' },
+      });
+    },
+  );
 
   it('rejects malformed UTF-8 instead of substituting policy text', () => {
     expect(loadOrganizationPolicy({ platform: 'linux', readFile: () => Buffer.from([0xff]), resolveProgramFiles: () => '' })).toEqual({ status: 'invalid', error: { path: '/etc/happier/policy.json', code: 'invalid_utf8' }, source: { kind: 'file', shadowedFile: false } });

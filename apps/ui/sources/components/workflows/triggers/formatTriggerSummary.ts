@@ -46,7 +46,7 @@ function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
 }
 
 /**
- * Scheduler-owned occurrence time, shared by habits and upcoming Work rows. A due occurrence held by an
+ * Scheduler-owned occurrence time, shared by Automations and upcoming Work rows. A due occurrence held by an
  * earlier open run says why it waits (`presentScheduleHold`) instead of "Pending".
  */
 export function formatNextScheduledRun(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {

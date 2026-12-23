@@ -6,6 +6,8 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue
 import { resolveAccountExecutionRuntime, type AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { openManagedMachineRead, readManagedMachine, readManagedMachineRead } from '@/machines/managed/readManagedMachine';
@@ -26,7 +28,7 @@ import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObs
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ManagedMachineOperationSettlementContext } from '@/machines/managed/managedIntentReconciler';
 
-import { prepareInstalledWorkflowActionAuthorization } from '@/api/installedWorkflowActionAuthorization';
+import { prepareInstalledWorkflowActionAuthorizationWithEnvelope } from '@/api/installedWorkflowActionAuthorization';
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { StoredCredentials } from '@/persistence';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -239,12 +241,13 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
             }
             const target = { kind: 'machine' as const, machineId: params.machineId };
-            const authorization = await prepareInstalledWorkflowActionAuthorization({ actionId, input, context: { ...context, ...(signal ? { signal } : {}) }, target,
+            const issued = await prepareInstalledWorkflowActionAuthorizationWithEnvelope({ actionId, input, context: { ...context, ...(signal ? { signal } : {}) }, target,
                 machineId: params.machineId, credentials: params.credentials, serverId: params.serverId, serverIdentityId: origin.serverIdentityId,
                 serverHttpBaseUrl: params.serverBaseUrl, installationId: installation.installationId, privateKey: installation.privateKey,
             });
-            if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
-            context = { ...context, externalActionExecutionAuthorization: authorization, externalActionTarget: target };
+            if (!issued) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+            context = { ...context, externalActionExecutionAuthorization: issued.authorization,
+                originalActionEnvelope: issued.envelope, externalActionTarget: target };
         }
         const agentStart = actionId === 'machines.managed.acquire' ? ManagedAcquireInputV1Schema.parse(input).agentStart : undefined;
         const isolation = (context as ManagedCreationAcquisitionContext)[managedCreationAcquisition];
@@ -581,6 +584,14 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     await new Promise(settle => target.lifetime.addEventListener('abort', settle, { once: true }));
                 }).catch(reject);
             }),
+        openRepositoryPresenceTarget: (request: import('@/machines/managed/acquire').ManagedRepositoryPresenceTargetRequest) =>
+            new Promise<import('@/machines/managed/acquire').ManagedRepositoryPresenceTarget>((resolve, reject) => {
+                void withBoundDriver(params, request.lifetime, async driver => {
+                    resolve(await driver.openRepositoryPresenceTarget(request));
+                    if (request.lifetime.aborted) return;
+                    await new Promise(settle => request.lifetime.addEventListener('abort', settle, { once: true }));
+                }).catch(reject);
+            }),
         snapshotAdmitted: async (request: import('@/machines/managed/acquire').ManagedNativeSnapshotRequest) =>
             withBoundDriver(params, request.options.signal, driver => driver.snapshotAdmitted(request)),
         supportsNativeLifetimeRenewal: async (machine: ManagedMachineV1, signal: AbortSignal): Promise<boolean> =>
@@ -841,7 +852,14 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                                 ...(issued.details === undefined ? {} : { details: issued.details }),
                                 ...(issued.failureCause === undefined ? {} : { failureCause: issued.failureCause }) };
                         }
+                        const actionsSettings = await runWithServerHttpBaseUrl(params.serverBaseUrl, async () => {
+                            await ensureCliActionPolicySettings(boundCredentials, params.serverBaseUrl);
+                            return createActionSettingsProvider({
+                                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                            }).getActionsSettings();
+                        });
                         const context: ActionExecutorContext = { ...operation, signal: lifetime, surface: 'cli',
+                            runtimeAccountId: requesterAccountId, actionsSettings,
                             authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: params.serverId,
                             externalActionExecutionAuthorization: issued.authorization, externalActionTarget: target,
                             originalActionEnvelope: issued.envelope };

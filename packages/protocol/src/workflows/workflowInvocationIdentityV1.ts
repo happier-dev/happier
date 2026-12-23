@@ -39,6 +39,15 @@ export function deriveWorkflowDiscussionReplyLocalIdV1(input: Readonly<{ runId: 
   return deriveWorkflowReplacementId(['workflow.discussion.reply', input.runId, input.invocationRecordId, input.invocationAttempt]);
 }
 
+/** A note ordinal has one retry identity within its exact accepted result attempt. */
+export function deriveWorkflowCanvasDiscussionLocalIdV1(input: Readonly<{
+  result: Readonly<{ runId: string; invocationRecordId: string; invocationAttempt: string }>;
+  ordinal: readonly number[];
+}>): string {
+  return deriveWorkflowReplacementId(['workflow.discussion.canvas', input.result.runId,
+    input.result.invocationRecordId, input.result.invocationAttempt, input.ordinal]);
+}
+
 /** The first proposal keeps the hold identity; a changed proposal has its own semantic identity. */
 export function deriveWorkflowPlanRunIdV1(runId: string, invocationId: string, normalizedProposal?: WorkflowDefinitionV1): string {
   return deriveWorkflowReplacementId(['workflow.review.plan_run', runId, invocationId,

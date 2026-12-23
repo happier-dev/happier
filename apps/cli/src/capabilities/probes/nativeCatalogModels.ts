@@ -8,7 +8,7 @@ export function projectNativeModelStructuredOutputCapabilities<Model extends Pic
   agentFormats?: readonly string[] | null,
 ): Model[] {
   return models.map(model => {
-    const support = resolveModelStructuredOutputSupport({ model, catalogModel: true, agentFormats });
+    const support = resolveModelStructuredOutputSupport({ model, catalogModel: true, endpointProtocol: null, agentFormats });
     return support === 'unknown' && model.capabilities?.structuredOutput === undefined && model.id !== 'default'
       ? model
       : { ...model, capabilities: { ...model.capabilities, structuredOutput: support } };

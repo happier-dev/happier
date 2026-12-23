@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import type { MachineAdministrationCandidateV1 } from '@/sync/domains/machines/administration/targetSelection';
 import type { MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
@@ -130,6 +130,27 @@ describe('MachineAdministrationTargetSelector', () => {
         expect(current?.props.disabled ?? current?.props.accessibilityState?.disabled).not.toBe(true);
         await screen.pressByTestIdAsync('context.target.current');
         expect(screen.findHostByTestId('context.target.picker-option:machine-b')).not.toBeNull();
+    });
+
+    it('draws a choice that is not a Machine as chosen in the field, and an empty field as a placeholder', async () => {
+        const { MachineAdministrationTargetSelector } = await import('./MachineAdministrationTargetSelector');
+        const { selection } = createSelection();
+        const unselected: MachineAdministrationTargetSelectionV1 = {
+            ...selection, selectedTarget: null, state: { kind: 'unselected', candidates: selection.candidates },
+        };
+        const ink = async (text: string, props: Partial<React.ComponentProps<typeof MachineAdministrationTargetSelector>>) => {
+            const screen = await renderScreen(<MachineAdministrationTargetSelector selection={unselected} presentation="field"
+                unselectedTitle="Choose a location" {...props} />);
+            const shown = screen.findAll(node => node.props?.children === text && node.props.style !== undefined)[0];
+            expect(shown, text).toBeDefined();
+            const color = flattenTestStyle(shown!.props.style).color;
+            await screen.unmount();
+            return color;
+        };
+        const machine = await ink('Machine B', { selection });
+        const placeholder = await ink('Choose a location', {});
+        expect(placeholder).not.toBe(machine);
+        expect(await ink('Development', { chosenTitle: 'Development' })).toBe(machine);
     });
 
     it('labels an unselected header chip as a machine choice, not a session-start instruction', async () => {

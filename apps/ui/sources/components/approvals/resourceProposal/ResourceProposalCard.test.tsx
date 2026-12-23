@@ -1472,6 +1472,22 @@ describe('resource proposal card', () => {
   });
 
   it.each([
+    ['a terminal', { kind: 'terminal', terminalId: 'dev' }, 'machineProcesses.kill.workTreeBody'],
+    ['a Session', { kind: 'session', sessionId: 'session-1' }, 'machineProcesses.kill.treeBody'],
+  ] as const)('promises a kept conversation only when the tree to kill belongs to a Session (%s)', async (_name, owner, note) => {
+    const ref = 'cHJvYzox';
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK
+      ? { checks: [{ ref, present: true, identityEqual: true, level: 'proven', owner, memoryBytes: GB }] } : boundary(call));
+    const base = proposal();
+    const actionId = 'machines.processes.kill';
+    const screen = await render(signed(ApprovalRequestV2Schema.parse({ ...base, actionId,
+      actionArgs: { machineId: MACHINE, tree: true, targets: [{ ref, expect: { level: 'proven', owner } }] },
+      executionOriginV1: { ...base.executionOriginV1, actionId } })));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(note));
+  });
+
+  it.each([
     ['machines.processes.stop', 'working'],
     ['machines.processes.kill', 'waiting_for_you'],
   ] as const)('leaves %s %s work unticked until its named-loss confirmation, then admits exactly that consent', async (actionId, reason) => {

@@ -121,6 +121,14 @@ export type SessionMessages = {
     isLoaded: boolean;
 };
 
+type ApplyMessagesOptions = Readonly<{
+    replaceExisting?: boolean;
+    metadataUpdates?: readonly TranscriptMessageMetadataUpdate[];
+    /** Activity delivered with this committed transcript batch. Publish it with the cursor advance. */
+    sessionActivity?: Pick<Session, 'seq' | 'updatedAt' | 'meaningfulActivityAt' | 'latestTurnStatus'
+        | 'latestTurnStatusObservedAt' | 'latestReadyEventSeq' | 'latestReadyEventAt' | 'lastViewedSessionSeq' | 'unreadSince'>;
+}>;
+
 export type MessagesDomain = {
     sessionMessages: Record<string, SessionMessages>;
     /** Ephemeral tool/transcript-lifecycle invalidation; assistant text does not move attention. */
@@ -133,10 +141,7 @@ export type MessagesDomain = {
     applyMessages: (
         sessionId: string,
         messages: NormalizedMessage[],
-        options?: Readonly<{
-            replaceExisting?: boolean;
-            metadataUpdates?: readonly TranscriptMessageMetadataUpdate[];
-        }>,
+        options?: ApplyMessagesOptions,
     ) => {
         changed: string[];
         hasReadyEvent: boolean;
@@ -685,10 +690,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
         applyMessages: (
             sessionId: string,
             messages: NormalizedMessage[],
-            options?: Readonly<{
-                replaceExisting?: boolean;
-                metadataUpdates?: readonly TranscriptMessageMetadataUpdate[];
-            }>,
+            options?: ApplyMessagesOptions,
         ) => {
             const telemetryFields: Record<string, number> = { messages: messages.length };
             return syncPerformanceTelemetry.measure(
@@ -974,6 +976,9 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     session != null
                     && latestCommittedMessageSeq !== null
                     && latestCommittedMessageSeq > currentSessionSeq;
+                const sessionActivity = options?.sessionActivity;
+                const shouldApplySessionActivity = session != null && sessionActivity != null
+                    && sessionActivity.seq === (shouldAdvanceSessionSeq ? latestCommittedMessageSeq : currentSessionSeq);
                 // Only produce a new Session identity when a session-visible
                 // value actually changed. The reducer retains `latestUsage`
                 // across applies, so check its value before publishing the Session.
@@ -1005,9 +1010,11 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     (session!.permissionMode ?? 'default') !== inferredPermissionMode;
                 let nextSessionForRenderable = session ?? null;
 
-                if (didLatestUsageChange || shouldWritePermissionMode || shouldAdvanceSessionSeq || (session && didReadyMetadataChange && didSessionReadyMetadataChange)) {
+                if (didLatestUsageChange || shouldWritePermissionMode || shouldAdvanceSessionSeq || shouldApplySessionActivity
+                    || (session && didReadyMetadataChange && didSessionReadyMetadataChange)) {
                     const baseSession: Session = {
                         ...session,
+                        ...(shouldApplySessionActivity && sessionActivity),
                         ...(shouldAdvanceSessionSeq && { seq: latestCommittedMessageSeq }),
                         ...(didReadyMetadataChange && didSessionReadyMetadataChange && {
                             latestReadyEventSeq: nextLatestReadyEventSeq,

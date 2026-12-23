@@ -336,6 +336,8 @@ export async function startQualifiedExternalSessionHookListener(
         ingress: QualifiedExternalSessionHookTransportIngress;
         nodeExecutable?: string;
         forwarderScript?: string;
+        predecessorPid?: number;
+        signal?: AbortSignal;
     }>,
 ): Promise<QualifiedExternalSessionHookListener> {
     const endpointPath = resolveEndpointPath(params.activeServerDir);
@@ -347,7 +349,7 @@ export async function startQualifiedExternalSessionHookListener(
         ...(persistedPort === null ? {} : { requestedPort: persistedPort }),
         onQualifiedExternalSessionHook: async (request) =>
             await params.ingress.handleAuthenticatedEvent(request),
-    });
+    }, { predecessorPid: params.predecessorPid, signal: params.signal });
     try {
         if (persistedPort === null) {
             await writeJsonAtomic(endpointPath, { v: 1, port: server.port });

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -16,13 +18,15 @@ afterEach(standardCleanup);
 const release: BotTemplateReleaseV1 = {
     v: 1, version: '1.0.0', releasedAtMs: 1, changelog: 'Initial',
     content: {
-        v: 1, identity: { name: 'Example', description: '' }, instructions: { markdown: 'Full instructions\nLast instruction' },
-        memoryRules: [{ key: 'memory', text: 'Remember reusable rules', topic: 'Review' }],
-        skills: [{ key: 'review', title: 'Review', bundleSchemaId: 'skills.skill_md_v1', entries: [
+        v: 1, identity: { name: 'Example', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Example', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Example', instructions: roleInstructionsFromTextV1('Full instructions\nLast instruction'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [{ key: 'review', title: 'Review', bundleSchemaId: 'skills.skill_md_v1', entries: [
             { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode('---\nname: review\ndescription: Review pull requests for risk\n---\nComplete skill instructions')) },
             { path: 'run.sh', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode('echo full-script')), unixMode: 0o755 },
             { path: 'reference.bin', contentKind: 'binary', contentBase64: 'AP+A' },
-        ] }],
+        ] }] },
+        memoryRules: [{ key: 'memory', text: 'Remember reusable rules', topic: 'Review' }],
+
         needs: { software: [], connectedAccounts: [], mcpServers: [{ key: 'mcp', name: 'Review server', requirement: 'optional', purpose: 'Review changes', skipConsequence: 'Remote review unavailable',
             definition: { name: 'Review server', transport: 'stdio', env: { API_TOKEN: { kind: 'input', key: 'token' } },
                 stdio: { command: { kind: 'literal', value: '/opt/review' }, args: [{ kind: 'literal', value: '--unsafe-mode=false' }] },
@@ -59,7 +63,8 @@ describe('BotTemplatePreview', () => {
     });
 
     it('reads instructions and skills as documents, never as raw Markdown or front matter (F4)', async () => {
-        const content = { ...release.content, instructions: { markdown: '# Coffee Companion\n\nBe **curious**.' } };
+        const content = { ...release.content, startsAs: { ...release.content.startsAs, role: { ...release.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('# Coffee Companion\n\nBe **curious**.') } } };
         const screen = await renderScreen(<BotTemplatePreview content={content} />);
         // A skill is one readable row: its title and what it is for, from its own front matter.
         expect(screen.getTextContent()).toContain('Review pull requests for risk');

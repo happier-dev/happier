@@ -7,7 +7,7 @@ import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/prot
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { SpawnCapabilitiesPreviewOutputV1Schema, type SpawnCapabilitiesPreviewOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
+import { SpawnCapabilitiesPreviewOutputV1Schema, type SpawnCapabilitiesPreviewInputV1, type SpawnCapabilitiesPreviewOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { isMachineRequestReachabilityFailure } from '@/sync/domains/machines/reachability/machineReachability';
 import { isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { setSessionCapabilitySelectionItem } from './sessionCapabilitySelectionState';
@@ -18,7 +18,7 @@ export type CapabilityPreviewStatus = 'idle' | 'loading' | 'ready' | 'unreachabl
 
 export type CapabilityPreviewContext = Readonly<{
     machineId: string | null; directory: string; agentId: string; targetServerId?: string | null;
-    projectKey?: string; profileId?: string;
+    projectKey?: string; profileId?: string; sessionPlacement?: SpawnCapabilitiesPreviewInputV1['sessionPlacement'];
 }>;
 const DEFAULT_SELECTION: SessionCapabilitySelectionV1 = {};
 const NO_HOMES: readonly string[] = [];
@@ -59,16 +59,18 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
         const contexts = draft.policyContexts?.length ? draft.policyContexts : [{
             machineId: draft.machineId, directory: draft.directory, agentId: draft.agentId,
             targetServerId: draft.targetServerId, projectKey: draft.projectKey, profileId: draft.profileId,
+            sessionPlacement: draft.sessionPlacement,
         }];
         return contexts.map(context => {
             const serverId = normalizeCredentialScopeServerId(context.targetServerId ?? targetServerId);
             const machineId = draft.portableOnly ? EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 : context.machineId;
             const directory = draft.portableOnly ? '' : readWorkspacePathSpellingV1(context.directory) ?? '';
             const projectKey = draft.portableOnly ? undefined : context.projectKey;
-            return { serverId, machineId, directory, projectKey, agentId: context.agentId, profileId: context.profileId,
-                key: JSON.stringify([serverId, machineId, directory, projectKey, context.agentId, context.profileId]) };
+            const sessionPlacement = draft.portableOnly ? undefined : context.sessionPlacement;
+            return { serverId, machineId, directory, projectKey, agentId: context.agentId, profileId: context.profileId, sessionPlacement,
+                key: JSON.stringify([serverId, machineId, directory, projectKey, context.agentId, context.profileId, sessionPlacement]) };
         });
-    }, [draft.policyContexts, draft.machineId, draft.directory, draft.agentId, draft.targetServerId, draft.projectKey, draft.profileId, draft.portableOnly, targetServerId]);
+    }, [draft.policyContexts, draft.machineId, draft.directory, draft.agentId, draft.targetServerId, draft.projectKey, draft.profileId, draft.sessionPlacement, draft.portableOnly, targetServerId]);
     const targetKeys = JSON.stringify(candidateTargets.map(target => target.key));
     // An authoring render can rebuild recipient descriptors without changing the demanded Machine inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -133,6 +135,7 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
                     ...(target.directory ? { directory: target.directory } : {}),
                     ...(target.projectKey ? { projectKey: target.projectKey } : {}),
                     ...(target.profileId ? { profileId: target.profileId } : {}),
+                    ...(target.sessionPlacement ? { sessionPlacement: target.sessionPlacement } : {}),
                     capabilitySelection: previewSelection,
                 };
                 const receipt = target.serverId === primaryServerId

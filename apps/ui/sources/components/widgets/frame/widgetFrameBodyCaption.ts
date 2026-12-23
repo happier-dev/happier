@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { WidgetSummaryProps } from './WidgetSummary';
 
 /**
  * Header projection only: a mounted body lends the one quiet fact that names what it shows ("Tokens by
@@ -40,6 +41,22 @@ export function useWidgetFrameBodyCaption(caption: string | null | false): void 
     hold?.(false);
     return () => hold?.(true);
   }, [none, hold]);
+}
+
+/** A framed placement can take the body's admitted reading in its summary slot. */
+export type WidgetSummaryReading = Pick<WidgetSummaryProps, 'figure' | 'unit' | 'sentence' | 'tone'>;
+export const WidgetFrameBodySummaryContext = React.createContext<
+  ((reading: WidgetSummaryReading | null) => void) | null
+>(null);
+
+export function useWidgetFrameBodySummary(reading: WidgetSummaryReading | null): void {
+  const lend = React.useContext(WidgetFrameBodySummaryContext);
+  const { figure, unit, sentence, tone } = reading ?? {};
+  React.useLayoutEffect(() => {
+    if (!lend || figure === undefined) return;
+    lend({ figure, unit, sentence, tone });
+    return () => lend(null);
+  }, [figure, unit, sentence, tone, lend]);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -8,7 +8,9 @@ import { MANAGED_EXEC_ACTION_ID_V1, isMachineSetupOperationActionIdV1, isOrdinar
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionOperationDomainRefV1, ActionOperationSnapshotV1, ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationRunner, type ActionOperationRunner } from './actionOperationRunner';
@@ -206,6 +208,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   resolveAccountId: () => Promise<string | null>;
   generateOperationId?: () => string;
   onBackupOutcome?: NonNullable<Parameters<typeof createActionOperationStore>[0]>['onBackupOutcome'];
+  onInstalledBackupOutcome?: NonNullable<Parameters<typeof createActionOperationStore>[0]>['onInstalledBackupOutcome'];
   publishSnapshot?: (snapshot: ActionOperationSnapshotV1) => void | Promise<void>;
   projectOpenReceiptPersistence?: ProjectOpenReceiptPersistence | null;
   onInspection?: (operation: ActionOperationSnapshotV1) => void;
@@ -217,6 +220,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const store = createActionOperationStore({
     ...(deps.runtimeId !== undefined ? { runtimeId: deps.runtimeId } : {}),
     ...(deps.onBackupOutcome ? { onBackupOutcome: deps.onBackupOutcome } : {}),
+    ...(deps.onInstalledBackupOutcome ? { onInstalledBackupOutcome: deps.onInstalledBackupOutcome } : {}),
     ...(deps.publishSnapshot ? { onSnapshot: deps.publishSnapshot } : {}),
     ...(deps.projectOpenReceiptPersistence !== undefined ? { projectOpenReceiptPersistence: deps.projectOpenReceiptPersistence } : {}),
   });
@@ -444,6 +448,8 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       ...(restoredDeploymentOperationId ? { restoredDeploymentOperationId } : {}),
       ...(request.existingDeploymentOperationId ? { existingDeploymentOperationId: request.existingDeploymentOperationId } : {}),
       ...(attribution ? { requesterWorkAttributionV1: attribution } : {}),
+      ...(request.rpcContext?.externalActionExecutionAuthorization
+        ? { requesterOperationAuthorization: request.rpcContext.externalActionExecutionAuthorization } : {}),
       ...(requestId ? { requestId } : {}),
       ...(carriesNativeConfirmation(request.actionId, request.rpcContext) ? { rejoinPendingApproval: true as const } : {}),
       ...(request.rpcContext?.approvedActionReplay ? { approvedActionReplay: request.rpcContext.approvedActionReplay } : {}),
@@ -477,7 +483,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         || (cancellableActionId && deps.supportsCoreCancellation?.(cancellableActionId, request.input) === true)
         ? 'supported'
         : 'unsupported',
-      execute: async ({ actionRequestId, resumeActionRequest, signal, earlierActiveResult, updateProgress, publishOwnerUpdate, operationAcceptance, onCancellationRequested, requesterWorkAttributionV1, operationReview, restartUserServices }) => {
+      execute: async ({ actionRequestId, resumeActionRequest, signal, retainRequesterOperation, earlierActiveResult, updateProgress, publishOwnerUpdate, operationAcceptance, onCancellationRequested, requesterWorkAttributionV1, operationReview, restartUserServices }) => {
         const execute = resumeActionRequest && retainedTeardown
           ? retainedTeardown.resume ?? retainedTeardown.execute : request.execute;
         const result = await execute({
@@ -487,6 +493,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
             : actionRequestId ? { actionRequestId } : {}),
           ...(resumeActionRequest ? { resumeActionRequest } : {}),
           signal,
+          ...(retainRequesterOperation ? { retainRequesterOperation } : {}),
           ...(earlierActiveResult ? { earlierActiveResult } : {}),
           operationProgress: { update: updateProgress },
           operationOwnerUpdate: { update: publishOwnerUpdate },
@@ -724,6 +731,10 @@ export async function runHostActionOperation(
   const workflowCaller = context.actionCaller?.kind === 'workflowRun'
     || Boolean(context.externalActionExecutionAuthorization?.binding.workflowActionOrigin);
   const workflowOperationReceipt = isMachineSetupOperationActionIdV1(request.actionId);
+  // Spawn's declared receipt carries the child or the owner's refusal. The
+  // runner already handles terminal and committed-Session observation for it.
+  const toolOperationReceipt = (context.surface === 'agent' || context.surface === 'mcp')
+    && !workflowCaller && !isSessionSpawnNewActionIdV1(request.actionId);
   const creationContinuationResult = readManagedCreationContinuationResultPort(context);
   const observesExecWake = isReviewedManagedExecWake(request.actionId, request.input, context);
   const binding = context.externalActionExecutionAuthorization?.binding;
@@ -738,8 +749,7 @@ export async function runHostActionOperation(
       // output, regardless of whether the Workflow originated from UI, Agent,
       // MCP, or PAT (`api`). Other Workflow Actions retain their own declared
       // result shape.
-      : ((workflowCaller && workflowOperationReceipt)
-        || (context.surface === 'agent' || context.surface === 'mcp') && !workflowCaller)
+      : ((workflowCaller && workflowOperationReceipt) || toolOperationReceipt)
         && !context.approvedActionReplay
       ? { response: 'admission' as const } : {}),
     ...(request.resumeRetained ? { resumeRetained: true as const } : {}),
@@ -752,14 +762,24 @@ export async function runHostActionOperation(
       // requester ports needed to publish its real terminal fact.
       const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
       const retained = await requester?.retainForOperation?.(operation.signal);
-      const release = retained ? undefined : requester?.retain();
+      const release = retained ? () => retained.dispose()
+        : requester?.retain() ?? retainRequesterTokenAccountProjection(context.externalActionExecutionAuthorization);
+      const authorization = retained?.authorization ?? context.externalActionExecutionAuthorization;
+      if (release && authorization && operation.retainRequesterOperation) {
+        operation.retainRequesterOperation(authorization, release);
+      }
       // Observation attributes every operation, including a person's click.
       // That stored attribution is not new Agent provenance for the invocation.
       // Preserve only attribution already carried by its admitted Action context.
-      const { requesterWorkAttributionV1: _observedAttribution, ...operationContext } = operation;
+      const { requesterWorkAttributionV1: _observedAttribution, retainRequesterOperation: _retainedRequester, ...operationContext } = operation;
       try { return await request.execute({ ...context, ...operationContext,
         ...(retained ? { externalActionExecutionAuthorization: retained.authorization } : {}) }); }
-      finally { if (retained) await retained.dispose(); else await release?.(); }
+      finally {
+        if (!operation.retainRequesterOperation) {
+          try { await release?.(); }
+          catch (error) { logger.warn('Action invocation requester cleanup failed', error); }
+        }
+      }
     },
   });
 }

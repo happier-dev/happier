@@ -36,8 +36,8 @@ async function probeFixture(params: Parameters<typeof probeMcpStdioServerTools>[
 
 function fixtureServerScript(): string {
   return `
-import { McpServer } from ${JSON.stringify(pathToFileURL(require.resolve('@modelcontextprotocol/sdk/server/mcp.js')).href)};
-import { StdioServerTransport } from ${JSON.stringify(pathToFileURL(require.resolve('@modelcontextprotocol/sdk/server/stdio.js')).href)};
+import { McpServer } from ${JSON.stringify(pathToFileURL(require.resolve('@modelcontextprotocol/server')).href)};
+import { StdioServerTransport } from ${JSON.stringify(pathToFileURL(require.resolve('@modelcontextprotocol/server/stdio')).href)};
 import { z } from ${JSON.stringify(pathToFileURL(require.resolve('zod/mini')).href)};
 const server = new McpServer({ name: 'fixture-mcp', version: '1.0.0' });
 server.registerTool('fixture_tool', { inputSchema: z.optional(z.object({})) }, async () => ({ content: [{ type: 'text', text: process.cwd() }] }));

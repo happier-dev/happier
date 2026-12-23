@@ -18,6 +18,33 @@ describe('createLoopbackReadinessProbe', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps an ambiguous HTTPS gateway 400 closed without claiming the certificate is missing', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Request refused by gateway', { status: 400 })));
+    await expect(createLoopbackReadinessProbe({
+      serverUrl: 'https://gateway.example.test/home',
+      token: 'account-token',
+      expectedServerIdentityId: 'srv_expected',
+    })()).resolves.toMatchObject({
+      status: 'server_unreachable',
+      failure: { code: 'home_readiness_refused', status: 400, retryable: false },
+    });
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it('keeps a native TLS client-certificate alert closed when the Home has no local binding', async () => {
+    const cause = Object.assign(new Error('Native TLS alert'), { code: 'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED' });
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Fetch failed', { cause }); }));
+
+    await expect(createLoopbackReadinessProbe({
+      serverUrl: 'https://gateway.example.test/home',
+      token: 'account-token',
+    })()).resolves.toMatchObject({
+      status: 'server_unreachable',
+      failure: { code: 'home_tls_failed', retryable: false },
+    });
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
   it('keeps an authentication infrastructure failure retryable and accepts the same token after recovery', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } },
@@ -129,6 +156,19 @@ describe('createLoopbackReadinessProbe', () => {
       expectedServerIdentityId: 'srv_expected',
     })()).resolves.toMatchObject({ status: 'auth_failed' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it('waits for a Home that leaves out its identity instead of reading that as a refused sign-in', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: {} } }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })));
+    const result = await createLoopbackReadinessProbe({
+      serverUrl: 'https://home.example.test', token: 'account-token', expectedServerIdentityId: 'srv_expected',
+    })();
+
+    expect(result).toMatchObject({ status: 'server_unreachable' });
+    expect(result).not.toHaveProperty('failure');
     expect(axiosGet).not.toHaveBeenCalled();
   });
 

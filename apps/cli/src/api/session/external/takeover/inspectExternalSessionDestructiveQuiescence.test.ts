@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,9 @@ import { readProcessRunState } from '@/daemon/processRunState';
 
 vi.mock('@/daemon/processRunState', () => ({ readProcessRunState: vi.fn() }));
 
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
@@ -78,6 +80,68 @@ function marker(overrides: Partial<DaemonSessionMarker> = {}): DaemonSessionMark
 }
 
 describe('inspectExternalSessionDestructiveQuiescence', () => {
+  it('lets the current qualified Agent marker override a retained keyed exit', async () => {
+    const candidate = marker({ metadata: {
+      runtimeDescriptorV1: {
+        v: 1,
+        agentId: buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude),
+        agent: {},
+      },
+      claudeSessionId: 'remote-1',
+    } });
+    const linked = linkedSession();
+    const result = await inspectExternalSessionDestructiveQuiescence({
+      linked: { ...linked, metadata: { ...linked.metadata,
+        lifecycleState: 'stopped', hostPid: 1234, hostProcessStartTimeMs: 1,
+        terminal: { mode: 'plain', controlServiceabilityV1: {
+          v: 1, state: 'unknown', observedAt: 123, retired: true,
+          nativeWriterSessionEndV1: { kind: 'happier_managed_process_state', sessionId: 'session-1', agentId: 'claude',
+            address: { machineId: linked.machineId, remoteSessionId: linked.remoteSessionId, source: linked.source },
+            pid: 1234, startedAtMs: 1 },
+        } },
+      } }, linkedSessionId: 'session-1', machineId: 'machine-1',
+      listSessionMarkersFn: async () => [candidate],
+      verifySessionMarkerProcessLivenessFn: async () => ({
+        status: 'verified_running', pid: candidate.pid, processStartTimeMs: candidate.processStartTimeMs!,
+      }),
+    });
+
+    expect(result).toMatchObject({ status: 'verified_running', permitsAdmission: false, ownerMarker: candidate });
+  });
+
+  it('uses the exact stopped writer behind the provisional target and still sees a same-Session writer in the same process', async () => {
+    const provisional = marker({ trackingKey: mintSessionTrackingKey() });
+    const actualWriter = marker({ trackingKey: mintSessionTrackingKey() });
+    const linked = linkedSession();
+    const inspect = (markers: DaemonSessionMarker[]) => inspectExternalSessionDestructiveQuiescence({
+      linked: { ...linked, metadata: { ...linked.metadata,
+        lifecycleState: 'stopped', hostPid: provisional.pid, hostProcessStartTimeMs: provisional.processStartTimeMs,
+        terminal: { mode: 'plain', controlServiceabilityV1: {
+          v: 1, state: 'unknown', observedAt: 123, retired: true,
+          nativeWriterSessionEndV1: { kind: 'happier_managed_process_state', sessionId: 'session-1', agentId: 'claude',
+            address: { machineId: linked.machineId, remoteSessionId: linked.remoteSessionId, source: linked.source },
+            pid: provisional.pid, startedAtMs: provisional.processStartTimeMs },
+        } },
+      } }, linkedSessionId: 'session-1', machineId: 'machine-1',
+      provisionalTargetTrackingKey: provisional.trackingKey,
+      listSessionMarkersFn: async () => markers,
+      verifySessionMarkerProcessLivenessFn: async (candidate) => ({
+        status: 'verified_running', pid: candidate.pid, processStartTimeMs: candidate.processStartTimeMs!,
+      }),
+    });
+
+    await expect(inspect([provisional])).resolves.toMatchObject({
+      status: 'verified_stopped', permitsAdmission: true, ownerMarker: null,
+      protocolResult: {
+        evidence: { kind: 'happier_managed_process_state' },
+        processIdentity: { pid: provisional.pid, startedAtMs: provisional.processStartTimeMs },
+      },
+    });
+    await expect(inspect([provisional, actualWriter])).resolves.toMatchObject({
+      status: 'verified_running', permitsAdmission: false, ownerMarker: actualWriter,
+    });
+  });
+
   it('constructs exact protocol evidence for a verified stopped process', async () => {
     const readMarkers = vi.fn(async () => [marker()]);
 

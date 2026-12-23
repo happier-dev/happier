@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { openReleasedPresetForSessionFixture, releasedPresetSessionMetadata } from '@/daemon/testkit/releasedPresetSessionFixture';
+import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import type { PermissionMode } from '@/api/types';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import type { ConnectedServiceBindingsV2, ProviderBoundModelRef, SessionCapabilitySelectionV1 } from '@happier-dev/protocol';
@@ -102,6 +104,40 @@ describe('resolveSessionRuntimeSnapshot', () => {
     expect(recovered.secretReferenceOverlay).toEqual(retainedOptions ? retainedOverlay : secretReferenceOverlay);
   });
 
+  it.each([false, true])('restores the same admitted prompt and Saved Secret on cold resume (incoming recipe: %s)', async incomingRecipe => {
+    const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
+    const correspondence = SessionCreationCorrespondenceV1Schema.parse({
+      v: 1,
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'cold-resume' }),
+      recipe: {
+        execution: { machineId: 'machine', directory: { kind: 'path', path: '/repo' } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: null, profileId: 'original-preset', requestedPermissionMode: null,
+        agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
+        terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+        codingPromptBehaviorOverrides: { planStepsGuidance: false },
+        admittedPresetSecretBindingsV1: {
+          requirements: [{ name: 'TOKEN', required: true }],
+          bindings: { TOKEN: { ref: 'original-secret' } },
+        },
+      },
+    });
+    const recovered = resolveSessionRuntimeSnapshot({
+      incomingOptions: { directory: '/repo', existingSessionId: 'session', ...(incomingRecipe ? {
+        sessionCreationCorrespondence: { ...correspondence, recipe: { ...correspondence.recipe,
+          codingPromptBehaviorOverrides: { planStepsGuidance: true },
+          admittedPresetSecretBindingsV1: { requirements: [{ name: 'TOKEN', required: true }],
+            bindings: { TOKEN: { ref: 'different-secret' } } },
+        } },
+      } : {}) },
+      persistedMetadata: { sessionCreationCorrespondenceV1: correspondence },
+    }).spawnOptions;
+    expect(recovered.sessionCreationCorrespondence).toEqual(correspondence);
+    expect(recovered.profileId).toBe('original-preset');
+    expect(recovered.environmentVariables).toBeUndefined();
+  });
+
   it('restores the persisted launch profile for resume and preserves an explicit no-profile choice', async () => {
     const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
     const incomingOptions: SpawnSessionOptions = { directory: '/repo', existingSessionId: 'session' };
@@ -111,6 +147,51 @@ describe('resolveSessionRuntimeSnapshot', () => {
     expect(resolveSessionRuntimeSnapshot({ incomingOptions,
       trackedSpawnOptions: { ...incomingOptions, profileId: 'tracked' },
     }).spawnOptions.profileId).toBe('tracked');
+  });
+
+  it('cold-resumes a released Session while its Preset instructions still await conversion', async () => {
+    const { resolveColdSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
+    const openedPreset = await openReleasedPresetForSessionFixture(false);
+    const opened: string[] = [];
+    const result = await resolveColdSessionRuntimeSnapshot({
+      incomingOptions: { directory: releasedPresetSessionMetadata.path, existingSessionId: 'released-session' },
+      persistedMetadata: releasedPresetSessionMetadata,
+      effectiveBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      readRetainedPreset: async profileId => {
+        opened.push(profileId);
+        return { ok: true, facts: openedPreset };
+      },
+    });
+    expect(opened).toEqual([releasedPresetSessionMetadata.profileId]);
+    expect(result).toMatchObject({
+      ok: true,
+      options: { profileId: releasedPresetSessionMetadata.profileId, permissionMode: 'read-only' },
+      retainedPresetLaunch: { environment: { SCOPE_PROFILE: '  release-b  ' } },
+    });
+  });
+
+  it.each(['missing', 'malformed'] as const)('reports a %s released Preset through cold resume', async state => {
+    const { resolveColdSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
+    const { profileCatalog } = await openReleasedPresetForSessionFixture(false);
+    const profileId = releasedPresetSessionMetadata.profileId;
+    // The Settings snapshot still has the old recipe when the authoritative catalog opens.
+    const rawSettings = { profiles: [{ id: profileId, name: 'Stale copy', createdAt: 1, updatedAt: 1 }] };
+    const catalog = state === 'missing' ? { ...profileCatalog, records: [] }
+      : { ...profileCatalog, records: [{ revision: 2, record: {
+        ...profileCatalog.records[0]!.record, definition: { kind: 'artifact' as const, artifactId: 'unreadable-preset' },
+      } }] };
+    const result = await resolveColdSessionRuntimeSnapshot({
+      incomingOptions: { directory: releasedPresetSessionMetadata.path, existingSessionId: 'released-session' },
+      persistedMetadata: releasedPresetSessionMetadata,
+      effectiveBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      readRetainedPreset: async () => ({ ok: true, facts: { rawSettings, profileCatalog: catalog, artifactsById: new Map(),
+        ...(state === 'missing' ? { profilesSnapshot: readProfilesFromAccountSettings(rawSettings, undefined, undefined, catalog) } : {}),
+      } }),
+    });
+    expect(result, `cold Preset outcome: ${JSON.stringify(result)}`).toMatchObject({ ok: false, result: { type: 'error', errorDetail: {
+      code: 'profile_launch_unavailable', profileRefusal: { profileId,
+        reason: state === 'missing' ? 'profile_resume_unavailable' : 'profile_overlay_mismatch' },
+    } } });
   });
 
   it('retains requester attribution only for the same Session and never retains request admission callbacks', async () => {

@@ -1,11 +1,13 @@
+import { createSavedWorkflowPlacementProjectionFixture } from '../../../server/sources/app/automations/automationApiProjection.testFixtures';
+import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { ACTION_IDS, getActionSpec, normalizeActionsSettingsV1, RPC_METHODS, SignedRootActionIdSchema, UiActionDispatchRequestV1Schema, V2SessionByIdResponseSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -230,6 +232,60 @@ describe('standalone MCP client Action admission', () => {
       const content = result.content.find(item => item.type === 'text');
       const payload: unknown = content?.type === 'text' ? JSON.parse(content.text) : null;
       expect(payload).toMatchObject({ sets: [] });
+      expect(requests.filter(path => path === '/v1/features/authenticated')).toHaveLength(0);
+      expect(requests).toContain('/v3/automations/query');
+    } finally {
+      await client.close(); await mcp.close();
+      home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
+  it.each(['cloud', 'machine', 'older-server'] as const)('saved execution placement: the agent MCP read retains the server %s value', async placement => {
+    const projected = createSavedWorkflowPlacementProjectionFixture(placement);
+    const features = FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } }, capabilities: {} });
+    const requests: string[] = [];
+    // HTTP is the boundary; MCP dispatch, feature decisions, Account-mode
+    // resolution and the Workflow trigger reader remain real.
+    const home = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      requests.push(path);
+      response.setHeader('content-type', 'application/json');
+      if (path === '/v1/features/authenticated') response.end(JSON.stringify(features));
+      else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
+      else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (path === '/v2/account/settings') response.end(JSON.stringify({ version: 1,
+        content: { t: 'plain', v: {} } }));
+      else if (path === '/v3/automations/query') {
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const { executionRecipe: _recipe, triggers, ...list } = projected;
+        response.end(JSON.stringify({ automations: [input.details === true ? projected : { ...list,
+            triggers: triggers.map(({ triggerDefinitionEnvelope: _private, ...trigger }) => trigger) }], nextCursor: null }));
+      } else if (path === `/v3/automations/${projected.id}`) response.end(JSON.stringify(projected));
+      else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({
+      credentials, serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated', features },
+      daemonControlTarget: null,
+    }));
+    const client = new Client({ name: 'standalone-workflow-features', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport); await client.connect(clientTransport);
+      const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'workflow.trigger.list', input: { scope: 'account_all' } } }));
+      expect(result.isError, JSON.stringify(result)).not.toBe(true);
+      const content = result.content.find(item => item.type === 'text');
+      const payload: unknown = content?.type === 'text' ? JSON.parse(content.text) : null;
+      const read = WorkflowTriggerListResultV1Schema.parse(payload);
+      expect(read.sets).toHaveLength(1);
+      expect(read.sets[0]?.executionPlacement).toBe(placement === 'older-server' ? undefined : placement);
+      if (placement !== 'cloud') expect(read.sets[0]?.project?.machineId).toBe('m1');
       expect(requests.filter(path => path === '/v1/features/authenticated')).toHaveLength(0);
       expect(requests).toContain('/v3/automations/query');
     } finally {
@@ -476,6 +532,179 @@ describe('standalone MCP client Action admission', () => {
       expect(JSON.stringify({ result, approvals })).not.toContain('"value"');
     } finally {
       await client.close(); await mcp.close(); await app.close();
+      home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
+  it.each([
+    { focus: 'unbound', defaultSessionId: null },
+    { focus: 'unrelated Session', defaultSessionId: 'cmcpworkerreviewunrelated01' },
+  ])('delivers a standalone MCP Worker Script proposal to the requester App with $focus focus', async ({ defaultSessionId }) => {
+    const accountId = 'script-requester';
+    const machineId = 'source-machine';
+    const focusedMachineId = 'other-session-machine';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+    const input = {
+      workspace: { serverId: configuration.activeServerId, machineId, workspaceId: 'source-checkout', rootPath: '/owned/checkout' },
+      selection: { kind: 'named', name: 'review-script' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'remote-worker' } },
+    };
+    const features = FeaturesResponseSchema.parse({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: 'srv_script_review' } } });
+    const home = createServer((request, response) => {
+      request.resume();
+      response.setHeader('content-type', 'application/json');
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      if (path === '/v1/features' || path === '/v1/features/authenticated') response.end(JSON.stringify(features));
+      else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+      }));
+      else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (defaultSessionId && path === `/v2/sessions/${defaultSessionId}`) response.end(JSON.stringify(V2SessionByIdResponseSchema.parse({
+        session: { id: defaultSessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+          encryptionMode: 'plain', metadataVersion: 1, metadata: JSON.stringify({ machineId: focusedMachineId, path: '/owned/other-checkout' }),
+          dataEncryptionKey: null, agentState: null, agentStateVersion: 1 },
+      })));
+      else if (path === '/v1/machines') response.end(JSON.stringify([{ id: machineId }, { id: focusedMachineId }]));
+      else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const homeAddress = home.address();
+    if (!homeAddress || typeof homeAddress === 'string') throw new Error('Missing Home address');
+    const serverHttpBaseUrl = `http://127.0.0.1:${homeAddress.port}`;
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+    const reviews: Array<ReturnType<typeof UiActionDispatchRequestV1Schema.parse>> = [];
+    const clientActionExecute = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (method, raw, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        reviews.push(UiActionDispatchRequestV1Schema.parse(raw));
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: false,
+          errorCode: 'approval_canceled', error: 'approval_canceled' } } };
+      },
+    }));
+    const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain',
+      ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl }, { clientActionExecute });
+    const executeOriginalAccountAction = vi.fn(async () => ({ ok: false as const,
+      errorCode: 'unexpected_worker_authorization', error: 'unexpected_worker_authorization' }));
+    const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl });
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId, controlToken: 'private-script-control',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      externalActionApi: { currentServerId: configuration.activeServerId, currentAccountId: accountId, executor,
+        executeOriginalAccountAction, verifyPat: async () => { throw new Error('The review must use signed root admission'); },
+        resolveTarget: request => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveTarget(request)),
+      },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing daemon address');
+    const { mcp } = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createExternalMcpServer({ credentials, machineId, defaultSessionId,
+      daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken: 'private-script-control' },
+      serverFeaturesSnapshot: { status: 'ready', features },
+    }));
+    const client = new Client({ name: 'standalone-worker-script', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input } }));
+      const text = result.content.find(entry => entry.type === 'text');
+      expect(result.isError).toBe(true);
+      expect(text?.type === 'text' ? JSON.parse(text.text) : null).toMatchObject({ errorCode: 'approval_canceled' });
+      expect(reviews).toEqual([expect.objectContaining({ actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input,
+        context: expect.objectContaining({ surface: 'mcp', authority: 'account_automation' }) })]);
+      expect(executeOriginalAccountAction).not.toHaveBeenCalled();
+    } finally {
+      await client.close(); await mcp.close(); await app.close();
+      home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
+  it('delivers certificate management from standalone MCP to the signed-in requester App', async () => {
+    const accountId = 'certificate-requester';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+    const deliveries: ReturnType<typeof UiActionDispatchRequestV1Schema.parse>[] = [];
+    const machineId = 'certificate-requester-machine';
+    const controlToken = 'private-certificate-control';
+    const home = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+      }));
+      else if (request.url === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const homeAddress = home.address();
+    if (!homeAddress || typeof homeAddress === 'string') throw new Error('Missing Home address');
+    const serverHttpBaseUrl = `http://127.0.0.1:${homeAddress.port}`;
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+    // The RPC boundary stands in for the App. Its certificate review is covered
+    // in the mounted Account Security tests with the real App receiver.
+    const clientActionExecute = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (_method, raw, options) => {
+        const request = UiActionDispatchRequestV1Schema.parse(raw);
+        deliveries.push(request); options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true,
+          result: request.actionId === 'account.identity.disconnect' ? { success: true } : { connected: true } } } };
+      },
+    }));
+    const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '',
+      mode: 'plain', ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl,
+    }, { clientActionExecute });
+    const daemon = createDaemonControlApp({
+      getChildren: () => [], machineId, controlToken,
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      externalActionApi: { currentServerId: configuration.activeServerId, executor,
+        verifyPat: async () => { throw new Error('Certificate review requires the signed-in Account'); },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+      },
+    });
+    await daemon.listen({ host: '127.0.0.1', port: 0 });
+    const address = daemon.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing daemon address');
+    const { mcp } = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createExternalMcpServer({
+      credentials, machineId, defaultSessionId: 'mcp-session-active',
+      daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken },
+    }));
+    const client = new Client({ name: 'standalone-certificate-review', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    const operations = [
+      { actionId: 'account.identity.connect', input: { provider: 'mtls', intent: 'connect' }, output: { connected: true } },
+      { actionId: 'account.identity.connect', input: { provider: 'mtls', intent: 'replace' }, output: { connected: true } },
+      { actionId: 'account.identity.disconnect', input: { provider: 'mtls' }, output: { success: true } },
+    ];
+    try {
+      await mcp.connect(serverTransport); await client.connect(clientTransport);
+      for (const { actionId, input, output } of operations) {
+        const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+          arguments: { actionId, input } }));
+        expect(result.isError, JSON.stringify(result)).not.toBe(true);
+        const content = result.content.find(item => item.type === 'text');
+        expect(content?.type === 'text' ? JSON.parse(content.text) : null).toEqual(output);
+      }
+      expect(deliveries.map(({ actionId, input, context }) => ({ actionId, input, context }))).toEqual(
+        operations.map(({ actionId, input }) => ({ actionId, input,
+          context: expect.objectContaining({ surface: 'mcp', authority: 'account_automation' }) })),
+      );
+      for (const delivery of deliveries) {
+        expect(delivery).not.toHaveProperty('sessionId');
+        expect(delivery.context).not.toHaveProperty('defaultSessionId');
+      }
+    } finally {
+      await client.close(); await mcp.close(); await daemon.close();
       home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
     }
   });

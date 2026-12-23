@@ -7,9 +7,13 @@ role guard SQL used by deployment providers. Credential-free fixtures are
 available from `@happier-dev/deployment-protocol/testing/v1`.
 
 The package composes with the public `@happier-dev/plugin-sdk/protocol` seam.
-Its named Receipt and Target Link Artifact readers use the same canonical
-parsers as the SDK. They validate the Artifact identity, revision, kind and
-body before returning the opened content. The host supplies the opened Artifact.
+Use the Environment, Receipt, Domain and Target Link header schemas to parse
+deployment metadata. Normalized Target and Target Link schemas preserve role
+references and ordered Machine membership. Environment and Receipt record
+schemas preserve the existing plain and sealed content envelopes. The
+Environment, Receipt, Domain and Target Link Artifact readers
+validate the identity, revision, kind and body of the opened Artifact supplied
+by the host. Both surfaces use the canonical Protocol parsers.
 
 Host runtime, stored-content transports and secret grants belong to the host
 deployment and Protocol owners. The read controller and host presentation

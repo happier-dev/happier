@@ -130,7 +130,7 @@ export async function runInstalledFirstConversationRuntime(input: Readonly<{
       getCommittedUserMessageSeq: localId => initialMessage !== undefined && localId === initialMessage.localId ? 1 : null,
       getPendingQueueState: () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
       shouldAttemptPendingMaterialization: () => false,
-      subscribeExecutionRunActivitySnapshots: () => () => undefined, setOwnerActivityDelivery: () => undefined,
+      subscribeExecutionRunActivitySnapshots: () => () => undefined,
       setSessionRuntimeControls: () => undefined, readRolePromptOrganization: async () => ({}),
     },
   });

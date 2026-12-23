@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { SupportersWallV1Schema, type SupportersWallV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { serverFetch } from '@/sync/http/client';
 
@@ -10,24 +10,11 @@ import { serverFetch } from '@/sync/http/client';
  */
 export const SUPPORTERS_WALL_URL = 'https://stats.happier.dev/supporters.json';
 
-const SupportersWallSchema = z.object({
-    schemaVersion: z.int(),
-    generatedAt: z.union([z.string(), z.number()]),
-    total: z.int().check(z.nonnegative()),
-    entries: z.array(z.object({
-        number: z.int(),
-        /** Null or absent for a supporter who chose no public name: listed by number alone. */
-        name: z.optional(z.nullable(z.string())),
-        /** The year they joined. Absent where the file carries the live API row, `{ number, name }`. */
-        since: z.optional(z.union([z.string(), z.number()])),
-    })),
-});
-
-export type SupportersWall = z.infer<typeof SupportersWallSchema>;
+export type SupportersWall = SupportersWallV1;
 export type SupportersWallEntry = SupportersWall['entries'][number];
 
 export async function fetchSupportersWall(signal?: AbortSignal): Promise<SupportersWall> {
     const response = await serverFetch(SUPPORTERS_WALL_URL, { method: 'GET', signal }, { includeAuth: false });
     if (!response.ok) throw new Error(`supporters.json answered ${response.status}`);
-    return SupportersWallSchema.parse(await response.json());
+    return SupportersWallV1Schema.parse(await response.json());
 }

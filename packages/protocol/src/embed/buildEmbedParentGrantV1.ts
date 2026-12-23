@@ -1,6 +1,8 @@
 import {
+  ApiTokenGrantReadV1Schema,
   ApiTokenGrantV1Schema,
   evaluateApiTokenGrantV1,
+  isApiTokenGrantCreationMachineCoveredV1,
   type ApiTokenGrantV1,
 } from '../auth/apiTokenGrant.js';
 import { EmbedConfigV1Schema, type EmbedConfigV1 } from './embedConfigV1.js';
@@ -13,13 +15,19 @@ export type EmbedAccessV1 = {
   models: ApiTokenGrantV1['models'];
   permissionModes: ApiTokenGrantV1['permissionModes'];
   sites: ApiTokenGrantV1['origins'];
+  /** Omission preserves the all-Sessions default for existing callers. */
+  targets?: ApiTokenGrantV1['targets'];
   create: ApiTokenGrantV1['create'];
 };
 
 export function buildEmbedParentGrantV1(options: EmbedAccessV1, embedConfig: EmbedConfigV1): ApiTokenGrantV1 {
   const config = EmbedConfigV1Schema.parse(embedConfig);
+  const targets = options.targets ?? null;
   if (config.newChat?.enabled && options.create === null) {
     throw new Error('An enabled new chat requires a creation grant.');
+  }
+  if (options.create !== null && !isApiTokenGrantCreationMachineCoveredV1({ create: options.create, targets })) {
+    throw Object.assign(new Error('The creation computer must be in the Embed scope.'), { code: 'create_not_granted' });
   }
   const actions: NonNullable<ApiTokenGrantV1['actions']> = {
     families: ['session_transcripts', 'session_targeting'],
@@ -36,7 +44,7 @@ export function buildEmbedParentGrantV1(options: EmbedAccessV1, embedConfig: Emb
   return ApiTokenGrantV1Schema.parse({
     v: 1,
     actions,
-    targets: null,
+    targets,
     approve: options.approve,
     origins: options.sites,
     models: options.models,
@@ -52,7 +60,7 @@ export function buildEmbedParentGrantV1(options: EmbedAccessV1, embedConfig: Emb
 }
 
 export function deriveEmbedAccessFromGrantV1(input: ApiTokenGrantV1): EmbedAccessV1 {
-  const grant = ApiTokenGrantV1Schema.parse(input);
+  const grant = ApiTokenGrantReadV1Schema.parse(input);
   // This is an action-control projection, not target admission. The canonical
   // evaluator still decides action membership, including family grants.
   const actionGrant = { ...grant, targets: null };
@@ -69,6 +77,7 @@ export function deriveEmbedAccessFromGrantV1(input: ApiTokenGrantV1): EmbedAcces
     models: grant.models,
     permissionModes: grant.permissionModes,
     sites: grant.origins,
+    targets: grant.targets,
     create,
   };
 }

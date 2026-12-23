@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey as createProtocolServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerUrlComparableKey as createProtocolServerUrlComparableKey, readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports/sanitize';
 
 import { isLocalishHostname } from './serverUrlClassification';
@@ -85,6 +85,21 @@ export function resolveIndependentHttpsServerOrigin(raw: string): string | null 
         return null;
     }
     return canonicalizeServerUrl(value) || null;
+}
+
+/** Certificate consent is scoped to the TLS origin. Host aliases and path prefixes have different roles. */
+export function resolveHomeClientCertificateOrigin(raw: string, use: 'address' | 'socket' = 'address'): string | null {
+    const value = raw.trim();
+    if (!value) return null;
+    const explicit = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value);
+    if (!explicit && use === 'socket') return null;
+    try {
+        const parsed = new URL(explicit ? value : `https://${value}`);
+        if (!explicit && isLocalishHostname(parsed.hostname)) return null;
+        return readExplicitServerTlsOrigin(parsed, use === 'socket');
+    } catch {
+        return null;
+    }
 }
 
 export function createServerUrlComparableKey(raw: string): string {

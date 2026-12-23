@@ -8,6 +8,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import type { AddHomeOptions, HomeGovernanceHarness } from './homeGovernanceHarness';
 
 export function makeClassicalAccountResourceRecipient(contentPublicKey: Uint8Array) {
     const signing = nacl.sign.keyPair();
@@ -22,10 +23,12 @@ export async function makeSignedAccountResourceRecipient(input: Readonly<{
     homeId: string; accountId: string; recoverySecret: Uint8Array;
     /** The incumbent Ed25519 seed; pass the Account's own signing seed when a caller checks the enrollment against it. */
     incumbentSigningSeed?: Uint8Array;
+    /** The Account ML-DSA-65 seed; pass the Account's own derived seed when a caller signs with the installed signer. */
+    pqSigningSeed?: Uint8Array;
 }>) {
     const { homeId, accountId, recoverySecret } = input;
     const signingSecret = input.incumbentSigningSeed ?? new Uint8Array(32).fill(52);
-    const pqSeed = new Uint8Array(32).fill(53);
+    const pqSeed = input.pqSigningSeed ?? new Uint8Array(32).fill(53);
     const xWingSeed = deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret));
     const xWing = await createXWingDraft11Recipient(xWingSeed);
     const encode = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
@@ -47,4 +50,35 @@ export async function saveAccountResourceRecipientTestHome(homeId: string) {
     const profile = await setServerProfileIdentityForUrl(serverUrl, homeId);
     if (!profile) throw new Error('Expected a saved Home fixture');
     return profile.id;
+}
+
+/** Publishes a signed E2EE recipient through the same HTTP boundary that the App uses for its captured Account. */
+export async function addSealingAccountHomeForTests(homes: HomeGovernanceHarness, options: AddHomeOptions & Readonly<{
+    serverIdentityId: string;
+    accountId: string;
+    credentials: Readonly<{ token: string; secret: string }>;
+}>) {
+    const { decodeBase64 } = await import('@/encryption/base64');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('../fixtures/accountEncryptionCurrentness');
+    const { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        accountId: options.accountId, homeId: options.serverIdentityId,
+        secret: decodeBase64(options.credentials.secret, 'base64url'),
+    });
+    const serverId = await homes.addHome({ ...options, accountEncryptionMode: 'e2ee' });
+    const { recipientEd25519Pk: _recipientEd25519Pk, signedXWingRecipient: _signedXWingRecipient, ...ordinaryCurrentness } = currentness;
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, { body: ordinaryCurrentness });
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: currentness });
+    return { serverId, currentness };
+}
+
+/** Publishes the real vault-backed lifetime for tests entering below the Account Action front door. */
+export async function captureFixtureServerCredentialScope(serverId: string) {
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const bound = await resolveServerCredentialAccountScope(serverId);
+    if (bound.kind !== 'bound') throw new Error(`Expected fixture Home credential to bind, got ${bound.kind}`);
+    const lifetime = captureServerCredentialAccountScopeLifetime(bound);
+    if (!lifetime.isCurrent()) throw new Error('Expected the fixture Home credential lifetime to be current');
+    return lifetime;
 }

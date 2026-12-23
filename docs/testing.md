@@ -74,9 +74,13 @@ Their publication fixtures prepare their own scratch-package declarations.
 
 In 0.3 development, `pnpm --filter @happier-dev/cli run test:unit src/api/artifacts/accountArtifactStore.test.ts` forwards the file selection through the routed script chain and runs it once. Explicit runner arguments, including file and test-name filters, bypass automatic sharding and the unit lane's unrelated native checks. An unfiltered unit run retains its shard/CI-part selection, native script tests and import-cycle guard. CLI unit aliases use source-test preparation. Explicit requests for up to ten existing test files use `focused-validation-cli` (2 GiB, the recorded single-file peak); the complete lane uses the existing compilation envelope because it executes real compiler owners. Focused compiler-consuming requests use the explicit compilation-class wrapper inside a routed outer `hstack-exec` command, never a controller-local admission implementation.
 
+The UI aggregate `test:local` rejects file arguments before starting the suite. From `apps/ui`, run `../stack/bin/hstack-exec -- pnpm exec vitest run <files>` for focused Vitest tests or `../stack/bin/hstack-exec -- node --test <files>` for native Node tests.
+
+From `apps/server`, run `../stack/bin/hstack-exec --script=vitest:local run --config vitest.config.ts <files>` for focused Server Vitest tests. This uses the Server source test preparation and forwards the file paths to Vitest. The aggregate `test:local` runs the full unit suite and its native checks. Its shell chain forwards trailing arguments to the native checks.
+
 Stack unit tests also accept explicit files: `pnpm --dir apps/stack run test:unit scripts/utils/test/test_collection.test.mjs`. Paths are relative to the Stack package, or absolute. The selection uses the normal preparation, serial Node runner and isolated Stack environment; missing files, directories and integration-test files fail rather than falling back to the full suite. With no files, the command keeps its complete unit-test collection.
 
-From the repository root, `pnpm run test:unit apps/stack/scripts/utils/test/test_collection.test.mjs` routes repository-relative or absolute files to their owning unit-test workspaces. It forwards each workspace's files to its existing test command and retains that workspace's build/check prerequisites. Unselected workspaces are skipped; duplicate paths run once. The root command rejects missing files, directories and paths outside its unit-test workspace inventory before dispatch. With no files, it retains the complete root unit-test lane.
+From the repository root, `pnpm run test:unit apps/stack/scripts/utils/test/test_collection.test.mjs` routes repository-relative or absolute files to their owning unit-test workspaces. It forwards each workspace's files to its existing test command and retains that command's build/check prerequisites. A selection of Server Vitest unit files uses the focused Server command above. Unselected workspaces are skipped and duplicate paths run once. The root command rejects missing files, directories and paths outside its unit-test workspace inventory before dispatch. With no files, it retains the complete root unit-test lane.
 
 Source-test tool requirements come from the selected package's optional
 `package.json#happierSourceTestTools` array of executable names, for both direct
@@ -85,6 +89,28 @@ a malformed present declaration fails visibly. Current CLI source declares Go.
 Routed `packages/tests` Vitest source tests that opt into the CLI source
 entrypoint also consume the CLI's tool declaration and prepare its host custody
 executables before the test runner starts.
+For focused runs, a suite whose fixture launches the CLI from source can declare
+this dependency with `// @happier-test-preparation host-native` on its first
+line. Pass the suite's file path in the Vitest command after `--` in
+`hstack-exec` or the exact-tree runner. For a broader selection through `vitest.core.config.ts`,
+use `env HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1` when it runs source
+daemons.
+
+From the coordinating checkout, route a literal suite from a sparse lane with
+this command.
+
+```bash
+./apps/stack/bin/hstack-exec --repo="$lane_path" --cwd=packages/tests -- \
+  node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts \
+  suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts
+```
+
+The heartbeat wrapper retains its composed validation class and keeps the
+worker's writer through global setup. A suite that needs an additional host
+executable declares it on its first line, for example
+`// @happier-test-required-tools docker`. Put the tool declaration after the
+preparation declaration when the suite uses both.
+
 On POSIX, public source-test preparation (`prepareNativeCustody` in
 `apps/cli/src/test-setup.ts`) makes this Machine's Go process-custody helper and
 Rust Session holder current, each keyed on its recorded input identity and output
@@ -96,7 +122,8 @@ Session target artifacts (the Linux musl holders and target custody helpers, two
 cross builds each) are prepared only when the Vitest selection can include a
 placed-Session test (`SESSION_TARGET_TEST_FILES` in
 `apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs`; whole-suite,
-directory and name-only selections include them). Such a test calls
+directory and name-only selections include them). This includes the slow core
+Docker Sandbox journeys when they launch a source daemon. Such a test calls
 `assertSessionTargetArtifactsCurrent` and refuses stale artifacts itself. Source
 global setup only consumes this Machine's prepared executables and fails visibly
 if one is missing or stale; it does not compile again. Windows source global
@@ -171,10 +198,13 @@ on that tree and attributes a confirmed regression to the introducing commit.
 The runtime entry log prints the failing graph and its diagnostic on the first
 RED. A worker that cannot complete the check reports `not run`.
 
-On `v0.3`, the private-index publisher renders the Action auto-approval list and
-the SDK root browser barrel from the candidate tree before taking the publication
-lock. Both runtime files publish with their source. The rolling writer handles
-the remaining projections. It renders bundled manifests before the website Action catalog so the catalog
+On `v0.3`, the private-index publisher publishes authored source after its quick
+checks, without rendering the registered generated files. The rolling writer
+regenerates them for everything that landed, so the newest commits can carry
+outdated generated files for some minutes. The SQLite and MySQL schemas are the
+exception: installs refuse a stale copy, so run `schema:sync` and commit them with
+the `schema.prisma` change. A packet that imports a generated
+module that doesn't exist yet is rendered before it publishes. The writer renders bundled manifests before the website Action catalog so the catalog
 can read their declarations in the same captured tree.
 
 When publishing to another ref, include refreshed generated files in the packet.
@@ -184,17 +214,28 @@ outputs against the new parent and retry.
 
 ### Routed development worktrees
 
-Start each new packet in a detached sparse worktree. Run this from the
-coordinating checkout and include any additional folders the packet needs.
+Keep one detached sparse worktree per writer and reuse it across fixes, retries
+and reviews. Hold a second one only when it lets independent work proceed. To
+advance an existing lane, fetch `origin/v0.3`, then run
+`node scripts/workspaces/laneWorktree.mjs refresh <lane-or-path>` from the
+coordinating checkout. Refresh keeps unlanded edits, drops edits already on
+origin, and reports conflicts before advancing. For a new lane, include the
+additional folders your work needs.
 
 ```bash
 node scripts/workspaces/laneWorktree.mjs create <lane> \
   --sparse=apps/ui/sources/components/sessions/export --sparse=scripts/testing --sparse=apps/stack
 ```
 
-On the controller, choose the leaf directories you need. The command rejects
-whole `apps/ui`, `apps/cli`, `apps/server` and `packages` sparse selections.
-Use the exact-tree runner below to test against the full source on a worker.
+Without a directory selection the command creates a sparse tool-only lane with
+`scripts/testing`, `apps/stack` and the required preparation inputs. Add the
+directories you plan to edit. On the controller, choose leaf directories.
+The command rejects whole `apps`, `apps/ui`, `apps/cli`, `apps/server` and
+`packages` sparse selections.
+The lane includes the tracked inputs used by dependency and validation
+preparation, including the bundled plugin tooling used by UI and CLI checks.
+Keep the checkout scoped to the files you edit. See [choose a focused run or an
+exact tree](#choose-a-focused-run-or-an-exact-tree) for the execution route.
 
 The command reports the checkout path and its committed base. Keep your edits
 and patches there. Ask peers for prerequisite patches when needed. Packets
@@ -209,24 +250,68 @@ If no installation matches, the launcher exits 75 with `HSTACK_WORKER_REQUIRED`.
 Use the exact-tree runner below with your patch. The launcher leaves the
 controller's installations unchanged.
 
-Run the packet's [exact RED and GREEN checks](#run-tests-against-an-exact-tree)
-from the lane directory. For other routed checks use
-`./apps/stack/bin/hstack-exec --repo="$lane_path" -- <command>` from the
-coordinating checkout. For live previews use the next shared cut or an approved
-test bed with your declared lane overlay.
+Run ordinary focused checks from the coordinating checkout with explicit test
+paths relative to the package root.
+
+```bash
+./apps/stack/bin/hstack-exec --repo="$lane_path" --cwd=apps/ui -- \
+  pnpm exec vitest run sources/path/to/spec.test.tsx
+```
+
+The Protocol type check takes the same quick slots. It compiles your lane's
+tree and, only when that has errors, its base. Errors that the base already
+has don't fail it. Exit 0 means no added errors, 1 means your change adds
+errors, and 75 means the check did not run.
+
+```bash
+./apps/stack/bin/hstack-exec --repo="$lane_path" --cwd=packages/protocol -- \
+  pnpm run typecheck
+```
+
+It doesn't check whether generated files are current; the rolling writer owns
+those. The coordinating checkout keeps the scheduled route, because it holds
+everybody's edits.
+
+On a Linux controller with automatic worker routing, a direct, read-only
+Vitest run from a sparse lane takes the lane's committed base and its current
+tracked and unignored edits. The worker has the full source tree and can reuse
+a compatible prepared installation. A missing named test fails before worker
+placement.
+For live previews use the next shared cut or an approved test bed with your
+declared lane overlay.
+
+On Linux rotational workers, a directly routed finite Vitest run using the
+prepared installation yields its writer turn after workspace preparation and
+before starting the test. This includes pnpm scripts in the prepared package
+whose entire command is `vitest` or `vitest run` with no pre or post hooks.
+A plain `npx vitest run` from `apps/ui` can use the
+prepared workspace executable and yield at the same point. If that executable
+is missing or the command selects an npm package explicitly, the npm launcher
+keeps the write turn. The directly routed `packages/tests` Vitest heartbeat
+wrapper yields at the first test module, after global setup has built its
+dependencies. The routed UI unit script yields before the first shard, after
+browser bundle preparation and test discovery. The broker still reserves disk space, memory and CPU
+through test exit. Watchers, explicit snapshot updates, and download launchers
+keep the write turn.
 
 Submit the tested GREEN patch with `node scripts/git/commitFromPrivateIndex.mjs
 --message-file <file> --patch-file <green.patch>` in its own systemd user unit
-from the coordinating checkout. Verify the commit on origin, then run
+from the coordinating checkout. Verify the commit on origin, then continue with
+your next change. When your work ends, run
 `node scripts/workspaces/laneWorktree.mjs release "$lane_path"`. After three
 days without a landing, park the patch before releasing the checkout.
 
+On `v0.3`, run the same command with `--dry-run` when preparing a READY
+packet. Include both `Lane: <board name>` and `Security-Review: <status>`
+as Git trailers in the message file. Missing trailers stop the dry run
+before it checks the candidate's source.
+
 Ordinary commit packets can prepare against the current ref while earlier
-tickets wait to publish. The gate releases a preparation slot when the
-check completes. A later packet can publish first only when the gate
-rechecks that its preparation and each preceding packet's overlap evidence
-are disjoint at the exact current parent. Overlapping packets keep their
-publication order.
+tickets wait for preparation. The gate checks a prepared packet against
+the current parent and publishes through one ref lock. It reuses verified
+outputs when their inputs still match and prepares affected outputs again
+when they change. A full render that needs another pass reserves the next
+full preparation opening while ordinary packets can still publish.
 
 Routed commit preparation also watches its SSH session for worker output,
 including observed compiler CPU progress. After the measured preparation
@@ -242,14 +327,12 @@ same arrival, ends its own stalled worker, and retries the frozen packet.
 If its ref update already succeeded, recovery verifies that commit and
 finishes reconciling its index.
 
-When a lane needs a full controller checkout, pass `--allow-full-reason=<reason>`.
-The command reports the reason before creating the tree. Broad lane checkouts
-include every workspace and omit archived lane12 screenshots and three legacy
-GitHub banner images. To work on archived captures, select their directory with
-`--sparse=.happier/design-lab/lane12-final/live`. If you need both the archives
-and every workspace, run `git sparse-checkout disable` inside your lane worktree.
-Add `--with-install`
-when that full checkout needs its own tools for exact-tree publication. It
+When the active controller disk policy permits a full lane checkout, create it
+through `laneWorktree.mjs` with `--allow-full-reason=<reason>`. Broad lane
+checkouts include every workspace and omit archived lane12 screenshots and
+three legacy GitHub banner images. To work on the archived captures, select
+their directory with `--sparse=.happier/design-lab/lane12-final/live`. Add
+`--with-install` when an approved broad checkout needs its own tools. It
 installs the frozen lockfile offline with hard links to the
 existing host pnpm store, including development dependencies. It skips lifecycle
 scripts and builds. If the store is missing a locked package, creation reports
@@ -264,6 +347,10 @@ After the lane relinquishes the checkout and all users have exited, run
 `remove <path>` from outside it for immediate closeout or `release <path>` to
 allow a later pressure sweep. The lane owner or coordinating maintainer must make that
 release decision. Age and the absence of open files never confer release.
+An explicit release and the background sweep check for open handles outside
+the registry lock, then confirm the same release and recheck handles under the
+lock before removal. The sweep yields between checkouts when a lane waits for
+the registry.
 Closeout keeps the HEAD, tracked changes and staged changes in the Git common
 directory's `p03-lane-archives/`. It can copy ordinary Markdown and text
 evidence or patches from the released checkout's `.project/tmp/`.
@@ -346,11 +433,9 @@ no existing memory-waiting demand, on slot releases, after disk reclamation and
 on shared recovery ticks. Further arrivals
 share that observation while memory demand is queued; withdrawing an unreserved
 waiter does not resample capacity. Placement and status reuse the same sample.
-Named worker placement sends the target's configured host reserve. The broker
-sizes the command by the same identity and hard memory limits as acquisition
-and returns whether the host can ever fit it. A physically eligible host with
-low available memory remains eligible and queues the work. Older brokers
-continue to supply the host and jobs-slice ceilings.
+Named placement and acquisition use the same class history, emergency level
+and outstanding grants. A host whose physical capacity can satisfy a request
+stays eligible during a temporary shortage. The broker queues the work.
 Queued clients block on sockets; they do not start their own process-tree census, filesystem
 waiter record or catch-up poll. Relevant workspace-resource changes wake only
 blocked demand that consumes those resources. Replacing the launcher affects new
@@ -617,16 +702,33 @@ refusal while a later synced correction can install. Cold trees retain explicit
 bootstrap, and refresh-disable flags remain effective.
 On Linux workers, dependency installation and UI repairs that may restore
 package bytes acquire `dependency-install` admission before taking the writer.
-Work with an existing grant reuses it. Healthy dependency readiness takes no
-installer admission.
+If another validation took the command replica while a cold basis install was
+queued for capacity, the install releases its grant before waiting for that
+replica writer. It can reuse a newly prepared basis or readmit at its original
+arrival. A cold install inside an admitted exact phase reuses the compute grant
+and requests space for the install. When live reservations block that request,
+the broker finishes any ongoing scratch measurement so checkout blocks already
+counted in filesystem usage are credited. If space is still short, it refuses
+the install without waiting for another grant to exit. Healthy dependency
+readiness takes no installer admission.
+On Linux, ordinary private source tests and shell-wrapped Playwright UI
+commands release their temporary dependency view before waiting for compute
+so another command can use the replica. The broker grants the replica writer
+and compute together, and the test remounts the prepared installation.
+A missing prepared installation requires fresh preparation. CLI and
+`packages/tests` source tests with borrowed
+dependencies prepare their current native and source outputs under this
+grant, then run the test. The worker's dependency view and admission client
+must support this setup operation. A worker with older tooling stops before
+validation admission. Server and other browser tests retain their prepared view.
 Command admission and long-lived source CLI execution hold
 no dependency reader lease. Each entry-load graph takes the owner's shared reader
 scope for its actual imports, releases it when the graph finishes, and checks
 publication again before the next graph. Both
-remote command entry points finish dependency and workspace preparation before
-reserving the payload's heavyweight admission envelope. Preparation's compiler
-leaves retain their own admission. Existing refresh-disable flags and resource
-admission remain in effect.
+remote command entry points finish dependency preparation before reserving the
+payload's heavyweight admission envelope. Workspace preparation that runs
+before the payload grant keeps the compiler leaves' own admission. Existing
+refresh-disable flags and resource admission remain in effect.
 
 Native Node tests derive workspace preparation from their reachable authored
 imports through `nativeTestInputs.mjs`, rather than the containing app's full
@@ -794,16 +896,16 @@ heartbeats; ticket joins/removals, holder changes and the existing catch-up
 still drive admission and departed-owner recovery. When a queued writer blocks
 a free lock, the wait diagnostic identifies that queued owner explicitly.
 
-In current 0.3 development, the broker's memory sample uses the lower of host
-`MemTotal` and the finite `memory.high`/`memory.max` limits of the launcher's
-`happier-jobs.slice`. Available memory is the lower of host `MemAvailable` and
-cgroup headroom (`limit - memory.current`, clamped to zero). Queued admission
-clients whose own cgroup is inside that slice (remote dispatch wrappers run there)
-return their PSS to that headroom; clients elsewhere receive only the host credit.
-The provisioned `MemoryHigh=80%` is why broker availability sits below host
-`MemAvailable` (nl1: a 100.2 GiB slice limit on a 125 GiB host). An absent or
-unlimited jobs cgroup retains host sampling. This source feeds capacity refusals,
-achievable memory and reservations; callers do not apply separate limits.
+In current 0.3 development, Linux worker admission uses live host
+`MemAvailable`. Each grant must leave the smaller of 10 GB (9,765,625 KiB) and 15% of `MemTotal`
+after its own peak and the outstanding growth of every active grant.
+Live available memory already accounts for resident pages. The broker holds
+only the positive difference between each grant and its current working set.
+An open QA browser whose CPU stays below 1% of a core for a one-minute sample
+counts only with its current working set. It holds room for its class peak
+again at the first busy sample.
+`MemTotal` bounds physical capacity. The jobs slice's `memory.high` and
+`memory.max` are kernel crash guards. They do not reduce the admission budget.
 Existing broker processes load this change only on replacement through the
 client-owned socket succession path.
 
@@ -822,6 +924,30 @@ A missing link keeps local startup for unconfigured hosts. A broken or invalid
 link reports broker unavailability instead of starting the requesting replica's
 version. Repair the link or mirror to resume. Older clients without this lookup
 must drain before relying on the binding across all replicas.
+
+On a rotational worker an exact run holds the writer turn while it checks out
+and prepares its tree. It gives the turn back before a test suite runs, in
+every resource class. Installs, builds, typechecks and suites that write by
+design keep it.
+
+An hourly clean-up on the controller starts `worker_disk_reclaim.mjs` on a Linux
+worker with less than 100 GB free, at idle I/O priority. It removes run folders
+older than seven days from the mirror's `.project/logs/e2e`, then unreferenced
+source bundles, revision bases and installations, oldest first, until 200 GB is
+free or nothing more is removable. The controller passes its retained QA cuts in
+`HAPPIER_STACK_RETAINED_QA_CUTS`. Without them the sweep removes nothing.
+Admission never starts a sweep.
+
+The worker broker shares disk reservations per filesystem across the OS
+account's checkouts. A finite producer with a measured disk footprint can
+pass its additional write budget to `runHostAdmittedTask` and hold the grant
+until its callback settles.
+
+On rotational Linux workers, a Home or paired App Seat stays queued with its
+original arrival while the shared source producer is busy at the time of the
+offer. An App-only seat can still start. The detached Home service acquires
+the publication lock itself. Once granted, the seat keeps its writer turn
+and disk reservation through startup, including any later lock contention.
 
 In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
@@ -842,9 +968,9 @@ That slot reserves memory and CPU immediately, and the exemption survives broker
 succession on the existing lifetime socket. Other offers count outside pressure.
 When a protected head must wait for a compiler whose release estimate is
 missing or has elapsed, a follower can use only the memory and cores that will
-remain after the compiler exits and the head starts. The broker keeps every
-other live grant charged at its envelope and checks the jobs slice, physical host floor,
-and CPU budget. Outside memory growth can consume that surplus. The same
+remain after the compiler exits and the head starts. The broker charges
+pending launches and checks live host memory
+and the CPU budget. Outside memory growth can consume that surplus. The same
 memory pressure gate and per-scope limits still apply.
 Broker status exposes `headWait` with the capacity check and its observed
 threshold. It identifies a blocking slot and its lifecycle phase when that
@@ -853,6 +979,10 @@ the job cgroup's lifetime `memory.peak` as `cgroupMemoryPeakBytes`, including
 on failed completion when the scope is still readable. An unavailable peak
 is `null`. Existing sampled RSS and working-set fields keep their own units
 and sampling semantics.
+A completed job sampled at least every two seconds records its peak working set
+as its price: anonymous, shared and unreclaimable kernel memory. A job with a
+larger gap records the cgroup's lifetime peak, which includes page cache.
+Working-set prices use successful completions only once a class has one, keeping failed and unterminated observations in the log and using them for pricing only while the class has no successful samples.
 
 In 0.3 development, `completedAt` records when the slot was released. Join
 memory rows to grant provenance by host and `executionId`. When `admittedAt`
@@ -878,7 +1008,11 @@ For duplicate-demand measurement, run the native admission client with
 The sample includes waiting entries and terminal completions observed in the
 last 15 minutes of this broker's lifetime. `observedSince` and `sampledAt`
 describe the covered interval. For each local waiter this opt-in sample
-includes its arrival and the last observed admission check (`waitCheck`).
+includes its arrival, resource class, queue position, and the last observed
+admission check (`waitCheck`). The waiting runner logs its rank and estimated
+start when its rank changes. `expectedStartMs` is milliseconds from the sample,
+using the host's CPU and memory projection. It is null when duration evidence
+is missing or a disk wait prevents a forecast.
 Controller-only waits are outside this sample. A point observation does
 not establish how long a job could have run on another worker.
 A complete key uses one of an entry's Git
@@ -924,10 +1058,14 @@ In current 0.3 development, the Linux broker protects a waiter's turn once it
 has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful
 targeted-validation wrapper durations measured on 2026-11-13, including both
 preparation and admission. Overdue waiters are served in arrival order across
-classes, after named queue-first submissions. While an achievable protected
-head lacks its minimum memory in the jobs slice, a younger job cannot borrow
-that memory based on a supplied or learned duration. The broker can still use
-surplus that fits alongside the head after a required compiler release.
+classes, after named queue-first submissions. While an achievable head
+lacks its minimum memory, a later job may use the free memory only if its
+recorded duration ends before the head's projected start. Shared runtime
+producers keep their full hold. Open QA browsers have no projected end, so
+memory that only a browser can free doesn't hold back such jobs. The broker can also use
+surplus that fits both now and alongside a protected head after a required release.
+This applies to started payloads as well as compiler reservations. The running
+slot's admitted floor must preclude coexistence with the head.
 When the slice fits and the head waits for physical host memory or a protected
 non-producer waits for CPU, a later job can backfill if it fits current
 capacity and its recorded duration fits before the head's projected start.
@@ -987,21 +1125,21 @@ On `v0.3`, the `--rolling-generated` verifier has its own lock and publishes
 website Action data, Plugin SDK Action DTO types, API documentation, workflow
 starters, and bundled plugin manifest assets in one follow-up commit. It renders from the newest committed
 tree. If the branch advances without changing any generator input, the writer
-applies the finished projections to the newer parent. It renders again if an
-input changed and leaves the branch alone when the projections are current. Its
+applies the finished projections to the newer parent. If an input changed, it
+lands the proven copies on the current tree, except files that changed there, and
+renders again. It leaves the branch alone when the projections are current. Its
 expanded checkpoint starts with a full verification. Ordinary source packets
 leave these paths to the writer unless a source change needs a matching generated
 module to pass the import check.
 
-The Action runtime allowlist, synchronous and asynchronous family tables,
-RPC registration table, SDK browser barrel, and public toolchain metadata land
-with the source that changes them. These projections render before the
-publication lock. A failed runtime projection prevents the source commit from
-landing.
-The Protocol package export check remains in source publication. Generator and
+The writer also owns the generated files that run in the product: the Action
+runtime allowlist, family tables, RPC registration table, SDK browser barrel,
+public toolchain metadata and Protocol package exports. Generator and
 publication failures appear on the board and in `verdicts.log`. Healthy families
 can land during a failed batch, while the checkpoint waits for the failed families.
-An import failure names the importing file. A changed failure posts a new RED.
+The proof checks the rendered outputs and the files that
+import them. Broken imports elsewhere stay with the ordinary checks and do not
+hold back `refs/p03/generated-current`. An import failure names the importing file. A changed failure posts a new RED.
 Successful rechecks log `ROLLING-GENERATED-GREEN`, and follow-up publications log
 `ROLLING-GENERATED-LANDED`.
 A complete compiler and broad verdict on integrated HEAD covers its landed
@@ -1029,21 +1167,18 @@ the active project in the default verifier log. During quiet compilation or
 preparation, a worker samples CPU for its own descendants at the admission
 broker's cadence. A turn with no reported progress for the broker's idle
 window closes that worker's SSH custody lifeline and records
-`worker-progress-stalled` as incomplete. The scheduler can then take the next
-exact request and retry the unfinished rolling scope.
+`worker-progress-stalled` as incomplete. The scheduler can retry the unfinished rolling scope on its next eligible turn.
 
 Waiters that have waited past their class’s longest recorded successful run
 are served first in arrival order. A waiter must be eligible to hold capacity
 before its age can block smaller admissions. Waiters above achievable memory
 keep their queue age and floor while eligible jobs use free capacity. Classes
 with no recorded duration use the existing head-reservation rules.
-The broker evaluates a compiler's minimum host headroom against physical memory
-and its job reservation against the jobs slice. For a managed compiler, physical
-headroom must cover its budget plus the larger of the configured host reserve
-and the growth still reserved for active jobs. The jobs slice uses the measured charge below
-when an admitted scope becomes observable. While either memory check fails, the compiler
-keeps its arrival but lets fitting work pass. A host headroom request above
-physical RAM receives a capacity refusal. Before recording the compiler grant,
+The broker accounts for a managed compiler's reservation alongside other
+pending launches. A compiler waiting for memory keeps
+its arrival while fitting work can pass. A reservation that cannot fit above
+the emergency level on an empty host receives a capacity refusal.
+Before recording the compiler grant,
 the broker rechecks host headroom. If headroom fell after the offer, a waiting
 request releases the offer and keeps its queue age. A non-waiting request gets
 a busy result. The compiler's dedicated scope still enforces its memory cap.
@@ -1054,7 +1189,22 @@ loads beyond the share cannot reserve capacity as head.
 The shared runtime producer (`source-bundle` running
 `apps/stack/scripts/build/build_source_runtime.mjs`) and the shared web export
 (`source-web-export` running `apps/stack/scripts/build/build_source_web_ui.mjs`)
-are served before ordinary waiters. The rolling HEAD typecheck
+are served before ordinary waiters. For a pnpm revision on a Linux source
+mirror, the revision installer checks for a completed installation with
+matching inputs before requesting a `dependency-install` grant. The remote
+producer pins that installation through the compiler wait, runtime publication,
+and any web export it was asked to publish. Managed runtime publications,
+exact validation admission and dependency mounts, and routed replica readers
+share the selected worker target's `cliHomeDir/stack-state` revision install
+store. A missing or incomplete
+installation requests the cold-install grant. After getting the grant, the
+installer checks for a completed match again before fetching the archive or
+installing dependencies.
+The runtime producer reuses a completed exact bundle before seeking build
+capacity. A new revision capture stages only its requested components and
+their required inputs. A daemon-only capture skips Home's Prisma generation.
+
+The rolling HEAD typecheck
 (`scripts/workspaces/commitPackageTypecheck.mjs`) requests priority admission for
 its shared baseline. Each batch starts from the newest HEAD and keeps that exact
 revision through the verdict. Concurrent scopes prefer separate worker
@@ -1067,6 +1217,10 @@ Use the private-index writer for the exact hunks you own.
 ```bash
 node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt --patch-file change.patch
 ```
+
+Reserve `--queue-first` for a designated fleet repair blocking other publishers.
+It puts a new render ticket ahead of ordinary waiters. It does not interrupt an
+admitted head, change a running ticket, or skip any checks.
 
 Generate your patch with Git diff context. Pass `--base <sha>` when the patch
 was authored against an earlier ancestor of HEAD. Use `--dry` to validate and
@@ -1087,7 +1241,22 @@ wait notice includes the dependency writer's systemd unit or invocation when
 available. The writer takes
 one publication lock after preparation. If the parent moves, it
 replays against the new parent and reuses checks only while their inputs still
-match. A conflict returns `stale_base`. Refresh the patch and resubmit it.
+match. A source packet with no generated changes carries no generated entries
+into replay. The gate can reuse that work when the writers can account for the
+parent's changes from their recorded inputs. When a full render has to repeat,
+the gate reserves the next full
+opening until publication settles or preparation waits for disk or dependency
+refresh. Already running renders and quick publications can continue.
+During a multi-plugin retry, new scoped plugin edits wait for its reservation
+to clear before borrowing a quick seat. Other scoped work can continue.
+When both the patch and its new parent modify a generated file owned by a
+registered publication renderer, the gate can regenerate that file from the
+merged source. An unresolved conflict returns `stale_base`. Refresh the patch
+and resubmit it.
+The first corrected submission can reuse the refused packet's preparation
+position on v0.3. Keep the same Lane trailer, commit subject and authored
+paths when refreshing the patch. A refusal during preflight before admission
+has no queue position. Existing preparation seat holders keep their seats.
 Merge packets require their original first parent. On v0.3 the gate pushes
 fast-forward only before updating the local ref by compare-and-swap. It can
 fetch and fast-forward to a competing publication if local work permits it.
@@ -1095,16 +1264,35 @@ The writer logs the recovery command before moving the checked-out ref and
 reconciles the checkout and shared index after publication. Send dependency
 reconciliation conflicts to the dependency refresh owner.
 
-When the writer posts a held-checkout ASK, the landing lane reconciles its
-missing hunks in the live checkout and verifies them against the landed commit.
-A file that still matches the commit's parent is missing those changes. Preserve
-foreign edits and intentional origin-only reversals. Escalate conflicts without
-an owner to P03 ORCH. `--sync-commit` realigns only the shared index.
+After publication the private-index writer applies landed changes, including
+deletions, when the live file still has the exact parent bytes and the shared
+index carries the landed entry. For unstaged text drafts the writer also
+applies disjoint edits when the three-way merge adds exactly the missing
+landed hunks at their translated positions. It preserves staged changes,
+competing edits and unproven deletions. A landed commit with held
+paths emits a `checkout-reconciliation` publication segment with verdict
+`landed-with-checkout-holds` and the path and reason for each hold. The writer also
+directs follow-up to the landing lane with `HSTACK_COMMITTED_CHECKOUT_REVIEW`
+and a board HOLD for unresolved paths. Only missing additions trigger an urgent board post. The
+landing lane reconciles held hunks in the live checkout, preserves foreign edits
+and intentional origin-only reversals, and verifies the result against the landed
+commit. Escalate conflicts without an owner to P03 ORCH. `--sync-commit` realigns
+only the shared index.
 
-Generated files that run in the product land with their inputs. The rolling
-writer derives informational output, including the website catalog. Cold entry-load
+Source lands first; the rolling writer then derives every registered generated
+file, including those that run in the product. Cold entry-load
 workers release their admission and exact checkout lease between stages, and
 the first execution arrival survives dependency preparation.
+
+Each landing starts `--rolling-types` unless one is already running. It compares
+the TypeScript files changed since its last completed verdict, and their direct
+importers, at one exact HEAD. Commits that land during a comparison share the
+next one, which runs in a new process with the current tooling. A new error goes
+to the lane that last changed the file in that range, or to P03 ORCH if the
+range left the file alone. `ROLLING-TYPES` lines in `verdicts.log` name the
+base and HEAD. An `INCOMPLETE` line means the comparison did not finish, and its
+range stays in the next one. Importers reached only through a barrel are left
+to the complete package and app check below, which can take hours.
 
 The rolling verifier checks the newest committed HEAD for package and app
 type errors, entry-load failures, producer closure, stale generated outputs,
@@ -1118,7 +1306,8 @@ from that tree. The verified ref advances after a complete green batch. Red comp
 attribution uses the recorded batch bounds. The executor ranks eligible hosts
 using available capacity and expected admission. Apps publish their accepted
 compiler results as their scopes finish. Package completion ages independently
-from the whole-HEAD verdict. The rolling coordinator stays active between commits
+from the whole-HEAD verdict. The rolling coordinator stays active between commits,
+restarts between batches when `scripts/workspaces` or the installed compiler changed,
 and posts one board HOLD when a package reaches three hours without a completed
 result. Disk advisories run after publication.
 
@@ -1164,9 +1353,8 @@ the host. Queue time is excluded. A stall logs measured elapsed and CPU values a
 recorded duration and peak, releases the admitted job and returns typed
 incomplete to the report.
 Priority waiters keep arrival order within their rank. An eligible priority
-head pledges releases immediately. A waiter below its physical host floor
-keeps its arrival but has no pledge, even when running jobs could release
-enough memory for it later. Fitting work does not need a duration estimate
+head pledges releases immediately. A managed compiler below its memory
+requirement keeps its arrival and waits without a pledge. Fitting work does not need a duration estimate
 to pass this waiter.
 The Expo dev-startup web UI build also ranks as a shared producer because
 borrowed-UI lanes wait on its output. Waiting clients reconnect to a successor
@@ -1181,8 +1369,14 @@ higher: the routed body exports the run's admission class to its
 bootstrap and preparation as `HAPPIER_ADMISSION_PREPARES_CLASS`, the client sends it as
 `preparesClass`, and the broker takes the maximum over waiting requests for the same
 step (same class and publication locks, or the same command identity without locks).
-Other classes ignore the field. The broker serves overdue waiters first in
-arrival order. Within the 22m24s bound, QA reload preparation
+Other classes ignore the field. The broker serves overdue waiters in arrival
+order. After an overdue grant, one fresh focused test can run before the next
+overdue waiter if it fits. This reserves no capacity and leaves queue-first
+preparation ahead of both. Ordinary focused work from a sparse worktree gets
+the first fitting turn ahead of explicit exact validation. After a focused
+grant, an aged exact request gets its existing opportunity to run. A failed
+offer does not spend either turn. Named queue-first work and ready retained
+turns keep their priority. Within the 22m24s bound, QA reload preparation
 (`source-reload`) and learned wait durations can precede rank. The overdue rule
 prevents sustained ranked arrivals from starving rank-0 work
 (in one November 2026 measurement, package-dist and
@@ -1234,6 +1428,19 @@ window queue and incident audits compare. Sealing and expiry print one
 `[execution-provenance]` line. Read the latest rows with `tail -n`; for a time window
 across segments use `node apps/stack/scripts/utils/dev_targets/execution_provenance.mjs
 --since <ms|ISO time> <stack>/dev-target-command-load-native`. Never load a segment whole.
+Ordinary sparse focused tests write `routed-focused` arrival, grant and terminal
+records to this same audit. While a request is attached, the controller writes one
+`offer-refused` row per worker for each distinct result code and capacity reason.
+Join these rows and grants by `executionId` and `target` to see which workers
+received offers. Older controllers omit refusals, so missing rows alone cannot
+prove a worker was skipped. For fixed arrival windows, count the original
+arrivals and use controller monotonic elapsed time for offers, grants and outcomes.
+Compatible Linux workers also report `test-start` when the exact Vitest reporter
+initializes, before test collection. The row carries controller elapsed time to
+receipt and worker elapsed time from checkout start to reporter initialization.
+Older carriers can settle without an observed start.
+Count a typed worker verdict as test evidence. A failed setup, pending request,
+legacy opaque exit or grant alone provides no assertion verdict.
 The existing load sentinel watches one broker stream per configured POSIX target
 and posts each overrun slot once per sentinel lifetime. Slot changes and one
 broker-derived threshold wake push updates without polling or rerunning source
@@ -1466,7 +1673,17 @@ In 0.3 development, a direct `hstack-exec` invocation from a configured Mac work
 
 In current 0.3 development, active execution-host delegation retains a running guest when only capacity or toolchain updates are pending. It warns with the pending update instead of requiring provisioning or a VM restart before Stack control and command execution, including 0.2 commands using the 0.3 controller. Each guest command still enforces its own tool requirements. Doctor continues to report full provisioning compliance; candidate execution, unavailable guest session management, creation identity drift and security configuration drift remain blocking. The existing known legacy Lima service-forward cutover exception remains transport-specific. Delegation does not apply updates or restart the guest.
 
-The development launcher also accepts `--repo=/absolute/sibling/checkout` before its other options. That checkout has a separate command placement policy and mirror on the configured command-placement subset; change the subset through `dev-targets placement set commands ... --repo=...`. Its Mutagen project uses the same ignore policy and `no-watch` at both ends for targets without service placements, including unused targets. These targets synchronize at explicit sync or command-admission barriers. Templated Mutagen monitors select owned names in the template so temporary session absence during project replacement does not terminate observation. Service placements retain their configured hosts and roles, with source watching for service targets, but each destination uses the sibling checkout's name under that host's configured mirror parent. Linked Git worktrees can share a Stack identity; inheriting its service placement never grants two alphas the same destination. Hosts excluded by the command policy remain available only through their supported explicit placements. The project seeds each new session once, then crosses the existing selected-target synchronization barrier on dispatch. Admission, AUTO retries, custody and dependency freshness remain 0.3-owned. When a routed command needs dependencies or workspace preparation, the selected worker checks the synchronized Protocol exports after dependency setup. This applies to the primary checkout and to siblings. Dispatch leaves authored files unchanged on both machines. If the check reports stale exports, run `pnpm --filter @happier-dev/protocol generate:exports` in the source checkout and rerun the command. External Protocol preparation holds replacement custody on the sibling checkout; it borrows lender read custody only while mounting tools. The finite preparation uses the shared build-input publication check, so a dependency refresh can proceed during the build and a successful preparation spanning changed dependencies is rejected with `BUILD_INPUTS_CHANGED` for a visible rerun. Routed dependency readers borrow the worker's current dependency publication with matching install inputs for the duration of the command, including native tests, typechecks and opaque readers. The existing shared installation owner prepares different dependency inputs once; publishers and dependency writers keep their own preparation. The replica owns its source links, runner caches and generated outputs. A command-owned replica with an older private installation holds its module views aside while it uses shared tools, then restores the original paths without installing into them. View staging stays on the replica filesystem; command scratch supplies its lifetime even on a different filesystem. Its next preparation retires interrupted mounts after command scratch custody releases them. Abrupt termination can leave original module views in the holder until replica retirement; their installation data is preserved, rather than promising restoration after a crash. When the last dispatch reservation on a worker settles, completion retires the marked command replica at that destination. Collect needed workspace files during the command or write them to an explicitly retained output path. An unknown remote outcome keeps its reservation until custody settles. Later sibling dispatches also sweep replicas whose source disappeared or whose admission and completion are older than the one-day recovery window. Per-source lifecycle custody serializes reservation publication with retirement. An offline worker leaves its replica pending, including when that worker is outside the AUTO pool. When a host leaves the controller’s target configuration, the historical sweep releases its controller state without contacting that host. The historical sweep releases the global Mutagen project lock before worker transport. Completion holds that lock while it pauses the exact session and removes the replica. A single process census per worker batch retains replicas used by running commands, including commands that changed directory; unavailable process visibility retains the batch. From 0.2, the optional thin `apps/stack/bin/hstack-exec` delegates when its executable 0.3 sibling exists. Without that sibling, or with `HAPPIER_ROUTED_EXECUTOR=0`, it executes locally with native stdio, exit and signal behavior. Ordinary 0.2 package scripts are not automatically rewritten; invoke them through the wrapper.
+The development launcher also accepts `--repo=/absolute/sibling/checkout` before its other options. That checkout has a separate command placement policy and mirror on the configured command-placement subset; change the subset through `dev-targets placement set commands ... --repo=...`. Its Mutagen project uses the same ignore policy and `no-watch` at both ends for targets without service placements, including unused targets. These targets synchronize at explicit sync or command-admission barriers. Templated Mutagen monitors select owned names in the template so temporary session absence during project replacement does not terminate observation. Service placements retain their configured hosts and roles, with source watching for service targets, but each destination uses the sibling checkout's name under that host's configured mirror parent. Linked Git worktrees can share a Stack identity; inheriting its service placement never grants two alphas the same destination. Hosts excluded by the command policy remain available only through their supported explicit placements. The project seeds each new session once, then crosses the existing selected-target synchronization barrier on dispatch. Admission, AUTO retries, custody and dependency freshness remain 0.3-owned. When a routed command needs dependencies or workspace preparation, the selected worker checks the synchronized Protocol exports after dependency setup. This applies to the primary checkout and to siblings. Dispatch leaves authored files unchanged on both machines. If the check reports stale exports, run `pnpm --filter @happier-dev/protocol generate:exports` in the source checkout and rerun the command. External Protocol preparation holds replacement custody on the sibling checkout; it borrows lender read custody only while mounting tools. The finite preparation uses the shared build-input publication check, so a dependency refresh can proceed during the build and a successful preparation spanning changed dependencies is rejected with `BUILD_INPUTS_CHANGED` for a visible rerun. Routed dependency readers borrow the worker's current dependency publication with matching install inputs for the duration of the command, including native tests, typechecks and opaque readers. The existing shared installation owner prepares different dependency inputs once; publishers and dependency writers keep their own preparation. The replica owns its source links, runner caches and generated outputs. A command-owned replica with an older private installation holds its module views aside while it uses shared tools, then restores the original paths without installing into them. View staging stays on the replica filesystem; command scratch supplies its lifetime even on a different filesystem. Its next preparation retires interrupted mounts after command scratch custody releases them. Abrupt termination can leave original module views in the holder until replica retirement; their installation data is preserved, rather than promising restoration after a crash. A direct routed reader on a command replica can share its mounted revision installation with another reader that requests the same inputs. The replica writer publishes the links, then each command holds a checkout reader and pins that exact installation while it runs. A replacement of the same checkout waits for its readers. A separate replica can use a different installation concurrently. Native or generated-client preparation that writes dependency outputs keeps its existing writer custody. When the last dispatch reservation on a worker settles, completion retires the marked command replica at that destination. Collect needed workspace files during the command or write them to an explicitly retained output path. An unknown remote outcome keeps its reservation until custody settles. Later sibling dispatches also sweep replicas whose source disappeared or whose admission and completion are older than the one-day recovery window. Per-source lifecycle custody serializes reservation publication with retirement. An offline worker leaves its replica pending, including when that worker is outside the AUTO pool. When a host leaves the controller’s target configuration, the historical sweep releases its controller state without contacting that host. The historical sweep releases the global Mutagen project lock before worker transport. Completion holds that lock while it pauses the exact session and removes the replica. A single process census per worker batch retains replicas used by running commands, including commands that changed directory; unavailable process visibility retains the batch. From 0.2, the optional thin `apps/stack/bin/hstack-exec` delegates when its executable 0.3 sibling exists. Without that sibling, or with `HAPPIER_ROUTED_EXECUTOR=0`, it executes locally with native stdio, exit and signal behavior. Ordinary 0.2 package scripts are not automatically rewritten; invoke them through the wrapper.
+
+The lane worktree `release` command also retires the current project's command-only
+Mutagen sessions by exact identifier, including those still watching. It retains
+the project if the checkout has a routed reservation or another project is still
+syncing that checkout. A later dispatch prepares the project again.
+
+In 0.3 development, the POSIX launcher refuses an implicit command checkout
+when you invoke it from inside a different Git checkout. Run that checkout's
+launcher or pass `--repo=/absolute/sibling/checkout` to the shared launcher.
+`--cwd` selects a directory within the command checkout.
 
 For a 0.2 Yarn checkout, run the 0.3 executor from the linked checkout root,
 for example `../0.3/apps/stack/bin/hstack-exec --repo="$PWD" --cwd=apps/ui -- yarn typecheck`.
@@ -1482,15 +1699,28 @@ override, which test Home isolation preserves. A cached executable skips the
 installer. A download failure emits `HSTACK_PLAYWRIGHT_BROWSER_INSTALL_FAILED`
 and leaves the command's exit status to the runner.
 
-In current 0.3 development, each preparation recomputes the default sibling command
-pool. Only `dev-targets placement set commands --repo=ABSOLUTE_SIBLING` marks a
-persisted policy as explicit (`commandExecutionExplicit: true`); an unmarked
-generated policy is replaced on the next preparation. A removed target in an
-explicit policy reports an unknown-target error rather than silently rerouting.
+In current 0.3 development, each preparation inherits the executor checkout's
+current command policy and fallback for sibling commands. The inherited pool uses
+eligible POSIX command workers. The sibling's service placement is configured
+separately. Only `dev-targets placement set commands --repo=ABSOLUTE_SIBLING`
+marks a saved sibling policy as explicit (`commandExecutionExplicit: true`).
+Preparation refreshes unmarked policies. A removed target in an explicit policy
+reports an unknown-target error rather than silently rerouting.
 
 In current 0.3 development, sibling commands prepare only their selected target's replica root and retain existing producer-owned mirrors, including service watchers. Extending the project restores previously active peers without probing or bootstrapping them. Placement observes worker tools and resources through the established executor checkout; the selected source barrier then admits the replica root, seeds a new session, and flushes current source before starting the payload from the sibling's working directory. AUTO reports each selected replica-root bootstrap failure and tries another eligible target, including when a previous load probe was healthy. Root failures retain `DEV_TARGET_REPLICA_BOOTSTRAP_FAILED`; cold creation below the target's configured disk floor carries the worker's typed `WORKER_DISK_FLOOR_NOT_MET` reason, floor and free bytes through that failure. Existing ready replicas skip the creation check. Exhausted placement reports every attempted target. A failed selected-target flush excludes that worker with `reason=sync` and AUTO tries the next eligible worker. Explicit pins stay on their requested target. An unrelated unreachable peer receives no replica-root probe and does not block a healthy selection.
 
-Development command placement uses the native `apps/stack/bin/hstack-exec` owner, including POSIX commands launched through `dev-targets exec auto`. CPU load and used/available memory rank reachable targets. For a command that enters a Linux worker's admission broker, that broker supplies the CPU and queue facts: its unreserved CPU and its projected start for this command, counting only the waiters its class rank puts ahead and using the floor the broker would reserve. Only commands without admission are excluded from a Linux worker whose run queue exceeds its cores. `remote_commands.mjs` owns both workload classification and memory envelopes; its generated `native_command_policy.sh` is consumed by selection, Linux/WSL admission, and explicit local execution. The cold `package-dist` envelope is 7 GiB, rounded from a 7,290,444 KiB dedicated working-set observation for a dependency build on windows2-linux. Canonical runtime worker requests use `runtime-build` with an 18 GiB envelope: a successful full daemon build on Linux x64 peaked at 16,442,992 KiB of aggregate process-tree RSS. Adding its legacy 1,608,848 KiB unmeasured margin and rounding up to whole GiB gives 18 GiB. Two sequential public TS7 app checks on Linux ARM64 on 2026-10-09 observed largest process-tree metrics of 18,909,772 KiB for UI, 13,688,852 KiB for CLI and 14,179,616 KiB for server. Adding that same headroom and rounding up gives `compilation-ui` 20 GiB, `compilation-cli` 15 GiB and `compilation-server` 16 GiB. The owner decision applies those observations despite incomplete import graphs; they are not certified maxima and must be re-derived if a clean graph measures higher. Unscoped and mixed-package checks, commit finalizers, and unmeasured builds start with a 17 GiB cold `compilation` reservation. The 2026-11-19 controller maximum was 11,364,896 KiB of dedicated-cgroup working set across four completed compilation identities. The cold value rounds that maximum × 1.5 up to a whole GiB. Each broker learns independently from its local completed scopes. Serial projects within one package retain their package class. For UI typechecks, `resolveTypeScriptCliInvocation.mjs` selects the compiler once and the resource catalog consumes that selection: Microsoft retains `compilation-ui` at 20 GiB, while tsrs uses `compilation-ui-tsrs` at 12 GiB. The 2026-11-27 UI replay on a Linux build worker reached 10,678,538,240 bytes of cgroup `memory.peak` during declaration preparation, which includes the Node wrapper and concurrent dependency builds. Adding 20% and rounding up to whole GiB yields 12 GiB. The worker checks host availability for its configured floor plus the scope cap before starting the compiler workload. The cap and the Node heap budget apply to the admitted scope.
+Development command placement uses the native `apps/stack/bin/hstack-exec` owner, including POSIX commands launched through `dev-targets exec auto`. CPU load and used/available memory rank reachable targets. For a command that enters a Linux worker's admission broker, that broker supplies the CPU and queue facts: its unreserved CPU and its projected start for this command, counting only the waiters its class rank puts ahead and using the floor the broker would reserve. Only commands without admission are excluded from a Linux worker whose run queue exceeds its cores. `remote_commands.mjs` classifies workloads using the memory envelopes in `command_resources.mjs`. Its generated `native_command_policy.sh` is consumed by selection, Linux/WSL admission, and explicit local execution. The cold `package-dist` envelope is 7 GiB, rounded from a 7,290,444 KiB dedicated working-set observation for a dependency build on windows2-linux. Canonical runtime worker requests use `runtime-build` with an 18 GiB envelope: a successful full daemon build on Linux x64 peaked at 16,442,992 KiB of aggregate process-tree RSS. Adding its legacy 1,608,848 KiB unmeasured margin and rounding up to whole GiB gives 18 GiB.
+
+Two sequential public TS7 app checks on Linux ARM64 on 2026-10-09 observed
+maximum process-tree metrics of 18,909,772 KiB for UI and 13,688,852 KiB for CLI.
+Adding the same headroom gives `compilation-ui` 20 GiB and `compilation-cli` 15 GiB.
+These measurements used incomplete import graphs and remain estimates.
+On 2026-12-20 the U11 Home compiler on mac3-linux reached 20,447,236 KiB
+in its job cgroup before the kernel killed it. Rounding this lower bound up
+to whole GiB gives `compilation-server` a 20 GiB floor. With ordinary compiler
+headroom, a worker with sufficient capacity grants 24 GiB for a cold Home check.
+
+Unscoped and mixed-package checks, commit finalizers, and unmeasured builds start with a 17 GiB cold `compilation` reservation. The 2026-11-19 controller maximum was 11,364,896 KiB of dedicated-cgroup working set across four completed compilation identities. The cold value rounds that maximum × 1.5 up to a whole GiB. Each broker learns independently from its local completed scopes. Serial projects within one package retain their package class. For UI typechecks, `resolveTypeScriptCliInvocation.mjs` selects the compiler once and the resource catalog consumes that selection: Microsoft retains `compilation-ui` at 20 GiB, while tsrs uses `compilation-ui-tsrs` at 12 GiB. The 2026-11-27 UI replay on a Linux build worker reached 10,678,538,240 bytes of cgroup `memory.peak` during declaration preparation, which includes the Node wrapper and concurrent dependency builds. Adding 20% and rounding up to whole GiB yields 12 GiB. The worker checks host availability for its configured floor plus the scope cap before starting the compiler workload. The cap and the Node heap budget apply to the admitted scope.
 
 
 Cold app compiler requests use their declared class envelope until the broker
@@ -1527,8 +1757,9 @@ remains diagnostic.
 The broker sample lists `stalledJobs` with PID, resource class, admitted age and
 requester command identity. On its one-minute observation, it uses the last
 30 minutes of attributable Linux job-scope CPU. Below 1% of one core is idle.
-When the class has successful samples, the job must also be older than twice
-the greatest retained duration. A job with missing CPU data needs a fresh full
+When duration history is available, the job must also be older than twice the
+greatest retained duration for its identity. Jobs without identity history use
+the class maximum. A job with missing CPU data needs a fresh full
 window of attributable observations. Every transition into the stalled list
 appends to the private broker root's `stalled-slot-cpu.jsonl`, even with no
 snapshot consumer.
@@ -1548,7 +1779,8 @@ its launch. When the launcher's stdout or stderr is blocked, draining the
 output starts a fresh idle window. The broker still reports CPU idleness for
 the admitted scope during these waits.
 
-A new identity uses a median of related identities' typical working sets. Matching
+Until the class has kernel peak history, a new identity uses a median
+of related identities' typical working sets. Matching
 command entries with a containing project set come first, followed by the command
 family, the same project set, and the resource class. Each identity contributes
 one median regardless of how often it ran. The caller's requested floor or
@@ -1565,27 +1797,27 @@ keeps its script (`pnpm run test`), a script runner (`node`, `tsx`, `bash`) its 
 and any other program is identified by its name alone, so `pnpm exec vitest run
 <files>` is `apps/ui` + `vitest` whatever the file list.
 
-Working-set sample windows live in the broker root's
-`identity-kernel-peaks.json`. Old scalar lifetime peaks are ignored. The host
-operator can archive that reconstructible file beside the original when migrating
-to this policy. An offered job keeps its reservation through launcher setup.
+The broker keeps up to 20 successful job-scope `memory.peak` readings per resource
+class in `identity-kernel-peaks.json`, alongside its working-set and CPU
+history. It reserves the largest retained class peak, rounded up to KiB.
+Generic, CLI and UI focused validation use the largest successful kernel peak for the
+same component and command identity once available. Until then they keep the
+class estimate. This separates package checks from multi-process end-to-end
+tests without lowering the estimate for an unmeasured command.
+When a completion changes the estimate, the broker updates both queued jobs
+and parked offers before deciding which callers to wake.
+Full commit type comparisons reuse kernel peaks only for the same project set,
+regardless of order. A smaller comparison cannot size a larger one.
+Until a matching kernel reading exists, the existing reservation applies.
+Explicit compiler measurement runs still request their full measurement
+budget. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
 clients, the existing stall observer can also establish CPU progress between
 scope readings. A successor measures running scopes when it adopts them.
-Resident pages count once. Focused tests can leave setup together. During
-setup the broker reserves the working-set peak used to size each job,
-before rounding, with the class's cold estimate as a minimum and the
-actual grant as a maximum. Once a scope reaches that demand, the broker
-charges its current working set. Exact Node Vitest workers can also return
-unused setup memory when the first test body in the last command group
-starts. Earlier groups, skipped tests, ordinary output and failed setup
-do not release it. Without this progress signal the measured rule still applies.
-Keep room for the largest rise from a running job's charge
-back to its observed working-set peak. Peaks from
-different times do not add up. The scope's lifetime `memory.peak` includes
-reclaimable file cache and serves only as completion telemetry.
-Missing current scope data retains the
-grant or any higher observed peak. Before each subsequent fitting offer, the
+Starting a payload does not release its memory commitment. A working-set
+dip restores the corresponding growth charge until the slot ends. Missing
+measurements retain the full grant. The broker records peaks for future grants.
+Before each subsequent fitting offer, the
 broker samples memory and pressure again. Waiters that cannot fit still
 share the same observation.
 
@@ -1723,7 +1955,7 @@ Heavyweight ranking adds normalized CPU load to the selected class envelope divi
 
 In current 0.3 development, placement derives nested demand from the canonical package script and lifecycle graph, including supported shell command sequences with login flags. Runtime validation placement also reads the workspace preparation producer's component scope and build graph. Its placement envelope covers the strongest required phase; preparation and the payload retain their own admission classes and publication leases.
 
-Selection excludes machines whose total RAM is below the selected class's requirement. For a routed command admitted under its placement class, that requirement is per worker: the probe names the command's admission identity (cwd, argv and project set, exactly as the remote admission receives them), and each worker's broker answers the floor it would reserve for it (`identityFloorKiB`: the identity's recorded peak, else its related records, else the class floor), so placement and admission size the command by one rule. Linux remote placement, including explicit target pins, also excludes a host when its broker's admission ceiling (`totalMemoryKiB`: host memory clamped to the jobs slice, the broker's own `HSTACK_MEMORY_CAPACITY` bound) is below that requirement. Achievable memory below the requirement does not exclude: the broker keeps such a request queued, so AUTO orders that host after hosts whose achievable memory holds the floor. Workers that can start now rank by live pressure. Among otherwise equally eligible hosts that have to wait, AUTO compares the broker sample's `expectedStartMs` plus the worker's recorded run-time p99 for the dispatch class, when available. The broker simulates its queue in service order against achievable memory: admitted slots release at their remaining recorded p99, each waiter starts at the first release that frees its floor, and a new arrival starts once every waiter ahead has started and the memory left holds the smallest floor ahead (unrecorded run times take the mean of recorded ones). Floors that cannot run together therefore run one after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host had looked like the fleet's earliest start). When a projection is missing, or a zero projection conflicts with the command's sampled CPU or memory requirements, AUTO falls back to the larger of the queued-memory and queued-CPU ratios. When projected starts tie at zero, the same backlog ratios break the tie before host load. Ranking uses the same broker sample as the candidate's load score, even if another dispatch has refreshed the shared telemetry. A Darwin worker in the command pool runs no admission broker, so it never counts as "fits now": it takes runtime test overflow (`targeted-validation`/`full-validation`/`validation` dispatch classes, not typechecks) only while its load is below its core count and its free memory holds the floor beside one floor per active dispatch, ahead of every queued Linux worker and behind any Linux worker that can start now. A Darwin worker that cannot take the command as overflow is not an AUTO candidate for it (`HSTACK_PLACEMENT_EXCLUDED … reason=overflow-only`, as for light commands), so it never turns the projected ranking off for the Linux workers; explicit pins still reach it. Linux admission subtracts only each admitted job's unused reservation, `max(0, class floor - observed process-tree PSS)`, from available memory: resident pages are already absent from `MemAvailable`. Missing proportional-memory evidence retains the full reservation. There is no additional guessed available-memory percentage, PSI or CPU-load denial. Reservations follow client-held socket witnesses. Nested commands reuse their containing job's fixed floor; a larger nested request refuses rather than enlarging that floor or taking a second slot. Explicit `--local` bypasses remote placement and uses this same admission against local memory. Light local commands remain immediate. `dev-targets status` consumes cached available, reserved and queued memory with active/waiting counts. The floors reserve admission headroom but do not cap a command's actual memory use. Runtime publication placement uses the retained-demand broker described below; busy admission keeps the build remote, and only unavailable capable workers permit configured local fallback. Darwin selection applies the total-capacity filter and load ranking; its existing execution path has no admission queue. Native Windows command routing remains local.
+Selection excludes machines whose total RAM is below the selected class's requirement. For a routed command admitted under its placement class, that requirement is per worker: the probe names the command's admission identity (cwd, argv and project set, exactly as the remote admission receives them), and each worker's broker answers the floor it would reserve for it (`identityFloorKiB`: the class kernel peak when available, otherwise the existing identity estimate or class reservation), so placement and admission size the command by one rule. Linux remote placement, including explicit target pins, excludes a host when its broker reports that the requirement exceeds total physical memory. The jobs slice remains the kernel crash guard. Achievable memory below the requirement does not exclude: the broker keeps such a request queued, so AUTO orders that host after hosts whose achievable memory holds the floor. Workers that can start now rank by live pressure. Among otherwise equally eligible hosts that have to wait, AUTO compares the broker sample's `expectedStartMs` plus the worker's recorded run-time p99 for the dispatch class, when available. The broker simulates its queue in service order against achievable memory: admitted slots release at their remaining recorded p99, each waiter starts at the first release that frees its floor, and a new arrival starts once every waiter ahead has started and the memory left holds the smallest floor ahead (unrecorded run times take the mean of recorded ones). Floors that cannot run together therefore run one after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host had looked like the fleet's earliest start). When a projection is missing, or a zero projection conflicts with the command's sampled CPU or memory requirements, AUTO falls back to the larger of the queued-memory and queued-CPU ratios. When projected starts tie at zero, the same backlog ratios break the tie before host load. Ranking uses the same broker sample as the candidate's load score, even if another dispatch has refreshed the shared telemetry. A Darwin worker in the command pool runs no admission broker, so it never counts as "fits now": it takes runtime test overflow (`targeted-validation`/`full-validation`/`validation` dispatch classes, not typechecks) only while its load is below its core count and its available memory holds the emergency headroom and the class reservation for each active dispatch and the new job, ahead of every queued Linux worker and behind any Linux worker that can start now. A Darwin worker that cannot take the command as overflow is not an AUTO candidate for it (`HSTACK_PLACEMENT_EXCLUDED … reason=overflow-only`, as for light commands), so it never turns the projected ranking off for the Linux workers. Heavyweight explicit pins use the same memory headroom check and return 75 while headroom is insufficient. Linux admission keeps the smaller of 10 GB and 15% of host memory as emergency headroom. It charges the remaining growth from each granted peak while the slot is active. The resident portion already counts through live `MemAvailable`. The broker continues to check full memory pressure and CPU availability. Reservations follow client-held socket witnesses. Nested commands reuse their containing job's fixed floor; a larger nested request refuses rather than enlarging that floor or taking a second slot. Explicit `--local` bypasses remote placement and uses this same admission against local memory. Light local commands remain immediate. `dev-targets status` consumes cached available, reserved and queued memory with active/waiting counts. The floors reserve admission headroom but do not cap a command's actual memory use. Runtime publication placement uses the retained-demand broker described below; busy admission keeps the build remote, and only unavailable capable workers permit configured local fallback. Darwin selection applies the total-capacity filter and load ranking; its existing execution path has no admission queue. Native Windows command routing remains local.
 
 In current 0.3 development source, only a request exceeding total physical memory is permanently infeasible and emits `HSTACK_ADMISSION_CAPACITY:<executionId>` before payload execution. AUTO excludes that worker for this invocation and re-evaluates the pool; an explicit pin returns the refusal. A physically fitting request with insufficient current unreserved memory is busy or waits. Achievable memory determines the current reserving head and remote placement eligibility (AUTO and explicit pins), never permanent capacity. An explicit remote request above achievable memory but within the ceiling queues like any other waiter. A waiting request above achievable memory keeps waiting without reserving a head floor until memory recovers. The broker samples the first arrival without existing memory demand, slot releases, disk reclamation and shared recovery ticks; later queued arrivals and cached placement/status reads reuse that observation.
 
@@ -1758,13 +1990,13 @@ argument changes. The known prefix's largest class filters workers before any
 payload starts. This changes placement only: the shell text, each producer's
 admission and a started payload's authoritative exit remain unchanged.
 
-In current 0.3 development source, the canonical Linux observer uses `/proc/<pid>/smaps_rollup` PSS for admitted trees so shared pages contribute each process's share. Service/browser memory is diagnostic: its resident pages already reduce OS `MemAvailable`, and its census never supplies another capacity deduction. Service diagnostics can report a summed RSS upper bound or an explicit RSS fallback; admission credits only observed PSS and retains the full reservation when that evidence is unavailable. Process metadata is observed once for the executing account, without per-PID subprocesses. Historical RSS peak measurements above remain measurements of the original runs.
+In current 0.3 development source, the canonical Linux observer uses `/proc/<pid>/smaps_rollup` PSS for admitted trees so shared pages contribute each process's share. Service/browser memory is diagnostic: its resident pages already reduce OS `MemAvailable`, and its census never supplies another capacity deduction. Service diagnostics can report a summed RSS upper bound or an explicit RSS fallback. Missing PSS does not change the live host memory reading. Process metadata is observed once for the executing account, without per-PID subprocesses. Historical RSS peak measurements above remain measurements of the original runs.
 
-In current 0.3 development source, the Linux worker fixes admission state at `/tmp/happier-heavyweight-admission-v3` and derives machine identity from the OS. The root's protocol revision must change when waiter/owner semantics change, keeping incompatible launchers in separate queues. Revision 3 adds lease availability to queued publishers so a lease-blocked head yields priority. Caller roots, homes, temporary mirrors and target aliases share the queue for their revision. The configured worker execution account owns that directory; unavailable or foreign-account state fails closed rather than falling back to a private root. Authenticated live owners in other roots retain their unused memory reservations through process-tree observation, and authenticated ancestors reuse their existing envelope on reentry. Queue heads identify themselves by pid and kernel start token rather than waiter path. Already-loaded older launchers remain in their original queue and require owner-controlled reinvocation if stranded; atomic source replacement cannot update their parsed program.
+In current 0.3 development source, the Linux worker fixes admission state at `/tmp/happier-heavyweight-admission-v3-<uid>` and derives machine identity from the OS. The root's protocol revision must change when waiter/owner semantics change, keeping incompatible launchers in separate queues. Revision 3 adds lease availability to queued publishers so a lease-blocked head yields priority. Caller roots, homes, temporary mirrors and target aliases share the queue for their revision. The configured worker execution account owns that directory; unavailable or foreign-account state fails closed rather than falling back to a private root. Authenticated live owners in other roots retain their unused memory reservations through process-tree observation, and authenticated ancestors reuse their existing envelope on reentry. Queue heads identify themselves by pid and kernel start token rather than waiter path. Already-loaded older launchers remain in their original queue and require owner-controlled reinvocation if stranded; atomic source replacement cannot update their parsed program.
 
 If remote admission cannot register its state before payload execution, the admission owner emits an execution-qualified failure. Automatic placement excludes that worker for the existing unavailable-probe TTL and tries another configured target; an explicitly pinned invocation reports the failure without changing hosts. Preparation failures and a started payload's exit status, including 75, are authoritative and never request replay.
 
-In current 0.3 development, AUTO checks dispatcher-owned payload admission without waiting after preparation and before payload execution. An execution-qualified busy result releases that dispatch reservation and re-evaluates the remaining pool without an unavailable-host TTL. After the eligible-pool sweep, an entirely busy pool retains one broker request, its queue order and cancellation; it does not fall back locally merely because workers are busy. Heavy Linux candidates rank using the broker's cached unreserved memory budget (OS available memory less unused admitted reservations) and queued class floors; a budget below the command's class floor ranks behind fitting workers. Explicit pins pass the configured host memory floor to the worker broker. A wait-enabled request queues while available memory is below that floor, and a drop before launch returns the offer to the same queue. A floor above physical capacity is refused. Existing already-loaded launchers are not restarted or moved by this source change.
+In current 0.3 development, AUTO checks dispatcher-owned payload admission without waiting after preparation and before payload execution. An execution-qualified busy result releases that dispatch reservation and re-evaluates the remaining pool without an unavailable-host TTL. After the eligible-pool sweep, an entirely busy pool retains one broker request, its queue order and cancellation; it does not fall back locally merely because workers are busy. Heavy Linux candidates rank using the broker's fit verdict and projected start. A named worker uses the same broker admission and keeps its placement as headroom changes. The broker reports physical capacity refusals. Existing already-loaded launchers are not restarted or moved by this source change.
 
 POSIX compilation-class dispatch in 0.3 development uses current resource ranking,
 not the most recently completed worker. An in-flight same-project typecheck
@@ -1854,8 +2086,7 @@ uses arrival order. Within the ordinary tier, source reloads precede class
 rank. Learned runtimes inform placement and backfill estimates. Preparation
 priority and head eligibility can change while a request waits. An eligible
 head receives the first grant it can use. A projected release cannot free
-protected jobs-slice memory. A waiter regains its turn when it meets
-its physical host floor. If a fresh request and a
+protected memory. A waiter regains its turn when it fits. If a fresh request and a
 reconnecting waiter carry the same arrival millisecond across a broker restart,
 the fresh request can run first. Both requests retain their queue entries.
 When resubmitting a native-routed Linux command, carry its original
@@ -1865,12 +2096,10 @@ the heavyweight broker request before the payload starts.
 The broker's published `unreservedMemoryKiB` deducts the pledge, so AUTO and
 read-only checks see capacity available without a duration-qualified backfill.
 Full commit-coherence comparisons rank their existing worker pool by the
-coherence compiler's admission class. Admitted comparisons use the same measured
-scope charge as other running jobs and credit the resident working set once.
-Before starting another full comparison, the broker includes potential
-growth of running comparisons. An older client can send a combined physical
-floor. Only the amount above its compiler ceiling counts as host reserve
-already covering growth.
+coherence compiler's admission class. As with other jobs, the broker charges
+the peak less current resident use until the slot ends.
+Retained clients may still send host reserves.
+The broker ignores them.
 The wait bound activates on existing release/recovery events, without a new
 timer or cumulative backfill allowance. Workspace-busy
 requests release their offered capacity and partial leases, then wait for their
@@ -1883,33 +2112,26 @@ single required resource with interchangeable slots. A cold worktree uses a
 separate dependency-install turn and releases that turn before joining the
 entry-load queue.
 For CPU, the worker grant includes headroom above the exact identity's
-successful-run history. A readable dedicated scope charges the larger of its
-rounded historical CPU demand and its busy cores over the last window, with the
-historical floor bounded by the grant. After a duration overrun, or when an
-aged CPU waiter is held up by a cold scope, that scope charges at least one core
-plus any busy demand above it. Offered work and unmeasurable scopes keep
-their grants. The existing capacity catch-up revisits blocked CPU requests.
+successful-run history. Once the payload starts, a readable dedicated scope
+charges its measured busy cores rounded up over the last complete window.
+An idle scope can release its entire CPU charge. Pending launches and
+unmeasurable scopes keep their grants. The existing capacity catch-up revisits
+blocked CPU requests.
 Source-workspace plugin packs, author checks and interactive daemon
 registration wait for compiler capacity when declared bundled author
 dependencies need rebuilding. The same package batch owns the reservation,
 and cancellation removes the pending request. Daemon startup and automatic
 source observations keep their nonblocking policy.
 
-The broker excludes its queued control clients' proportional resident memory
-from host memory pressure during its existing observations. It credits each
-client process once, excluding descendants and pages already attributed to an
-admitted tree. Missing proportional-memory observations receive no credit.
 The host observation publishes resident shared memory (`shmemKiB`) and swap
-usage. Linux already charges resident shared memory in `MemAvailable`. The
-broker also reserves room for pages that could return from swap, charging used
-swap minus its resident cache. The jobs cgroup's headroom remains an independent
-ceiling. Each offer must leave at least 10% of installed host memory available
-after unmeasured grants, focused test startup growth and the largest
-observed working-set rebound. The
-broker checks physical headroom and full memory pressure again at READY.
-When Linux full memory PSI avg10 exceeds 10%, new grants wait for recovery
-on the broker's existing observation path. Running work retains its grants. Hosts without PSI use their existing
-byte budget. A package distribution build without exact identity history uses
+usage. These are diagnostic values. Queued clients' resident pages stay
+charged in `MemAvailable`. The broker reserves outstanding growth and checks
+physical headroom and full memory pressure again at READY.
+When full memory PSI avg10 in `happier-jobs.slice` exceeds 10%, new grants
+wait on the broker's existing observation path. Sibling slices throttling
+at their own memory limit do not trigger this gate. Hosts without jobs-slice
+PSI use host PSI, and hosts without either measurement use the byte budget.
+Running work retains its grants. A package distribution build without exact identity history uses
 the measured cold envelope because smaller related builds can be warm.
 Retained brokers adopt these changes when they next start with current source.
 
@@ -1952,11 +2174,12 @@ its finite exit-event bridge wakes the broker without a periodic reaper.
 
 Linux worker disk admission uses `worker_disk_budget.mjs` to observe free bytes on
 the command's known write filesystems. It refuses an already exhausted filesystem.
-Validation classes also require more than 1,931,718,656 free bytes: the largest
-observed validation temporary root on mac2-linux occupied 1,886,444 KiB during the
-2026-11-01 ENOSPC incident. Placement and host admission consume this same owner
-decision; larger explicitly measured additional writes still govern. This is a
-measured minimum for another validation run, not a peak guarantee or a reservation.
+Recognized source tests on the shared mirror reserve 768 MiB of additional
+scratch. The nl3 shared-tree account recovery E2E used 468,044 KiB on 2026-12-14.
+Other validation reserves 2,352,234,496 bytes for additional writes, the largest
+of five live exact validation phases measured on nl3 on 2026-12-19. Placement
+and host admission use the same scratch policy,
+and larger explicitly measured writes still govern.
 Resident dependencies, caches and retained outputs do not establish additional writes.
 Insufficient measured headroom triggers
 ordered custody reclamation of retired runtime-build staging and stale lane scratch.
@@ -1964,7 +2187,9 @@ Explicit maintenance can run that retention policy independently.
 For the development fleet, `run_worker_maintenance.mjs` runs disk maintenance even
 above the floor, then runs the host tool-cache reclaimer. The host's systemd user
 timer runs the entry from its checkout or Mutagen mirror with its own worker cache
-path. It records both owners' results in the service log and writes one summary
+path. On Linux the same run trims the executing user's tsx cache under the system
+temporary directory, keeping transforms read or written in the last two hours.
+It records the owners' results and writes one summary
 to `~/.happier-stack/state/worker-maintenance.json`. The summary holds the
 bytes each owner reclaimed, the free space the disk owner measured, and every
 reason a sweep could not decide. Any such reason fails the unit. It adds no
@@ -2065,18 +2290,18 @@ process references prevent removal and are reported. Each identity home's
 sweeps do not stop processes. They run in host maintenance and explicit
 invocations, never in ordinary test preparation or worker admission.
 
-Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission budgets held core grants and the host runnable count outside admitted scopes. The offer and check paths subtract runnable threads in active dedicated jobs scopes, including recovered holders. Unattributable threads remain in the host budget. Past a compilation slot’s recorded p99, the broker charges its dedicated scope’s current runnable count with a one-core minimum. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
+Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission counts pending grants, measured busy cores in running dedicated scopes and busy cores outside those scopes. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
 focused-test launcher uses the CPU-idle and learned-duration stop conditions
 described above.
 
-Admission records belong to the worker's host-local `/tmp/happier-heavyweight-admission-v3` root. PID observations on another host cannot retire them. At each decision, definite absence or a different kernel birth token stops counting the recorded process; unreadable birth or signal observations retain its reservation. These native records carry boot-relative birth ticks rather than a wall-clock start or boot witness, so a reboot alone does not prove retirement when the recorded PID and ticks still match. A terminal wrapper retains an envelope only while the current observer authenticates its surviving payload tree. No stale RSS snapshot can resurrect an absent or reused PID.
+Admission records belong to the worker account's host-local `/tmp/happier-heavyweight-admission-v3-<uid>` root. PID observations on another host cannot retire them. At each decision, definite absence or a different kernel birth token stops counting the recorded process; unreadable birth or signal observations retain its reservation. These native records carry boot-relative birth ticks rather than a wall-clock start or boot witness, so a reboot alone does not prove retirement when the recorded PID and ticks still match. A terminal wrapper retains an envelope only while the current observer authenticates its surviving payload tree. No stale RSS snapshot can resurrect an absent or reused PID.
 
 An explicit routed `hstack-exec --heavyweight-admission --class=... -- ...` carries its class into this same placement policy before committing to a worker. For a finite launcher whose shell body is opaque, put the component, projects, and stable operation name in `--identity-cwd`, `--projects`, and `--identity-arg` before the payload delimiter. Placement probes and books that identity. The resource catalog supplies the cold class floor, and the broker applies the identity's learned working-set history when available. Payload flags after the delimiter do not change the envelope. Native memory observation uses the existing native process-identity owner without installed workspace dependencies, so fresh mirrors can enter admission before their first dependency bootstrap.
 
 For broker-admitted AUTO work in 0.3 development, the Linux worker answers
 whether the named command fits its observed resources and, when possible,
-estimates the wait. The fit includes the compiler reservation and host reserve
-together. The launcher prefers a worker that reports an immediate fit and
+estimates the wait. The fit includes the compiler reservation and the host
+emergency level. The launcher prefers a worker that reports an immediate fit and
 compares broker estimates when workers report a wait. It refreshes the named
 answer on the placement probe. The worker's grant authorizes the payload after
 placement.
@@ -2090,17 +2315,31 @@ caller-provided `TMPDIR` remains caller-owned.
 
 Stack unit roots, CLI default test homes/bins, external-hook configuration fixtures and docs-check fixtures use `scripts/testing/process/temporaryDirectories.mjs` for normal teardown. On Linux, custody's `reap-test-temp-roots` mode reclaims marked `happier-*`, `hstack-*` and `docs-check-*` roots after their creator, process group and explicitly bound descendants are gone, observing the process census once per pass, immediately before removal, including each process's cwd, descriptors and mappings as well as inherited bindings. A run's top-level producer (one that inherited no `HAPPIER_TEST_TEMP_ROOTS`) invokes it for its own temporary parents when it exits: pool workers end by signal (Tinypool sends SIGTERM), so their exit cleanup never runs, and a root retained for a live descendant (for example a worker's esbuild service) outlives that descendant. A run's own abandoned roots are reclaimed by the next run, because its process group is still alive at its exit. Detached children inherit `HAPPIER_TEST_TEMP_ROOTS`; inaccessible ownership observations retain the root. Ordinary command dispatch does not sweep shared scratch. In current 0.3 development, explicit `reap-temp-roots` maintenance checks historical `happier-*`, `hstack-*`, `docs-check-*` and Yarn v1 `yarn--*` directories beneath the selected temporary parent. It reclaims only account-owned, non-symlink roots whose newest descendant mtime is older than 24 hours and which no live same-UID process uses as cwd, open descriptor, mapped file, inherited temp/repository binding, or descriptor operand in a reload/producer worker request. For a known same-UID process denied by procfs dumpability, the historical reaper retries read-only observation through existing noninteractive `sudo` authorization. It never exempts a process by name, changes OS authorization, or elevates deletion. Unknown UID or still-unavailable same-UID visibility retains candidates; processes whose status identifies only foreign UIDs do not block this user's reclamation. Environment contents and privileged command output are never logged. The 24-hour margin does not limit admission waits. Reclamation logs paths and allocated bytes, counting hard-linked files once. Invoke historical maintenance through target-specific execution of `bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh reap-temp-roots - historical-sweep`, with an explicit `TMPDIR` for a shared parent; it never signals processes.
 
-A worker’s `autoHostMemoryFloorKiB` in `dev-targets.json` sets its minimum available memory for managed QA browsers, pinned QA daemon placement, compilation, source builds and test suites with the full validation envelope. Use `26214400` for a 25 GiB floor. If all eligible Linux workers are below their floor, affected commands with host admission wait in the selected worker’s existing queue. Managed browsers use an eligible host when one is available. Focused tests and lightweight validation use their existing per-command resource budgets. A pinned source reload keeps its Machine placement and waits in that worker’s existing admission queue before finite preparation. Activation uses the prepared capture without a new floor check. Pinned built-runtime QA daemon starts and pinned managed browser launches retain their placement preflight. Read-only host probes still reach a host below the floor.
+Linux workers use live available memory for job admission. The worker broker keeps the smaller of 10 GB and 15% of host memory as emergency headroom and sizes each job from its measured peak or its class reservation until a peak is available. The launcher ranks workers using the broker’s capacity verdict and projected start. Temporary pressure leaves the selected job in the worker’s existing queue. QA browser placement ranks candidates by the same broker’s unreserved memory, and browser startup uses the worker’s ordinary admission. A pinned source reload keeps its Machine placement and waits in that worker’s existing admission queue before finite preparation. Activation uses the prepared capture. Read-only host probes still reach a host under memory pressure.
 
-On Linux workers, an admitted TypeScript job sets a cgroup `MemoryMax` on its existing dedicated user-systemd jobs scope before running. The hard ceiling is its measured cold class envelope, or the scope’s existing limit if lower. A CLI job uses 15 GiB. Launch needs that headroom above the configured host floor. The compiler is refused if the scope or applied limit cannot be verified. A Node payload in a scope with a cgroup ceiling gets an explicit old-space limit from its admission class and that ceiling, leaving room for other allocations in the same scope. An uncapped scope (any non-compiler class) keeps Node's default heap: a class envelope is an admission reservation, not a ceiling. A scope OOM or Node heap abort makes the typecheck unavailable and produces no code verdict. Run the partitioned CLI script from `apps/cli` through `hstack-exec`; invoking the flat editor project in a raw SSH shell bypasses worker admission and combines the CLI source and tests in one compiler process.
+A managed Chromium session has a 3 GiB browser-only admission minimum, based on the 2.084 GiB cgroup peak for one tab loading the live cut11 App on nl1. The broker still learns from completed browser scopes. Playwright suites that can start Expo or compile packages retain their own resource envelope.
 
-Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks disk again before granting a turn. A waiting request keeps its original place while its write filesystems lack room for the floor plus its expected writes. An overdue disk waiter leaves unrelated write filesystems available. Requests that exceed a known filesystem’s total capacity receive `HSTACK_DISK_UNAVAILABLE`. A no-wait request can also receive this refusal, and AUTO can consider another worker.
+Linux workers use compiler estimates for admission only. Ordinary jobs inherit
+the fleet jobs slice backstop. Only explicit CLI and full-coherence measurement
+runs set and verify a dedicated scope `MemoryMax`. A Node payload with a finite
+scope ceiling gets an old-space limit that leaves room for other allocations.
+Uncapped scopes keep Node's default heap. A scope OOM or Node heap abort
+produces no typecheck verdict. Run the partitioned CLI script from `apps/cli`
+through `hstack-exec` to avoid combining CLI source and tests in one process.
+
+Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks disk again before granting a turn. A waiting request keeps its original place while its write filesystems lack room for the floor plus its expected writes. An overdue disk waiter leaves unrelated write filesystems available. When even an idle device lacks space for the oldest request, the broker can start smaller jobs that fit. It retries the oldest request first as space returns. Active reservations and rotational writer limits still apply. Requests that exceed a known filesystem’s total capacity receive `HSTACK_DISK_UNAVAILABLE`. A no-wait request can also receive this refusal, and AUTO can consider another worker.
+
+For a temporary Linux worker hold, atomically write the minimum free bytes as a decimal integer to `/tmp/happier-heavyweight-admission-v3-<uid>/host-disk-floor-bytes` on that worker. The broker uses the higher of this value and the submitted floor at each offer and READY, including for requests already queued. Set the hold to zero when the incident clears. This leaves each request's original floor intact.
 
 AUTO excludes a Linux worker while its latest probe reports more runnable tasks than available cores. An explicit target keeps the broker's existing queue behavior. Unclassified placements record an allowlisted executable family in execution provenance to help improve command classification.
 
-An AUTO target can constrain command placement by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field for all classes, or use an empty array to exclude the target from AUTO command dispatch. The selector applies the list before probing a host. Explicit target commands retain their placement. Exact-tree workers use the same filter and read each selected worker’s configured host floor through `hstack-exec --execution-workers-with-memory-floor=CLASS`. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
+A target can constrain routed commands by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field to allow all classes or use an empty array to disallow all classes. AUTO applies the list before probing a host. An explicit native target bypasses that list but still respects a focused primary reservation. Exact-tree worker discovery uses the same resource-class filter. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
 
-Service placements do not exclude command hosts. OS available memory already accounts for current server/Expo/daemon/browser processes. Admission subtracts only unused admitted-work envelopes from that available memory; a service RSS estimate with shared-page overcount cannot block otherwise fitting work. Active builds retain their `runtime-build` class reservation. Diagnostics expose service memory and unused command reservations; no second placement list exists. A class larger than total physical RAM fails immediately with a remote-routing instruction. A fitting class waits for available capacity rather than treating a currently resident service as permanently reserved growth.
+The classifier recognizes the private UI Vitest overlay launchers, the joint Postgres and Billing worker contract invocation, and the Analytics fixture's exact-container-ID retirement command. Each keeps its original shell argv and enters the corresponding existing worker resource class.
+
+For worker-local logs, `cat /absolute/path.log` and `tail -c 4000 /absolute/path.log` use the `focused-validation` class without synchronizing or preparing the checkout. Use the existing explicit target option to reach the worker that owns the file.
+
+Service placements do not exclude command hosts. OS available memory already accounts for current server, Expo, daemon and browser processes. Admission subtracts the emergency level and pending launches. A service RSS estimate with shared-page overcount cannot block otherwise fitting work. A class that cannot fit above the emergency level on an empty host fails immediately with a remote-routing instruction. A fitting class waits for available capacity.
 
 FIFO admission covers the oldest achievable memory waiter's minimum supported floor before offering spare memory to younger work. An active publication lease prevents that virtual reservation even before the waiter's first resource offer; the canonical publication observation wakes it when the lease changes. The broker owns ordering and capacity; clients own nonblocking workspace acquisition and payload witnesses. Resource changes and closure of the broker's connection to the client listener wake admission through existing events, with no waiter poll or decision mutex per request. Admission cannot make unavailable physical capacity appear.
 
@@ -2115,9 +2354,11 @@ In 0.3 development, `apps/stack/bin/hstack-dev-target-control` owns the native p
 The 0.3 routing producer owns one Mutagen daemon/data directory for development
 mirrors, separate from product workspace synchronization. Each source checkout
 has its own project and one session per used target in that daemon; sibling
-command configurations do not own daemons. Session identity includes the source
-root, so two repositories routed to the same worker have independent causal
-barriers. Stack and QA supervisors only borrow existing producer mirrors and
+command configurations do not own daemons. The primary checkout identified by
+the routing repository keeps its existing session names and configured mirror
+directories. Linked tooling checkouts use the same routing owner. Other source
+roots use path-scoped session names and a sibling mirror directory. Stack and
+QA supervisors only borrow existing producer mirrors and
 cannot replace their membership or retire them on shutdown. Provisioning and
 retirement belong to the routing sync service. Source replicas retain authored
 `.project/plans`, `.project/tasks` and `.project/scripts` inputs, including compiler
@@ -2126,6 +2367,12 @@ controller-only reference checkouts and are ignored before scanning; absolute or
 out-of-tree links there cannot prevent worker synchronization. Other source links
 retain Mutagen's portable symbolic-link behavior. Apply source-policy changes with
 `hstack dev-targets sync-service start --detached` through the routing producer.
+A target that consumes the primary mirror between routed commands, such as a
+QA source bed, can set `"watchPrimarySource": true` in its producer target
+entry in `dev-targets.json`. This enables continuous watching of the primary
+checkout for that target. The worker endpoint stays unwatched. Sibling
+replicas still derive watching from their own service placements, and
+routed commands still flush the selected target before dispatch.
 Before starting a named Stack from a private checkout on a dev target, use
 `hstack dev-targets sync-service start --detached --stack=NAME --repo=ABSOLUTE_SOURCE --targets=TARGET`.
 Use the checkout configured as the Stack's source and list each placed target.
@@ -2148,7 +2395,9 @@ from its exact owned generated project files; malformed ownership or source evid
 blocks activation. The same pause and session readback then verify retirement.
 Before project activation, the sync owner removes orphan writers from that project's existing
 or desired session membership by exact session identifier, using Mutagen's project
-label and current lock identity. A failed project termination preserves the project
+label and current lock identity. It also removes a legacy name for the same
+source and destination when that session belongs to a different project.
+A failed project termination preserves the project
 file; replacement flushes current old membership before termination.
 The same session inventory rejects activating a replica destination already owned
 by another source with `DEV_TARGET_REPLICA_COLLISION`, before any project or writer
@@ -2417,6 +2666,24 @@ and artifact jobs retain interim 90/95-minute deadlines. These are bounded execu
 not a claim that the full Gate has met its 15-minute wall-clock target; reducing
 preparation and the remaining bodies is still required.
 
+## Choose a focused run or an exact tree
+
+Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
+
+| Change | Route |
+|---|---|
+| Ordinary behavior change, test-only fixture correction, UI-only change | Focused RED on the base and GREEN with the patch through `hstack-exec` from the lane worktree, then the commit gate |
+| Schema, migration, encryption envelope, release packet | Exact-tree runner below, RED and GREEN in one submission |
+
+- Placement belongs to `hstack-exec` and the scheduler. Lane briefs name no hosts.
+- Named UI, CLI, Server and Protocol Vitest files from a sparse lane worktree skip the scheduler. They run in warm checkouts on the hosts with `focusedSlots` in `dev-targets.json`, where one is free or else in arrival order. When every slot is busy, the run waits its turn there. The scheduler takes it only when no such host is reachable and above its memory and disk floors. RED/GREEN pairs, `--queue-first`, whole suites and other packages stay on the scheduled route.
+- These direct runs reuse modules that an earlier run on the same slot transformed, through Vitest's `fsModuleCache`. `scripts/testing/lib/quickRunModuleCache.mjs` owns when a slot starts a new cache. If you doubt a verdict, repeat the run with `--fsModuleCache=false` after `vitest run`. To switch the cache off for everyone on a host, create `/var/tmp/focused-direct-module-cache-<uid>/off`. Exact runs and release checks never use it.
+- A stale generated file never stops a development or test run. Preparation regenerates it in the run's own copy. Releases, CI and pushes to other refs still refuse it.
+- A run counts only when every requested spec executed and reached its assertions. A setup failure, or a run with zero relevant assertions, is no verdict.
+- After the change lands, cancel your own queued exact units for it. Keep a healthy pending request that still provides unique evidence.
+- Read test-unit logs one named unit at a time (`journalctl --user -u <unit> -n 200 -o cat`). Never run `journalctl` over a unit glob or with `-g` across units, and never poll journals in a loop. On 2026-12-22, about 290 concurrent scans overloaded the controller.
+- Do not run heavy test work on the controller. Release your App seat and scratch files as soon as you no longer need them, and your lane worktree when your work ends.
+
 ## Run tests against an exact tree
 
 The exact commit type-coherence worker acquires a warm worktree with its host
@@ -2426,8 +2693,18 @@ check the dependency generation under the compiler's worktree lease. If another
 job replaced it, the admitted step reinstalls the exact tree's dependencies
 under that same compiler grant and then compiles.
 A comparison scoped to one named compiler project uses that project's compiler
-class for placement and admission. Full comparisons and explicit full-memory
-measurements use `gate-type-coherence`. Tooling-only comparisons use `compilation`.
+class for placement and admission. A packet confined to one non-shared package
+and its registered generated outputs checks the changed sources and the files
+that import them in direct consumer projects. For a scoped comparison spanning
+multiple projects, `gate-type-coherence` reserves the measured peak for that
+project set once available. The first comparison uses the full reservation.
+Shared packages, declaration files, project metadata and configurations whose
+emit cannot be determined from the tree retain full admission. The rolling
+HEAD typecheck checks the complete program. Tooling-only comparisons use
+`compilation`.
+If systemd confirms that a full comparison exhausted its job scope, the executor
+retries the same trees once through full-memory measurement admission. A signal
+alone does not qualify. Explicit measurements never retry.
 Only the publication gate's comparison follows HEAD: when a landing changes
 its compiler inputs, it stops so the packet can move to the new parent. A direct
 `checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree>` run judges the named
@@ -2435,21 +2712,87 @@ pair to its verdict even when its base is HEAD's tree, so a landing never ends
 it with exit 75. For a long agent-owned comparison, use the
 [packet-check service](#run-long-packet-checks-in-a-user-service).
 
+For `--diagnostic-roots`, pass a JSON array of repository-relative TypeScript
+file paths from the candidate tree. If no selected file reaches a compiler
+project, the comparison exits with `HAPPIER_COMMIT_TYPE_COHERENCE_EMPTY_ROOTS`.
+
 Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
 recorded base and give test paths relative to the component.
+
+If a queued exact run ends with `stale-launcher` and prints `--retry-stale=<id>`,
+put that option first after the current primary `runExactTree.mjs` and repeat
+the original arguments in the same checkout. The identical request can claim
+the refused submission's timestamp once. A changed request needs a normal submission.
+An ordinary CLI request keeps its timestamp when the current launcher selects
+source-only preparation for the same submitted tree and arguments.
+Keep an existing replacement running. Never submit it twice or add `--queue-first`.
+
+Single focused checks staged after admission use the coordinating checkout's
+committed runner at grant time. This lets queued checks pick up launcher fixes.
+The submitted source stays fixed. Paired checks and their baseline use the
+same runner revision selected at submission.
+
+Compatible focused RED and GREEN inputs can share one grant when the selected
+worker already has their dependency installation. The phases use independent
+source checkouts and report RED before GREEN runs. Cases that require baseline
+comparison or host-native CLI preparation use separate turns, as do workers
+without a confirmed compatible installation. Interactive focused runs release
+their grant after each run.
+
+The controller offers a phase with one or two eligible unit files in one
+package ahead of ordinary suite requests. Use `--test` or name literal files
+in a direct Vitest run from that package. The runner checks those files and
+an explicit relative Vitest config in each submitted tree before worker
+preparation, preserves the command's flags, and checks that every selected
+file executed. Custom suites retain their own placement. Queue-first and aged
+requests keep precedence. The worker still admits each phase against its
+resource requirements, including checkout preparation and any cold install.
 
 On the Linux controller, Codex tool calls and Claude Code sessions submit exact
 tests as transient user services. The service keeps the lane working directory
 and original admission time if the agent exits. Exit 0 from the submitting
 command confirms service startup. The `[exact-tree] terminal` journal record
 carries the service's result, exit code type and exit status after it ends.
+Read the journal's `unitLog=` path for complete worker output in private temporary
+storage before scratch cleanup. Phase summaries and runner errors remain in
+the journal. An `outputError=exact-tree-output-unavailable` means the log is
+incomplete. The worker verdict still stands. Foreground output is unchanged.
+On failed core-fast and core-slow runs, the worker reports redacted setup diagnostics, including shared build compiler output, before reclaiming the checkout.
+
+A bounded Run with a managed child-job endpoint holds its exact-tree submission
+through that terminal event. The Run receives one input with the result and
+journal command. Stopping the Run releases the hold immediately, and a daemon
+restart discards the in-memory hold. The job still records its result in the
+journal.
 
 ```bash
 journalctl --user-unit="$unit"                 # Unit printed at submission
 journalctl "_SYSTEMD_INVOCATION_ID=$invocation" # Invocation printed in the unit journal
 systemctl --user stop "$unit"                  # Cancel the service and its children
 ```
+
+An owner can opt a coalesced Linux exact request into settlement on publication.
+Create a private file containing a random 32-byte value encoded as hex and pass
+its path as `HAPPIER_EXACT_SUPERSESSION_KEY_FILE` when submitting the validation.
+Keep the `request=` ID from its log. When the tested packet is ready to publish,
+use the same key file with the private patch publisher.
+
+```bash
+HAPPIER_EXACT_SUPERSESSION_KEY_FILE="$owner_key_file" \
+  node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt \
+    --patch-file change.patch --supersede-exact "$obsolete_request"
+```
+
+Repeat `--supersede-exact` for additional requests owned by that key. After a
+successful publication, the request's controller can settle its named initial
+queued phase when the recorded GREEN tree equals the published tree. The unit
+exits 130 and its journal reports `exact-request-superseded`. An outstanding
+offer or grant keeps its turn, and a pair already through RED keeps its GREEN
+phase. An unrelated commit that changes the full tree keeps the queued request
+eligible, even if the patch itself applies cleanly. The publisher reports each
+result alongside the commit. It also reports an older resident without
+settlement support or a request that has yet to attach.
 
 Interactive calls stay synchronous. Put `--foreground` before the exact-tree
 options when a script needs the test's exit status in the calling shell. If you
@@ -2476,39 +2819,194 @@ The check adds the 8.6 GB emergency reserve to the stated write budget. Exit 75
 means that filesystem has less space than the launch actually needs. Worker
 admission checks the worker filesystem independently.
 
+For a native Windows CLI source check, configure a `platform: windows` dev
+target with an SSH alias, an `sshConfigFile`, and a writable absolute `repoDir`
+for temporary checkouts. Point `HAPPIER_EXEC_CONFIG_PATH` at that execution
+configuration. The Windows host needs Git for Windows, Node, Go and rustup on
+PATH. The runner prepares the tree’s locked dependencies and that Machine's CLI
+native custody (the process-custody helper and the Session holder, through the
+same preparation Linux workers run) on that host, then runs the command from
+`apps/cli` with a fresh Happier home.
+
+```bash
+node scripts/testing/runExactTree.mjs --foreground --base "$revision" \
+  --component apps/cli --windows-target windows1-host -- \
+  node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs src/index.ts --version
+```
+
+This explicit development route accepts one selected commit or tree and optional
+`--patch` inputs. Git materializes symlink entries as files containing their
+link targets, so Windows developer mode is unnecessary. Use a raw Windows
+command after `--`. The
+`[exact-tree] windows-result` record identifies the target, tree, terminal phase
+and exit code. The runner reports cleanup failures separately and prints the
+scratch path if it cannot confirm remote completion.
+
 On Linux, eligible focused exact invocations wait in the coordinating
 checkout's controller by default. `HAPPIER_COMMIT_TYPECHECK_WORKERS`
-restricts the eligible workers. Once selected, the scoped route reports
-its own outcome without retrying through ordinary placement.
-Pending phases share a carrier per compatible worker.
-For a new phase at the front of two compatible queues, the controller prefers
-the worker reporting lower full I/O pressure. The existing worker events
-carry Linux PSI avg10. Readings expire after the ten-second window. Without
-comparable readings the existing order stands. Only the broker can grant work.
+restricts the eligible workers. When the pin has no match, exact validation
+and fixed-tree compiler replay report the resource class, recognized
+requested names and eligible target names before the pin. Once selected, the
+scoped route reports its own outcome without retrying through ordinary placement.
+Pending phases share a carrier per compatible worker. When placement changes,
+the next offer refreshes worker endpoints and resource floors before acceptance.
+Automatic submissions can regain eligible Linux workers. Explicit pins stay
+within their submitted pool. The request keeps its original arrival time.
+A ready protected turn that is next on its nominated worker takes precedence
+over writer and memory hints even when a peer wakes first. While the nominee
+waits for capacity, another compatible worker can still grant the phase.
+For other offers, the controller prefers a free disk writer, then more
+available memory. The existing capacity watch supplies these hints. Ties and workers without
+comparable hints use lower full I/O pressure when both Linux PSI avg10
+readings are within ten seconds. Otherwise the existing order stands.
+Only the broker prices the individual job and grants work.
 The worker broker decides each actual no-wait offer and retains an achievable
-protected head on one carrier when needed. The controller sends offers when
+protected head on one carrier when needed. Reacquiring that phase preserves
+its place among arrivals with the same timestamp. The controller sends offers when
 the running worker broker advertises head support. Each offer carries its
-configured host floors, including explicit zero. Omitted floors inherit
+configured disk floor, including explicit zero. An omitted disk floor inherits
 worker policy. Another compatible worker can still grant the same phase.
 The admitted worker receives the phase's Git tree only
 after the broker grants it. A definitive pre-grant refusal can be reconsidered
 when the broker reports relevant capacity. A lost outcome after a possible
 grant is terminal.
 
-When first enabling scoped exact execution, let the existing v3 controller
-finish its ordinary dispatches and drain on the coordinating primary checkout.
-The `--status` command in `controller_coalescing.mjs` reports a resident PID
-and dispatch counts. Scoped-capable residents also report `pendingExact`,
-`exactWorkers`, and `exactAttempts`. A pre-upgrade resident returns
-`worker-controller-exact-unsupported` before an exact offer. After the old
-socket closes, the next caller starts the upgraded controller at the same
-address. Linked worktrees using the same primary share this transition.
+New Linux exact requests carry the selected tree's dependency install keys.
+The worker checks its own revision cache before checkout. A request without
+a matching key for the worker runtime counts as cold. A cold phase reserves
+the measured install writes and checkout space together on each affected
+filesystem. A warm phase reserves checkout space alone. The worker still
+selects and pins dependencies from the materialized tree. A cache miss at
+that point needs disk admission unless the phase already holds that space.
+The install reservation ends when preparation finishes.
 
-Paired UI source runs with a stable path layout or explicit `--server-source`
-keep RED and GREEN in one worker command so they can reuse preparation.
-When the judged trees add, remove, or change the type of a path, eligible UI
-pairs that only prepare UI submit RED and GREEN for separate grants. Each
-phase prepares its own checkout after admission.
+Each exact phase gets a private checkout from the existing worker Git store.
+An ordinary sparse UI or CLI check can reuse a worker checkout after its
+previous scope has exited and command custody confirms the checkout is idle.
+The worker can retain idle checkouts from overlapping scopes on the same
+scratch filesystem. Disk admission can reclaim idle checkouts on that
+filesystem until the requested writes fit above the host floor.
+The new command takes exclusive custody, restores the requested exact tree,
+clears leftover test output, and pins its compatible installation before
+running tests. Ordinary focused UI tests using authored source assets can
+carry forward the previous scope's captured assets beside the checkout. The
+UI preparation owner uses the current source inputs and pinned installation
+to select reusable assets.
+Changes to tracked checkout attributes require fresh
+materialization so Git reapplies those conversions. Paired checks isolate the
+source for each phase and can use the same compatible dependency installation
+across phases. Disk admission covers a full checkout.
+
+On a rotational worker, an exact phase holds the write turn through checkout
+and dependency preparation. It yields the turn before running the test or
+compiler, while its checkout space, memory and CPU reservations remain active
+until the phase exits. Another checkout still has to fit the physical disk
+budget and pass the broker's I/O pressure check.
+
+An ordinary focused CLI run proven to need only source files can share a
+rotational worker with an active writer. At the final admission check the
+broker must find a compatible installation and take exclusive custody of a
+warm checkout. If another command takes that checkout first, the request
+waits for capacity. A failed warm restore ends the attempt without a cold
+checkout. Older launchers keep the ordinary write turn.
+
+To add one checkout to a worker's shared UI and CLI pool, run a source-only
+CLI test from a clean checkout of the current committed runner. First
+check whether existing idle checkouts from the
+same worker Git store already cover the expected overlap.
+
+```bash
+HAPPIER_COMMIT_TYPECHECK_WORKERS=nl2 node scripts/testing/runExactTree.mjs \
+  --foreground --base HEAD --component apps/cli --seed-focused-checkout -- \
+  pnpm exec vitest run src/utils/proxy/parseProxyUrl.test.ts
+```
+
+This run books the ordinary writer and materializes a fresh checkout. Check
+for `reused=false`, a passing test and a distinct retained checkout after
+scope cleanup. Measure its allocated space before adding another. Normal
+disk reclamation can retire idle checkouts under pressure.
+
+Use `--seed-focused-checkouts=<count>` in place of `--seed-focused-checkout`
+when one worker needs several source checkouts. The worker takes one writer
+grant for the measured validation checkout allowance multiplied by the count,
+subject to its current disk floor and reservations. The selected CLI test runs
+once using a compatible published install. Completed scope cleanup reports how
+many distinct checkouts it returned to the shared UI and CLI pool. Later jobs
+prepare their own UI assets or other test prerequisites under normal admission.
+
+In 0.3 development, use `hstack dev-targets placement set focused-primary TARGET`
+to reserve one POSIX worker in the AUTO command pool for ordinary sparse
+UI and source-only CLI focused tests. CLI tests requiring native or Server
+preparation use the other workers immediately. The reservation also permits a pinned CLI checkout
+seed, including a queue-first batch. Other offers on the primary need a
+published revision install matching
+the worker architecture and Node ABI. A missing install returns
+`HSTACK_REVISION_INSTALL_UNAVAILABLE` before checkout. At READY the broker
+claims a returned checkout. If all are in use, the worker reports
+`HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE` and the existing capacity watch wakes
+when completed command custody returns a checkout. Explicit native
+commands, other resource classes, exact requests and
+queue-first work use other eligible hosts. A pin cannot override the reservation.
+The rolling type check, which compares one HEAD at a time, may also use a class
+named in that worker's `autoResourceClasses`.
+Before activating this reservation, load the matching admission client
+and broker on that worker and let older requests pinned only to that worker drain.
+Use `hstack dev-targets placement clear focused-primary` to remove it.
+
+When the eligible pool includes the primary, the controller offers it the first
+60 seconds from the original arrival. A refusal keeps the same request pending.
+After that interval other compatible workers may also grant it. Refreshing
+placement or reconnecting preserves the arrival. If the primary is outside
+the eligible pool, the remaining workers can offer immediately.
+
+When the primary confirms a build is required before starting tests, its
+worker exits and the submitter releases staging before offering the same
+arrival to compatible peers. The original slot and the peer slot each retain
+their grant in provenance. A normal setup failure or a lost connection after
+launch cannot trigger this handback. While the resident is active it can
+reuse the latest observed build requirement for an identical tree and command
+selection. A change to either input restores the ordinary primary offer.
+
+New scoped exact requests use the v18 controller on the coordinating checkout.
+It uses the worker broker's offer order when the worker publishes one. For an
+ordinary CLI request eligible for source-only preparation with a published
+installation, the controller can offer work to a worker with more room while
+its rotational writer is active. The worker confirms the installation and
+checkout at admission. Older controllers keep their attached requests and
+older workers keep their existing ordering until they load the new broker.
+If routing withdraws the last eligible worker from a queued phase, the controller
+keeps its arrival and waits for a compatible worker to return. Explicit pins
+still apply. A new submission with no eligible worker still fails immediately.
+Established capacity watches reconnect through broker restarts. A terminal
+watch drains its granted work while later calls open a fresh watch.
+The v3 controller groups ordinary commands. Older exact controllers
+finish their attached requests. Each resident exits when its own work finishes.
+All versions use the same worker admission brokers. Linked worktrees using the
+same primary share these residents.
+
+Run `node apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs --status <repo> --exact`
+to inspect the current exact queue. Omit `--exact` to see the v3 resident, including any
+older exact work still attached. An active controller reports its PID and
+dispatch counts. Scoped-capable residents also report `pendingExact`,
+`exactWorkers`, and `exactAttempts`.
+
+Append `--request <id>` to either status command, using the full `request=`
+value from the original exact-tree log. With `--exact`, a miss on the current
+resident also checks older resident sockets for the same checkout. Without
+`--exact`, only v3 is queried. Neither lookup starts work. An attached request returns its controller
+`phase` and `state`. The phase is `RED` or `GREEN` (a baseline uses a GREEN
+offer). The state stays `pending` through an ungranted offer and changes to
+`granted` when the worker admits it. A grant does not establish a test result.
+
+`missing` means no attachment was visible on the queried residents at that instant,
+including between phases or when the resident is absent. Older residents
+return `unsupported` through the new client. Check the original handle or
+log for the outcome before considering another submission.
+
+Eligible UI pairs submit RED and GREEN for separate grants. Each phase can
+use any compatible worker and prepares its own checkout after admission.
+Pairs with explicit `--server-source` keep RED and GREEN in one worker
+command so they can reuse Server preparation.
 
 For named CLI tests, the runner inspects each judged tree before placement.
 A regular-file selection that matches the runner's source Vitest setup and
@@ -2518,12 +3016,26 @@ inputs, placed Session helpers, and raw commands keep the existing reservation
 history and resolve preparation on the worker. Brokers that predate the separate
 history keep the original Vitest reservation and recording key.
 
+In 0.3 development, a single-phase `pnpm exec vitest run <file>` routed from
+a sparse CLI checkout can use the in-memory Vitest setup when every selected file starts with
+`// @happier-test-preparation source`. Use this declaration for tests whose
+source and fixtures need only the installed test dependencies. The exact
+runner limits collection to those files and skips Go, native custody and UI
+asset preparation. Mixed, undeclared, custom-config and artifact selections
+use their existing preparation. The worker still admits and reserves the
+checkout and test normally.
+
+Before dispatch, an exact Git transfer retries a recognized SSH connection
+failure once on the same worker and turn, sharing the existing Git lock
+collision retry. This keeps the original grant and never reruns a test.
+
 Linux exact invocations using the older worker path, including UI pairs that
 keep both phases in one command, can recover once from SSH loss while waiting
 for admission. It spreads reconnects over one minute, keeping the
 original arrival, priority, worker and transferred trees. Recovery needs the
-worker's unconsumed waiting phase after the old job exits. A waiting GREEN
-resumes without repeating RED. Cancellation, missing evidence, a lost result
+worker's unconsumed waiting phase after the old job exits. Recovery preserves
+the results from phases that already finished, so a waiting GREEN or baseline
+probe resumes at that phase. Cancellation, missing evidence, a lost result
 after a phase starts and a second disconnect never trigger another dispatch.
 Check the terminal log before considering a manual replacement.
 
@@ -2539,14 +3051,43 @@ Omit the RED options for a single GREEN run. You can also use `-- command args`
 in place of `--test`. Named Vitest files and direct Vitest commands share the
 same execution check. Every named file must run a test. A Vitest RED requires
 exit 1 and assertion errors from the test body after Vitest finishes fixture
-setup. The runner reports setup or collection errors, missing execution, and unrelated failures
+setup. When an executed case in a patched RED fails with an exception,
+timeout, or teardown error, GREEN can run while RED is unresolved. After a
+passing GREEN, the runner compares the RED failures with the same selection
+on the named base. Matching uses the Vitest project, file, and full test name.
+Every RED failure other than a pure test-body assertion must match a base
+failure, and at least one RED assertion must be new. A passing GREEN on the
+base already supplies the baseline result. An ordinary assertion-only RED
+and `--red` use the two-phase check.
+
+A Vitest pair can declare a test-body exception as its RED evidence with
+`--expect-red-error`. Use a component-relative file, the full Vitest case name
+including suites separated by ` > `, and the exact `Error.message`. Include
+`project` for a named Vitest project. Repeat the flag for additional cases.
+
+```bash
+node scripts/testing/runExactTree.mjs --base "$revision" --component apps/cli \
+  --red --patch "$fix_patch" --test src/example.test.ts \
+  --expect-red-error '{"file":"src/example.test.ts","name":"Recipients > accepts the current enrollment","message":"recipient_key_unavailable"}'
+```
+
+With a declaration, each named case must throw only the declared error from
+its test body in RED and pass in GREEN under the same file, project and full
+name. Setup, collection, teardown, undeclared exceptions and skipped cases
+cannot supply that evidence. The declaration also works with a direct Vitest
+command following `--`.
+
+A passing RED reports `unexpected-pass`. A GREEN that fails only on test-body
+assertions reports `assertion-failure`. Both invalidate the pair. The runner
+reports setup or collection errors, missing execution, and unrelated failures
 as separate verdicts. Browser projects and custom Vitest runners keep their
 configured runner, so a failed run without test-body evidence is classified
 as unrelated. For a custom command that wraps several steps, its exit status
 supplies the verdict. Use a direct Vitest command when you need the runner to
 verify assertion evidence. For a pair, the runner prints a single `pair verdict`
 with executed RED and GREEN case counts. A skipped phase has count zero. A phase
-without a recoverable count reports `unknown`. A custom command keeps its
+without a recoverable count reports `unknown`, including when worker preparation
+failed before the test command ran. A custom command keeps its
 exit-status contract. An invalid pair exits nonzero. `runExactTree.mjs --help`
 prints usage before any service submission.
 
@@ -2554,6 +3095,11 @@ In 0.3 development, named `--test` files with `--component apps/server` are
 checked against the judged trees' static Server unit exclusions before worker
 admission. For a Server integration file, pass `-- pnpm exec vitest run --config vitest.integration.config.ts "$test"`
 with `$test` relative to `apps/server`.
+
+Named CLI unit tests skip Prisma generation unless the selection includes a
+composed test or a detected Server dependency. For indirect or dynamic Server
+setup, pass `--server-source` explicitly. CLI integration and raw commands keep
+their existing preparation.
 
 For a UI test that imports Server sources, such as a test using the real SQLite
 harness, add `--server-source` before `--test` or the command separator `--`.
@@ -2614,12 +3160,13 @@ owner also reclaims the checkout if the run is killed.
 When an exact Linux payload launches a separate systemd user service for a
 Stack component, invoke `apps/stack/bin/hstack-run-stack-unit` from that
 payload with the existing service arguments and command after `--`. The
-launcher passes the exact payload's dependency custody so the service can
+launcher puts that disposable service in `happier-jobs.slice` on the execution
+host and passes the exact payload's dependency custody so the service can
 consume the view while the payload waits for readiness. The payload must
 stay alive until the service is finished with the borrowed view. A broker
 confirmation of the live admitted ancestor gives only the service's
 `source-reload` admission queue-first priority. That reload still acquires its
-own memory grant and meets the host floor. An older or unavailable broker and
+own memory grant above the emergency level. An older or unavailable broker and
 launches without a live admitted ancestor use ordinary priority.
 
 ### Warm SQLite templates for timed exact tests
@@ -3054,6 +3601,18 @@ survives completed source synchronization while the file exists, retain that
 evidence and have the owner restart only that Metro; do not clear app data or
 introduce another artifact generator. Restore borrowed device Home selections,
 remove only the reverse mapping added above, and stop the owned Metro afterward.
+
+### Replay hosted Widgets and Discussion Storage on iOS
+
+Use Argent on the Mac with a phone-sized iOS development client and a disposable QA Home. Record the loaded App source and the selected Home's identity. Use fresh encrypted QA Accounts and keep their recovery material out of captures and logs.
+
+**Granted Widget Viewer and reopen.** On the Home, use one disposable owner and a separate recipient. Create a private Board with an authored HTML Widget. In the guest bundle, initialize `createPluginUiHostApiClient` from the Plugin SDK and enable a **Read sessions** button when the client resolves. Have the button call `executeAction('session.list', { limit: 1 })` and display either success or the returned error code. Grant the recipient Viewer access to both the Board and the Widget Artifact through normal sharing. Restore the recipient in the iPhone app and open the Board from the Boards list. The Widget should render and the button should settle with `action_disabled`, the foreign-HTML Action audience decision. Return to the Boards list, reopen the same Board, and check the same outcome. Restore the owner and check that the same button succeeds. For the Board-only case, use a separate recipient with just the Board grant and verify that the Widget reports its private definition is unavailable.
+
+**Discussion Storage page two and reopen.** Create a Discussion with 12 distinctly named attachments using the real composer or a signed streaming Discussion upload. Confirm the create succeeded and an attachment can be read back. Open that Discussion in the iPhone app on the same Home. Use the tab menu to open **Details**, then open **Storage**. Record the first 10 names, tap **Show more**, and verify the original 10 and exactly two more distinct names are present and **Show more** disappears. Go back to Details, reopen Storage for the same Discussion, and repeat the 10-to-12 check. Compare the names on the two completed pages. Capture the first page, completed page, and reopened completed page.
+
+**Widget frame resize.** In a real `WidgetFrame`, mount an authored guest with a button counter and a body initially 232 points high. Increment the counter once, then resize the Widget viewport to 160 points. Inspect the bounds of the iOS WebView and confirm its height changed from 232 to 160 points and the counter still reads `1`. The browser case in `WebIframeEngine.browser.real.integration.test.ts` checks guest `innerHeight` and retained document identity for the same transition.
+
+After collecting evidence, sign out, remove the disposable fixture, and stop the Argent server and any Metro or Home processes started for the replay.
 
 ## UI native Markdown regression
 

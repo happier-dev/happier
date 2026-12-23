@@ -11,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { projectDeploymentPreviewPublicationStatusV1 } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAcceptedDeploymentObservationFailureV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;
@@ -50,17 +50,17 @@ const outcomes = {
     [changedEvent]: { completesActionIds: undefined, state: null, operation: null, schema: changedSchema, key: 'deploymentReceiptChanged',
         setupTitle: 'Watch deployment and domain changes', title: 'Deployment or domain changed', description: 'The deployment or its serving domain changed.' },
     [DEPLOYMENT_FAILED_EVENT]: { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'failed', operation: null, schema: failedSchema, key: 'deploymentFailed',
-        setupTitle: 'Watch for deployment failures', title: 'Deployment failed', description: 'A deployment receipt settled as failed, with its recorded failure phase.' },
+        setupTitle: 'Watch for deployment failures', title: 'Deployment failed', description: 'A deployment stopped before it could finish.' },
     [ROLLBACK_COMPLETED_EVENT]: { completesActionIds: [DEPLOYMENT_ROLLBACK_ACTION_ID_V1], state: 'succeeded', operation: 'rollback', schema: rollbackSchema, key: 'rollbackCompleted',
-        setupTitle: 'Watch for completed rollbacks', title: 'Rollback completed', description: 'A rollback receipt settled successfully.' },
+        setupTitle: 'Watch for completed rollbacks', title: 'Rollback completed', description: 'A previous deployment was restored.' },
     [DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId]: { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'succeeded', operation: null, schema: outcomeSchema, key: 'deploymentSucceeded',
-        setupTitle: 'Watch for successful deployments', title: 'Deployment succeeded', description: 'A deployment receipt settled successfully.' },
+        setupTitle: 'Watch for successful deployments', title: 'Deployment succeeded', description: 'A deployment finished successfully.' },
     'promotion-completed': { completesActionIds: [DEPLOYMENT_PROMOTE_ACTION_ID_V1], state: 'succeeded', operation: 'promote', schema: outcomeSchema, key: 'promotionCompleted',
-        setupTitle: 'Watch for completed promotions', title: 'Promotion completed', description: 'A promotion receipt settled successfully.' },
+        setupTitle: 'Watch for completed promotions', title: 'Promotion completed', description: 'A deployment reached its promotion target.' },
     'deployment-cancelled': { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'cancelled', operation: null, schema: outcomeSchema, key: 'deploymentCancelled',
-        setupTitle: 'Watch for deployment cancellations', title: 'Deployment canceled', description: 'A deployment receipt settled as cancelled.' },
+        setupTitle: 'Watch for deployment cancellations', title: 'Deployment canceled', description: 'A deployment was canceled before it finished.' },
     'deployment-outcome-unknown': { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], state: 'outcome_unknown', operation: null, schema: outcomeSchema, key: 'deploymentOutcomeUnknown',
-        setupTitle: 'Watch for unconfirmed deployments', title: 'Deployment outcome unknown', description: 'A deployment receipt recorded an unknown outcome.' },
+        setupTitle: 'Watch for unconfirmed deployments', title: 'Deployment outcome unknown', description: 'Happier could not confirm whether the deployment finished.' },
 } as const;
 type EventId = keyof typeof outcomes;
 const isEventId = (id: string): id is EventId => Object.hasOwn(outcomes, id);
@@ -180,27 +180,10 @@ function readReceiptObservationResultFailure(result: unknown, revision: number):
 }
 
 /** The authorized native reader and the scheduled observer share one failure disposition. */
-export function canRetryDeploymentReceiptObservationOnWake(failure: Readonly<{
-    code: string; details?: unknown; retryable?: boolean | undefined; httpStatus?: number | null | undefined;
-}>): boolean {
-    const { code, details, retryable, httpStatus } = failure;
-    if (httpStatus === 429 || (httpStatus !== null && httpStatus !== undefined && httpStatus >= 500)) return true;
-    switch (code) {
-        case 'machine_offline':
-        case 'machine_unavailable':
-        case 'server_unavailable':
-        case 'project_transport_unavailable':
-        case 'ECONNRESET':
-        case 'ECONNREFUSED':
-        case 'ETIMEDOUT':
-        // A queued receipt can still be waiting for its provider handoff.
-        case 'outcome_unknown':
-            return true;
-        case 'target_unavailable':
-            return !!details && typeof details === 'object' && 'reason' in details && details.reason === 'machine_offline';
-        default:
-            return retryable === true;
-    }
+export function canRetryDeploymentReceiptObservationOnWake(
+    failure: AcceptedDeploymentObservationFailureInputV1,
+): boolean {
+    return classifyAcceptedDeploymentObservationFailureV1(failure).kind === 'retry';
 }
 
 /** Both saved Event sources and native Action completion consume this receipt projection. */

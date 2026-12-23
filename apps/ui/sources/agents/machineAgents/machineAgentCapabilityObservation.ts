@@ -6,7 +6,7 @@ export function projectMachineAgentCapabilityObservation(
     agents: readonly MachineAgentInventoryDescriptor[],
     cache: MachineCapabilitiesCacheState | null,
     previousFacts: readonly Pick<MachineAgentInventoryItem, 'agentId' | 'definitionId' | 'latestVersion'>[] = [],
-    definitionInventory: Pick<Parameters<typeof projectMachineAgentsDetectResponse>[0], 'definitions' | 'definitionCatalog'> = {},
+    definitionInventory: Omit<Parameters<typeof projectMachineAgentsDetectResponse>[0], 'agents' | 'response'> = {},
 ): MachineAgentInventoryObservation {
     const snapshot = cache && 'snapshot' in cache ? cache.snapshot : undefined;
     let inventory: MachinesAgentsListOutput = { items: [] };
@@ -21,11 +21,12 @@ export function projectMachineAgentCapabilityObservation(
                 const result = snapshot.response.results[`cli.${item.agentId}`];
                 const check = item.definitionId === undefined ? result : snapshot.response.results['tool.acpAgentInventory'];
                 if (check?.ok) checkedAtByKey.set(buildMachineAgentInventoryKey(item), check.checkedAt);
+                if (item.definitionId !== undefined) return item;
                 const data = result?.ok ? result.data : null;
                 const latestVersion = previousLatestVersions.get(buildMachineAgentInventoryKey(item));
                 // An unrequested update fact does not withdraw a known version.
                 // Explicit null and every authentication fact remain authoritative.
-                return item.definitionId === undefined && latestVersion != null && data !== null && typeof data === 'object'
+                return latestVersion != null && data !== null && typeof data === 'object'
                     && !Object.prototype.hasOwnProperty.call(data, 'latestVersion')
                     ? { ...item, latestVersion } : item;
             });

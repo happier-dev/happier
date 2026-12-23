@@ -32,7 +32,7 @@ it('shares range, keyboard focus and select-all across severity sheets while ret
   root = createRoot(host);
   await act(async () => root!.render(<ReviewFindingsList rows={ROWS} selection={{ store }}
     renderRow={(rowId, divided, selection) => <HappierReviewFinding rowId={rowId}
-      finding={{ title: rowId, severity: rowId === 'a' ? 'high' : 'medium' }} severityLabel={rowId}
+      finding={{ title: rowId, severity: rowId === 'a' ? 'blocker' : 'medium' }} severityLabel={rowId}
       decision={{ value: 'undecided', label: 'Pending' }} expanded={false} divided={divided}
       onToggleExpanded={() => {}} selection={selection ? { ...selection, glyph: null, testID: `review-finding-toggle:${rowId}` } : undefined}>
       {null}
@@ -75,7 +75,8 @@ it('keeps unrelated finding renderers idle while keyboard focus moves', async ()
 });
 
 const ROWS: readonly ReviewFindingsListRow[] = [
-  { rowId: 'a', title: 'Token refresh races the retry', severity: 'high', decision: 'undecided' },
+  // A blocker and a medium finding stand in two groups (Blockers, Should fix), so selection crosses group sheets.
+  { rowId: 'a', title: 'Token refresh races the retry', severity: 'blocker', decision: 'undecided' },
   { rowId: 'b', title: 'Cache key ignores the locale', severity: 'medium', decision: 'accept' },
 ];
 
@@ -98,7 +99,7 @@ async function unmount() {
   host = null;
 }
 
-it.each([390, 1440])('opens the filter line at the column gap under the tabs and one section gap after an overview (%s px)', async width => {
+it.each([390, 1440])('opens the filter line at the column gap under the tabs and one section gap after the questions (%s px)', async width => {
   for (const [followsSection, gap] of [[false, 0], [true, HAPPIER_PAGE_METRICS.sectionGapPx]] as const) {
     const loaded = await measure(list(followsSection), width);
     const loadedTop = loaded.rect('review-findings:filter-line').top - loaded.rect('above').bottom;

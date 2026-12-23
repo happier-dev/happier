@@ -1,3 +1,4 @@
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1 } from '@happier-dev/triage-protocol/v1';
 import { GITLAB_TRIAGE_SORT_FIELDS } from './mapping/gitlabInvolvement.js';
 import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
@@ -17,7 +18,7 @@ import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
  */
 
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import type { ActionConfirmationInputField, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionConfirmationInputField, ActionInputHints, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   TriageSourceDescriptorV1Schema,
@@ -229,6 +230,9 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
           { kind: 'shared', id: 'activity', scrollOwner: gitlabDetailTabDeclaration('activity').scrollOwner },
           { kind: 'shared', id: 'files', scrollOwner: 'scrollArea' },
           { kind: 'shared', id: 'checks', summaryFact: 'gitlab/checks', scrollOwner: gitlabDetailTabDeclaration('pipelines').scrollOwner },
+          // Offered only while the merge request binds an admitted Review; the surface withdraws it otherwise.
+          { kind: 'source', id: 'review', scrollOwner: gitlabDetailTabDeclaration('review').scrollOwner,
+            title: gitlabDetailTabDeclaration('review').title, titleKey: gitlabDetailTabDeclaration('review').titleKey },
         ],
         detailActions: true,
       },
@@ -276,10 +280,11 @@ const sourceOperations = TriageSourcesContributionProtocolV1.operations;
  * carries no account at all: producing account references is what it performs,
  * and its published input has no position a binding could name.
  */
-const INSTANCE_ACCOUNT_BINDINGS = Object.freeze([Object.freeze({
+const INSTANCE_ACCOUNT_BINDING = Object.freeze({
   path: 'instance.binding.account',
   purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
-})]);
+});
+const INSTANCE_ACCOUNT_BINDINGS = Object.freeze([INSTANCE_ACCOUNT_BINDING]);
 
 export const GITLAB_REVIEW_WORKSPACE_EXECUTION = { target: 'daemon' } as const;
 
@@ -287,7 +292,7 @@ export const GITLAB_ACCOUNT_EXECUTION = { target: 'account', account: { artifact
 
 type TriageActionDeclaration = Readonly<{
   id: string;
-  title: string;
+  title: PluginLocalizedStringV2;
   description: string;
   scopes: readonly ['settings'] | readonly ['global'];
   surfaces: readonly [
@@ -299,6 +304,7 @@ type TriageActionDeclaration = Readonly<{
   operation?: typeof TRIAGE_REVIEW_WORKSPACE_OPERATION_V1;
   confirmation?: Readonly<{ title: string; confirmLabel: string; inputFields: readonly ActionConfirmationInputField[] }>;
   confirmationWhen?: Readonly<{ presentUserUi: false }>;
+  inputHints?: ActionInputHints;
   inputSchema: PluginJsonSchema;
   resultSchema: PluginJsonSchema;
   hostAccess: readonly string[];
@@ -335,7 +341,7 @@ type GitlabMutationActionDeclaration = Readonly<{
 
 function declareOperationAction(input: Readonly<{
   id: string;
-  title: string;
+  title: PluginLocalizedStringV2;
   description: string;
   scopes: readonly ['settings'] | readonly ['global'];
   role: 'listInstances' | 'listScopeUnits' | 'scan' | 'get' | 'resolveResource' | 'readPullRequestStatus' | 'prepareReviewWorkspace' | 'verifyReviewWorkspace';
@@ -360,6 +366,10 @@ function declareOperationAction(input: Readonly<{
     ...(input.role === 'prepareReviewWorkspace' || input.role === 'verifyReviewWorkspace'
       ? { operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1 } : {}),
     ...(input.role === 'prepareReviewWorkspace' ? {
+      inputHints: { fields: [{
+        path: INSTANCE_ACCOUNT_BINDING.path, title: 'GitLab account', widget: 'select',
+        required: true, connectedAccountOptions: true,
+      }] } satisfies ActionInputHints,
       confirmation: {
         title: 'Prepare GitLab review workspace',
         confirmLabel: 'Prepare workspace',
@@ -386,14 +396,14 @@ function declareOperationAction(input: Readonly<{
 export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration[] = Object.freeze([
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.listScopeUnits,
-    title: 'List GitLab projects',
+    title: { key: 'plugins.gitlab.actions.listProjects', fallback: 'List GitLab projects' },
     description: 'Lists selectable projects or the retained configured selection.',
     scopes: ['settings'], role: 'listScopeUnits',
     connectedAccountPurposeBindings: [{ path: 'draft.binding.account', purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE }],
   }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.listInstances,
-    title: 'List GitLab deployments',
+    title: { key: 'plugins.gitlab.actions.listDeployments', fallback: 'List GitLab deployments' },
     description: 'Discovers the GitLab deployments each authorized account can reach.',
     scopes: ['settings'],
     role: 'listInstances',
@@ -417,7 +427,7 @@ export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration
   }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.get,
-    title: 'Read one GitLab merge request or issue',
+    title: { key: 'plugins.gitlab.actions.readMergeRequestOrIssue', fallback: 'Read one GitLab merge request or issue' },
     description: 'Authoritatively reads one GitLab merge request or issue for a configured deployment.',
     scopes: ['global'],
     role: 'get',
@@ -433,7 +443,10 @@ export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration
   }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.readPullRequestStatus,
-    title: 'Read GitLab merge request status',
+    title: {
+      key: 'plugins.gitlab.actions.readMergeRequestStatus',
+      fallback: 'Read GitLab merge request status',
+    },
     description: 'Reads checks, review, merge and branch facts when one merge request is expanded.',
     scopes: ['global'],
     role: 'readPullRequestStatus',
@@ -441,7 +454,7 @@ export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration
   }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace,
-    title: 'Prepare a GitLab merge-request review workspace',
+    title: { key: 'plugins.gitlab.actions.prepareReviewWorkspace', fallback: 'Prepare a GitLab merge-request review workspace' },
     description: 'Reauthorizes and rereads one GitLab merge request before preparing its selected'
       + ' local workspace.',
     scopes: ['global'],
@@ -465,21 +478,21 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
   Object.freeze([
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview,
-      title: 'Refresh a GitLab overview',
+      title: { key: 'plugins.gitlab.actions.refreshOverview', fallback: 'Refresh a GitLab overview' },
       description: 'Authoritatively rereads one merge request or issue and its description.',
       inputSchema: GitlabOverviewInputV1Schema.jsonSchema,
       resultSchema: GitlabOverviewResultV1Schema.jsonSchema,
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listNotes,
-      title: 'Read a GitLab note page',
+      title: { key: 'plugins.gitlab.actions.listNotes', fallback: 'Read a GitLab note page' },
       description: 'Reads one bounded page of the notes of one merge request or issue.',
       inputSchema: GitlabNotesInputV1Schema.jsonSchema,
       resultSchema: GitlabNotesResultV1Schema.jsonSchema,
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listActivityEvents,
-      title: 'Read a GitLab activity event page',
+      title: { key: 'plugins.gitlab.actions.listActivityEvents', fallback: 'Read a GitLab activity event page' },
       description: 'Reads one bounded page of one resource event source of one merge request'
         + ' or issue.',
       inputSchema: GitlabActivityEventsInputV1Schema.jsonSchema,
@@ -487,14 +500,14 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listDiscussions,
-      title: 'Read a GitLab discussion page',
+      title: { key: 'plugins.gitlab.actions.listDiscussions', fallback: 'Read a GitLab discussion page' },
       description: 'Reads one bounded page of the discussion threads of one merge request.',
       inputSchema: GitlabDiscussionsInputV1Schema.jsonSchema,
       resultSchema: GitlabDiscussionsResultV1Schema.jsonSchema,
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.readApprovals,
-      title: 'Read the GitLab approvals of a merge request',
+      title: { key: 'plugins.gitlab.actions.readApprovals', fallback: 'Read the GitLab approvals of a merge request' },
       description: 'Reads the approval state of one merge request, and its approval rules when'
         + ' the deployment tier supplies them.',
       inputSchema: GitlabApprovalsInputV1Schema.jsonSchema,
@@ -502,7 +515,7 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines,
-      title: 'Read a GitLab pipeline page',
+      title: { key: 'plugins.gitlab.actions.listPipelines', fallback: 'Read a GitLab pipeline page' },
       description: 'Reads one bounded page of the pipelines of one merge request, with the'
         + ' newest pipeline’s per-job rollup when GitLab supplies one.',
       inputSchema: GitlabPipelinesInputV1Schema.jsonSchema,
@@ -510,7 +523,7 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges,
-      title: 'Read a GitLab changed-file page',
+      title: { key: 'plugins.gitlab.actions.listChangedFiles', fallback: 'Read a GitLab changed-file page' },
       description: 'Reads one bounded page of the files one merge request changes, with GitLab'
         + '’s own per-file truncation evidence.',
       inputSchema: GitlabChangesInputV1Schema.jsonSchema,
@@ -518,7 +531,7 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
     },
     {
       id: GITLAB_TRIAGE_DETAIL_ACTION_IDS.readRawDiff,
-      title: 'Read a GitLab raw diff',
+      title: { key: 'plugins.gitlab.actions.readRawDiff', fallback: 'Read a GitLab raw diff' },
       description: 'Reads the raw-text diff evidence of one merge request on explicit request.',
       inputSchema: GitlabRawDiffInputV1Schema.jsonSchema,
       resultSchema: GitlabRawDiffResultV1Schema.jsonSchema,

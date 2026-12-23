@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
-    COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
+    COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
     communityIndexListingUrlV1, evaluateStoreCopyUpdateV1,
     type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -14,6 +15,8 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+const catalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
 
 installDisconnectedServerSocketBoundary();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -36,7 +39,7 @@ afterEach(async () => {
 
 async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<{
     artifactId?: string; header: Readonly<Record<string, unknown>>; body: string;
-}>) {
+}>, adoption: 'store_ui' | 'shared_action' = 'store_ui') {
     disposals.push(await installRealActionExecutorModuleLoader());
     const artifacts = new Map([publisher, recipient].map(accountId =>
         [accountId, createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' })]));
@@ -59,7 +62,7 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     disposals.push(served.dispose);
     setRuntimeFetch(async (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
-        if (publication && url === communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, publication.slug, publication.version)) {
+        if (publication && url === communityIndexListingUrlV1(catalogUrl, publication.slug, publication.version)) {
             return Response.json({ fetchedAt: 1,
                 summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind, itemId: publication.slug,
                     version: publication.version, title: publication.title }, payload: publication.payload });
@@ -83,7 +86,20 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     const recipientAccount = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, recipientScope);
     disposals.push(() => recipientAccount.dispose());
     const source = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: publishInput.slug, version: publishInput.version };
-    const copyId = await adoptStoreWave2Artifact(kind, source, recipientAccount.accountLifetime);
+    const execute = scopedHomeActionExecutor(recipientScope);
+    let copyId: string;
+    if (adoption === 'shared_action') {
+        const action = ActionIdSchema.safeParse('store.adopt');
+        if (!action.success) throw new Error('The published Board has no reusable Store copy Action');
+        const copy = await execute.confirmed(action.data, { kind, source }, { surface: 'ui', authority: 'present_user' });
+        expect(copy).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
+        if (!copy.ok) throw new Error(copy.error);
+        copyId = (copy.result as { artifactId: string }).artifactId;
+        expect(artifacts.get(recipient)?.list().map(row => row.id)).toContain(copyId);
+        expect(artifacts.get(publisher)?.list().map(row => row.id)).toEqual([sourceId]);
+    } else {
+        copyId = await adoptStoreWave2Artifact(kind, source, recipientAccount.accountLifetime);
+    }
     const reopen = async (latestVersion = '2') => {
         const copy = await recipientAccount.readArtifact(copyId, { fresh: true });
         if (!copy || typeof copy.body !== 'string') throw new Error('The copied Artifact did not reopen');
@@ -100,13 +116,12 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
             currentContentHash,
             upstream: { kind: 'available', latestVersion } }) };
     };
-    const execute = scopedHomeActionExecutor(recipientScope);
     return { copyId, source, scope: recipientScope, reopen, execute, publishedHeader: publication?.payload.header };
 }
 
-it('keeps a remapped Board pristine after publishing, using and reopening it in another Account', async () => {
+it('copies a remapped Board through the reusable Action and reopens it in the requesting Account', async () => {
     const board = WorkBoardV1Schema.parse({ id: 'release-board', name: 'Release Board', source: { picked: [], sections: ['running'] } });
-    const round = await roundTrip('board', { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) });
+    const round = await roundTrip('board', { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) }, 'shared_action');
     const reopened = await round.reopen();
     expect(round.copyId).not.toBe(board.id);
     expect(JSON.parse(String(reopened.copy.body))).toMatchObject({ id: round.copyId });

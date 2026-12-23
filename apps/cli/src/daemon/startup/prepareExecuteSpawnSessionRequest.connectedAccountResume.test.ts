@@ -1,5 +1,10 @@
+import axios from 'axios';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StoredProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { prepareRetainedProfileAttachmentsV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
+import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
@@ -11,27 +16,85 @@ import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY } from '@/agent/run
 import { HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY } from '@/agent/runtime/sessionConnectedServiceMaterializationIdentityEnv';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { buildMachineResumeRequest } from '@/session/services/requestInactiveSessionResume';
+import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
 
 // Only Home HTTP reads are replaced. Creation, metadata envelopes, resume
 // projection, Agent catalog, and daemon admission use their real owners.
-const network = vi.hoisted(() => ({ fetchSessionByIdCompat: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn() }));
+const network = vi.hoisted(() => ({ fetchSessionByIdCompat: vi.fn() }));
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionByIdCompat: network.fetchSessionByIdCompat,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness: network.fetchAccountEncryptionCurrentness,
-}));
-
 describe('connected-account session creation → inactive resume admission', () => {
   beforeEach(() => {
     network.fetchSessionByIdCompat.mockReset();
-    network.fetchAccountEncryptionCurrentness.mockReset().mockResolvedValue({
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(new URL(String(url)).pathname).toBe(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
     });
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('opens the released Preset once after restoring incumbent Session controls', async () => {
+    const { metadata } = createSessionMetadata({
+      flavor: 'codex', machineId: 'old-machine', directory: '/project', startedBy: 'daemon',
+      launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+      permissionMode: 'read-only', permissionModeUpdatedAt: 200,
+    });
+    network.fetchSessionByIdCompat.mockResolvedValue({
+      id: 'legacy-session', seq: 1, active: false, encryptionMode: 'plain', metadataVersion: 1,
+      agentStateVersion: 0, agentState: null, dataEncryptionKey: null,
+      metadata: JSON.stringify({ ...metadata, profileId: 'legacy-profile' }),
+    });
+    const ref = { kind: 'doc', artifactId: 'instructions' } as const;
+    const record = StoredProfileRecordV1Schema.parse({
+      v: 1, id: 'legacy-profile', enabled: true, secretBindings: { TOKEN: 'saved-token' },
+      promptStack: [{ id: 'guidance', ref, enabled: true, required: true, placement: 'system_append' }],
+      definition: { kind: 'inline', profile: {
+        v: 2, id: 'legacy-profile', name: 'Retained Preset', createdAt: 10, updatedAt: 20,
+        defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'acceptEdits' },
+        extraEnvironmentVariables: [{ name: 'LEGACY', value: '  retained value  ', isSecret: true }],
+        envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
+      } },
+    });
+    const converted = await prepareRetainedProfileAttachmentsV1(record, {
+      accountId: 'account',
+      artifactStore: { read: async () => null, create: async () => { throw new Error('Unexpected Role write'); } },
+      readArtifactHeaders: async () => [],
+    });
+    if (!converted?.roleArtifact) throw new Error('Expected the released guidance to convert');
+    const { artifactId, role } = converted.roleArtifact;
+    const catalog: ProfileCatalogSnapshotV1 = { status: 'ready', authority: 'active', source: 'destination', control: null,
+      controlRevision: 'absent', referenceGuardRevision: 'absent', diagnostics: [], records: [{ record: converted.record, revision: 1 }] };
+    const readRetainedPreset = vi.fn(async () => ({
+      ok: true as const, facts: { rawSettings: {}, profileCatalog: catalog,
+        profilesSnapshot: readProfilesFromAccountSettings({}, undefined, undefined, catalog),
+        readRole: async (id: string) => {
+          expect(id).toBe(artifactId);
+          return { ok: true as const, selection: { ...role, roleId: id } };
+        } },
+    }));
+    const result = await prepareExecuteSpawnSessionRequest({
+      request: { credentials: { token: 'synthetic-owner', encryption: null },
+        options: { directory: '/project', existingSessionId: 'legacy-session' }, readRetainedPreset },
+      validateEnvVarRecordStrict,
+    });
+    expect(readRetainedPreset).toHaveBeenCalledExactlyOnceWith('legacy-profile');
+    expect(result).toMatchObject({
+      profileId: 'legacy-profile', permissionMode: 'read-only', permissionModeUpdatedAt: 200,
+      retainedPresetLaunch: { environment: { LEGACY: '  retained value  ' },
+        admittedPreset: { bindings: { TOKEN: { ref: 'saved-token' } } } },
+    });
+    expect(result).not.toHaveProperty('retainedPresetLaunch.options.environmentVariables');
+    if ('type' in result) throw new Error('Expected admitted cold restore');
+    const resolved = result.retainedPresetLaunch?.retainedRole;
+    expect(resolved?.instructions).toEqual([{ id: 'guidance', ref, enabled: true, required: true, kind: 'reference', scope: 'user_prompt' }]);
+    expect(renderSessionRoleBlockV1({ role: resolved })).toBe('');
   });
 
   it('restores the admitted guest target on a sparse inactive resume', async () => {

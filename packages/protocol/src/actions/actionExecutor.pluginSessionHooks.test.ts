@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { getActionSpec } from './actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from './actionSpecs.js';
 import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 
@@ -40,6 +40,14 @@ function createDeps() {
 }
 
 describe('createActionExecutor (plugin session hooks)', () => {
+  it('only demands requester Account content when the first hook page requests sources', () => {
+    const actionId = 'plugins.sessionHooks.status.get';
+    const input = { intent: 'passive_inventory', includeAutoLinkSources: true };
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { ...input, cursor: 'next-page' } })).toBe(false);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { intent: 'passive_inventory' } })).toBe(false);
+  });
+
   it.each(['ui', 'cli', 'mcp', 'api'] as const)('returns the typed managed Session hook outcome on %s', async surface => {
     const outcome = { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
     const executor = createActionExecutor({
@@ -130,10 +138,9 @@ describe('createActionExecutor (plugin session hooks)', () => {
       .toMatchObject({ ok: true, result: { ok: true } });
     const writes = transport.mock.calls.length;
     const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
-    // This isolated host deliberately has no approval store. Explicit Ask must
-    // refuse before native effects; the rendered UI suite proves real custody.
+    // A person's explicit Ask is answered in place; declining it stops before native effects.
     expect(await executor.execute(actionId, input, { ...context, actionsSettings: ask }))
-      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+      .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(transport).toHaveBeenCalledTimes(writes);
   });
   it.each(['agent', 'mcp', 'cli'] as const)('PARITY2 reads hook inventory on %s without approval or plugin identity binding', async (surface) => {

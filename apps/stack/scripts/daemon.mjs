@@ -1,5 +1,5 @@
 import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
-import { killProcessTree, spawnProc, run, runCapture } from './utils/proc/proc.mjs';
+import { killProcessTree, spawnProc, run, runCapture, runCaptureResult } from './utils/proc/proc.mjs';
 import { resolveAuthSeedFromEnv, resolveAutoCopyFromMainEnabled } from './utils/stack/startup.mjs';
 import { coerceHappyMonorepoRootFromPath, getStacksStorageRoot } from './utils/paths/paths.mjs';
 import { readLastLines } from './utils/fs/tail.mjs';
@@ -14,6 +14,7 @@ import {
   findExistingStackCredentialPath,
   resolvePreferredStackDaemonStatePaths,
   resolveStackDaemonStatePaths,
+  applyStackCredentialScopeEnv,
   resolveStackCredentialPaths,
 } from './utils/auth/credentials_paths.mjs';
 import { ensureActiveAccessKeyValid } from './utils/auth/ensure_active_access_key_valid.mjs';
@@ -59,6 +60,7 @@ import {
 } from './utils/stack/runtime_state.mjs';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from './runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { sourceDaemonCommandEnv } from './runtime/launch/sourceDaemonCommandEnv.mjs';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { recordSourceReloadRecovery } from './runtime/shared/source_reload_refusal.mjs';
 import { isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
 import { isPidAlive, observePidLiveness } from './utils/proc/pids.mjs';
@@ -1767,6 +1769,7 @@ async function waitForCredentialsFiles({ paths, timeoutMs, isShuttingDown }) {
   return false;
 }
 
+/** The Stack's environment for one daemon's home and Server. Launch the daemon CLI with `omitServerOnlyEnv` of it. */
 export async function getDaemonEnv({
   baseEnv,
   cliHomeDir,
@@ -1810,7 +1813,7 @@ export async function getDaemonEnv({
   }
   configureStackQaCliCompileCache({ env: scopedEnv, cliHomeDir, cliIdentity: cliIdentity ?? scopedEnv.HAPPIER_STACK_CLI_IDENTITY });
   return await sourceDaemonCommandEnv({ cliHomeDir, cliLaunchSpec, env: {
-    ...scopedEnv,
+    ...applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env: scopedEnv }),
     HAPPIER_SERVER_URL: internalServerUrl,
     HAPPIER_WEBAPP_URL: String(scopedEnv.HAPPIER_WEBAPP_URL ?? '').trim() || publicServerUrl,
     HAPPIER_HOME_DIR: cliHomeDir,
@@ -1941,7 +1944,7 @@ export async function stopLocalDaemon({
     try {
       const daemonCommand = resolveDaemonCommandSpec({ cliBin, cliEntrypoint, cliNodeEntrypoint, cliCommand, cliCommandArgs, env: daemonEnv });
       await new Promise((resolve, reject) => {
-        const proc = spawnProc('daemon', daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'stop'], daemonEnv, {
+        const proc = spawnProc('daemon', daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'stop'], omitServerOnlyEnv(daemonEnv), {
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         proc.on('exit', (code, signal) => code === 0
@@ -2358,7 +2361,7 @@ export async function startLocalDaemonWithAuth({
   }
   const reconcileServerProfile = async () => {
     if (existsSync(join(cliHomeDir, 'settings.json'))) {
-      const serverId = String(daemonEnv.HAPPIER_ACTIVE_SERVER_ID ?? '').trim();
+      const serverId = daemonEnv.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID;
       if (serverId) {
         const profileSetTimeoutMs = Math.max(1, startVerifyTimeoutMs);
         const profileSetArgs = [
@@ -2372,7 +2375,7 @@ export async function startLocalDaemonWithAuth({
           // must share the lifecycle-owned readiness deadline so a guessed shorter timeout cannot
           // fail a valid startup before the daemon's own readiness signal is observable.
           await run(daemonCommand.command, profileSetArgs, {
-            env: daemonEnv,
+            env: omitServerOnlyEnv(daemonEnv),
             stdio: 'ignore',
             timeoutMs: profileSetTimeoutMs,
             captureFailureDiagnostic: { env: daemonEnv },
@@ -2570,6 +2573,25 @@ export async function startLocalDaemonWithAuth({
   } catch {
     // best-effort only
   }
+  const readActiveValidation = async () => {
+    const result = await withSourcePublicationLease(async () => {
+      if (guardSourceCliDistRestart) await assertSourcePublicationCurrent();
+      return await runCaptureResult(daemonCommand.command, [...daemonCommand.argsPrefix, 'auth', 'status', '--json'], {
+        env: omitServerOnlyEnv(daemonEnv),
+        timeoutMs: Math.max(1, startVerifyTimeoutMs),
+      });
+    });
+    for (const line of result.out.split(/\r?\n/)) {
+      let envelope;
+      try { envelope = JSON.parse(line); } catch { continue; }
+      if (envelope?.v !== 1 || envelope.kind !== 'auth_status') continue;
+      if (result.ok && envelope.ok && envelope.data?.authenticated === true) return { ok: true };
+      if (result.exitCode === 1 && envelope.ok === false && envelope.error?.code === 'not_authenticated') {
+        return { ok: false, cause: envelope.error };
+      }
+    }
+    return { ok: false };
+  };
   let credentialRepair = null;
   const credentialValidateTimeoutMs = parseNonNegativeInt(baseEnv.HAPPIER_STACK_CREDENTIAL_VALIDATE_TIMEOUT_MS, 2_500);
   try {
@@ -2577,6 +2599,7 @@ export async function startLocalDaemonWithAuth({
       cliHomeDir,
       serverUrl: internalServerUrl,
       env: daemonEnv,
+      readActiveValidation,
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
@@ -2585,7 +2608,7 @@ export async function startLocalDaemonWithAuth({
   } catch {
     // best-effort only; daemon start can still proceed and surface auth errors if any remain.
   }
-  if (credentialRepair?.kind === 'unresolved' && credentialRepair.status === 401) {
+  if (credentialRepair?.kind === 'unresolved' && credentialRepair.cause?.code === 'not_authenticated') {
     let reseedResult = null;
     try {
       reseedResult = await maybeAutoReseedInvalidAuth({
@@ -2615,7 +2638,7 @@ export async function startLocalDaemonWithAuth({
         env: daemonEnv,
         skippedReason: reseedResult?.reason ?? 'unknown',
       });
-      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
+      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required', cause: credentialRepair.cause };
       throw new Error(`Failed to auto re-seed daemon credentials (${reseedResult?.reason ?? 'unknown'})`);
     }
 
@@ -2624,12 +2647,13 @@ export async function startLocalDaemonWithAuth({
       cliHomeDir,
       serverUrl: internalServerUrl,
       env: daemonEnv,
+      readActiveValidation,
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
       logProgress(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
     }
-    if (credentialRepair.kind === 'unresolved' && credentialRepair.status === 401) {
+    if (credentialRepair.kind === 'unresolved' && credentialRepair.cause?.code === 'not_authenticated') {
       logInvalidDaemonCredentialsGuidance({
         stackName: resolvedStackName,
         cliIdentity: resolvedCliIdentity,
@@ -2638,7 +2662,7 @@ export async function startLocalDaemonWithAuth({
         env: daemonEnv,
         staleSeed: reseedResult.seed,
       });
-      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
+      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required', cause: credentialRepair.cause };
       throw new Error('Failed to start daemon (after auth re-seed)');
     }
   }
@@ -2845,7 +2869,7 @@ export async function startLocalDaemonWithAuth({
     const launchedSourceIdentity = recordsDefaultSourceIdentity && launchedEntrypoint
       && sourceRuntime?.sourceRuntimeLaunch?.entrypoint === launchedEntrypoint
       ? sourceRuntime.sourceRuntimeIdentities?.daemon?.selected : null;
-    const proc = spawnProc('daemon', daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'start'], daemonEnv, {
+    const proc = spawnProc('daemon', daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'start'], omitServerOnlyEnv(daemonEnv), {
       stdio: ['ignore', 'pipe', 'pipe'],
       // In TUI mode, stream the daemon-start output so it routes to the daemon pane.
       // (The background daemon itself still logs to files.)
@@ -3116,7 +3140,7 @@ export async function startLocalDaemonWithAuth({
   try {
     await syncRuntimeDaemonState({ daemonDistFingerprint: currentDistFingerprint });
     if (!includeStatus) {
-      await run(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: daemonEnv, stdio: 'ignore' });
+      await run(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: omitServerOnlyEnv(daemonEnv), stdio: 'ignore' });
     }
   } catch {
     // ignore
@@ -3129,7 +3153,7 @@ export async function startLocalDaemonWithAuth({
     },
   );
   if (includeStatus && startResult.ok !== false) {
-    const status = await runCapture(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: daemonEnv });
+    const status = await runCapture(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: omitServerOnlyEnv(daemonEnv) });
     return { ...startResult, status };
   }
   return startResult;
@@ -3195,7 +3219,7 @@ export async function daemonStatusSummary({
   }
   const daemonCommand = resolveDaemonCommandSpec({ cliBin, cliEntrypoint, cliNodeEntrypoint, cliCommand, cliCommandArgs, env: daemonEnv });
   try {
-    return await runCapture(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: daemonEnv });
+    return await runCapture(daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'status'], { env: omitServerOnlyEnv(daemonEnv) });
   } catch (error) {
     if (isMissingDistStatusError({ error, distEntrypoint })) {
       return buildDistMissingStatusFallback({

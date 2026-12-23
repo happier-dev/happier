@@ -11,7 +11,7 @@ The gate is the only mandatory part. It fits on one page and is written before a
 
 Problem and target outcome in two sentences; non-goals in one line. Then what people do, step by step, and every feature that must keep working.
 
-| Flow | Who | Steps (entry → visible outcome) | Features that must keep working | Calls, writes and publications per user action and unchanged refresh, as formulas of real units (e.g. deploy = 1 admit + N services + 1 settle; unchanged input = 0 writes/publications, same identities) | Composed acceptance test and starting fixture (`happier-testing` Test Value Gate) |
+| Flow | Who | Steps (entry → first usable result → final durable result, e.g. Send → Session visible → input delivered → first text → reopen) | Features that must keep working | Calls, writes and publications per user action and unchanged refresh, as formulas of real units, including SQL statements and serial round trips on the critical path where they scale (e.g. deploy = 1 admit + N services + 1 settle; unchanged input = 0 writes/publications, same identities) | Composed acceptance test and starting fixture (`happier-testing` Test Value Gate) |
 |---|---|---|---|---|---|
 
 ### 2. Mechanism ledger

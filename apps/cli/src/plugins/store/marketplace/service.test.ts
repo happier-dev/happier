@@ -181,7 +181,7 @@ describe('createMarketplaceIndexService', () => {
       happyHomeDir: home,
       probe: async () => ({ status: 'available' }),
     });
-    await profiles.mutate({
+    const added = await profiles.mutate({
       action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'mutation-add-anonymous',
       profileId: 'registry_anonymous',
       profile: {
@@ -189,11 +189,7 @@ describe('createMarketplaceIndexService', () => {
         useAsDefault: false, allowPrivateNetwork: false,
       },
     });
-    // No `login`: the profile intentionally carries no credential reference.
-    await profiles.mutate({
-      action: 'test', machineId: 'machine-1', expectedRevision: 1, mutationId: 'mutation-test-anonymous',
-      profileId: 'registry_anonymous',
-    });
+    expect(added).toMatchObject({ status: 'success', snapshot: { profiles: [{ availability: 'available', hasCredentials: false }] } });
     const document = snapshot(source.sourceUrl, 'acme.private');
     document.source = { id: source.id, title: source.title, kind: 'user', sourceUrl: source.sourceUrl };
     document.entries[0]!.review = { status: 'unreviewed', reviewedAt: null };
@@ -223,7 +219,7 @@ describe('createMarketplaceIndexService', () => {
       happyHomeDir: home,
       probe: async () => ({ status: 'available' }),
     });
-    await profiles.mutate({
+    const added = await profiles.mutate({
       action: 'add', machineId: 'machine-1', expectedRevision: 0, mutationId: 'mutation-add-private',
       profileId: 'registry_private',
       profile: {
@@ -231,14 +227,12 @@ describe('createMarketplaceIndexService', () => {
         useAsDefault: false, allowPrivateNetwork: false,
       },
     });
-    await profiles.mutate({
-      action: 'login', machineId: 'machine-1', expectedRevision: 1, mutationId: 'mutation-login-private',
+    if (added.status !== 'success') throw new Error('Expected the private registry to be saved');
+    const loggedIn = await profiles.mutate({
+      action: 'login', machineId: 'machine-1', expectedRevision: added.snapshot.revision, mutationId: 'mutation-login-private',
       profileId: 'registry_private', credential: { kind: 'bearer_token', secret: 'boundary-secret' },
     });
-    await profiles.mutate({
-      action: 'test', machineId: 'machine-1', expectedRevision: 2, mutationId: 'mutation-test-private',
-      profileId: 'registry_private',
-    });
+    if (loggedIn.status !== 'success') throw new Error('Expected the private registry login to succeed');
     const document = snapshot(source.sourceUrl, 'acme.private');
     document.source = {
       id: source.id,
@@ -255,10 +249,10 @@ describe('createMarketplaceIndexService', () => {
     expect(available.result.items).toHaveLength(1);
     expect(available.result.items[0]?.artifactAccess).toEqual({ state: 'available', registryProfileId: 'registry_private' });
 
-    await profiles.mutate({
-      action: 'logout', machineId: 'machine-1', expectedRevision: 3, mutationId: 'mutation-logout-private',
+    await expect(profiles.mutate({
+      action: 'logout', machineId: 'machine-1', expectedRevision: loggedIn.snapshot.revision, mutationId: 'mutation-logout-private',
       profileId: 'registry_private',
-    });
+    })).resolves.toMatchObject({ status: 'success' });
     const revoked = await service.queryExactListing({sourceId:source.id,pluginId:'acme.private'});
     if(!revoked.ok)throw new Error(revoked.message);
     expect(revoked.result.items[0]?.artifactAccess).toEqual({ state: 'auth-unavailable', registryProfileId: 'registry_private' });

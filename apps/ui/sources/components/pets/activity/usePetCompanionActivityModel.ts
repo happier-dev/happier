@@ -6,6 +6,9 @@ import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAcc
 import { buildSharedActivityProjection } from '@/activity/delivery/sharedActivityProjection';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -18,6 +21,8 @@ export function usePetCompanionActivityModel(input?: Readonly<{
     insideApp?: boolean;
 }>): PetCompanionActivityModel {
     const insideApp = input?.insideApp === true;
+    const viewedSession = useFocusedSessionAddress();
+    const viewedSessionKey = insideApp && viewedSession ? sessionAddressKey(viewedSession) : null;
     const source = useActivityAttentionSummarySource();
     const isSessionVisible = useSessionRecordingVisibility();
     const resolveAccountSettings = useExactHomeAccountSettings(source.audienceScopes);
@@ -39,13 +44,19 @@ export function usePetCompanionActivityModel(input?: Readonly<{
     // The character remains independent; one supported island owns the attention tray.
     const suppressTray = desktopOverlayEnabled && availability?.kind === 'available';
     const previousModelRef = React.useRef<PetCompanionActivityModel | undefined>(undefined);
-    return React.useMemo(() => {
+    const model = React.useMemo(() => {
         const next = buildPetCompanionActivityModel({
             projection: suppressTray ? { ...projection, tray: [] } : projection,
             dismissedTrayItemKeys: input?.dismissedTrayItemKeys,
+            viewedSessionKey,
         });
         const retained = retainDeep(previousModelRef.current, next);
         previousModelRef.current = retained;
         return retained;
-    }, [projection, suppressTray, input?.dismissedTrayItemKeys]);
+    }, [projection, suppressTray, input?.dismissedTrayItemKeys, viewedSessionKey]);
+    // The bubble names its Sessions, so it asks for their names like a visible list row; nothing else on a page need show them.
+    const namedSessions = React.useMemo(() => model.trayItems.map(item => item.address), [model.trayItems]);
+    useSessionContentDemand(namedSessions, { tag: 'pets.hydrateActivityBubble', hydrate: 'unsettled',
+        contentDemand: 'list-display', active: insideApp });
+    return model;
 }

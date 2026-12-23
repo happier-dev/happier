@@ -12,6 +12,7 @@ const ACTION_SUMMARY_KEYS = {
     'ui.pet.choose': 'commandPalette.pets.chooseSubtitle',
     'account.public_profile.unpublish': 'publicIdentity.profile.unpublishConfirm',
     'account.public_profile.resume': 'publicIdentity.profile.resumeConfirm',
+    'projects.deploymentDefaults.set': 'approvals.deploymentDefaults.summary',
 } as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
 
 /** Reuse consequence copy only while it still matches the canonical English summary. */

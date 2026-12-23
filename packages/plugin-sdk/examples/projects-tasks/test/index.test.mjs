@@ -10,7 +10,7 @@ test('declares one public-only Projects and Tasks direct-Data surface', async ()
   const packageJson = JSON.parse(await read('../package.json'));
   const manifest = JSON.parse(await read('../.happier-plugin/plugin.json'));
   const collections = await read('../src/collections.ts');
-  const surface = await read('../ui/panel.native.tsx');
+  const surface = await read('../ui/panel.tsx');
 
   assert.equal(packageJson.name, '@example/happier-projects-tasks');
   assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [

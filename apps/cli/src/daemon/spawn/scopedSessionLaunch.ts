@@ -5,6 +5,8 @@ import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/par
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
+import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 type ScopedLaunchRefusal = Extract<SpawnSessionResult, { type: 'error' }>;
 
@@ -58,11 +60,20 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
   /** The Home signed this birth as Full on both sides, so the person's one picked account per service arrives as its own grant. */
   sessionCredentialGrants: boolean;
+  /** The member's Team picks; a direct pick for a purpose arrives as its own grant, sealed by the member's device. */
+  teamCredentialBindings: SpawnSessionOptions['teamCredentialBindings'];
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
   const picked = Object.values(bindings.data?.bindingsByServiceId ?? {}).filter(binding => binding.source !== 'native');
-  if (picked.some(binding => !input.sessionCredentialGrants || binding.source !== 'connected' || binding.selection !== 'profile')) {
+  const teamPicks = input.teamCredentialBindings?.filter(binding => binding.resourceId !== null) ?? [];
+  const granted = input.sessionCredentialGrants ? readRestrictedSpawnTeamDirectSelectionV1({ binding: { sessionCredentialGrants: true },
+    connectedServices: bindings.data, teamCredentialBindings: input.teamCredentialBindings }) : [];
+  const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
+  // Brokered and Provider-model Team picks need the Home to act for the member here, which this Machine cannot.
+  if (!granted || granted.length !== teamPicks.length || picked.some(binding => !input.sessionCredentialGrants || !(
+    (binding.source === 'connected' && binding.selection === 'profile')
+    || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();
   }
   // The picked connected account is the Agent's sign-in.
@@ -74,8 +85,12 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   const entry = await input.registry.acquireAgentCatalogEntry?.(input.agentId);
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {
-    return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
-      errorMessage: `Sign in to Agent '${input.agentId}' before starting a session.`, agentId: input.agentId };
+    const errorCode = SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+    const message = 'Choose a credential you can use for this Agent.';
+    return { type: 'error', errorCode,
+      errorMessage: message, agentId: input.agentId,
+      errorDetail: { kind: 'launch_error', code: errorCode, message,
+        failureCause: { code: REQUESTER_AGENT_CREDENTIAL_REQUIRED, phase: 'authentication', failureReason: 'authentication_required' } } };
   }
   // The Agent must be able to run in a home of its own, away from the Machine owner's sign-in.
   const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();

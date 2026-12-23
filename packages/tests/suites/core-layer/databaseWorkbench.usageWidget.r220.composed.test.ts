@@ -50,4 +50,4 @@ it('adds a reviewed Usage widget from a Session and refuses the same action when
   } finally {
     try { await session?.stop(); } finally { await fixture.stop(); }
   }
-}, 0);
+});

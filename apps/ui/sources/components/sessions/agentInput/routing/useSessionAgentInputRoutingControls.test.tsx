@@ -129,6 +129,16 @@ describe('useSessionAgentInputRoutingControls', () => {
         await hook.unmount();
     });
 
+    it('offers no delivery mode where the Run takes the message directly', async () => {
+        const hook = await renderHook(() => useSessionAgentInputRoutingControls({
+            isReadOnly: false, participantTargets: targets, recipientState: recipientState(null), showExecutionRunRequestedAction: false,
+        }));
+        const keys = chipKeys(hook.getCurrent().extraActionChips);
+        expect(keys).not.toContain('execution-run-requested-action');
+        expect(keys.length, 'the recipient chip stays').toBe(1);
+        await hook.unmount();
+    });
+
     // A walkthrough question is admitted by the saved result's discussion, which takes no delivery mode: a
     // Delivery chip there would offer a choice the send ignores.
     it.each([

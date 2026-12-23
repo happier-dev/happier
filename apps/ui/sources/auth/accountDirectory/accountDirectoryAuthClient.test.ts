@@ -24,7 +24,13 @@ import { sealRotatedPasswordEnvelope } from '@/auth/password/passwordEnvelope';
 
 // The network and browser storage are the boundaries. Feature probing and decoding, the auth-entry
 // client, the key challenge, the OAuth provider and TokenStorage custody all run their real owners.
-vi.stubGlobal('window', globalThis);
+// Node's global has no window events, and the credential owner listens for other tabs' storage changes.
+function stubBrowserWindow() {
+    vi.stubGlobal('addEventListener', () => {});
+    vi.stubGlobal('removeEventListener', () => {});
+    vi.stubGlobal('window', globalThis);
+}
+stubBrowserWindow();
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('account_directory_auth_client');
 const {
@@ -170,7 +176,7 @@ describe('accountDirectoryAuthClient', () => {
     ));
 
     beforeEach(() => {
-        vi.stubGlobal('window', globalThis);
+        stubBrowserWindow();
         storage = installLocalStorageMock();
         restoreLocks = installWebLockManagerMock().restore;
         directory = createDirectoryHttpFixture();
@@ -435,16 +441,18 @@ describe('accountDirectoryAuthClient', () => {
         ]);
         expect(network.calls).toEqual([]);
 
-        const pendingFeatures = createDeferred<Response>();
-        network.routes.set('/v1/features', () => pendingFeatures.promise);
         const controller = new AbortController();
         const cancelled = accountDirectoryAuthClient.discoverAuthenticationMethods({
             endpointUrl: 'https://accounts-c.example.test',
             signal: controller.signal,
         });
         controller.abort();
-        await expect(cancelled).resolves.toMatchObject({ kind: 'endpoint_unavailable' });
-        pendingFeatures.resolve(json(accountServiceFeatures()));
+        await expect(cancelled).resolves.toMatchObject({
+            kind: 'endpoint_unavailable',
+            reason: 'probe_failed',
+            snapshot: { status: 'error', reason: 'network' },
+        });
+        expect(network.calls).toEqual([]);
     });
 
     it.each([
@@ -619,6 +627,10 @@ describe('accountDirectoryAuthClient', () => {
             audience: { origin: service.canonicalServerUrl, serverIdentityId: service.serverIdentityId },
         }));
         network.routes.set('/v1/auth/account-directory', () => json({ token: 'restricted-directory-token' }));
+        network.routes.set('/v1/account-directory/me', (_endpoint, _path, init) => {
+            expect(new Headers(init?.headers).get('authorization')).toBe('Bearer restricted-directory-token');
+            return json({ v: 1, accountId: 'encrypted-directory-account', encryptionMode: 'e2ee', displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+        });
     }
 
     it.each(['standard', 'native'] as const)('logs in by key with a %s signal and retains only the derived Directory content key', async (signalKind) => {
@@ -641,10 +653,11 @@ describe('accountDirectoryAuthClient', () => {
         expect(JSON.parse(String(redeem?.init?.body))).toMatchObject({
             challengeId: 'directory-challenge', proofSuite: 'ml-dsa-65', signature: expect.stringMatching(/^.{4412}$/),
         });
-        // The verified discovery snapshot is reused: only the restricted Directory key routes are called.
+        // The verified discovery snapshot is reused, and the minted Directory bearer reads its own mode.
         expect(network.calls.map(({ endpoint, path }) => `${endpoint}${path}`)).toEqual([
             `${service.endpointUrl}/v1/auth/account-directory/challenge`,
             `${service.endpointUrl}/v1/auth/account-directory`,
+            `${service.endpointUrl}/v1/account-directory/me`,
         ]);
         const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
         await expect(TokenStorage.accountDirectoryAuthCredentials.get(target))
@@ -652,6 +665,61 @@ describe('accountDirectoryAuthClient', () => {
         await expect(TokenStorage.getPendingAccountDirectoryAuth(target)).resolves.toBeNull();
         expect(storedDirectoryKeys()).toHaveLength(1);
         await expectRestartedDirectoryCustodyToOpen(target, new Uint8Array(32).fill(11), new Uint8Array(32).fill(71));
+    });
+
+    it('links a Home after recovery-key sign-in to a Plain Account Service', async () => {
+        const { service, home } = directory;
+        const accountId = 'plain-directory-account';
+        const token = `header.${btoa(JSON.stringify({ sub: accountId }))}.signature`;
+        serveDirectoryKeyChallenge();
+        network.routes.set('/v1/auth/account-directory', () => json({ token }));
+        network.routes.set('/v1/account-directory/me', (_endpoint, _path, init) => {
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+            return json({ v: 1, accountId, encryptionMode: 'plain', displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+        });
+        network.routes.set('/v1/account-directory/private-labels/recipient-census', () => json({
+            contentEncryptionMode: 'plain', recipients: [],
+        }));
+        network.routes.set(`/v1/account-directory/homes/${home.homeServerIdentityId}`, (_endpoint, _path, init) => {
+            const body = JSON.parse(String(init?.body));
+            expect(init?.method).toBe('PUT');
+            expect(body.label).toEqual({ content: { t: 'plain', v: home.label }, recipients: [] });
+            return json({ ...home, label: { content: body.label.content, recipientEnvelope: null } });
+        });
+
+        const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+        await accountDirectoryAuthClient.loginWithKey({
+            endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl, secret: new Uint8Array(32).fill(72),
+            verifiedServerFeaturesSnapshot: service.snapshot,
+        });
+
+        const { createAccountDirectoryClient } = await import('@/sync/api/accountDirectory/accountDirectoryClient');
+        await expect(createAccountDirectoryClient(target).putHome(home)).resolves.toMatchObject({
+            homeServerIdentityId: home.homeServerIdentityId, label: home.label,
+        });
+    });
+
+    it('preserves active Directory custody when key sign-in reports an unverified downgrade', async () => {
+        const { service } = directory;
+        const input = {
+            endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl, secret: new Uint8Array(32).fill(72),
+            verifiedServerFeaturesSnapshot: service.snapshot,
+        };
+        const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+        serveDirectoryKeyChallenge();
+        await accountDirectoryAuthClient.loginWithKey(input);
+        network.routes.set('/v1/auth/account-directory', () => json({ token: 'replacement-directory-token' }));
+        network.routes.set('/v1/account-directory/me', () => json({
+            v: 1, accountId: 'encrypted-directory-account', encryptionMode: 'plain', displayName: null,
+            avatar: null, linkedAuthenticationMethods: [],
+        }));
+
+        await expect(accountDirectoryAuthClient.loginWithKey(input)).rejects.toMatchObject({
+            code: 'account_mode_downgrade_unverified',
+        });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(target)).resolves.toEqual({ token: 'restricted-directory-token' });
     });
 
     it('logs in by password with a native signal and stores only Directory credentials', async () => {

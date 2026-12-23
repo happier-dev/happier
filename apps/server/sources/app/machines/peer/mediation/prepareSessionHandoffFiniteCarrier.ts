@@ -6,7 +6,6 @@ import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/m
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '@/app/api/socket/machineSocketInstallationProof';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 import { eventRouter } from '@/app/events/connectionEventRouter';
-import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { mintAdmittedFiniteTransferCarrier } from './mintAdmittedFiniteTransferCarrier';
 
 export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
@@ -18,9 +17,7 @@ export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
     carrierPublicKey: string;
 }>) {
     const { exporter, receiver } = input;
-    const allowServerRelay = exporter.actorAccountId === exporter.custodianAccountId
-        && exporter.actorAccountId === receiver.custodianAccountId
-        && await isServerFeatureEnabledForHome('machines.transfer.serverRouted');
+    const allowServerRelay = false;
     const unavailable = { kind: 'unavailable' as const, allowServerRelay };
     const carrier = await mintAdmittedFiniteTransferCarrier({ exporter, receiver, carrierPublicKey: input.carrierPublicKey });
     if (!carrier) return unavailable;

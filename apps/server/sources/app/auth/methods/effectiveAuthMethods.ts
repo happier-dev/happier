@@ -322,7 +322,20 @@ export function resolveEffectiveAuthMethodDecisions(
     // (`registerKeyChallengeAuthRoute.ts`). So `key_challenge` policy does not
     // bound keyed password login: narrowing it here would let a Home create
     // E2EE Accounts it then refuses to sign in.
-    return Object.freeze([...coreDecisions, ...providerDecisions]);
+    const deviceKeyLogin = coreDecisions.find(({ id }) => id === "key_challenge")?.actions
+        .some(({ id, enabled, mode }) => id === "login" && enabled && mode === "keyed") === true;
+    const effectiveCoreDecisions = coreDecisions.map((decision) => {
+        if (decision.id !== "mtls" || deviceKeyLogin) return decision;
+        // A fresh certificate-enrolled E2EE Account initially has only its Device key for recovery.
+        return {
+            ...decision,
+            actions: decision.actions.map((action) =>
+                action.id === "provision" && action.mode === "keyed" && action.enabled
+                    ? { ...action, enabled: false, reason: "provisioning_not_enabled" as const }
+                    : action),
+        };
+    });
+    return Object.freeze([...effectiveCoreDecisions, ...providerDecisions]);
 }
 
 export function findEffectiveAuthMethodDecision(

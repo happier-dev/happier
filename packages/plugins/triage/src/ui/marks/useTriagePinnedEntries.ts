@@ -2,7 +2,7 @@ import { CORPUS_USER_MARKS_COLLECTION } from '../../corpus/collections/definitio
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import type { TriageListLoadMoreV1 } from '../../projection/listWindowStore.js';
 import type { TriageListDisplayRowV1 } from './pinnedRows.js';
@@ -127,6 +127,7 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
   const { active } = usePluginSurfaceActivity();
   const dataClient = usePluginUiDataClientOrNull();
   const durable = useTriageDurableAccount();
+  const viewerAccountId = useSurfaceContext().accountScope?.accountId;
   const readiness = usePluginHostReadiness(active && durable.collections === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
   // One owner, two transports. Direct Account Collections when this mount can
@@ -135,9 +136,9 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
   // which one it got.
   const transport = useMemo<TriageMarksTransportV1>(
     () => durable.collections
-      ? createDirectTriageMarksTransport(durable.collections, hostApi)
+      ? createDirectTriageMarksTransport(durable.collections, hostApi, undefined, viewerAccountId)
       : createActionTriageMarksTransport(hostApi),
-    [durable.collections, hostApi],
+    [durable.collections, hostApi, viewerAccountId],
   );
   const [pins, setPins] = useState<readonly TriagePinnedEntryV1[]>([]);
   const [more, setMore] = useState(false);

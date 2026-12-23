@@ -3,8 +3,8 @@ import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 
 /**
  * The new-session composer's folder chip, from the directory-intent owner and the machine's
- * availability. A folder intent without a path yet is still resolving (never "no folder"); an
- * unavailable machine keeps showing the current value, with the machine's reason.
+ * availability. A folder intent can wait for a Machine selection or for the selected Machine's
+ * folder to resolve. An unavailable machine keeps showing the current value and its reason.
  */
 export function resolveNewSessionFolderChipState(params: Readonly<{
     directoryKind: 'path' | 'managed';
@@ -13,6 +13,8 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     /** Presentation only while the current folder resolves; never launch intent. */
     lastKnownPath?: string | null;
     machineHomeDir?: string | null;
+    /** A local Machine still needs to be selected before the folder can resolve. */
+    machineRequired?: boolean;
     /** The machine's own reason when it cannot start a session now, else null. */
     machineUnavailableReason: string | null;
     /** The requester-directory owner's settled failure; the composer owns Retry. */
@@ -33,6 +35,7 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     if (params.directoryKind === 'managed') return { kind: 'none' };
     if (params.launchPreparable) return { kind: 'launch_preparable' };
     if (!path && params.directoryReadFailure) return { kind: 'failed', reason: params.directoryReadFailure };
+    if (!path && params.machineRequired) return { kind: 'machine_required' };
     return path ? { kind: 'folder', path } : { kind: 'resolving',
         lastKnownPath: lastKnownPath || null };
 }

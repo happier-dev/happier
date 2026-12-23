@@ -1,4 +1,4 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,7 +10,8 @@ import { resolveHomeIrohEndpointKeyPath } from "@happier-dev/cli-common/firstPar
 import { auth } from "@/app/auth/auth";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createFileHomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
-import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { readRequestHomeEnvAndSettingsRevision } from "@/app/home/settings/requestHomeEnv";
 import { resetPublicServerUrlInferenceCacheForTests } from "@/app/integrations/publicUrl/publicServerUrlInference";
 import { registerHomeIrohComposition, resetHomeIrohEndpointStateForTests } from "@/app/iroh/homeIrohEndpoint";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -34,8 +35,9 @@ const REACH_ENV_KEYS = [
     "HAPPIER_HOME_IROH_MODE",
 ] as const;
 
-function createTestApp() {
+function createTestApp(beforeRoutes?: (request: FastifyRequest) => Promise<void>) {
     const app = Fastify({ logger: false });
+    if (beforeRoutes) app.addHook("onRequest", beforeRoutes);
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
@@ -56,7 +58,7 @@ let sequence = 0;
 let homeDir: string;
 const savedEnv: Partial<Record<(typeof REACH_ENV_KEYS)[number], string | undefined>> = {};
 
-async function createAccount(homeRole: "owner" | "admin" | "member"): Promise<Readonly<{ token: string }>> {
+async function createAccount(homeRole: "owner" | "admin" | "member"): Promise<Readonly<{ id: string; token: string }>> {
     sequence += 1;
     const account = await db.account.create({
         data: { publicKey: `pk_home_reach_${sequence}`, encryptionMode: "plain", homeRole },
@@ -67,7 +69,7 @@ async function createAccount(homeRole: "owner" | "admin" | "member"): Promise<Re
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
     });
-    return { token };
+    return { id: account.id, token };
 }
 
 async function post(app: ReturnType<typeof createTestApp>, url: string, token: string, payload: unknown) {
@@ -150,6 +152,46 @@ describe("home.reachability routes", () => {
             await expect(stat(keyPath)).rejects.toMatchObject({ code: "ENOENT" });
         } finally {
             await chmod(keyDir, 0o700);
+            await resetHomeIrohEndpointStateForTests();
+        }
+    });
+
+    it("does not apply Reach from a superseded settings revision", async () => {
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.test";
+        const owner = await createAccount("owner");
+        const env = { ...process.env, HAPPIER_SERVER_LIGHT_DATA_DIR: homeDir };
+        registerHomeIrohComposition({
+            env,
+            apiPort: 43123,
+            continuityStore: createFileHomeConnectionDescriptorContinuityStore(join(homeDir, "descriptor.json")),
+            native: null,
+        });
+        let captureDifferentRevision = true;
+        const app = createTestApp(async request => {
+            if (!captureDifferentRevision || request.url !== "/v1/home/reachability/iroh/set") return;
+            captureDifferentRevision = false;
+            const { revision } = await readRequestHomeEnvAndSettingsRevision(request);
+            expect(await setHomeSettings({
+                actorAccountId: owner.id,
+                write: { expectedRevision: revision, values: { HAPPIER_WEBAPP_URL: "https://app.home.test" } },
+            })).toMatchObject({ status: "applied" });
+        });
+
+        try {
+            const stale = await post(app, "/v1/home/reachability/iroh/set", owner.token, { mode: "disabled" });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: "home_settings_revision_conflict" });
+            expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toMatchObject({
+                revision: 1, values: { HAPPIER_WEBAPP_URL: "https://app.home.test" },
+            });
+            expect((await post(app, "/v1/home/reachability/get", owner.token, {})).json().iroh.mode).toBe("enabled");
+            const fresh = await post(app, "/v1/home/reachability/iroh/set", owner.token, { mode: "disabled" });
+            expect(fresh.statusCode, fresh.body).toBe(200);
+            expect(fresh.json()).toMatchObject({
+                publicAddress: { url: "https://home.test", source: "deployment" },
+                iroh: { mode: "disabled", state: "retired" },
+            });
+        } finally {
             await resetHomeIrohEndpointStateForTests();
         }
     });

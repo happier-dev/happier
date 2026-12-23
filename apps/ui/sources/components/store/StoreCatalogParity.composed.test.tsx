@@ -1,5 +1,11 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import {
+    PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
+    ProfileRowReadRequestV1Schema, type ProfileRowV1,
+} from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
-import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -14,9 +20,7 @@ import type { RegistryKindV1, RegistrySourceV1 } from '@happier-dev/protocol/reg
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import type { IModal } from '@/modal';
 
-const dialogs = vi.hoisted(() => ({ show: vi.fn<IModal['show']>(() => 'action-form'), confirm: vi.fn<IModal['confirm']>(async () => true) }));
-installPromptRegistriesCommonModuleMocks({ storage: original => original(), modal: async () =>
-    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: dialogs }).module });
+installPromptRegistriesCommonModuleMocks({ storage: original => original() });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 await Promise.all([import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverRuntime'),
@@ -24,6 +28,7 @@ await Promise.all([import('@/auth/storage/tokenStorage'), import('@/sync/domains
     import('@/sync/runtime/orchestration/appliedActiveServerRuntime')]);
 const { StoreListingController } = await import('./StoreListingController');
 const { StoreListingBody } = await import('./StoreListing');
+const { useCrewStoreUpdate } = await import('@/components/settings/crews/useCrewBrowse');
 const { RegistrySourcesUnavailable } = await import('@/components/capabilities/add/RegistrySourcesUnavailable');
 const { StoreDiscoverItemMark } = await import('./discover/StoreDirectorySection');
 const { StoreDiscover } = await import('./StoreDiscover');
@@ -37,9 +42,14 @@ const { HappierBrandMark } = await import('@/components/ui/media/HappierBrandMar
 const { PluginMark } = await import('@/components/settings/plugins/PluginMark');
 const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+// The shared dialog boundary is in place before this file's imports run; the cases answer through its own spies.
+const dialogs = (await import('@/modal')).Modal as unknown as { show: Mock<IModal['show']>; confirm: Mock<IModal['confirm']> };
 type ListingState = import('./StoreListingController').StoreListingState;
 
-beforeEach(() => { dialogs.show.mockClear(); dialogs.confirm.mockClear(); });
+beforeEach(() => {
+    dialogs.show.mockReset().mockReturnValue('action-form');
+    dialogs.confirm.mockReset().mockResolvedValue(true);
+});
 
 function DiscoverMarkFromListing(props: React.ComponentProps<typeof StoreDiscoverItemMark>) {
     const reference = props.item.reference;
@@ -89,18 +99,19 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
         choices.map(choice => ({ uri: `https://raw.githubusercontent.com/coollabsio/coolify/${commit}/public/${choice.logo}` })));
 });
 
-async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate',
+async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate' | 'crew',
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
     alsoKinds: readonly RegistryKindV1[] = []) {
     const serverUrl = `https://store-parity-${suffix}.test`;
-    const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' ? '/v1/community-index' : ''}/catalog.json`;
+    const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const source: RegistrySourceV1 = { id: sourceId, title: 'Catalog', url: sourceUrl,
         format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind, ...alsoKinds], enabled: true, addedAt: 1 };
     const serverIdentityId = `srv_store_parity_${suffix}`;
     const { upsertServerProfile, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     await upsertServerProfile({ serverUrl, name: 'Store' });
-    await setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+    // The Crew journeys address the Home by the id this fixture signs in with; an identity would give it a second one.
+    if (kind !== 'crew') await setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, sources: [source], disabledSourceIds: [] } }] });
     type Answer = { body: unknown };
@@ -113,13 +124,14 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
         features: { ...baseFeatures.features, workflows: { enabled: true }, communityIndex: { enabled: true } },
     };
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { accountId: 'alice', currentAccount: true, handleExternalRequest,
-        ...(kind === 'workflow' || kind === 'botTemplate' ? { serverFeatures } : {}),
+        ...(kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' ? { serverFeatures } : {}),
         handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
             const transported = await transport?.(path, init);
             if (transported) return transported;
-            const route = routes.get(`${init?.method ?? 'GET'} ${path}`) ?? routes.get(path);
+            const route = routes.get(`${init?.method ?? 'GET'} ${path}`) ?? routes.get(path)
+                ?? routes.get(path.split('?')[0]!);
             if (!route) return null;
             const response = 'select' in route ? await route.select(JSON.parse(String(init?.body ?? 'null'))) : route;
             return Response.json(response.body);
@@ -177,39 +189,49 @@ it('opens a Store Bot copy against its exact Community source', async () => {
     const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
     const { resolveArtifactOpenRoute } = await import('@/components/artifacts/artifactBrowserModel');
     const { readBotTemplateRecipientRoute } = await import('@/components/sessions/bots/templates/botTemplateRecipientDestination');
-    const source = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
+    const source = { sourceId, itemId: 'garden-bot', version: '1' };
     const publication = BotTemplateArtifactV1Schema.parse({
         v: 1,
         state: 'released',
         release: {
             v: 1,
-            version: source.version,
+            version: '1.0.0',
             releasedAtMs: 1,
             changelog: 'First release',
             content: BotTemplateContentV1Schema.parse({
                 v: 1,
                 identity: { name: 'Garden Bot', description: 'Helps with gardens' },
-                instructions: { markdown: 'Use native plants.' },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden Bot', instructions: roleInstructionsFromTextV1('Use native plants.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
                 memoryRules: [],
-                skills: [],
+
                 needs: { software: [], connectedAccounts: [], mcpServers: [] },
             }),
         },
     });
     const header = projectBotTemplateArtifactHeaderV1(publication);
-    answer('/v1/community-index/listings/garden-bot/versions/1.0.0', { body: {
+    answer('/v1/community-index/listings/garden-bot/versions/1', { body: {
         fetchedAt: 1,
         summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
         payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
     } });
-    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
-    const account = await captureLazyActionAccountContext(fixture.home.id);
-    try {
-        await act(async () => { await adoptStoreWave2Artifact('botTemplate', source, account.accountLifetime); });
-    } finally {
-        account.dispose();
-    }
+    let state: ListingState = { kind: 'unavailable' };
+    const open = vi.fn();
+    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
+        onClose={() => {}} onOpen={open}>{value => { state = value; return null; }}</StoreListingController>);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'botTemplate', item: expect.anything() }));
+    const listing = state as ListingState;
+    if (listing.kind !== 'botTemplate' || !listing.item || !listing.config.detailFooter) throw new Error('Expected the Bot Template Use action');
+    const useBotTemplate = listing.config.detailFooter(listing.item).primary.onPress;
+    await act(async () => { await useBotTemplate(); });
+    expect(open).toHaveBeenCalledOnce();
+    const [destination] = open.mock.calls[0]!;
+    expect(destination.pathname).toBe('/bot-template');
+    expect(readBotTemplateRecipientRoute(destination.params)).toEqual({
+        source: { kind: 'registry', registryItem: source },
+        serverId: fixture.home.id,
+    });
     const [copy] = fixture.boundary.list();
     if (!copy) throw new Error('Expected the Store Bot copy');
     const copyHeader = BotTemplateArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(copy.header));
@@ -272,7 +294,9 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(lineage?.source).toEqual({ sourceId, itemId, version: '1' });
     if (!lineage) throw new Error('Expected the installed Workflow to keep its source');
 
-    answer(`${listingPath}/versions`, { body: update });
+    answer(listingPath, { body: { status: 'live', summary: update.summary,
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '2', changelog: null, createdAt: 1 }] } });
     answer(`${listingPath}/versions/2`, { body: update });
     const check = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: copy.id, lineage, definition: saved.definition, recipient });
     expect(check).toMatchObject({ state: 'update_available', latestVersion: '2' });
@@ -294,8 +318,8 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(receivedReports).toEqual([report]);
 });
 
-async function adoptStoreBundleUpdateFixture(suffix: string) {
-    const { answer, sourceId } = await setup(suffix, 'workflow');
+async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New upstream') {
+    const { answer, serve, sourceId } = await setup(suffix, 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const { parseWorkflowDefinitionRefV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionRefV1');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -315,8 +339,11 @@ async function adoptStoreBundleUpdateFixture(suffix: string) {
         fetchedAt: 1,
     });
     answer('/v1/community-index/listings/bundle/versions/1', { body: publication('1', 'Original') });
-    answer('/v1/community-index/listings/bundle/versions', { body: publication('2', 'New upstream') });
-    answer('/v1/community-index/listings/bundle/versions/2', { body: publication('2', 'New upstream') });
+    const upstream = publication('2', upstreamText);
+    answer('/v1/community-index/listings/bundle', { body: { status: 'live', summary: upstream.summary,
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '2', changelog: null, createdAt: 1 }] } });
+    answer('/v1/community-index/listings/bundle/versions/2', { body: upstream });
     const recipient = captureActiveServerAccountScopeLifetime();
     if (!recipient) throw new Error('Expected the recipient Account');
     const definitionId = await adoptStoreWorkflow(source, recipient);
@@ -328,7 +355,7 @@ async function adoptStoreBundleUpdateFixture(suffix: string) {
     const member = await getWorkflowDefinition({ definitionId: ref.artifactId, accountLifetime: recipient });
     const memberLineage = member.metadata.storeCopy?.lineage;
     if (!memberLineage?.memberKey) throw new Error('Expected private member lineage');
-    return { definitionId, root, lineage, member, memberLineage, memberDefinition, recipient };
+    return { definitionId, root, lineage, member, memberLineage, memberDefinition, recipient, serve, publication };
 }
 
 it('keeps the private Workflow readable after recording its Store publication', async () => {
@@ -367,6 +394,28 @@ it('keeps the private Workflow readable after recording its Store publication', 
     expect(fixture.boundary.read(definitionId)?.body).toBe(saved.body);
 });
 
+it('checks an unchanged Store Workflow copy without reading the publication body or catalog', async () => {
+    const { definitionId, root, lineage, recipient, serve, publication } = await adoptStoreBundleUpdateFixture('workflow-check-cost');
+    const { checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
+    const listingPath = '/v1/community-index/listings/bundle';
+    const current = publication('1', 'Original');
+    const reads: string[] = [];
+    serve(async (path, init) => {
+        if ((init?.method ?? 'GET') !== 'GET' || !path.startsWith('/v1/community-index/')) return null;
+        reads.push(path);
+        if (path === listingPath) return Response.json({
+            status: 'live', summary: current.summary, markdownDescription: '', galleryKeys: [], cover: null,
+            creatorAccountId: null, versions: [{ version: '1', changelog: null, createdAt: 1 }],
+        });
+        if (path === `${listingPath}/versions`) return Response.json(current);
+        return null;
+    });
+
+    await expect(checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient }))
+        .resolves.toMatchObject({ state: 'up_to_date' });
+    expect(reads).toEqual([listingPath]);
+});
+
 it('requires a choice before replacing a Store Workflow bundle with a locally edited member', async () => {
     const { definitionId, root, lineage, member, memberDefinition, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-update');
     const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
@@ -380,6 +429,29 @@ it('requires a choice before replacing a Store Workflow bundle with a locally ed
         latestVersion: '2', mode: 'replace_unedited', recipient }))
         .toMatchObject({ kind: 'needs_choice', update: { state: 'needs_choice', latestVersion: '2' } });
     expect(await checkStoreCopyUpdate(input)).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
+});
+
+it('compares a description-only Workflow bundle member edit before replacing the copy', async () => {
+    const { definitionId, root, lineage, member, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-description', 'Original');
+    const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const { listWorkflowDraftDifferences } = await import('@/sync/domains/workflows/workflowDraftDifferences');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const check = () => checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient });
+    expect(await check()).toMatchObject({ state: 'update_available', latestVersion: '2' });
+
+    const description = 'Review the deployment checklist before publishing.';
+    await updateWorkflowDefinition({ definitionId: member.definitionId, expectedRevision: member.revision,
+        definition: member.definition, metadata: { ...member.metadata, description }, accountLifetime: recipient });
+    const upstream = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: '2', recipient });
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: definitionId, name: root.metadata.title, definition: root.definition });
+    expect(listWorkflowDraftDifferences(draft, draft, undefined, upstream.comparison).members).toEqual([
+        expect.objectContaining({ definitionId: member.definitionId, kind: 'changed',
+            differences: expect.objectContaining({ description: { local: description, current: '' }, blocks: [] }) }),
+    ]);
+    expect(await check()).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: root.revision,
+        latestVersion: '2', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
 });
 
 it('keeps bundled Workflow updates on the root instead of replacing an opened member with the root', async () => {
@@ -438,9 +510,44 @@ it('shows every picture of only the selected asset pack version on the shared li
     const mark = screen.findAllByType(MediaPicture).find(picture => picture.props.testID === 'store.asset.mark');
     expect(mark?.props.uri).toBe(`data:image/png;base64,${png}`);
     await waitForHomeGovernance(() => expect(reads).toEqual([
-        '/v1/community-index/listings/hello/versions/2',
+        '/v1/community-index/listings/hello/versions/2?creatorProfile=1&listingDetails=1',
         '/v1/community-index/listings/hello/engagement',
     ]));
+});
+
+it('opens a kind a Community Index gained after it was added, without adding the Index again', async () => {
+    // The recorded kinds are ['workflow']: the Index held only a Workflow when it was added.
+    const { answer, sourceId } = await setup('asset-later', 'workflow');
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=';
+    answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'asset', itemId: 'hello', title: 'Hello', version: '2',
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [
+            { id: 'item-0', label: 'Wave', mediaType: 'image/png', contentBase64: png }] } } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'hello', version: '2' } as const;
+    const { storeKinds } = await import('./catalog/storeKinds');
+    const Listing = storeKinds.asset.openListing;
+    const { CapabilityListingDetail } = await import('@/components/capabilities/add/CapabilityAddModal');
+    const onClose = () => {};
+    const screen = await renderScreen(<Listing reference={reference} size="details" pushed={false}
+        presented onClose={onClose}>
+        {state => state.kind === 'asset' && state.item
+            ? <CapabilityListingDetail config={state.config} item={state.item} onClose={onClose} pushed={false} /> : null}
+    </Listing>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.gallery')).not.toBeNull());
+    expect(screen.findByTestId('store.listing.failed')).toBeNull();
+});
+
+it('lists a kind a Community Index gained after it was added', async () => {
+    // The built-in Community Index answers too; it holds nothing here.
+    const { answer, sourceId } = await setup('asset-listed-later', 'workflow',
+        async () => Response.json({ v: 1, kind: 'happier-catalog', items: [] }));
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [
+        { summary: { sourceId, kind: 'asset', itemId: 'line-icons', title: 'Line icons', version: '1',
+            assetPackMetadata: { itemType: 'icon', itemCount: 4 } } }] } });
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Line icons'));
 });
 
 it('names a restricted Community listing and its reason instead of a retryable failure', async () => {
@@ -484,9 +591,11 @@ it('reports a Community listing through its foreign public Index without forward
     const received: Array<Readonly<{ url: string; init: RequestInit | undefined }>> = [];
     const listingReads: string[] = [];
     const { sourceId } = await setup('asset-public-report', 'asset', async (url, init) => {
-        if (url === `${firstForeignOrigin}/v1/community-index/listings/${slug}/versions/2`
-            || url === `${secondForeignOrigin}/v1/community-index/listings/${slug}/versions/2`) {
-            listingReads.push(url);
+        const read = new URL(url);
+        const readAt = `${read.origin}${read.pathname}`;
+        if (readAt === `${firstForeignOrigin}/v1/community-index/listings/${slug}/versions/2`
+            || readAt === `${secondForeignOrigin}/v1/community-index/listings/${slug}/versions/2`) {
+            listingReads.push(readAt);
             return Response.json({ fetchedAt: 1,
             summary: { sourceId: deriveMarketplaceSourceId(`${firstForeignOrigin}/v1/community-index/catalog.json`), kind: 'asset', itemId: slug, title: 'Unsafe template', version: '2',
                 assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
@@ -656,6 +765,46 @@ it('keeps the Index’s public Like count in the byline when this viewer’s pri
     expect(screen.findByTestId('store.listing.like')).toBeNull();
     expect(occurrences(screen.getTextContent())).toBe(1);
     expect(screen.findByTestId('store.listing.byline')?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
+});
+
+it('retains the current viewer engagement when the same publisher refreshes the listing', async () => {
+    const { answer, serve, sourceId } = await setup('asset-engagement-same-publisher-refresh', 'asset');
+    let engagementReads = 0;
+    let listingReads = 0;
+    serve(async path => {
+        if (path !== '/v1/community-index/listings/hello/engagement') return null;
+        engagementReads += 1;
+        return Response.json({ liked: true, following: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { select: () => {
+        listingReads += 1;
+        const { body } = engagementListing(sourceId);
+        const title = listingReads === 1 ? 'Hello' : 'Renamed pack';
+        return { body: { ...body, summary: { ...body.summary, title } } };
+    } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'hello', version: '2' } as const;
+    const { storeKinds } = await import('./catalog/storeKinds');
+    const { CapabilityListingDetail } = await import('@/components/capabilities/add/CapabilityAddModal');
+    const Listing = storeKinds.asset.openListing;
+    const onClose = () => {};
+    let refresh: (() => Promise<void>) | undefined;
+    const screen = await renderScreen(<Listing reference={reference} size="details" pushed={false}
+        presented onClose={onClose}>
+        {state => {
+            if (state.kind !== 'asset' || !state.item) return null;
+            refresh = state.refresh;
+            return <CapabilityListingDetail config={state.config} item={state.item} onClose={onClose} pushed={false} />;
+        }}
+    </Listing>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+    expect(engagementReads).toBe(1);
+    expect(refresh).toEqual(expect.any(Function));
+    await act(async () => { await refresh?.(); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Renamed pack'));
+    await flushHookEffects();
+    expect(listingReads).toBe(2);
+    expect(engagementReads).toBe(1);
+    expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true);
 });
 
 it('names the Like toggle by the Index’s public count, stated once, when the engagement read answers', async () => {
@@ -865,6 +1014,91 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('settingsPlugins.surfaces.listingSource'));
     // A Workflow copy runs with the person's own connections: Use carries the lab's one caution line.
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
+});
+
+it('renders a published Workflow description as formatted Markdown and its tags from the exact version read', async () => {
+    const { serve, sourceId, serverUrl } = await setup('workflow-listing-details', 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const version = '2';
+    const itemId = 'daily-summary';
+    const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    const details = { markdownDescription: '**Review** the daily release', tags: ['release-ops', 'human-check'] };
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== `/v1/community-index/listings/${itemId}/versions/${version}`) return null;
+        return Response.json({ fetchedAt: 1, payload,
+            summary: { sourceId, itemId, version, kind: 'workflow', title: 'Summarize', description: 'Short summary' },
+            ...(url.searchParams.get('listingDetails') === '1' ? { listingDetails: details } : {}) });
+    });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId, version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
+    // The publisher writes Markdown, so the shared Markdown reader draws it, not plain text.
+    await waitForHomeGovernance(() => expect(screen.findAllByType('EnrichedMarkdownText').map(node => node.props.markdown))
+        .toEqual([details.markdownDescription]));
+    for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
+});
+
+it('shows a Design listing its published description and tags', async () => {
+    const { serve, sourceId, serverUrl } = await setup('design-listing-details', 'workflow', undefined, undefined, ['designSystem']);
+    const version = '20261220';
+    const details = { markdownDescription: 'A **warm** palette', tags: ['warm', 'serif'] };
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== `/v1/community-index/listings/warm/versions/${version}`) return null;
+        return Response.json({ fetchedAt: 1,
+            payload: { kind: 'designSystem', state: 'published', version, contentBase64: 'IyBXYXJt' },
+            summary: { sourceId, kind: 'designSystem', itemId: 'warm', title: 'Warm', version },
+            ...(url.searchParams.get('listingDetails') === '1' ? { listingDetails: details } : {}) });
+    });
+    const reference = { type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm', version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
+    for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
+});
+
+it('opens a Workflow listing from an Index that refuses the listing details selector, without a description or tags', async () => {
+    const { serve, sourceId, serverUrl } = await setup('workflow-listing-older-index', 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const version = '2';
+    const itemId = 'daily-summary';
+    const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    const reads: string[] = [];
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== `/v1/community-index/listings/${itemId}/versions/${version}`) return null;
+        reads.push(url.search);
+        // An Index from before listing details validates its query strictly.
+        if (url.searchParams.has('listingDetails')) return Response.json({ error: 'invalid-params' }, { status: 400 });
+        return Response.json({ fetchedAt: 1, payload,
+            summary: { sourceId, itemId, version, kind: 'workflow', title: 'Summarize', description: 'Short summary' } });
+    });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId, version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.descriptionLabel'));
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.tagsLabel'));
+    expect(reads.some(search => search.includes('listingDetails=1'))).toBe(true);
+});
+
+const pinnedDesignCommit = 'f263c872e7ca1d41581cfee762df0017ce9018cc';
+it.each([
+    { name: 'omits the Git commit a Design System is pinned to', version: pinnedDesignCommit, stated: false,
+        payload: { kind: 'designSystem', state: 'listing', itemId: 'warm',
+            ref: { kind: 'gitTree', repo: 'happier-dev/designs', path: 'warm', commit: pinnedDesignCommit, treeSha: pinnedDesignCommit } } },
+    { name: 'states a published version that reads like a commit', version: '20261220', stated: true,
+        payload: { kind: 'designSystem', state: 'published', version: '20261220', contentBase64: 'IyBXYXJt' } },
+])('a Design System listing $name', async ({ version, stated, payload }) => {
+    const { answer, sourceId } = await setup(`design-version-${stated}`, 'workflow', undefined, undefined, ['designSystem']);
+    answer(`/v1/community-index/listings/warm/versions/${version}`, { body: { fetchedAt: 1, payload,
+        summary: { sourceId, kind: 'designSystem', itemId: 'warm', title: 'Warm', version } } });
+    const reference = { type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm', version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
+    expect(screen.getTextContent().includes(version)).toBe(stated);
 });
 
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {
@@ -1482,4 +1716,341 @@ it('names a posted sticker’s pack from its exact listing, never the sticker, a
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(promptRegistriesRouterPushSpy).toHaveBeenLastCalledWith(buildStoreListingRoute(listing));
     } finally { restorePopover(); }
+});
+
+/** A prop the component under this testID was given; the shared lookup returns the host it painted. */
+const declared = (screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'findAll'>, testID: string, prop: string) =>
+    screen.findAll(node => node.props.testID === testID && node.props[prop] !== undefined)[0]?.props[prop];
+
+/** A test renderer never lays out, so the Browse list's rows are read and opened through its real Collection model, as a row does. */
+const browseRows = (screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'find'>) => screen.find(node =>
+    node.props.testID === 'crews.browse:collection' && typeof node.props.model?.actions?.open === 'function').props.model;
+const rowKey = (screen: Parameters<typeof browseRows>[0]): string | undefined => browseRows(screen).keys.find((key: string) => key.includes('website-launch'));
+
+/** A Crew really created and frozen for the Store in this Home, then listed by its Community index. */
+async function publishCrew(suffix: string) {
+    // Browse also asks Happier's own public Index, which has no Crews here.
+    const { answer, fixture, sourceId } = await setup(suffix, 'crew',
+        async () => Response.json({ v: 1, kind: 'happier-catalog', items: [] }));
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const { freezeArtifactForStore } = await import('./publish/freezeArtifactForStore');
+    const scope = { serverId: fixture.home.id, accountId: 'alice' };
+    const rows = new Map<string, ProfileRowV1>();
+    answer('/v1/account/entity-rows/profiles', { select: () => ({ body: {
+        status: 'listed', rows: [...rows.values()], nextCursor: null, complete: true, diagnostics: [],
+        referenceGuardRevision: rows.size || 'absent', transferControl: { status: 'absent' },
+    } }) });
+    answer('POST ' + PROFILE_RECORDS_ROUTE_V1, { select: input => {
+        const mutation = ProfileRowMutationV1Schema.parse(input);
+        const held = rows.get(mutation.id)?.revision;
+        if ((held ?? 'absent') !== mutation.expectedRevision) return { body: { status: 'conflict', revision: held ?? 'absent' } };
+        const revision = (held ?? 0) + 1;
+        rows.set(mutation.id, { id: mutation.id, revision, content: mutation.content });
+        return { body: { status: 'updated', revision, cursor: rows.size, referenceGuardRevision: rows.size } };
+    } });
+    answer('POST ' + PROFILE_RECORD_READ_ROUTE_V1, { select: input => {
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(input);
+        const held = rows.get(id);
+        const row = held ? { status: 'present', revision: held.revision, content: held.content } : { status: 'absent' };
+        return { body: includeTransferControl ? { row, transferControl: { status: 'absent' } } : row };
+    } });
+    answer('/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
+    answer('/v1/account/entity-rows/profiles/reference-guard', { select: () => ({ body: { status: 'ready', revision: rows.size || 'absent' } }) });
+    const run = async (id: 'roles.create' | 'crews.create' | 'launch_profiles.create', input: unknown) => {
+        const result = await scopedHomeActionExecutor(scope).confirmed(id, input,
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+        if (!result.ok) throw new Error(`${id} refused: ${result.errorCode}`);
+        return result.result as { roleId: string; crewId: string };
+    };
+    const { roleId } = await run('roles.create', { role: { ...BUILT_IN_ROLES_V1.builder, name: 'UI builder' } });
+    const presetName = 'Launch review settings';
+    const presetId = 'website-launch-settings';
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: presetId, name: presetName,
+        createdAt: 1, updatedAt: 1, startsAs: { kind: 'role', roleId } });
+    const savedPreset = await run('launch_profiles.create', { expectedRevision: 'absent', profile: preset });
+    expect(savedPreset).toMatchObject({ status: 'updated', id: presetId });
+    const { crewId } = await run('crews.create', { crew: {
+        name: 'Website launch', description: 'Plans, builds and checks a site.',
+        lead: { rowId: 'plan', as: 'session', roleId, job: 'Plan the pages',
+            setup: { kind: 'preset', presetId, presetName } },
+        members: [{ rowId: 'words', as: 'subagent', label: 'Copywriter', job: 'Write the words' }],
+        needs: { software: [], mcpServers: [], connectedAccounts: [{ key: 'github', name: 'GitHub', serviceId: 'github',
+            requirement: 'required', purpose: 'Open each page as a pull request', skipConsequence: '' }] },
+    } });
+    const frozen = await freezeArtifactForStore(scope, crewId, new AbortController().signal);
+    if (frozen?.publication.payload.kind !== 'crew') throw new Error('Expected the Crew to freeze for the Store');
+    const { payload } = frozen.publication;
+    const summary = { sourceId, kind: 'crew' as const, itemId: 'website-launch', version: payload.version, title: 'Website launch',
+        publisher: { name: 'Ana Ruiz' }, adoption: { uses: 310, likes: 4, followers: 12 } };
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [{ summary }] } });
+    answer(`/v1/community-index/listings/website-launch/versions/${payload.version}`, { body: { fetchedAt: 1, summary, payload } });
+    const profile = (connectedAccountsV4: unknown[]) => answer('/v1/account/profile', { body: { id: 'alice', connectedAccountsV4 } });
+    profile([]);
+    return { fixture, scope, crewId, presetId, presetName, rows, publication: frozen.publication, profile, answer,
+        reference: { type: 'registryItem', kind: 'crew', sourceId, itemId: 'website-launch', version: payload.version } as const };
+}
+
+it('browses the Store from the Crews home, opens a listing as a draft and opens the saved copy the next time', async () => {
+    const { fixture, scope, crewId: published, profile, presetId, presetName, rows, answer, reference } = await publishCrew('crew-browse');
+    const useRoute = '/v1/community-index/listings/website-launch/use';
+    answer('POST ' + useRoute, { body: { recorded: true } });
+    const recordedUses = () => fixture.requests.filter(request => request.method === 'POST' && request.path === useRoute);
+    const { CrewSettingsHome } = await import('@/components/settings/crews/CrewSettingsHome');
+    const { CrewDetailScreen } = await import('@/components/settings/crews/CrewDetailScreen');
+    const { CrewCollectionContext, useCrewCatalog, useScopedCrewActions } = await import('@/components/settings/crews/useCrewCollection');
+    const { promptRegistriesRouterPushSpy: push } = await import('@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers');
+    const Home = () => <CrewCollectionContext.Provider value={useCrewCatalog(useScopedCrewActions(scope.serverId), scope.serverId)}>
+        <CrewSettingsHome />
+    </CrewCollectionContext.Provider>;
+    /** Presses Browse the Store on the home, once its crews are listed, and mounts the dialog it presents. */
+    async function browse(listed: readonly string[]) {
+        const home = await renderScreen(<Home />);
+        await waitForHomeGovernance(() => expect((declared(home, 'settings.crews.group.yours', 'items') ?? [])
+            .map((item: { crewId: string }) => item.crewId).sort()).toEqual([...listed].sort()));
+        const browseAll = declared(home, 'settings.crews.starters', 'browseAll');
+        expect(browseAll).toBeTruthy();
+        await act(async () => { browseAll.onPress(); });
+        const { component: Dialog, props } = dialogs.show.mock.calls.at(-1)![0] as unknown as
+            { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const onClose = vi.fn();
+        const dialog = await renderScreen(<Dialog {...props} onClose={onClose} />);
+        await waitForHomeGovernance(() => expect(rowKey(dialog)).toBeDefined());
+        return { home, dialog, onClose };
+    }
+    const writes = () => fixture.boundary.list().length;
+    const before = writes();
+
+    const first = await browse([published]);
+    const starterRows = () => browseRows(first.dialog).keys.filter((key: string) => key.startsWith('starter:')).length;
+    expect(starterRows()).toBeGreaterThan(0);
+    // A search narrows Happier's own crews and the Store together, and says when nothing matches.
+    await act(async () => first.dialog.changeTextByTestId('crews.browse:search', 'kubernetes'));
+    await waitForHomeGovernance(() => expect(first.dialog.findByTestId('crews.browse.empty')).not.toBeNull());
+    await first.dialog.pressByTestIdAsync('crews.browse.clear');
+    await waitForHomeGovernance(() => expect(rowKey(first.dialog)).toBeDefined());
+    expect(starterRows()).toBeGreaterThan(0);
+
+    await act(async () => { browseRows(first.dialog).actions.open(rowKey(first.dialog)); });
+    await waitForHomeGovernance(() => expect(first.dialog.findByTestId('crews.browse.contents.row.row-1')).not.toBeNull());
+    expect([declared(first.dialog, 'crews.browse.contents.row.row-1', 'title'), declared(first.dialog, 'crews.browse.contents.row.row-1', 'subtitle')]).toEqual(['UI builder', 'Plan the pages']);
+    expect([declared(first.dialog, 'crews.browse.contents.row.row-2', 'title'), declared(first.dialog, 'crews.browse.contents.row.row-2', 'subtitle')]).toEqual(['Copywriter', 'Write the words']);
+    expect(declared(first.dialog, 'crews.browse.contents.roles', 'title')).toBe('UI builder');
+    await waitForHomeGovernance(() => expect(declared(first.dialog, 'crews.browse.contents.needs.connectedAccounts.github', 'detail'))
+        .toBe('crews.notConnected'));
+    await first.dialog.pressByTestIdAsync('crews.browse:primary');
+    await waitForHomeGovernance(() => expect(push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/settings/crews/new' })));
+    expect(first.onClose).toHaveBeenCalledOnce();
+    expect(writes()).toBe(before);
+    expect(recordedUses()).toHaveLength(0);
+    const { crewDraftId } = push.mock.calls.at(-1)![0].params;
+    await first.dialog.unmount();
+    await first.home.unmount();
+
+    // The draft offers to connect what it works best with, and saving never waits for it.
+    const draft = await renderScreen(<CrewDetailScreen serverId={scope.serverId} crewId={null} crewDraftId={crewDraftId} />);
+    await waitForHomeGovernance(() => expect(draft.findByTestId('crew.needs.connectedAccounts.github.connect')).not.toBeNull());
+    expect(draft.getTextContent()).toContain('crews.fromListingBy');
+    expect([...new Set(draft.findAll(node => node.props.mode === 'info' && node.props.testID?.startsWith('crew.copied.'))
+        .map(node => node.props.title))]).toEqual(['UI builder', presetName]);
+    await draft.pressByTestIdAsync('crew.row.row-1');
+    const setup = 'crew.row.row-1.setup';
+    const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
+    const setupField = () => draft.findAllByType(ValueFieldSelect).find(field => field.props.testID === setup)?.props;
+    await waitForHomeGovernance(() => {
+        expect(setupField()).toMatchObject({ invalid: false, selectedLabel: presetName });
+        expect(setupField()?.items.find((option: { id: string }) => option.id === setupField()?.selectedId)).toBeDefined();
+    });
+    expect([...rows.keys()]).toEqual([presetId]);
+    await draft.pressByTestIdAsync('crew.needs.later');
+    expect(draft.findByTestId('crew.needs.connectedAccounts.github')).toBeNull();
+    await draft.pressByTestIdAsync('crew.create');
+    await waitForHomeGovernance(() => expect(writes()).toBe(before + 2));
+    await waitForHomeGovernance(() => expect(recordedUses()).toHaveLength(1));
+    await draft.unmount();
+
+    const { createCrewEditorActions } = await import('@/components/settings/crews/crewEditorActions');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const saved = await createCrewEditorActions((id, input) => scopedHomeActionExecutor(scope)(id, input, { surface: 'ui', authority: 'present_user' })).list();
+    if (!saved.ok) throw new Error(saved.errorCode);
+    const copy = saved.value.items.find(item => item.crewId !== published)!;
+    const savedCopy = await createCrewEditorActions((id, input) =>
+        scopedHomeActionExecutor(scope)(id, input, { surface: 'ui', authority: 'present_user' })).get(copy.crewId);
+    if (!savedCopy.ok) throw new Error(savedCopy.errorCode);
+    const copiedSetup = savedCopy.value.crew.lead?.setup;
+    expect(copiedSetup).toMatchObject({ kind: 'preset', presetName: presetName + ' (2)' });
+    if (copiedSetup?.kind !== 'preset') throw new Error('Expected the saved Crew to address its own Preset');
+    expect(copiedSetup.presetId).not.toBe(presetId);
+    expect(rows.has(copiedSetup.presetId)).toBe(true);
+    const reopened = await renderScreen(<CrewDetailScreen serverId={scope.serverId} crewId={copy.crewId} />);
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('crew.row.row-1')).not.toBeNull());
+    await reopened.pressByTestIdAsync('crew.row.row-1');
+    await waitForHomeGovernance(() => expect(reopened.findAllByType(ValueFieldSelect)
+        .find(field => field.props.testID === setup)?.props)
+        .toMatchObject({ invalid: false, selectedId: 'preset:' + copiedSetup.presetId, selectedLabel: presetName + ' (2)' }));
+    await reopened.unmount();
+    const second = await browse([published, copy.crewId]);
+    await act(async () => { browseRows(second.dialog).actions.open(rowKey(second.dialog)); });
+    await waitForHomeGovernance(() => expect(second.dialog.findByTestId('crews.browse.another')).not.toBeNull());
+    await second.dialog.pressByTestIdAsync('crews.browse:primary');
+    expect(JSON.stringify(push.mock.calls.at(-1))).toContain(copy.crewId);
+    expect(writes()).toBe(before + 2);
+    expect(recordedUses()).toHaveLength(1);
+    await second.dialog.unmount();
+
+    // With an earlier copy, the same listing leads with the newer version and still opens the copy.
+    const { CrewBrowseModal } = await import('@/components/settings/crews/openCrewBrowseModal');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const copiedFrom = copy.storeCopy!;
+    const earlier = { ...copy, storeCopy: { ...copiedFrom, lineage: { ...copiedFrom.lineage,
+        source: { ...copiedFrom.lineage.source, version: '0' } } } };
+    const onOpen = vi.fn();
+    const newer = await renderScreen(<CrewBrowseModal binding={captureActiveServerAccountScopeLifetime()!} saved={[earlier]}
+        onMakeOwn={vi.fn()} onOpen={onOpen} onClose={vi.fn()} />);
+    await waitForHomeGovernance(() => expect(rowKey(newer)).toBeDefined());
+    await act(async () => { browseRows(newer).actions.open(rowKey(newer)); });
+    await waitForHomeGovernance(() => expect(newer.findByTestId('crews.browse.another')).not.toBeNull());
+    expect(newer.getTextContent()).toContain('crews.newerHint');
+    await newer.pressByTestIdAsync('crews.browse.another');
+    expect(onOpen).toHaveBeenCalledWith(copy.crewId);
+    await newer.unmount();
+
+    const authorApi = createCrewEditorActions((id, input) =>
+        scopedHomeActionExecutor(scope)(id, input, { surface: 'ui', authority: 'present_user' }));
+    const current = await authorApi.get(published);
+    if (!current.ok) throw new Error(current.errorCode);
+    const description = 'Includes updated instructions';
+    const changed = await authorApi.update(published, current.value.revision, { ...current.value.crew, description });
+    if (!changed.ok) throw new Error(changed.errorCode);
+    const { freezeArtifactForStore } = await import('./publish/freezeArtifactForStore');
+    const latest = await freezeArtifactForStore(scope, published, new AbortController().signal);
+    if (latest?.publication.payload.kind !== 'crew') throw new Error('Expected the later Crew version');
+    const version = latest.publication.payload.version;
+    expect(version).not.toBe(reference.version);
+    const { kind, sourceId, itemId } = reference;
+    const updatedSummary = { sourceId, kind, itemId, version, title: 'Website launch' };
+    const updatedListing = { fetchedAt: 2, summary: updatedSummary, payload: latest.publication.payload };
+    answer(`/v1/community-index/listings/${itemId}/versions`, { body: updatedListing });
+    answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: updatedListing });
+
+    const observed = { update: null as ReturnType<typeof useCrewStoreUpdate> };
+    const installedCopy = savedCopy.ok ? savedCopy.value.storeCopy : undefined;
+    function SavedCopyRead() {
+        observed.update = useCrewStoreUpdate(installedCopy, scope);
+        return null;
+    }
+    const offer = await renderScreen(<SavedCopyRead />);
+    await waitForHomeGovernance(() => expect(observed.update).toEqual({ sourceId, itemId, version }));
+    const update = observed.update;
+    if (!update) throw new Error('Expected a pinned Update offer');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { prepareStoreCrewDraft } = await import('./community/adoptStoreItem');
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        expect((await prepareStoreCrewDraft(update, account.accountLifetime)).crew.description).toBe(description);
+        const installed = await authorApi.get(copy.crewId);
+        expect(installed).toMatchObject({ ok: true, value: { storeCopy: { lineage: { source: {
+            sourceId, itemId, version: reference.version,
+        } } } } });
+        expect(writes()).toBe(before + 2);
+    } finally { account.dispose(); }
+    await offer.unmount();
+    await second.home.unmount();
+
+    // Saved, the crew names only the account that is still missing, and stops once it is connected.
+    const unfinished = await renderScreen(<CrewDetailScreen serverId={scope.serverId} crewId={copy.crewId} />);
+    await waitForHomeGovernance(() => expect(unfinished.findByTestId('crew.needs.connectedAccounts.github')).not.toBeNull());
+    expect(unfinished.getTextContent()).toContain('crews.fromListingBy');
+    expect(unfinished.findAll(node => node.props.testID?.startsWith?.('crew.copied.'))).toEqual([]);
+    // A later version is offered beside where the copy came from, and opens that listing at the later version.
+    await waitForHomeGovernance(() => expect(unfinished.findByTestId('crew.storeUpdate')).not.toBeNull());
+    const offerLink = unfinished.find(node => node.props.testID === 'crew.storeUpdate' && node.findAll(child => typeof child.props.onPress === 'function').length > 0)
+        .find(child => typeof child.props.onPress === 'function');
+    await act(async () => { offerLink.props.onPress(); });
+    expect(JSON.stringify(push.mock.calls.at(-1))).toContain(version);
+    expect(JSON.stringify(push.mock.calls.at(-1))).toContain(itemId);
+    expect(writes()).toBe(before + 2);
+    await unfinished.unmount();
+    const { resolveQualifiedConnectedAccountServiceKey } = await import('@/sync/domains/connectedServices/connectedServiceRegistry');
+    const { parseQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const reads = () => fixture.requests.filter(request => request.path === '/v1/account/profile').length;
+    const priorReads = reads();
+    profile([{ ref: { service: parseQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceKey('github')), accountId: 'octo' },
+        status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+        configurationReady: true, configurationRevision: null, displayName: 'octo', scopes: [] }]);
+    const finished = await renderScreen(<CrewDetailScreen serverId={scope.serverId} crewId={copy.crewId} />);
+    await waitForHomeGovernance(() => expect(finished.findByTestId('crew.row.row-1')).not.toBeNull());
+    await waitForHomeGovernance(() => expect(reads()).toBeGreaterThan(priorReads));
+    await flushHookEffects();
+    expect(finished.findByTestId('crew.needs.connectedAccounts.github')).toBeNull();
+});
+
+it('offers what a Crew uses to the person it was just shared with, and shares only what is chosen', async () => {
+    const { fixture, scope, crewId, presetName } = await publishCrew('crew-share');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const crew = await scopedHomeActionExecutor(scope)('crews.get', { crewId }, { surface: 'ui', authority: 'present_user' });
+    if (!crew.ok) throw new Error(crew.errorCode);
+    const { roleId } = (crew.result as { crew: { lead: { roleId: string } } }).crew.lead;
+    const { DocumentShareSheet } = await import('@/components/sharing/documents/DocumentShareSheet');
+    const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
+    const sheet = await renderScreen(<DocumentShareSheet artifactId={crewId} kind="crew.v1" scope={scope} />);
+    const shared = () => sheet.findAllByType(ShareSheet)[0]!.props;
+    const offer = () => shared().adapter.sections({ idPrefix: '', editable: true, onExpand: () => {}, directoryKind: null })
+        .leading?.find((section: { id: string }) => section.id === 'linked-documents');
+    const row = (title: string) => offer()?.options.find((option: { label: string }) => option.label === title);
+    const grantsOf = (artifactId: string) => fixture.boundary.readGrants(artifactId).map(({ principal, accessLevel }) => ({ principal, accessLevel }));
+    const granted = [{ principal: { kind: 'account', accountId: 'bob' }, accessLevel: 'view' }];
+    await waitForHomeGovernance(() => expect(shared().model.editable).toBe(true));
+    expect(offer()).toBeUndefined();
+
+    await act(async () => { shared().actions.addPrincipal({ kind: 'account', accountId: 'bob' }); });
+    await waitForHomeGovernance(() => expect(offer()?.options.map((option: { label: string }) => option.label))
+        .toEqual(['shareSheet.documents.usedByCrew.shareAll', 'UI builder', presetName]));
+    // Sharing the Crew shared only the Crew.
+    expect(grantsOf(crewId)).toEqual(granted);
+    expect(grantsOf(roleId)).toEqual([]);
+
+    await act(async () => { row('UI builder').onSelect(); });
+    await waitForHomeGovernance(() => expect(grantsOf(roleId)).toEqual(granted));
+    await waitForHomeGovernance(() => expect(row('UI builder').onSelect).toBeUndefined());
+
+    // The Session preset lives in this Account's own list: it becomes a document of its own, then that one is shared.
+    const before = new Set(fixture.boundary.list().map(artifact => artifact.id));
+    await waitForHomeGovernance(() => expect(row(presetName).onSelect).toBeDefined());
+    await act(async () => { row(presetName).onSelect(); });
+    await waitForHomeGovernance(() => {
+        const published = fixture.boundary.list().filter(artifact => !before.has(artifact.id));
+        expect(published).toHaveLength(1);
+        expect(grantsOf(published[0]!.id)).toEqual(granted);
+    });
+    await sheet.unmount();
+});
+
+it('shows who is in a Crew on its Store listing and on the sheet that publishes it', async () => {
+    const { scope, crewId, reference, publication } = await publishCrew('crew-listing');
+    const listing = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(listing.findByTestId('store.crew.contents.row.row-1')).not.toBeNull());
+    expect(declared(listing, 'store.crew.contents.row.row-2', 'title')).toBe('Copywriter');
+    expect(declared(listing, 'store.crew.contents.roles', 'title')).toBe('UI builder');
+    // The copy is read for people here; its raw document is for the author, who is about to make it public.
+    expect(listing.findByTestId('store.payload.preview')).toBeNull();
+    await listing.unmount();
+
+    const { StorePublishSheet } = await import('./publish/StorePublishSheet');
+    const sheet = await renderScreen(<StorePublishSheet scope={scope} name="Website launch" publication={publication} onClose={() => {}} />);
+    expect(declared(sheet, 'store.publish.crew.row.row-1', 'title')).toBe('UI builder');
+    expect(declared(sheet, 'store.publish.crew.needs.connectedAccounts.github', 'subtitle')).toContain('Open each page as a pull request');
+    // The author rewrites a need here: their own Crew keeps it, and the copy about to be public says the same.
+    await sheet.pressByTestIdAsync('bot-template-need:connectedAccounts:github');
+    await act(async () => { sheet.changeTextByTestId('bot-template-need-field:github:purpose', 'Merge each page'); });
+    await act(async () => { sheet.findByTestId('bot-template-need-field:github:purpose')?.props.onBlur(); });
+    await waitForHomeGovernance(() => expect(declared(sheet, 'store.publish.crew.needs.connectedAccounts.github', 'subtitle'))
+        .toContain('Merge each page'));
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const edited = await scopedHomeActionExecutor(scope)('crews.get', { crewId }, { surface: 'ui', authority: 'present_user' });
+    expect(edited).toMatchObject({ ok: true, result: { crew: { name: 'Website launch',
+        needs: { connectedAccounts: [{ key: 'github', purpose: 'Merge each page' }] } } } });
+    expect(sheet.findByTestId('store.publish.content')).not.toBeNull();
 });

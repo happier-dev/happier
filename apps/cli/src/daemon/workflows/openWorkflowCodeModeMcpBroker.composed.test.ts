@@ -4,14 +4,18 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CallToolRequestSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import {
   accountSettingsParse,
   createActionExecutor,
-  type ApprovalRequestV2,
+  ApprovalRequestV2Schema,
+  decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import { McpServerCatalogV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -19,7 +23,18 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import {
+  createMachineApprovalReplayPreparer, registerAccountHomeHttp,
+  registerMachineApprovalDecisionHomeHttp, registerPlainArtifactRoutes,
+} from '@/session/actions/widgetApproval.testkit';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveCustomHappierToolsContext } from '@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext';
 import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
@@ -29,8 +44,10 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createWorkflowCodeModeConnection } from './createWorkflowCodeModeConnection';
-import { openWorkflowCodeModeMcpBroker } from './daemonRuntime';
+import { createWorkflowCodeModeConnection, type WorkflowCodeMcpBrokerOpener } from './createWorkflowCodeModeConnection';
+import { createCredentialedWorkflowAcceptedAuthorizationCurrentness, openWorkflowCodeModeMcpBroker } from './daemonRuntime';
+import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
+import * as mcpCatalogReader from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 
 function makeToken(sub: string): string {
   return `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -249,22 +266,69 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
 
   it('opens a real durable ApprovalRequestV2 on Ask, resumes and executes once on approve, and refuses without executing on reject', async () => {
     let toolCalls = 0;
-    const remote = await startTestMcpHttpServer(undefined, undefined, () => {
-      toolCalls += 1;
-      return {
-        content: [{ type: 'text', text: `call-${toolCalls}` }],
-        structuredContent: { echoed: `call-${toolCalls}` },
-        isError: false,
-      };
+    let failToolRequests = false;
+    const statesAtEffect: Array<'waiting_for_approval' | 'running' | undefined> = [];
+    const remote = await startTestMcpHttpServer(undefined, undefined, undefined, server => {
+      // A genuine remote JSON-RPC error rejects tools/call; a tool isError result
+      // would be a successful Action carrying an unsuccessful tool result.
+      server.server.setRequestHandler(CallToolRequestSchema, async () => {
+        if (failToolRequests) throw new McpError(ErrorCode.InternalError, 'fixture-tool-endpoint-refused');
+        toolCalls += 1;
+        statesAtEffect.push(approvalStates.at(-1));
+        return {
+          content: [{ type: 'text', text: `call-${toolCalls}` }],
+          structuredContent: { echoed: `call-${toolCalls}` },
+          isError: false,
+        };
+      });
     });
     cleanups.push(() => remote.stop());
 
-    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const directory = await mkdtemp(join(tmpdir(), 'happier-workflow-approval-'));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const installation = await readOrCreateInstallationIdentity(join(directory, 'installation.json'));
+    const serverHttpBaseUrl = 'https://workflow-code-approval.test';
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId: 'acct-installed', serverId: 'server-1' });
+    const artifacts = registerPlainArtifactRoutes(app, 'acct-installed');
+    // Home exact-read publication is the real factory's Machine-selection boundary.
+    const machine = ExternalActionMachineBootstrapV1Schema.parse({
+      id: 'machine-1', managedMachineRef: null, kind: 'persistent', active: true,
+      installationId: installation.installationId, revokedAt: null, replacedByMachineId: null,
+      access: { custodian: { accountId: 'acct-installed', displayName: 'Installed Account' },
+        role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    });
+    app.get('/v1/machines/machine-1', async () => ({ machine: { ...machine,
+      installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url'), 'base64') } }));
+
+    let latestArtifactId = '';
+    app.addHook('preHandler', async request => {
+      if (request.method === 'POST' && request.url === '/v1/artifacts' && request.body
+        && typeof request.body === 'object' && 'id' in request.body && typeof request.body.id === 'string') {
+        latestArtifactId = request.body.id;
+      }
+    });
+    app.get('/v1/features', async () => features);
+    app.get('/v1/features/authenticated', async () => features);
+    cleanups.push(async () => {
+      getSharedBlockingApprovalCoordinator().dispose();
+      await app.close();
+    });
     const credentials = {
-      token: makeToken('acct-installed'),
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: 'acct-installed', session: 'terminal', tokenEpoch: 1,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
       encryption: null,
-      credentialProvenance: 'stored_session',
-    } as never;
+      credentialProvenance: 'stored_session' as const,
+    };
+    cleanups.push(installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl }));
+    const originalFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+      const url = new URL(resource instanceof Request ? resource.url : String(resource));
+      if (url.origin === serverHttpBaseUrl
+        && (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated')) return Response.json(features);
+      return originalFetch(resource, init);
+    });
+    cleanups.push(() => fetchSpy.mockRestore());
     const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
     let currentSnapshot = makeSnapshot({
       scopeKey,
@@ -275,91 +339,101 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       }),
     });
 
+    const controller = new AbortController();
+    // This finite fixture owns its admitted catalog lifetime. Currentness follows
+    // its actual cancellation signal; requester admission is covered separately.
     const operationContext = createInvocationSavedSecretOperationContextV1({
       credentials,
       serverHttpBaseUrl,
       snapshot: currentSnapshot,
       readSourceSnapshot: () => currentSnapshot,
-      isCurrent: async () => true,
+      isCurrent: async () => !controller.signal.aborted,
     });
-
-    const storedApprovals = new Map<string, ApprovalRequestV2>();
-    let approvalSeq = 0;
-    const actionExecutor = createActionExecutor({
-      approvalsCreate: async ({ request }) => {
-        const artifactId = `approval-${++approvalSeq}`;
-        storedApprovals.set(artifactId, request as ApprovalRequestV2);
-        return { artifactId, request };
-      },
-      approvalsGet: async ({ artifactId }) => storedApprovals.get(artifactId) ?? null,
-      approvalsUpdate: async ({ artifactId, request }) => {
-        storedApprovals.set(artifactId, request as ApprovalRequestV2);
-        return { ok: true };
-      },
-      isApprovalExecutionOriginCurrent: async () => true,
+    const isAcceptedAuthorizationCurrent = createCredentialedWorkflowAcceptedAuthorizationCurrentness({
+      credentials, accountId: 'acct-installed', serverId: 'server-1', serverHttpBaseUrl,
     });
-
-    const approvalStates: Array<'waiting_for_approval' | 'running'> = [];
-    const pendingDecisions: Array<'approve' | 'reject'> = ['approve', 'reject'];
-    const connection = createWorkflowCodeModeConnection({
-      executor: actionExecutor,
-      context: {
-        surface: 'agent',
-        authority: 'account_automation',
-        serverId: 'server-1',
-        serverIdentityId: 'server-1',
-        runtimeAccountId: 'acct-installed',
-        expectedAccountId: 'acct-installed',
-        actionRequestId: 'wf-req-1',
-        actionCaller: {
-          kind: 'workflowRun',
-          runId: 'wf-run-1',
-          authorization: {
-            admittedPermissionCeiling: 'default',
-            principal: { kind: 'host' },
-          },
-          authenticatedStarterV1: {
-            requester: {
-              accountId: 'acct-installed',
-              serverId: 'server-1',
-              surface: 'cli',
-            },
-          },
-        },
-      },
-      onApprovalStateChange: async (state) => {
-        approvalStates.push(state);
-      },
-      observeApproval: async ({ artifactId, actionId }) => {
-        expect(actionId).toBe(SESSION_TOOLS_CALL_ACTION_ID_V1);
+    let activeCallController = controller;
+    const decisionController = new AbortController();
+    cleanups.push(() => decisionController.abort());
+    const decisionResults: Array<ReturnType<ReturnType<typeof createCliActionExecutorFromCredentials>['execute']>> = [];
+    const firstApprovalReached = createDeferred();
+    const releaseFirstApproval = createDeferred();
+    cleanups.push(() => releaseFirstApproval.resolve());
+    const pendingDecisions: Array<'approve' | 'reject' | 'cancel'> = ['approve', 'reject', 'approve', 'cancel'];
+    const approvalIds: string[] = [];
+    const readApproval = (artifactId: string) => {
+      const content = decodePlainArtifactStoredContent(artifacts.read(artifactId)!.body);
+      if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') {
+        throw new Error('Missing stored approval');
+      }
+      return ApprovalRequestV2Schema.parse(JSON.parse(content.body));
+    };
+    // Home HTTP and MCP are network fixtures. Context production, credential
+    // routing, Artifact CAS, approval waiter and effect stay real. The catalog
+    // above is an admitted input; this test does not prove its admission.
+    const receiver = { credentials, accountId: 'acct-installed', machineId: 'machine-1',
+      serverId: 'server-1', serverIdentityId: 'server-1', serverHttpBaseUrl, installation };
+    let actionExecutor: ReturnType<typeof createCliActionExecutorFromCredentials>;
+    const prepareApprovalExecutionAuthorization = createMachineApprovalReplayPreparer({
+      ...receiver, executor: () => actionExecutor,
+    });
+    actionExecutor = createCliActionExecutorFromCredentials({
+      credentials, readCredentials: async () => credentials,
+      prepareApprovalExecutionAuthorization,
+      externalActionMachineInstallationId: installation.installationId,
+      externalActionMachineRequestPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
+      serverId: 'server-1', serverIdentityId: 'server-1', serverApiUrl: serverHttpBaseUrl,
+      machineId: 'machine-1',
+      onApprovalRequested: async artifactId => {
+        approvalIds.push(artifactId);
+        expect(readApproval(artifactId).status).toBe('open');
+        if (approvalIds.length === 1) {
+          firstApprovalReached.resolve();
+          await releaseFirstApproval.promise;
+        }
         const decision = pendingDecisions.shift() ?? 'reject';
-        const decided = await actionExecutor.execute(
-          'approval.request.decide',
-          { artifactId, decision },
-          {
-            surface: 'ui',
-            authority: 'present_user',
-            serverId: 'server-1',
-            serverIdentityId: 'server-1',
-            runtimeAccountId: 'acct-installed',
-            expectedAccountId: 'acct-installed',
-          },
-        );
-        if (!decided.ok) return decided;
-        const latest = storedApprovals.get(artifactId);
-        if (latest?.status === 'rejected') {
-          return { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' };
-        }
-        if (latest?.execution?.ok) {
-          return { ok: true, result: latest.execution.result };
-        }
-        return {
-          ok: false,
-          errorCode: latest?.execution && !latest.execution.ok ? latest.execution.errorCode : 'approval_failed',
-          error: 'approval_failed',
-        };
+        if (decision === 'cancel') { activeCallController.abort(); return; }
+        // This is a separate person's host invocation, not the prompt lifetime.
+        const pending = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => actionExecutor.execute(
+          'approval.request.decide', { artifactId, decision }, {
+            surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+            actionRequestId: randomUUID(), signal: decisionController.signal,
+          }));
+        decisionResults.push(pending);
+        await pending;
       },
-      openMcpBroker: async ({ context: brokerContext, signal, requestApproval }) =>
+    });
+
+    await registerMachineApprovalDecisionHomeHttp(app, {
+      ...receiver,
+      executor: actionExecutor,
+      createRequesterExecutor: requester => {
+        let receiverExecutor: ReturnType<typeof createCliActionExecutorFromCredentials>;
+        const prepareReceiverApprovalExecutionAuthorization = createMachineApprovalReplayPreparer({
+          ...receiver, credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+          executor: () => receiverExecutor,
+        });
+        receiverExecutor = createCliActionExecutorFromCredentials({
+          credentials: requester.credentials,
+          readCredentials: async () => await (requester.isCustodyCurrent ?? requester.isCurrent)() ? requester.credentials : null,
+          savedSecretOperationContext: requester.savedSecretOperationContext,
+          actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+            const snapshot = requester.savedSecretOperationContext.readSnapshot();
+            if (!snapshot) throw new Error('requester_account_context_retired');
+            return snapshot;
+          }, requester.savedSecretOperationContext),
+          pluginActionExecutionOwner: 'current_process',
+          prepareApprovalExecutionAuthorization: prepareReceiverApprovalExecutionAuthorization,
+          externalActionMachineInstallationId: installation.installationId,
+          externalActionMachineRequestPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
+          serverId: receiver.serverId, serverIdentityId: receiver.serverIdentityId,
+          serverApiUrl: requester.serverHttpBaseUrl, machineId: receiver.machineId,
+        });
+        return receiverExecutor;
+      },
+    });
+
+    const openMcpBroker: WorkflowCodeMcpBrokerOpener = async ({ context: brokerContext, signal, requestApproval }) =>
         await openWorkflowCodeModeMcpBroker({
           directory: process.cwd(),
           context: brokerContext,
@@ -371,46 +445,161 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
           machineOwnRuntime: true,
           machineId: 'machine-1',
           serverId: 'server-1',
-          isAcceptedAuthorizationCurrent: async () => true,
-        }),
+          isAcceptedAuthorizationCurrent,
+        });
+    const approvalStates: Array<'waiting_for_approval' | 'running'> = [];
+    const openConnection = () => createWorkflowCodeModeConnection({
+      executor: actionExecutor,
+      context: buildWorkflowActionContext({
+        runId: 'wf-run-1',
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        origin: { kind: 'direct', authenticatedStarterV1: {
+          requestRef: 'wf-start-1', requester: { accountId: 'acct-installed', serverId: 'server-1' },
+        } },
+        workspace: { machineId: 'machine-1' },
+      }),
+      onApprovalStateChange: async (state) => {
+        if (state === 'waiting_for_approval') expect(readApproval(latestArtifactId).status).toBe('open');
+        approvalStates.push(state);
+      },
+      openMcpBroker,
     });
+    const connection = openConnection();
     cleanups.push(() => connection.close?.());
 
-    const controller = new AbortController();
-    // 1. Ask -> approved -> executes real MCP tool once and returns output.
-    const approvedOutcome = await connection.execute(
-      'call',
-      { source: 'fixture', tool: 'echo', args: { text: 'hello' } },
-      controller.signal,
-    );
+    // Hold the real persisted Ask past the authored budget. Advance only the
+    // test clock so worker startup and fixture HTTP do not spend that budget.
+    const codeBudgetMs = 5_000;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const approvedRun = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runWorkflowCodeStep({
+      code: 'return await tools.call({source: "fixture", tool: "echo", args: {text: "hello"}});',
+      placement: 'machine', connection, signal: controller.signal,
+      timeoutMs: codeBudgetMs,
+      workerScriptPath: fileURLToPath(new URL('../../../scripts/workflow_code_step_worker.cjs', import.meta.url)),
+      env: { ...process.env, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' },
+    }));
+    let approvedRunSettled = false;
+    let earlyApprovedOutcome: Awaited<typeof approvedRun> | undefined;
+    void approvedRun.then(outcome => { approvedRunSettled = true; earlyApprovedOutcome = outcome; }, () => { approvedRunSettled = true; });
+    try {
+      await Promise.race([firstApprovalReached.promise, approvedRun.then(outcome => {
+        throw new Error(`Code settled before persisted Ask opened: ${JSON.stringify(outcome)}`);
+      })]);
+      await vi.advanceTimersByTimeAsync(codeBudgetMs + 100);
+      expect(approvedRunSettled, `Code budget expired while persisted Ask was open: ${JSON.stringify(earlyApprovedOutcome)}`).toBe(false);
+      expect(readApproval(approvalIds[0]).status).toBe('open');
+      expect(toolCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      releaseFirstApproval.resolve();
+    }
+    const approvedOutcome = await approvedRun;
     expect(approvedOutcome, JSON.stringify(approvedOutcome)).toMatchObject({
       ok: true,
-      result: { structuredContent: { echoed: 'call-1' } },
+      output: { structuredContent: { echoed: 'call-1' } },
     });
     expect(toolCalls).toBe(1);
-    expect(storedApprovals.get('approval-1')).toMatchObject({
+    expect(readApproval(approvalIds[0])).toMatchObject({
       v: 2,
       actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
-      actionArgs: { source: 'fixture', tool: 'echo', args: { text: 'hello' } },
+      status: 'executed',
+      execution: { ok: true, result: { ok: true, result: { structuredContent: { echoed: 'call-1' } } } },
     });
+    const recorded = readApproval(approvalIds[0]).execution;
+    if (!approvedOutcome.ok || !recorded?.ok) throw new Error('Expected recorded Code output');
+    const recordedOutput = SessionToolsCallOutputV1Schema.parse(recorded.result);
+    if (!recordedOutput.ok) throw new Error('Expected successful recorded tool result');
+    expect(approvedOutcome.output).toEqual(recordedOutput.result);
     expect(approvalStates).toEqual(['waiting_for_approval', 'running']);
+    expect(statesAtEffect, 'Approved tool must run after the running projection').toEqual(['running']);
+    const approvedDecision = await decisionResults[0];
+    expect(approvedDecision, JSON.stringify(approvedDecision)).toMatchObject({ ok: true });
 
-    // 2. Ask -> rejected -> returns typed refusal and NEVER executes the MCP tool.
-    const rejectedOutcome = await connection.execute(
-      'call',
-      { source: 'fixture', tool: 'echo', args: { text: 'blocked' } },
-      controller.signal,
-    );
+    // A worker's transport ends with that Code step. The next step opens its own
+    // broker, just as the coordinator does for each distinct invocation.
+    await connection.close();
+    const nextConnection = openConnection();
+    cleanups.push(() => nextConnection.close());
+    const rejectedOutcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => nextConnection.execute(
+      'call', { source: 'fixture', tool: 'echo', args: { text: 'blocked' } }, controller.signal));
     expect(rejectedOutcome).toMatchObject({
       ok: false,
       errorCode: 'approval_rejected',
     });
     expect(toolCalls).toBe(1);
-  });
 
-  it('respects a newer explicit deny/off in the Account MCP catalog on subsequent calls through the same open broker', async () => {
+    // The real MCP SDK server returns a JSON-RPC tools/call error. Its text must
+    // survive the approval record and the Code caller without a generic mapper.
+    failToolRequests = true;
+    const failed = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => nextConnection.execute(
+      'call', { source: 'fixture', tool: 'echo', args: { text: 'failed' } }, controller.signal));
+    expect(failed.ok, JSON.stringify(failed)).toBe(false);
+    if (failed.ok) throw new Error('Expected tool transport failure');
+    expect(failed.error).toContain('fixture-tool-endpoint-refused');
+    expect(readApproval(approvalIds[2])).toMatchObject({ status: 'failed', execution: {
+      ok: false, errorCode: failed.errorCode, error: failed.error,
+    } });
+    expect(toolCalls).toBe(1);
+    failToolRequests = false;
+
+    // The accepted Session origin names the requesting person. The real host
+    // resolver supplies the execution Account; this daemon has no Session
+    // recipient for that person's consent, so it must refuse before Ask.
+    const foreignController = new AbortController();
+    const unusedMaterializationEffect = async (): Promise<never> => {
+      throw new Error('Code context construction must not dispatch a Machine or nested Workflow effect');
+    };
+    const resolveContext = createWorkflowActionContextResolver(createCredentialedWorkflowMaterializationHostV1({
+      credentials, accountId: 'acct-installed', serverId: 'server-1', serverIdentityId: 'server-1',
+      serverHttpBaseUrl,
+      callMachineAction: unusedMaterializationEffect, readWorkflowDefinition: unusedMaterializationEffect,
+    }));
+    const foreignContext = await resolveContext({ runId: 'foreign-workflow', workDepth: 0,
+      originSessionId: 'agent-session',
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'session', sessionId: 'agent-session' } },
+        origin: { kind: 'direct', originSessionId: 'agent-session', actionRequestAttributionV1: {
+          requestRef: 'foreign-request', requester: { accountId: 'person-requester', serverId: 'server-1' },
+          persona: { serverId: 'server-1', sessionId: 'agent-session' }, origin: null,
+        } }, workspace: { machineId: 'machine-1', directory: process.cwd() },
+    });
+    expect(foreignContext.defaultSessionId).toBe('agent-session');
+    const foreignConnection = createWorkflowCodeModeConnection({ executor: actionExecutor,
+      context: foreignContext, openMcpBroker });
+    cleanups.push(() => foreignConnection.close());
+    activeCallController = foreignController;
+    const unavailableRequester = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => foreignConnection.execute(
+      'call', { source: 'fixture', tool: 'echo', args: { text: 'foreign-person' } }, foreignController.signal));
+    expect(unavailableRequester).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    expect(approvalIds).toHaveLength(3);
+    expect(toolCalls).toBe(1);
+
+    // Canceling the sole waiting Code invocation retires the stored request.
+    activeCallController = controller;
+    const canceled = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => nextConnection.execute(
+      'call', { source: 'fixture', tool: 'echo', args: { text: 'canceled' } }, controller.signal));
+    expect(canceled).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(readApproval(approvalIds[3]).status).toBe('canceled');
+    const answerCanceled = await actionExecutor.execute('approval.request.decide', {
+      artifactId: approvalIds[3], decision: 'approve',
+    }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(answerCanceled).toMatchObject({ ok: false, errorCode: 'approval_not_open' });
+    for (const result of await Promise.all(decisionResults)) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    expect(toolCalls).toBe(1);
+  }, 60_000);
+
+  it.each([1, 4])('reads only selected MCP policy with %i configured sources and observes the latest deny', async sourceCount => {
     let toolCalls = 0;
-    const remote = await startTestMcpHttpServer(undefined, undefined, () => {
+    let publishDuringConnect: (() => void) | undefined;
+    const remote = await startTestMcpHttpServer(request => {
+      if (request.method === 'POST' && publishDuringConnect) {
+        const publish = publishDuringConnect;
+        publishDuringConnect = undefined;
+        publish();
+      }
+      return true;
+    }, undefined, () => {
       toolCalls += 1;
       return {
         content: [{ type: 'text', text: `ok-${toolCalls}` }],
@@ -427,13 +616,23 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       credentialProvenance: 'stored_session',
     } as never;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
+    const selected = { ...catalog.servers[0]!, name: 'fixture-source' };
+    catalog.servers[0] = selected;
+    const selectedBinding = catalog.bindings[0]!;
+    for (let index = 1; index < sourceCount; index += 1) {
+      const id = `unselected-${index}`;
+      catalog.servers.push({ ...selected, id, name: id });
+      catalog.bindings.push({ ...selectedBinding, id: `binding-${index + 1}`, serverId: id });
+    }
+    // Observe the canonical projection without replacing its behavior. This
+    // cost contract excludes the necessary local custody/liveness reads.
+    const projection = vi.spyOn(mcpCatalogReader, 'readMcpServersSettingsFromAccountSettings');
+    cleanups.push(() => projection.mockRestore());
     let currentSnapshot = makeSnapshot({
       scopeKey,
       revision: 1,
-      catalog: makeCatalog({
-        url: remote.url,
-        toolsPolicy: { default: 'allow_all', overrides: {} },
-      }),
+      catalog,
     });
 
     const operationContext = createInvocationSavedSecretOperationContextV1({
@@ -445,7 +644,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     });
 
     const controller = new AbortController();
-    const handle = await openWorkflowCodeModeMcpBroker({
+    const brokerInput = {
       directory: process.cwd(),
       context: {
         surface: 'agent',
@@ -470,26 +669,45 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       machineId: 'machine-1',
       serverId: 'server-1',
       isAcceptedAuthorizationCurrent: async () => true,
-    });
+    } satisfies Parameters<typeof openWorkflowCodeModeMcpBroker>[0];
+    const handle = await openWorkflowCodeModeMcpBroker(brokerInput);
     cleanups.push(() => handle.close());
 
+    // Selected calls must not project every unrelated configured source.
+    projection.mockClear();
     // First call succeeds under initial allow_all policy.
-    const first = await handle.bridge.call({ source: 'fixture', toolName: 'echo', args: { text: 'one' } }, controller.signal);
+    const first = await handle.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'one' } }, controller.signal);
     expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { structuredContent: { echoed: 'ok-1' } } });
     expect(toolCalls).toBe(1);
+    // One selected-source read and one latest-policy read after the async probe.
+    expect(projection).toHaveBeenCalledTimes(2);
 
     // Person updates the Account MCP catalog to explicitly deny/off the tool before the next call.
     currentSnapshot = makeSnapshot({
       scopeKey,
       revision: 2,
-      catalog: makeCatalog({
-        url: remote.url,
-        toolsPolicy: { default: 'allow_all', overrides: { echo: 'off' } },
-      }),
+      catalog: { ...catalog, servers: catalog.servers.map(server => server.id === selected.id
+        ? { ...server, tools: { default: 'allow_all', overrides: { echo: 'off' } } } : server) },
     });
 
-    const second = await handle.bridge.call({ source: 'fixture', toolName: 'echo', args: { text: 'two' } }, controller.signal);
+    const second = await handle.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'two' } }, controller.signal);
     expect(second).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(toolCalls).toBe(1);
+
+    // Reopen to force a new async MCP probe. A policy publication during that
+    // probe must be consumed by the final selected-policy read before effect.
+    await handle.close();
+    currentSnapshot = makeSnapshot({ scopeKey, revision: 3, catalog });
+    const reopened = await openWorkflowCodeModeMcpBroker(brokerInput);
+    cleanups.push(() => reopened.close());
+    publishDuringConnect = () => {
+      currentSnapshot = makeSnapshot({ scopeKey, revision: 4, catalog: { ...catalog,
+        servers: catalog.servers.map(server => server.id === selected.id
+          ? { ...server, tools: { default: 'allow_all', overrides: { echo: 'off' } } } : server) } });
+    };
+    const result = await reopened.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'blocked' } }, controller.signal);
+    expect(publishDuringConnect).toBeUndefined();
+    expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied' });
     expect(toolCalls).toBe(1);
   });
 

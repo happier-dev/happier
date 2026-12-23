@@ -13,6 +13,7 @@ import { isRunFollowOriginalV1, SessionFollowInputV1Schema, SessionFollowReceipt
 import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
 import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
 import { NextTurnFileReviewNoteV1Schema } from '../../messages/structured/fileReviewNoteV1.js';
+import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 
 import {
   assertNonEscalatingPermissionMode,
@@ -669,6 +670,7 @@ const SessionInputProtectedCommonV2Schema = lazyZodSchema(() => z.strictObject({
   replyIntent: z.optional(SessionInputReplyIntentV1Schema),
   discussionAddressing: z.optional(DiscussionAddressingV1Schema),
   workflow: SessionInputWorkflowV2Schema,
+  reviewVerification: z.optional(ReviewVerificationScopeV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** Admitted ApprovalProfileV1 choice from the Workflow/source admission boundary (including explicit null opt-out). */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
@@ -1281,6 +1283,20 @@ export const SessionMessageSendResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionMessageSendResultV1 = z.infer<typeof SessionMessageSendResultV1Schema>;
 
+export type AdmittedSessionComposerMessageResult = Exclude<SessionMessageSendResultV1, { status: 'rejected' | 'outcomeUnknown' }>;
+
+/** Interpret the Session input owner's receipt before relinquishing a draft. */
+export function readSessionComposerMessageAdmission(value: unknown):
+    | Readonly<{ kind: 'accepted'; receipt: AdmittedSessionComposerMessageResult }>
+    | Readonly<{ kind: 'unaccepted'; code: string; receipt: Extract<SessionMessageSendResultV1, { status: 'rejected' | 'outcomeUnknown' }> | null }> {
+    const parsed = SessionMessageSendResultV1Schema.safeParse(value);
+    if (!parsed.success) return { kind: 'unaccepted', code: 'session_input_target_unavailable', receipt: null };
+    return parsed.data.status === 'rejected' || parsed.data.status === 'outcomeUnknown'
+        ? { kind: 'unaccepted', code: parsed.data.code, receipt: parsed.data }
+        : { kind: 'accepted', receipt: parsed.data };
+}
+
+
 /** Complete Action outcome, including the front door's exact-target fanout. */
 export const SessionMessageSendActionResultV1Schema = lazyZodSchema(() =>
   withSessionTargetFanoutResultV1(SessionMessageSendResultV1Schema));
@@ -1298,12 +1314,14 @@ export function materializeSessionInputCausalPermissionAuthorityV1(
   const parsed = SessionInputCausalPermissionAuthorityV1Schema.safeParse(value);
   if (!parsed.success) return null;
   const sourceAuthority = parsed.data.sourceAuthority;
+  const reviewVerification = parsed.data.reviewVerification;
   return Object.freeze({
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: parsed.data.admittedPermissionCeiling,
     ...(sourceAuthority
       ? { sourceAuthority: Object.freeze(sourceAuthority) }
       : {}),
+    ...(reviewVerification ? { reviewVerification: Object.freeze(reviewVerification) } : {}),
   });
 }
 
@@ -1384,6 +1402,7 @@ export function readSessionPermissionSourceAuthorityV1(
 export function readSessionInputCausalPermissionAuthorityV1(
   meta: unknown,
   mode: 'input' | 'stored' = 'input',
+  receipt?: SessionInputAdmissionReceiptV1,
 ): SessionInputCausalPermissionAuthorityV1 | null {
   const authority = readSessionInputAuthority(meta, mode);
   if (!authority) return null;
@@ -1392,6 +1411,8 @@ export function readSessionInputCausalPermissionAuthorityV1(
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,
     ...(sourceAuthority ? { sourceAuthority } : {}),
+    ...(receipt?.issuer === 'authenticatedMachine' && authority.v === 2 && authority.reviewVerification
+      ? { reviewVerification: authority.reviewVerification } : {}),
   });
   return parsed.success ? parsed.data : null;
 }
@@ -1447,4 +1468,52 @@ export function withSessionInputAuthority(
     ...stripSessionInputProtectedMeta(meta),
     [SESSION_INPUT_AUTHORITY_META_KEY]: SessionInputAuthoritySchema.parse(authority),
   };
+}
+
+/** Settle the protected request using its own protocol version. */
+export function settleSessionInputRequest(params: Readonly<{
+  request: SessionInputRequest;
+  currentSessionPermissionCeiling: unknown;
+  inputAdmissionReceipt: unknown;
+}>): SessionInputAuthority {
+  const { request } = params;
+  return request.v === 1
+    ? settleSessionInputRequestV1({ ...params, request })
+    : settleSessionInputRequestV2({ ...params, request });
+}
+
+/** Replace the protected request with the corresponding authority and receipt-backed provenance. */
+export function projectSettledSessionInputMeta(params: Readonly<{
+  meta: Record<string, unknown> | null | undefined;
+  request: SessionInputRequest;
+  authority: SessionInputAuthority;
+  inputAdmissionReceipt: unknown;
+}>): Record<string, unknown> {
+  const { meta, request, authority, inputAdmissionReceipt } = params;
+  const requestedProvenance = readSessionMessageProvenance(meta, 'stored');
+  const provenance = request.v === 1
+    ? settleSessionMessageProvenanceV1({ request, requestedProvenance, inputAdmissionReceipt })
+    : settleSessionMessageProvenanceV2({ request, requestedProvenance, inputAdmissionReceipt });
+  return { ...withSessionInputAuthority(meta, authority), [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance };
+}
+
+/** Read a Pending request or recover its original intent from an exact, previously settled authority. */
+export function readProtectedPendingInputAdmission(meta: unknown, inputAdmissionReceipt: unknown): Readonly<{
+    request: SessionInputRequest;
+    settledAuthority?: SessionInputAuthority;
+}> | null {
+    const request = readSessionInputRequest(meta, 'stored');
+    if (request) return { request };
+    const authority = readSessionInputAuthority(meta, 'stored');
+    if (!authority) return null;
+    try {
+        assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt });
+        // Materialization replaces the request with immutable authority. Recover
+        // its request-shaped facts only for the same receiver revalidation;
+        // never persist the request again or replace the original authority.
+        const { admittedPermissionCeiling: _ceiling, ...permission } = authority.permission;
+        return { request: SessionInputRequestSchema.parse({ ...authority, permission }), settledAuthority: authority };
+    } catch {
+        return null;
+    }
 }

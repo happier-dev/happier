@@ -47,6 +47,13 @@ export const ProviderCredentialDestinationV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type ProviderCredentialDestinationV1 = z.infer<typeof ProviderCredentialDestinationV1Schema>;
 
+/** Render the one declared credential destination for a Provider HTTP request. */
+export function renderProviderCredentialDestinationV1(value: string, destination: ProviderCredentialDestinationV1) {
+  const { kind, name, format } = destination;
+  const rendered = format === 'raw' ? value : format === 'bearer' ? `Bearer ${value}` : format.template.replace('{secret}', value);
+  return { kind, name, value: rendered };
+}
+
 export const ProviderCredentialTransportV1Schema = lazyZodSchema(() => z.strictObject({
   id: ProviderLocalIdSchema,
   protocols: z.array(ProviderWireProtocolSchema).check(z.minLength(1), z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration)),

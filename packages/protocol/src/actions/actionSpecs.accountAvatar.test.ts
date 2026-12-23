@@ -29,7 +29,7 @@ describe('Account avatar Actions and media contract', () => {
 
     expect(setSpec.safety).toBe('danger');
     expect(setSpec.sideEffectClass).toBe('write');
-    expect(setSpec.surfaces).toMatchObject({ ui: true, agent: true, cli: true, plugin: true, mcp: false });
+    expect(setSpec.surfaces).toMatchObject({ ui: true, agent: true, cli: true, plugin: true, mcp: true });
     expect(setSpec.inputSchema.safeParse({
       image: { mimeType: 'image/png', dataBase64: TINY_PNG_BASE64 },
       accountId: 'other-account',
@@ -52,7 +52,7 @@ describe('Account avatar Actions and media contract', () => {
 
     expect(removeSpec.safety).toBe('danger');
     expect(removeSpec.sideEffectClass).toBe('write');
-    expect(removeSpec.surfaces).toMatchObject({ ui: true, agent: true, cli: true, plugin: true, mcp: false });
+    expect(removeSpec.surfaces).toMatchObject({ ui: true, agent: true, cli: true, plugin: true, mcp: true });
     expect(removeSpec.inputSchema.safeParse({ accountId: 'other-account' }).success).toBe(false);
     expect(bindHomeDomainActionHttpRequestV1(HomeDomainActionIdV1Schema.parse(removeId), {}))
       .toEqual({ method: 'DELETE', path: '/v1/account/avatar', body: {} });

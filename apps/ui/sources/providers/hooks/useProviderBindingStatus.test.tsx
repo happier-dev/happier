@@ -7,12 +7,16 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { presentSessionProviderBinding } from '@/providers/session/presentation';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
-    ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+    ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { projectSessionModelSelectionV2ToV1, SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
+import { hasProviderExperimentalConfirmation } from '@happier-dev/protocol/providers/settings/v1';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getProviderCatalogSnapshot, readProviderCatalogConnection } from '@/sync/store/settings/providerCatalogSnapshot';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -260,6 +264,65 @@ describe('useProviderBindingStatus', () => {
         expect(describeProviderBindingStatus).toHaveBeenCalledTimes(reads + 1);
         expect(rendered.getCurrent().status).toEqual(disabled);
         expect(rendered.getCurrent().banner).not.toBeNull();
+    });
+
+    const qualifiedClaude = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
+    it.each([
+        ['model', qualifiedClaude, 'backend:claude'],
+        ['model', 'backend:claude', qualifiedClaude],
+        ['connection', qualifiedClaude, qualifiedClaude],
+    ] as const)('rereads %s confirmation changes for selection %s and approval %s', async (scopeKind, agentTargetKey, approvalAgentTargetKey) => {
+        const { connectionId, compatibilityFingerprint } = launchBinding;
+        const { modelId } = selection.ref;
+        const selected = projectSessionModelSelectionV2ToV1(SessionModelSelectionV2Schema.parse({
+            v: 2, updatedAt: 2, ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId },
+        }));
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' },
+                role: 'named', displayName: 'Launch', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        const confirm = (key: string, fingerprint: string) => {
+            catalog = splitProviderSettingsV1(setProviderExperimentalConfirmationV1(composeProviderSettingsV1(catalog, {}), {
+                connectionId, agentTargetKey: key, modelId: scopeKind === 'connection' ? null : modelId,
+                compatibilityFingerprint: fingerprint, confirmedAt: 2,
+            })).catalog;
+        };
+        // The connection-wide writer keeps confirmations for other offers on the same connection.
+        if (scopeKind === 'connection') confirm(agentTargetKey, 'compatibility:v1:other');
+        serverId = (await account.restore({ catalog, machines })).serverId;
+        const scope = { serverId, accountId: 'account-a' };
+        const incompatible = DaemonProviderBindingStatusResponseV1Schema.parse({ status: 'incompatible',
+            error: createProviderErrorV1('provider_compatibility_unverified', { connectionId }) });
+        describeProviderBindingStatus.mockImplementation(async () => hasProviderExperimentalConfirmation({
+            providerSettings: catalog, connectionId, agentTargetKey, modelId, compatibilityFingerprint,
+            confirmationScope: scopeKind === 'connection' ? { kind: 'connection' } : { kind: 'model', modelId },
+        }) ? { status: 'current' } : incompatible);
+        const rendered = await renderHook(() => {
+            const result = useProviderBindingStatus({ enabled: true, machineId: 'machine-a', serverId, selection: selected, launchBinding });
+            return { ...result, banner: presentSessionProviderBinding({ binding: launchBinding, status: result.status, error: result.error }).banner };
+        });
+        await act(async () => {
+            await vi.waitFor(() => expect(getProviderCatalogSnapshot(scope)).toMatchObject({ status: 'ready', revision: 1 }));
+        });
+        expect(rendered.getCurrent().banner).toMatchObject({ kind: 'incompatible' });
+        const reads = describeProviderBindingStatus.mock.calls.length;
+        const row = account.readCatalogRow();
+        if (!row) throw new Error('Expected catalog HTTP boundary');
+        const publish = async (revision: number) => {
+            row.revision = revision;
+            row.content = { t: 'plain', v: catalog };
+            await act(async () => {
+                publishHomeAccountChange(serverId, [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1], { source: 'socket', changeKinds: ['account'] });
+                await vi.waitFor(() => expect(getProviderCatalogSnapshot(scope)).toMatchObject({ status: 'ready', revision }));
+            });
+        };
+        confirm('agent:acme.agent/claude', compatibilityFingerprint);
+        await publish(2);
+        expect(describeProviderBindingStatus).toHaveBeenCalledTimes(reads);
+        confirm(approvalAgentTargetKey, compatibilityFingerprint);
+        await publish(3);
+        expect(rendered.getCurrent()).toMatchObject({ status: { status: 'current' }, banner: null });
+        expect(describeProviderBindingStatus).toHaveBeenCalledTimes(reads + 1);
     });
 
     it('clears a successful binding status immediately when its machine scope changes', async () => {

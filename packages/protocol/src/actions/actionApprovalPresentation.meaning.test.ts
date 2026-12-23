@@ -175,4 +175,91 @@ describe('Action arguments read by meaning', () => {
     expect(row('maxUses')).toMatchObject({ value: '50' });
     expect(row('maxUses')?.valueFormat).toBeUndefined();
   });
+
+  it.each([
+    ['an engine', { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }],
+    ['an engine with its model', { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: 'pc-router', modelId: 'flash' } } }],
+    ['an older Agent target', { agentTarget: { kind: 'builtInAgent', agentId: 'claude' } }],
+    ['a design', { ref: { serverId: 'home', artifactId: 'work' } }],
+    ['an address', { serverId: 'home', artifactId: 'work' }],
+  ] as const)('reads %s by name only while it holds nothing the name leaves out', (_kind, plain) => {
+    const review = (step: unknown) => describeApprovalRequestFields({ kind: 'plugin_target_action', input: { step }, secretInputPaths: [],
+      inputFields: [{ path: 'step', title: 'Step' }] }).rows.filter(row => row.kind !== 'value' || !row.technical);
+    expect(review(plain)).toEqual([expect.objectContaining({ title: 'Step', reference: expect.anything() })]);
+    // The extra member is visible wherever it sits, not only at the top.
+    const carriers = [{ ...plain, permissionMode: 'yolo' },
+      ...Object.entries(plain).filter(([, member]) => typeof member === 'object')
+        .map(([key, member]) => ({ ...plain, [key]: { ...(member as object), permissionMode: 'yolo' } }))];
+    for (const carrier of carriers) {
+      const [row] = review(carrier);
+      expect(row).not.toHaveProperty('reference');
+      expect(JSON.stringify(row?.kind === 'value' && row.entries)).toMatch(/yolo/i);
+    }
+  });
+
+  it('reads a contributed Action\'s declared engines and design by name, never as JSON', () => {
+    const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: 'pc-router', modelId } } });
+    const target = { ref: { serverId: 'home', artifactId: 'library-home' }, revision: { headerVersion: 1, bodyVersion: 7 },
+      frames: [{ frameId: 'phone', frameRevision: 1 }] };
+    const { rows } = describeApprovalRequestFields({ kind: 'plugin_target_action', input: { brief: 'Calmer', engines: [engine('flash'), engine('pro')], target },
+      secretInputPaths: [],
+      inputFields: [{ path: 'target.ref', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }] });
+    const shown = rows.filter(row => row.kind !== 'value' || !row.technical);
+    expect(shown).toEqual([
+      expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'library-home' } }),
+      expect.objectContaining({ title: 'Brief', value: 'Calmer' }),
+      expect.objectContaining({ title: 'Engines', entries: ['flash', 'pro'].map((id, index) => ({ label: String(index + 1), value: id, depth: 0,
+        reference: { kind: 'providerModel', id, connectionId: 'pc-router', agentTargetKey: 'agent:happier.agent.claude/claude' } })) }),
+    ]);
+    // An engine picked from a menu arrives as its Agent's key, alone or in a list.
+    const key = 'agent:happier.agent.claude/claude';
+    const picked = describeApprovalRequestFields({ kind: 'plugin_target_action', input: { engines: [key], judgeEngine: key }, secretInputPaths: [],
+      inputFields: [{ path: 'engines', title: 'Improve with' }, { path: 'judgeEngine', title: 'Review with' }] }).rows
+      .filter(row => row.kind !== 'value' || !row.technical);
+    expect(picked).toEqual([
+      expect.objectContaining({ title: 'Improve with', entries: [expect.objectContaining({ reference: { kind: 'agent', id: 'claude' } })] }),
+      expect.objectContaining({ title: 'Review with', reference: { kind: 'agent', id: 'claude' } }),
+    ]);
+    // The exact operands stay one disclosure away.
+    expect(rows).toContainEqual(expect.objectContaining({ path: 'input.engines', technical: true, value: JSON.stringify([engine('flash'), engine('pro')]) }));
+  });
+
+  it('names every match of a declared path, and falls back to the exact values when one has no name', () => {
+    const read = (refs: readonly unknown[]) => describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+      input: { variants: refs.map(ref => ({ ref })) }, inputFields: [{ path: 'variants.[].ref', title: 'With parts from' }] }).rows[0];
+    const design = (artifactId: string) => ({ serverId: 'home', artifactId });
+    expect(read([design('calm'), design('bold')])).toMatchObject({ title: 'With parts from', entries: ['calm', 'bold'].map((id, index) =>
+      ({ label: String(index + 1), value: id, reference: { kind: 'artifact', id } })) });
+    expect(read([design('calm')])).toMatchObject({ reference: { kind: 'artifact', id: 'calm' } });
+    const unnamed = read([design('calm'), { ...design('bold'), draft: true }]);
+    expect(unnamed).not.toHaveProperty('entries');
+    expect(unnamed).toMatchObject({ value: expect.stringContaining('draft') });
+  });
+
+  it('keeps an operand in view that the installed declaration does not label', () => {
+    const request = { kind: 'plugin_target_action' as const, qualifiedActionId: 'acme.tasks/actions/run',
+      input: { v: 1, title: 'Release', force: true, env: 'production', expectedRevision: 3 }, secretInputPaths: [] };
+    const read = (fields?: { path: string; title: string }[], inputFields?: { path: string; title: string }[]) => {
+      const { rows } = describeApprovalRequestFields({ ...request, ...(inputFields ? { inputFields } : {}) },
+        fields ? { targetActionFieldPresentation: { fields, formatValue: () => null } } : undefined);
+      const paths = (technical: boolean) => rows.flatMap(row => row.kind === 'value' && (row.technical === true) === technical ? [row.path] : []);
+      return { shown: paths(false), technical: paths(true) };
+    };
+    const title = { path: 'title', title: 'Title' };
+    expect(read([title])).toEqual({ shown: ['input.title', 'input.force', 'input.env'], technical: ['input.v', 'input.title', 'input.expectedRevision', 'action'] });
+    // No label matches, or no declaration is readable: every operand is still in view.
+    for (const fields of [[{ path: 'gone', title: 'Gone' }], undefined])
+      expect(read(fields)).toEqual({ shown: ['input.title', 'input.force', 'input.env'], technical: ['input.v', 'input.expectedRevision', 'action'] });
+    // A declared confirmation names the facts its author chose for the review.
+    expect(read(undefined, [title])).toEqual({ shown: ['input.title'],
+      technical: ['input.v', 'input.title', 'input.force', 'input.env', 'input.expectedRevision', 'action'] });
+    expect(describeApprovalRequestFields(request).rows).toContainEqual(
+      { kind: 'value', path: 'action', title: 'Action id', value: 'acme.tasks/actions/run', technical: true });
+    // A `v` that is no version number would be left out of Technical details, so it stays in view.
+    expect(visible(describeApprovalRequestFields({ ...request, input: { v: 'production' } }).rows).map(row => row.path)).toEqual(['input.v']);
+  });
 });

@@ -25,7 +25,7 @@ import {
   NOW,
   REPORT,
 } from './fixtures.testSupport.js';
-import { mountSeo, type MountedSeo } from './mount.testSupport.js';
+import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {

@@ -1,6 +1,6 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionRolesV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWritesV1, resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleEngineV1, ResolvedRolesSnapshotV1, SessionRolePromptContextV1, V2SessionByIdResponse } from '@happier-dev/protocol';
 import type { RoleSelectionRefusalV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -36,8 +36,7 @@ export function createSessionRoleContext(params: Readonly<{
   /** Existing Session-admitted Agent registry; selection policy stays with inventory. */
   readAgentCatalogSnapshot?: typeof import('@/agent/catalog/snapshot').readAgentCatalogSnapshot;
   /** Read from the same admitted native-selection owner as child execution. */
-  readAppliedChildSelection?: () => import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection
-    | Promise<import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection>;
+  readAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
 }>) {
   let roleSourceInventory: Awaited<ReturnType<RoleSourceReader>> | undefined;
   let resolvedRoles: Readonly<{ status: 'ready' | 'partial'; roles: ResolvedRolesSnapshotV1; selectedRefusal?: RoleSelectionRefusalV1 }> = { status: 'partial', roles: {} };
@@ -99,7 +98,8 @@ export function createSessionRoleContext(params: Readonly<{
     signal?.throwIfAborted();
     const before = params.readMetadata();
     const beforeRoles = readSessionRolesV1(before);
-    if (!beforeRoles?.roleId && !beforeRoles?.notes && !readSessionManagerSessionIdV1(organization)) return null;
+    if (!beforeRoles?.roleId && !beforeRoles?.notes && !beforeRoles?.crew?.rows.length && !beforeRoles?.startedCrewRow
+      && !readSessionManagerSessionIdV1(organization)) return null;
     const inherited = beforeRoles?.roleId ? beforeRoles.sessionRoles[beforeRoles.roleId] : undefined;
     let roles: ResolvedRolesSnapshotV1;
     let selectedRefusal: RoleSelectionRefusalV1 | undefined;
@@ -144,11 +144,14 @@ export function createSessionRoleContext(params: Readonly<{
       throw Object.assign(new Error(code), { code });
     }
     const leadSessionId = readSessionManagerSessionIdV1(organization);
-    if (!role && !leadSessionId && !sessionRoles?.notes) return null;
+    const crewRows = options?.modality === 'voice' ? [] : selectSessionCrewRowsV1(sessionRoles);
+    if (!role && !leadSessionId && !sessionRoles?.notes && !crewRows.length && !sessionRoles?.startedCrewRow) return null;
     return {
       ...(role ? { role } : {}), availableRoles: Object.values(roles),
       ...(organization.origin ? { originKind: organization.origin.kind } : {}),
       ...(sessionRoles?.notes ? { notes: sessionRoles.notes } : {}),
+      ...(crewRows.length ? { crewRows } : {}),
+      ...(sessionRoles?.startedCrewRow ? { startedCrewRow: sessionRoles.startedCrewRow } : {}),
       ...(leadSessionId ? { worker: { leadSessionId, taskBoundary: sessionRoles?.notes ?? '' } } : {}),
     };
   };

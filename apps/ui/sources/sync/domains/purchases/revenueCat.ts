@@ -11,7 +11,7 @@ import {
     type Offerings,
     type Product,
     type PlayOfferSelection,
-    type PurchaseResult,
+    type StorePurchaseAttempt,
     type RevenueCatConfig,
     type RevenueCatInterface,
 } from './types';
@@ -73,32 +73,63 @@ class RevenueCatNative implements RevenueCatInterface {
         return toCustomerInfo(await Purchases.restorePurchases());
     }
 
-    async purchaseStoreProduct(productId: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null> {
-        const [product] = await Purchases.getProducts([productId]);
+    async readPlanProduct({ offeringId, productId }: Readonly<{ offeringId?: string; productId?: string }>): Promise<Product | null> {
+        const product = offeringId ? (await this.findPackage(offeringId, productId))?.product
+            : productId ? await this.findStoreProduct(productId) : undefined;
+        return product ? toProduct(product) : null;
+    }
+
+    private async findStoreProduct(productId: string): Promise<PurchasesStoreProduct | undefined> {
+        // Play expects a subscription id to list products and returns the qualified base-plan identifier.
+        const [storeId] = productId.split(':');
+        if (!storeId) return undefined;
+        const products = await Purchases.getProducts([storeId]);
+        return products.find(product => product.identifier === productId)
+            ?? (storeId === productId && products.length === 1 ? products[0] : undefined);
+    }
+
+    async purchaseStoreProduct(productId: string, shouldContinue?: () => boolean, expectedStorePrice?: string): Promise<StorePurchaseAttempt> {
+        const product = await this.findStoreProduct(productId);
         if (!product || shouldContinue?.() === false) return null;
+        if (expectedStorePrice !== undefined && product.priceString !== expectedStorePrice) {
+            return { kind: 'store_price_changed', price: product.priceString };
+        }
         const { customerInfo } = await Purchases.purchaseStoreProduct(product);
         return { customerInfo: toCustomerInfo(customerInfo) };
     }
 
-    async purchasePlayOffer(productId: string, offer: PlayOfferSelection, shouldContinue?: () => boolean): Promise<PurchaseResult | null> {
+    async purchasePlayOffer(productId: string, offer: PlayOfferSelection, shouldContinue?: () => boolean, expectedStorePrice?: string): Promise<StorePurchaseAttempt> {
         const [subscriptionId, configuredBasePlanId, ...extra] = productId.split(':');
         if (!subscriptionId || extra.length
             || (configuredBasePlanId !== undefined && configuredBasePlanId !== offer.basePlanId)) return null;
         const products = await Purchases.getProducts([subscriptionId]);
-        const selected = products.flatMap(product => product.subscriptionOptions ?? []).find(option =>
-            !option.isBasePlan && option.productId === subscriptionId && option.id === `${offer.basePlanId}:${offer.offerId}`);
-        if (!selected || shouldContinue?.() === false) return null;
-        const { customerInfo } = await Purchases.purchaseSubscriptionOption(selected);
-        return { customerInfo: toCustomerInfo(customerInfo) };
+        for (const product of products) {
+            const option = product.subscriptionOptions?.find(candidate =>
+                !candidate.isBasePlan && candidate.productId === subscriptionId && candidate.id === `${offer.basePlanId}:${offer.offerId}`);
+            if (!option) continue;
+            if (shouldContinue?.() === false) return null;
+            if (expectedStorePrice !== undefined && product.priceString !== expectedStorePrice) {
+                return { kind: 'store_price_changed', price: product.priceString };
+            }
+            const { customerInfo } = await Purchases.purchaseSubscriptionOption(option);
+            return { customerInfo: toCustomerInfo(customerInfo) };
+        }
+        return null;
     }
 
-    async purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null> {
+    private async findPackage(offeringId: string, productId?: string) {
         const offerings = await Purchases.getOfferings();
         const packages = offerings.all[offeringId]?.availablePackages ?? [];
-        const selected = productId
-            ? packages.find((candidate) => candidate.product.identifier === productId)
+        return productId ? packages.find(candidate => candidate.product.identifier === productId)
             : packages.length === 1 ? packages[0] : undefined;
+    }
+
+    async purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean, expectedStorePrice?: string): Promise<StorePurchaseAttempt> {
+        const selected = await this.findPackage(offeringId, productId);
         if (!selected || shouldContinue?.() === false) return null;
+        if (expectedStorePrice !== undefined && selected.product.priceString !== expectedStorePrice) {
+            return { kind: 'store_price_changed', price: selected.product.priceString };
+        }
         const { customerInfo } = await Purchases.purchasePackage(selected);
         return { customerInfo: toCustomerInfo(customerInfo) };
     }

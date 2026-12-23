@@ -20,7 +20,6 @@ describe('OpenAI Voice plugin manifest', () => {
         modes: [{
           id: 'api-key',
           kind: 'manual',
-          accountDirectSave: true,
           directExport: {
             contractVersion: 'happier.team-credential-manual-connected-account-direct.v1',
           },

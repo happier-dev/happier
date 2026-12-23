@@ -1,5 +1,22 @@
 import type { AIBackendProfile } from './backendProfileSchema.js';
 
+/** Source choice after Profile admission. A chosen reference still requires its own availability check. */
+export function resolveProfileSecretRequirementSourceV1<T>(input: Readonly<{
+  savedReference: T | undefined;
+  machineEnvironmentReady: boolean;
+  required: boolean;
+}>): Readonly<{ kind: 'saved_reference'; reference: T }>
+  | Readonly<{ kind: 'machine_environment' | 'missing' | 'optional' }> {
+  if (input.savedReference !== undefined) return { kind: 'saved_reference', reference: input.savedReference };
+  if (input.machineEnvironmentReady) return { kind: 'machine_environment' };
+  return input.required ? { kind: 'missing' } : { kind: 'optional' };
+}
+
+/** A credential is opaque. Preserve its bytes and treat an empty value as unavailable. */
+export function isProfileSecretEnvironmentValuePresent(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 export function getRequiredSecretEnvVarNames(profile: Pick<AIBackendProfile, 'envVarRequirements'>): string[] {
   const reqs = profile.envVarRequirements ?? [];
   return reqs

@@ -17,6 +17,7 @@ import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutput
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
+import { readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
   createDurableVoiceTextTurnError,
@@ -43,6 +44,7 @@ type VoicePlaybackControllerLike = Readonly<{
 }>;
 
 type VoiceAgentSessionsLike = Readonly<{
+  readVoiceAgentHandle?: (sessionId: string) => import('@/voice/agent/types').VoiceAgentHandle | undefined;
   commitUserTranscript?: (sessionId: string, userText: string, localId: string) => Promise<void>;
   stop?: (sessionId: string) => Promise<void>;
   sendTurn: (
@@ -240,6 +242,7 @@ async function dispatchVoiceTextTurn(
     const canonicalOutputTurnIds = new Set<string>();
     let streamingPlaybackError: unknown = null;
     let disposeStreamingSpeech = async () => {};
+    const decisionLedger = readLocalVoiceSpokenDecisionLedger(params.voiceAgentSessions)!;
     try {
       throwIfAborted();
       let currentOutputTurnId: string | null = null;
@@ -250,7 +253,11 @@ async function dispatchVoiceTextTurn(
       let queuedChunkCount = 0;
       let nextChunkIndex = 0;
       const pendingChunks: string[] = [];
-      type SpeechChunk = { text: string; prepared?: ReturnType<typeof prepareAssistantSpeech> };
+      type SpeechChunk = {
+        text: string;
+        prepared?: ReturnType<typeof prepareAssistantSpeech>;
+        playbackReady?: boolean;
+      };
       const speechChunks = new Set<SpeechChunk>();
       let clearStreamingStopper = () => {};
       const stopStreamingSpeech = () => {
@@ -268,26 +275,38 @@ async function dispatchVoiceTextTurn(
       };
       const prefetchSpeech = () => {
         if (canonicalTurnCancelled || params.signal?.aborted || streamingPlaybackError !== null) return;
-        // Two resident sentences: the playing head and one synthesized successor.
-        let resident = 0;
-        for (const chunk of speechChunks) {
-          if (resident++ === 2) break;
-          chunk.prepared ??= prepareAssistantSpeech({
-            sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
-            onSpeaking: () => {
-              seedReplyTtsGuard(chunk.text);
-              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
-            },
-          });
+        const chunks = speechChunks.values();
+        const head = chunks.next().value;
+        if (!head) return;
+        prepareChunk(head);
+        // A synthesis refusal ends the queue. Once the head reaches audio
+        // output, prepare one successor while that audio plays.
+        if (head.playbackReady) {
+          const successor = chunks.next().value;
+          if (successor) prepareChunk(successor);
         }
       };
+      const prepareChunk = (chunk: SpeechChunk) => {
+        chunk.prepared ??= prepareAssistantSpeech({
+          sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
+          onSpeaking: () => {
+            seedReplyTtsGuard(chunk.text);
+            voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
+          },
+        }, () => {
+          chunk.playbackReady = true;
+          prefetchSpeech();
+        });
+      };
 
+      let pendingReadoutAtStreamStart: ReadonlySet<string> | null = null;
       const beginOutputTurn = (turnId: string) => {
         if (currentOutputTurnId === turnId) return;
         currentOutputTurnId = turnId;
         canonicalOutputTurnIds.add(turnId);
         canonicalTurnFinalized = false;
         canonicalTurnCancelled = false;
+        pendingReadoutAtStreamStart = null;
         speakHandle = null;
         streamingGroupId = `${sessionId}#${playbackEpoch}#${turnId}`;
         queuedChunkCount = 0;
@@ -355,6 +374,7 @@ async function dispatchVoiceTextTurn(
         if (params.signal?.aborted || canonicalTurnCancelled || streamingPlaybackError !== null) return;
         const trimmed = chunkText.trim();
         if (!trimmed) return;
+        pendingReadoutAtStreamStart ??= decisionLedger.snapshotPendingReadout();
         queuedChunkCount += 1;
         pendingChunks.push(trimmed);
         // Emit eagerly (no terminal marker) so audio starts as deltas stream;
@@ -372,6 +392,7 @@ async function dispatchVoiceTextTurn(
           // Nothing was ever enqueued (no speakable text): nothing to await.
           return;
         }
+        const pendingAtEnd = pendingReadoutAtStreamStart ?? decisionLedger.snapshotPendingReadout();
         // If an interrupt already advanced the playback epoch (barge-in/abort),
         // abort the queue handle directly so `done` resolves instead of draining
         // no-op chunks. Mirrors the old chain's epoch short-circuit.
@@ -393,7 +414,11 @@ async function dispatchVoiceTextTurn(
           if (streamingPlaybackError !== null) {
             throw streamingPlaybackError;
           }
+          if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch) && pendingAtEnd.size > 0) {
+            decisionLedger.markObservedRequestsReadOut(pendingAtEnd);
+          }
         } finally {
+          pendingReadoutAtStreamStart = null;
           speakHandle = null;
           clearStreamingStopper();
         }
@@ -403,6 +428,7 @@ async function dispatchVoiceTextTurn(
         if (canonicalTurnCancelled) return;
         canonicalTurnCancelled = true;
         canonicalTurnFinalized = true;
+        pendingReadoutAtStreamStart = null;
         pendingChunks.splice(0, pendingChunks.length);
         const handle = speakHandle;
         if (handle) {
@@ -466,6 +492,7 @@ async function dispatchVoiceTextTurn(
         if (await params.waitForPendingReadout?.()) return;
         throwIfAborted();
         if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
+        const pendingAtSpeakStart = decisionLedger.snapshotPendingReadout();
         await speakAssistantText({
           sessionId,
           text: assistantText,
@@ -477,6 +504,9 @@ async function dispatchVoiceTextTurn(
             voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
           },
         });
+        if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch) && pendingAtSpeakStart.size > 0) {
+          decisionLedger.markObservedRequestsReadOut(pendingAtSpeakStart);
+        }
       };
 
       await runVoiceAgentTurnWithTools({

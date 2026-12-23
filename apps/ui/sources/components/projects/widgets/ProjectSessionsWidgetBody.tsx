@@ -5,6 +5,7 @@ import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presen
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SessionListQueryHomeIdentityRefusal } from '@/components/sessions/shell/SessionListQueryHomeIdentityRefusal';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -50,14 +51,14 @@ export function ProjectSessionsWidgetBody(
   const clocksActive = hasRenderableSessions && presented;
   const relativeNowMs = useSessionListRelativeNowMs(clocksActive);
   const runtimeNowMs = useSessionListRuntimeNowMs(clocksActive);
-  const { presentation, query } = sessions;
+  const { presentation, query, identityConflictServerId } = sessions;
   const hasMore = Object.values(query.statesByServerId).some(
     (state) => state?.hasNext || state?.attentionHasNext,
   );
   const failed =
     presentation.kind === 'error' || presentation.kind === 'partial';
 
-  if (items.length === 0) {
+  if (items.length === 0 && !identityConflictServerId) {
     if (
       presentation.kind === 'initial_loading' ||
       (presentation.kind === 'refreshing' && !failed)
@@ -143,7 +144,9 @@ export function ProjectSessionsWidgetBody(
           />
         );
       })}
-      {failed ? (
+      {identityConflictServerId ? (
+        <SessionListQueryHomeIdentityRefusal serverId={identityConflictServerId} testID={`${props.testID}.home-identity`} />
+      ) : failed ? (
         <SurfaceStateCard
           testID={`${props.testID}.error`}
           {...(items.length === 0 ? { replacesContent: true } : { size: 'line' as const })}
@@ -157,7 +160,7 @@ export function ProjectSessionsWidgetBody(
           }}
         />
       ) : null}
-      {hasMore && !failed ? (
+      {hasMore && !failed && !identityConflictServerId ? (
         <WidgetGlanceRow
           testID={`${props.testID}.more`}
           variant="fact"

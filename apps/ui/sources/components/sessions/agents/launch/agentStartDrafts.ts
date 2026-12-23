@@ -23,19 +23,24 @@ export type AgentStartDraft = Readonly<{
     /** `null` for a plain conversation. */
     intent: ExecutionRunIntent | null;
     roleId: string | null;
+    /** The Subagent row of the Session's crew this delegated task starts as. */
+    crewRowId?: string;
     comparison?: true;
     /** The tab the person is looking at. */
     active: boolean;
 }>;
 
+const CREW_ROW_KEY = 'crew-row:';
+
 /**
  * Where a launcher keeps its unsent text on the Session's draft: the start's intent (a plain
- * conversation is `conversation`) and role, or its Discussion selection. The launcher writes it and
+ * conversation is `conversation`) and role, the crew row it starts as, or its Discussion selection. The launcher writes it and
  * the Work list reads it through this one function.
  */
 export function executionRunLauncherDraftKey(start: Readonly<{
     intent: ExecutionRunIntent | null;
     roleId?: string | null;
+    crewRowId?: string | null;
     discussionCorrelationId?: string | null;
     comparisonReview?: ComparisonReviewDraftInput | null;
 }>): string {
@@ -45,11 +50,16 @@ export function executionRunLauncherDraftKey(start: Readonly<{
         return `comparison:${JSON.stringify([start.roleId ?? null, cwd,
             scmComparisonKey(comparisonId ? { ...comparison, comparisonId } : comparison)])}`;
     }
+    if (start.crewRowId) return `${CREW_ROW_KEY}${start.crewRowId}`;
     return `${start.intent ?? 'conversation'}${start.roleId ? `:${start.roleId}` : ''}`;
 }
 
 /** The start a retained launcher draft key names; `null` for a Discussion draft (its selection owns it) or an unknown key. */
-function readRetainedStart(key: string): Pick<AgentStartDraft, 'intent' | 'roleId' | 'comparison'> | null {
+function readRetainedStart(key: string): Pick<AgentStartDraft, 'intent' | 'roleId' | 'crewRowId' | 'comparison'> | null {
+    if (key.startsWith(CREW_ROW_KEY)) {
+        const crewRowId = key.slice(CREW_ROW_KEY.length);
+        return crewRowId ? { intent: 'delegate', roleId: null, crewRowId } : null;
+    }
     if (key.startsWith('comparison:')) {
         try {
             const identity: unknown = JSON.parse(key.slice('comparison:'.length));
@@ -73,6 +83,7 @@ export type AgentStartDraftTarget = Readonly<{
     /** `null` for a plain conversation. */
     intent: ExecutionRunIntent | null;
     roleId: string | null;
+    crewRowId?: string;
     comparisonReview?: ComparisonReviewDraftInput;
     /** The selected discussion messages a conversation draft was started from, when it has them. */
     discussion: Readonly<{
@@ -83,7 +94,7 @@ export type AgentStartDraftTarget = Readonly<{
 
 export function readAgentStartDraftTarget(resource: unknown): AgentStartDraftTarget | null {
     if (!resource || typeof resource !== 'object') return null;
-    const value = resource as { kind?: unknown; mode?: unknown; intent?: unknown; roleId?: unknown; source?: unknown; initialInstructions?: unknown;
+    const value = resource as { kind?: unknown; mode?: unknown; intent?: unknown; roleId?: unknown; crewRowId?: unknown; source?: unknown; initialInstructions?: unknown;
         comparisonReview?: ComparisonReviewDraftInput };
     if (value.kind !== 'executionRunLauncher') return null;
     if (value.mode === 'conversation') {
@@ -101,6 +112,7 @@ export function readAgentStartDraftTarget(resource: unknown): AgentStartDraftTar
     const intent = value.intent === undefined ? 'review' : resolveExecutionRunLauncherIntent(value.intent);
     if (!intent) return null;
     return { intent, roleId: typeof value.roleId === 'string' && value.roleId.length > 0 ? value.roleId : null, discussion: null,
+        ...(intent === 'delegate' && typeof value.crewRowId === 'string' && value.crewRowId ? { crewRowId: value.crewRowId } : {}),
         ...(value.comparisonReview ? { comparisonReview: value.comparisonReview } : {}) };
 }
 
@@ -136,6 +148,7 @@ export function projectAgentStartDrafts(details: Readonly<{
                 tabKey: tab.key,
                 intent: target.intent,
                 roleId: target.roleId,
+                ...(target.crewRowId ? { crewRowId: target.crewRowId } : {}),
                 ...(target.comparisonReview ? { comparison: true as const } : {}),
                 active: Boolean(details?.isOpen) && group.activeTabKey === tab.key,
             });

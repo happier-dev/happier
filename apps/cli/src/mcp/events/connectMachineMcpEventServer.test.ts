@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Server } from "@modelcontextprotocol/server";
 import { describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MCP_EVENTS_EXTENSION_ID, McpEventsListRequestSchema, McpEventsPollRequestSchema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -98,13 +98,15 @@ describe('Machine MCP event source custody', () => {
             const mcp = new Server({ name: 'events-fixture', version: '1' }, {
                 capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } },
             });
-            mcp.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [{ name: 'release.ready', delivery: ['poll'] }] }));
-            mcp.setRequestHandler(McpEventsPollRequestSchema, async ({ params }) => ({
+
+            mcp.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [{ name: 'release.ready', delivery: ['poll'] }] }));
+
+            mcp.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async (params) => ({
                 events: [{ eventId: 'published', name: params.name, timestamp: '2026-12-11T08:00:00.000Z',
                     data: { release: 'v1', reflectedCredential: 'fixture-private-credential' }, cursor: 'checkpoint' }],
                 cursor: 'checkpoint', hasMore: false, nextPollMs: 60_000,
             }));
-            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+            const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
             response.once('close', () => { void mcp.close(); });
             await mcp.connect(transport);
             await transport.handleRequest(request, response);

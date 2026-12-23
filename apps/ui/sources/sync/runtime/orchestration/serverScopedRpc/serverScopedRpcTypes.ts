@@ -4,6 +4,7 @@ import type { SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption, EncryptionGenerationScope, EncryptionGenerationScopeAuthority, EncryptionScopeInput } from '@/sync/encryption/encryption';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
@@ -94,6 +95,7 @@ export type ScopedServerRpcContext = Readonly<{
     carrier?: 'https' | 'iroh';
     /** Semantic carrier for a Home with no reachable URL origin (browser Iroh). */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     release?: () => Promise<void>;
     token: string;
     /** Runtime-produced contexts retain the exact credentials already resolved by the scope owner. */
@@ -130,10 +132,7 @@ export type ScopedRpcSessionEncryptionContext = Readonly<{
      * Account encryption owner, which owns native-worker routing and cooperative opening, so a
      * consumer working a whole page asks for it instead of fanning the singular call out itself.
      */
-    decryptEncryptionKeys: (
-        values: readonly string[],
-        scope?: EncryptionScopeInput,
-    ) => Promise<Array<Uint8Array | null>>;
+    decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
     initializeSessions: (
         keys: Map<string, Uint8Array | null>,
         scope?: EncryptionScopeInput,
@@ -165,6 +164,7 @@ export type ScopedSocketConnectParams = Readonly<{
     carrier?: 'https' | 'iroh';
     /** Semantic carrier for a Home with no reachable URL origin (browser Iroh). */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     /**
      * Custody of the acquired transport lease behind {@link homeCarrier}.
      *

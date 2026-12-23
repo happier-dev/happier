@@ -37,7 +37,8 @@ export function projectActionOperationSourceContext(params: Readonly<{
     serverId: string | null;
     snapshot: ActionOperationSnapshotV1;
     session: SessionListRenderableSession | null;
-    machine: Machine | null;
+    machine?: Machine | null;
+    machineName?: string | null;
     /**
      * The managed guest's name when the operation concerns one. Such an operation runs on its controller, so
      * `machine` is the controller; the guest is who it is about.
@@ -66,7 +67,7 @@ export function projectActionOperationSourceContext(params: Readonly<{
         };
     }
 
-    const machineTitle = params.managedMachineName || getMachineDisplayName(params.machine);
+    const machineTitle = params.managedMachineName || (params.machineName !== undefined ? params.machineName : getMachineDisplayName(params.machine ?? null));
     if (!address) {
         const homeName = resolveHomeDisplayName(params.serverProfile);
         return {

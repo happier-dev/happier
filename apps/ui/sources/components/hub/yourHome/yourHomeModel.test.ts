@@ -5,6 +5,7 @@ import {
   fitYourHomeLegend,
   resolveYourHomeLayout,
   resolveYourHomeHeaderFact,
+  resolveYourHomeSummary,
   type YourHomeMachineInput,
 } from './yourHomeModel';
 
@@ -100,6 +101,27 @@ describe('Your Home legend fit', () => {
     const fit = fitYourHomeLegend(machines, 102, true);
     expect(fit.shown.map((entry) => entry.id)).toEqual(['m0', 'm1']);
     expect(fit.more).toBe(55);
+  });
+});
+
+describe('Your Home summary', () => {
+  it('leads with what works and on how many machines, and says what needs you', () => {
+    const model = buildYourHomeModel([
+      machine({ id: 'mbp', sessions: ['work', 'need', 'need'] }),
+      machine({ id: 'devbox', sessions: ['work'] }),
+      machine({ id: 'air', sessions: ['idle'] }),
+      machine({ id: 'studio', online: false, sessions: ['work'] }),
+    ]);
+    expect(resolveYourHomeSummary(model)).toEqual({ kind: 'working', count: 2, machines: 2, total: 4, needsYou: 2 });
+  });
+
+  it('counts the machines online when nothing works, and nothing for an empty Home', () => {
+    const model = buildYourHomeModel([
+      machine({ id: 'mbp', sessions: ['idle'] }),
+      machine({ id: 'studio', online: false }),
+    ]);
+    expect(resolveYourHomeSummary(model)).toEqual({ kind: 'online', count: 1, machines: 1, total: 2, needsYou: 0 });
+    expect(resolveYourHomeSummary(buildYourHomeModel([]))).toBeNull();
   });
 });
 

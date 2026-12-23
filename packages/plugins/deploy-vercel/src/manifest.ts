@@ -137,7 +137,7 @@ export const plugin = definePlugin({
     sources: { gitIntegration: vercelGitIntegrations.map(provider => provider.kind), upload: true },
     nativeSelectorSchema: vercelSelectorSchema, gitSource: { guarantee: 'exactCommit', create: 'branchHead' },
     targetSchema: { type: 'object', properties: {}, additionalProperties: false }, linkSchema: projectPrepareResultSchema,
-    actions: { inspect: 'targets-inspect-v1', link: 'project-link', create: 'project-create', deploy: 'deploy', uploadDeploy: 'deploy-upload-v1', observe: 'observe', cancel: 'cancel', promote: 'promote', rollback: 'rollback', teardown: 'teardown',
+    actions: { inspect: 'targets-inspect-v1', link: 'project-link', create: 'project-create', deploy: 'deploy', uploadDeploy: 'deploy-upload-v1', observe: 'observe', findPreview: 'find-preview', cancel: 'cancel', promote: 'promote', rollback: 'rollback', teardown: 'teardown',
       logs: { build: 'build-logs-read', runtime: 'runtime-logs-read' }, variables: { read: 'variables-read', sync: 'variables-sync' },
       domains: { read: 'domains-read', add: 'domains-add', verify: 'domains-verify', remove: 'domains-remove' } } } },
 });

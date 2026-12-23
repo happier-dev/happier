@@ -6,18 +6,29 @@ import { act, createSessionFixture, flushHookEffects, pressTestInstanceAsync, st
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import {
+    ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV2RequestSchema, ActionOperationSnapshotV1Schema,
+    projectActionOperationListSnapshotV1, type ActionOperationSnapshotV1,
+} from '@happier-dev/protocol/actions/operations/v1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ActionOperationRpc } from '@/sync/ops/actionOperations';
 import { WorkspaceEmbeddedTerminalPane } from '@/components/projects/panes/details/views/WorkspaceEmbeddedTerminalPane';
 
 const routerPush = vi.hoisted(() => vi.fn());
 const resumeRpc = vi.hoisted(() => ({ signals: [] as (AbortSignal | undefined)[] }));
+const starterReceiptRpc = vi.hoisted(() => ({ read: null as ((request: Parameters<ActionOperationRpc>[0]) => unknown) | null }));
 // The RPC transport is the external boundary; modal, operation projection and resume adapter stay real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: ({ signal }: { signal?: AbortSignal }) => {
+    machineRpcWithServerScope: (request: Parameters<ActionOperationRpc>[0]) => {
+        if (starterReceiptRpc.read && request.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+            return Promise.resolve(starterReceiptRpc.read(request));
+        }
+        const { signal } = request;
         resumeRpc.signals.push(signal);
         return new Promise((_resolve, reject) => signal?.addEventListener('abort',
             () => reject(new Error('aborted')), { once: true }));
@@ -74,6 +85,7 @@ afterEach(async () => {
     storage.setState(initialState, true);
     actionOperationStore.reset();
     resumeRpc.signals.length = 0;
+    starterReceiptRpc.read = null;
     await homes.reset();
 });
 
@@ -288,6 +300,79 @@ describe('ActionOperationDetailModal', () => {
             // FIN-DESIGN-ACCEPT-5 M: each attempt reads by its ordinal, newest (the third) first.
             expect(['try-3', 'try-2', 'try-1'].map(id => screen.findAll(node => node.props.testID === `action-operation-attempt.${id}` && 'title' in node.props)[0]?.props.title))
                 .toEqual(['Attempt 3', 'Attempt 2', 'Attempt 1']);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['ready', 'outcomeUnknown'] as const)('reopens the selected Home’s %s Starter after Details was closed', async (kind) => {
+        const [{ AppPaneModalProvider }, { renderScreen: renderRoot, waitForTestEvent }, { openActionOperationDetail }] = await Promise.all([
+            import('@/components/appShell/providers/AppPaneModalProvider'), import('@/dev/testkit'), import('./openActionOperationDetail'),
+        ]);
+        const ownHome = await homes.addHome({ name: 'Project Home', serverUrl: 'https://starter-operation.test',
+            accountId: 'project-owner', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: false, active: false });
+        const otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-starter-operation.test',
+            accountId: 'other-owner', serverIdentityId: `srv_${'b'.repeat(32)}`, currentAccount: true });
+        const machineId = 'builder';
+        const operationId = 'starter-operation';
+        const repositoryUrl = 'https://github.com/account/bakery';
+        const directory = '/apps/bakery';
+        const commit = 'a'.repeat(40);
+        const ready = { kind: 'created', projectId: 'bakery', sourceId: 'bakery-source', repositoryUrl,
+            workspace: { serverId: ownHome, workspaceId: 'bakery-checkout', machineId, rootPath: directory },
+            sessionHandoff: { machineId, directory, initialMessage: 'Build the bakery site' } };
+        const uncertain = { kind: 'partial', phase: 'publish', code: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED,
+            directory, repositoryUrl,
+            outcome: createScmOperationUnknownOutcome({ kind: 'remote_ref', remote: 'origin', branch: 'main', expectedOid: commit }),
+            resume: { directory, repositoryUrl, publishPending: true, commit, repository: {
+                provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'account/bakery' }, protocol: 'https',
+            } },
+        };
+        const receipt = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 3,
+            actionId: PROJECT_STARTER_CREATE_ACTION_ID_V1, state: 'succeeded', scope: { accountId: 'project-owner', machineId },
+            title: 'Create a Project', createdAt: 100, startedAt: 110, settledAt: 120, cancellation: 'unsupported',
+            result: kind === 'ready' ? ready : uncertain,
+        });
+        const receipts = new Map<string, ActionOperationSnapshotV1>([[ownHome, receipt], [otherHome,
+            ActionOperationSnapshotV1Schema.parse({ ...receipt, scope: { accountId: 'other-owner', machineId },
+                result: kind === 'ready' ? uncertain : { ...ready, workspace: { ...ready.workspace, serverId: otherHome } } }),
+        ]]);
+        starterReceiptRpc.read = ({ serverId, accountId, machineId: targetMachine, payload }) => {
+            const result = serverId ? receipts.get(serverId) : undefined;
+            const request = ActionOperationGetV2RequestSchema.parse(payload);
+            return result && result.scope.accountId === accountId && result.scope.machineId === targetMachine
+                && request.operationId === operationId
+                ? { kind: 'found', operation: result } : { kind: 'not_found' };
+        };
+        for (const [serverId, operation] of receipts) {
+            actionOperationStore.mergeSnapshots({ serverId, snapshots: [projectActionOperationListSnapshotV1(operation)] });
+        }
+        // The real Activity entrypoint gets the full receipt from the Machine transport.
+        const screen = await renderRoot(<AppPaneModalProvider><View testID="inbox-page" /></AppPaneModalProvider>);
+        try {
+            const address = { serverId: ownHome, operationId };
+            await act(async () => openActionOperationDetail(address));
+            await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('action-operation-done')).not.toBeNull());
+            await screen.pressByTestIdAsync('action-operation-done');
+            await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('action-operation-done')).toBeNull());
+            await act(async () => openActionOperationDetail(address));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('action-operation-continue-starter')).not.toBeNull());
+            await screen.pressByTestIdAsync('action-operation-continue-starter');
+            const expected = kind === 'ready' ? 'newApp.startBuilding' : 'newApp.unknown';
+            const unexpected = kind === 'ready' ? 'newApp.unknown' : 'newApp.startBuilding';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(expected)).not.toBeNull());
+            expect(screen.findByTestId(unexpected)).toBeNull();
+            expect(screen.findByTestId('newApp.create')).toBeNull();
+            expect(screen.findByTestId('newApp.retry')).toBeNull();
+            expect(screen.findByTestId('newApp.back')).toBeNull();
+            if (kind === 'outcomeUnknown') {
+                expect(screen.getTextContent()).toContain('newApp.checkRepository');
+            } else {
+                await screen.pressByTestIdAsync('newApp.startBuilding');
+                await waitForHomeGovernance(() => expect(homes.requests).toContainEqual(expect.objectContaining({
+                    serverId: ownHome, method: 'POST', path: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`,
+                    input: expect.objectContaining({ key: { kind: 'workspace-ref', serverId: ownHome, id: ready.workspace.workspaceId } }),
+                })));
+            }
         } finally { await screen.unmount(); }
     });
 

@@ -16,12 +16,18 @@ import type {
   TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
 
+import { BITBUCKET_PLUGIN_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../bitbucketContracts.js';
+import type { BitbucketTriageApiClient } from '../apiClient.js';
 import type { BitbucketPullRequestEntry } from '../entries.js';
-import { BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1 } from '../identity.js';
+import { createBitbucketFailure } from '../failures.js';
+import { BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1, readBitbucketCommitOid, readBitbucketCommitPrefix,
+  readBitbucketRepositoryKey } from '../identity.js';
+import { readBitbucketMergeBase } from '../detail/reads.js';
+import { BITBUCKET_TRIAGE_DETAIL_ACTION_IDS } from './detailContracts.js';
 import { getBitbucketPullRequest } from '../pullRequests.js';
 import type { BitbucketSourceRuntime } from './authorization.js';
 import { toTriageSourceFailure } from './failures.js';
-import { admitBitbucketEntryInvocation } from './invocationAdmission.js';
+import { admitBitbucketEntryInvocation, type BitbucketAdmittedInvocation } from './invocationAdmission.js';
 
 export type BitbucketReviewWorkspaceRuntime = BitbucketSourceRuntime & Readonly<{
   actions: ActionsService;
@@ -40,7 +46,6 @@ type BitbucketPreparedSourceTip = Readonly<{
 }>;
 
 type BitbucketPreparedReview = Readonly<{
-  baseSha: string;
   sourceTip: BitbucketPreparedSourceTip;
   pullRequest: Readonly<{ number: number }>;
 }>;
@@ -81,16 +86,15 @@ function throwIfRuntimeAborted(runtime: BitbucketSourceRuntime): void {
  */
 function readBitbucketPreparedReview(
   entry: BitbucketPullRequestEntry,
+  pinnedHead?: string,
 ): BitbucketPreparedReview | null {
-  const baseSha = entry.destination?.commitHash;
   const source = entry.source;
   const repository = source?.repository?.repositoryKey;
   const cloneUrl = source?.cloneUrl;
   const branch = source?.branchName;
   const sourceHeadSha = source?.commitHash;
   if (
-    baseSha === null || baseSha === undefined
-    || repository === null || repository === undefined
+    repository === null || repository === undefined
     || cloneUrl === undefined
     || branch === null || branch === undefined
     || sourceHeadSha === null || sourceHeadSha === undefined
@@ -98,8 +102,8 @@ function readBitbucketPreparedReview(
     return null;
   }
 
+  const number = Number(entry.entryId);
   return {
-    baseSha,
     sourceTip: {
       repository: {
         kind: 'bitbucket',
@@ -107,16 +111,93 @@ function readBitbucketPreparedReview(
         repository,
       },
       cloneUrl,
-      branch,
-      sourceHeadSha,
+      branch: pinnedHead === undefined ? branch : `review/pr-${number}/${pinnedHead}`,
+      sourceHeadSha: pinnedHead ?? sourceHeadSha,
       // Bitbucket's source branch is the editable fetch authority. A PR/merge
       // ref is a review projection and must never reach the generic Git owner.
-      fetchRef: `refs/heads/${branch}`,
+      fetchRef: pinnedHead ?? `refs/heads/${branch}`,
     },
     // `entryId` reaches this reader only through Bitbucket's native positive
     // safe-integer decoder; this remains an opaque SCM reference for Triage.
-    pullRequest: { number: Number(entry.entryId) },
+    pullRequest: { number },
   };
+}
+
+async function readHistoricalCommitMembership(input: Readonly<{
+  client: BitbucketTriageApiClient;
+  workspace: string;
+  repository: string;
+  pinned: string;
+  current: string;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ kind: 'member' | 'moved' }> | Readonly<{ kind: 'unavailable'; failure: TriageSourceFailureV1 }>> {
+  if (input.pinned === input.current) return { kind: 'member' };
+  const evidence = await readBitbucketMergeBase({ workspaceUuid: input.workspace, repositorySlug: input.repository },
+    input.pinned, input.current, { client: input.client, ...(input.signal ? { signal: input.signal } : {}) });
+  if (!evidence.ok) return evidence.notFound ? { kind: 'moved' }
+    : { kind: 'unavailable', failure: toTriageSourceFailure(evidence.failure) };
+  return { kind: evidence.value === input.pinned ? 'member' : 'moved' };
+}
+
+type BitbucketAuthorizedReview = (
+  | Readonly<{ kind: 'authorized'; entry: BitbucketPullRequestEntry;
+      prepared: BitbucketPreparedReview | null;
+      pinned?: Readonly<{ baseOid: string; headOid: string }> }>
+  | Readonly<{ kind: 'refused'; reason: 'pullRequestMoved' | 'observedHeadMoved'; failure?: TriageSourceFailureV1 }>
+  | Readonly<{ kind: 'unavailable'; reason: 'account'; failure: TriageSourceFailureV1 }>
+);
+
+export async function readAuthorizedBitbucketReview(
+  admitted: Extract<BitbucketAdmittedInvocation, { ok: true }>,
+  observed: Pick<TriagePrepareReviewWorkspaceInputV1['observed'], 'baseSha' | 'headSha' | 'nativeRevision' | 'pinnedOccurrence'>,
+  signal: AbortSignal | undefined,
+): Promise<BitbucketAuthorizedReview> {
+  const { client, route } = admitted;
+  const reread = await getBitbucketPullRequest({
+    client, workspaceUuid: route.workspaceUuid, repositorySlug: route.repositorySlug,
+    expectedRepositoryUuid: route.expectedRepositoryUuid, entryId: route.entryId,
+    ...(signal === undefined ? {} : { signal }),
+  });
+  signal?.throwIfAborted();
+  if (reread.kind === 'unresolved') {
+    const failure = toTriageSourceFailure(reread.failure);
+    return pullRequestRouteMoved(reread.failure)
+      ? { kind: 'refused', reason: 'pullRequestMoved', failure }
+      : { kind: 'unavailable', reason: 'account', failure };
+  }
+  const { entry } = reread;
+  const destinationRevision = entry.destination?.commitHash;
+  const sourceRevision = entry.source?.commitHash;
+  if (!destinationRevision || !sourceRevision) return { kind: 'refused', reason: 'pullRequestMoved' };
+  if (observed.pinnedOccurrence !== true) {
+    const prepared = readBitbucketPreparedReview(entry);
+    if (prepared === null) return { kind: 'refused', reason: 'pullRequestMoved' };
+    return destinationRevision === observed.baseSha && sourceRevision === observed.headSha
+      && sourceRevision === observed.nativeRevision
+      ? { kind: 'authorized', entry, prepared } : { kind: 'refused', reason: 'observedHeadMoved' };
+  }
+  const baseOid = readBitbucketCommitOid(observed.baseSha);
+  const headOid = readBitbucketCommitOid(observed.headSha);
+  const currentBase = readBitbucketCommitPrefix(destinationRevision);
+  const currentHead = readBitbucketCommitPrefix(sourceRevision);
+  const repository = entry.source?.repository?.repositoryKey;
+  const source = repository ? readBitbucketRepositoryKey(repository) : null;
+  if (!baseOid || !headOid || observed.nativeRevision !== headOid || !currentBase || !currentHead || !source) {
+    return { kind: 'refused', reason: 'observedHeadMoved' };
+  }
+  // The destination and editable source can be different repositories. Each proof
+  // comes from the authorized PR repository that supplied that side of the comparison.
+  const membership = await Promise.all([
+    readHistoricalCommitMembership({ client, workspace: route.workspaceUuid, repository: route.repositorySlug,
+      pinned: baseOid, current: currentBase, ...(signal === undefined ? {} : { signal }) }),
+    readHistoricalCommitMembership({ client, workspace: source.workspaceSlug, repository: source.repositorySlug,
+      pinned: headOid, current: currentHead, ...(signal === undefined ? {} : { signal }) }),
+  ]);
+  const unavailable = membership.find(result => result.kind === 'unavailable');
+  if (unavailable?.kind === 'unavailable') return { ...unavailable, reason: 'account' };
+  if (membership.some(result => result.kind === 'moved')) return { kind: 'refused', reason: 'observedHeadMoved' };
+  return { kind: 'authorized', entry, pinned: { baseOid, headOid },
+    prepared: readBitbucketPreparedReview(entry, headOid) };
 }
 
 /**
@@ -140,30 +221,20 @@ export async function prepareBitbucketReviewWorkspace(
   }, runtime);
   if (!admitted.ok) return projectAdmissionFailure(admitted.failure);
 
-  const reread = await getBitbucketPullRequest({
-    client: admitted.client,
-    workspaceUuid: admitted.route.workspaceUuid,
-    repositorySlug: admitted.route.repositorySlug,
-    expectedRepositoryUuid: admitted.route.expectedRepositoryUuid,
-    entryId: admitted.route.entryId,
-    ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
-  });
-  if (reread.kind === 'unresolved') {
-    const failure = toTriageSourceFailure(reread.failure);
-    return pullRequestRouteMoved(reread.failure)
-      ? { kind: 'refused', reason: 'pullRequestMoved', failure }
-      : { kind: 'unavailable', reason: 'account', failure };
-  }
-
-  const prepared = readBitbucketPreparedReview(reread.entry);
+  const review = await readAuthorizedBitbucketReview(admitted, input.observed, runtime.signal);
+  if (review.kind !== 'authorized') return review;
+  const { prepared, pinned } = review;
   if (prepared === null) return { kind: 'refused', reason: 'pullRequestMoved' };
-  if (
-    prepared.baseSha !== input.observed.baseSha
-    || prepared.sourceTip.sourceHeadSha !== input.observed.headSha
-    || prepared.sourceTip.sourceHeadSha !== input.observed.nativeRevision
-  ) {
-    return { kind: 'refused', reason: 'observedHeadMoved' };
-  }
+  const comparison = pinned === undefined ? undefined : {
+    kind: 'pullRequest' as const,
+    locator: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: admitted.route.repositoryKey,
+      number: prepared.pullRequest.number, ...pinned, sourceAction: {
+      action: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readDiff },
+      input: { v: 1, instance: input.instance, lastKnownLocator: input.lastKnownLocator,
+        localRef: { kindId: input.entryRef.kindId, collisionScope: input.entryRef.collisionScope, entryId: input.entryRef.entryId },
+        comparison: pinned },
+    } },
+  };
 
   const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: runtime.actions,
@@ -194,6 +265,7 @@ export async function prepareBitbucketReviewWorkspace(
     created: materialized.created,
     currentness: materialized.currentness,
     pullRequest: prepared.pullRequest,
+    ...(comparison === undefined ? {} : { comparisonSource: comparison }),
   };
 }
 
@@ -221,30 +293,10 @@ export async function verifyBitbucketReviewWorkspace(
   throwIfRuntimeAborted(runtime);
   if (!admitted.ok) return projectVerificationAdmissionFailure(admitted.failure);
 
-  const reread = await getBitbucketPullRequest({
-    client: admitted.client,
-    workspaceUuid: admitted.route.workspaceUuid,
-    repositorySlug: admitted.route.repositorySlug,
-    expectedRepositoryUuid: admitted.route.expectedRepositoryUuid,
-    entryId: admitted.route.entryId,
-    ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
-  });
-  throwIfRuntimeAborted(runtime);
-  if (reread.kind === 'unresolved') {
-    const failure = toTriageSourceFailure(reread.failure);
-    return pullRequestRouteMoved(reread.failure)
-      ? { kind: 'refused', reason: 'pullRequestMoved', failure }
-      : { kind: 'unavailable', reason: 'account', failure };
-  }
-  const current = readBitbucketPreparedReview(reread.entry);
+  const review = await readAuthorizedBitbucketReview(admitted, input.observed, runtime.signal);
+  if (review.kind !== 'authorized') return review;
+  const current = review.prepared;
   if (current === null) return { kind: 'refused', reason: 'pullRequestMoved' };
-  if (
-    current.baseSha !== input.observed.baseSha
-    || current.sourceTip.sourceHeadSha !== input.observed.headSha
-    || current.sourceTip.sourceHeadSha !== input.observed.nativeRevision
-  ) {
-    return { kind: 'refused', reason: 'observedHeadMoved' };
-  }
   if (!('kind' in input.prepared) && !pluginJsonValuesEqual(input.prepared.pullRequest, current.pullRequest)) {
     return { kind: 'refused', reason: 'pullRequestMoved' };
   }

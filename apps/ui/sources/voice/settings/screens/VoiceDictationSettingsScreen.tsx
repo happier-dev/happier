@@ -26,8 +26,9 @@ export function VoiceDictationSettingsScreen() {
     animated: false,
     once: true,
   });
+  const providerSectionRef = React.useRef<View>(null);
   const onProviderSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('provider'),
+    () => focusRegistry.registerItemLayout('provider', providerSectionRef),
     [focusRegistry.registerItemLayout],
   );
   const focusRecovery = React.useCallback((action: Parameters<typeof resolveVoiceSettingsRecoveryFocus>[0]) => {
@@ -52,7 +53,7 @@ export function VoiceDictationSettingsScreen() {
           scrollEventThrottle={16}
         >
           <SettingsPageHeader description={t('settingsVoice.pages.dictation.description')} />
-          <View onLayout={onProviderSectionLayout}>
+          <View ref={providerSectionRef} onLayout={onProviderSectionLayout}>
             <DictationSettingsSection
               voice={voice}
               setVoice={setVoice}

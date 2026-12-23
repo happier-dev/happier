@@ -10,6 +10,13 @@ describe('Session list Action outcomes', () => {
             ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
         })).toEqual({ status: 'refused', reason: { code: 'credential_scope_denied', message: t('errors.permissionDenied') } });
     });
+    it('settles a filed selection as applied only when every Session was filed', () => {
+        const filed = (sessionId: string) => ({ sessionId, ok: true, result: { sessionId, folderId: 'folder' } });
+        const settle = (...results: unknown[]) => projectActionOutcome('session.folder.set', { ok: true, result: { results } });
+        expect(settle(filed('a'), filed('b'))).toEqual({ status: 'applied' });
+        expect(settle(filed('a'), { sessionId: 'b', ok: false, error: 'folder_not_found' }))
+            .toMatchObject({ status: 'refused', reason: { code: 'folder_not_found' } });
+    });
     it('keeps a credential scope refusal definite and uses the existing manager denial notice', () => {
         const scope = projectActionOutcome('session.manager.set', {
             ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',

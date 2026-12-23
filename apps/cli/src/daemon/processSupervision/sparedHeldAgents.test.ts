@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { TrackedSession } from '@/daemon/types';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
 import { createSessionRunnerRespawnManager } from './sessionRunnerRespawn';
 import { createSparedHeldAgentCustody } from './sparedHeldAgents';
@@ -29,11 +29,14 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
         endTurn: async tracked => { endedTurns.push(tracked.activeTurnId ?? null); },
         ...(nativeAgent ? {} : { probe: async (candidate: SessionHeldAgentV1) => candidate.holderPid === held.holderPid }),
     });
+    /** The respawn's new runner, as the daemon tracks it: it has not reported an Agent yet. */
+    const replacement = { trackingKey: legacyPidSessionTrackingKey(4110), pid: 4110, happySessionId: 'cs1', startedBy: 'daemon', processStartTimeMs: Date.now(),
+        spawnOptions: { directory: '/tmp/work' } } as TrackedSession;
     const manager = createSessionRunnerRespawnManager({
         enabled: true, maxRestarts: 3, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0, random: () => 0,
         isSessionAlreadyRunning: () => false,
         spawnSession: async options => { spawned.push(options); return { type: 'success' }; },
-        onRespawnSuccess: ({ sessionId }) => custody.handOver(sessionId),
+        onRespawnSuccess: ({ sessionId }) => custody.handOver(sessionId, replacement),
         onRespawnTerminal: async ({ sessionId }) => { await custody.end(sessionId); },
         logDebug: () => {}, logWarn: () => {},
         ...overrides,
@@ -41,14 +44,14 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(4100), pid: 4100, happySessionId: 'cs1', startedBy: 'daemon', processStartTimeMs: Date.now() - 1_000, activeTurnId: 'turn-7',
         spawnOptions: { directory: '/tmp/work' } as SpawnSessionOptions, heldAgentsV1: [nativeAgent ?? held] } as TrackedSession;
     // What onChildExited does for an unexpected runner exit before asking the respawn owner.
-    const crash = async () => {
-        const spare = await custody.spare(tracked);
-        if (spare) tracked.sparedHeldAgentV1 = { ...spare.held, ...(spare.turnId ? { turnId: spare.turnId } : {}) };
+    const crash = async (runner = tracked) => {
+        const spare = await custody.spare(runner);
+        if (spare) runner.sparedHeldAgentV1 = { ...spare.held, ...(spare.turnId ? { turnId: spare.turnId } : {}) };
         spare?.handOff();
-        return manager.handleUnexpectedExit(tracked, { reason: 'process-exited', code: 1, signal: null });
+        return manager.handleUnexpectedExit(runner, { reason: 'process-exited', code: 1, signal: null });
     };
     const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 5)); await manager.awaitTerminalSettlement('cs1'); };
-    return { ended, endedTurns, spawned, manager, crash, settle, custody };
+    return { ended, endedTurns, spawned, manager, crash, settle, custody, replacement };
 }
 
 describe('spared held Agent custody through the respawn owner', () => {
@@ -63,6 +66,33 @@ describe('spared held Agent custody through the respawn owner', () => {
         expect(run.endedTurns).toEqual([]);
         // Handed over: a later give-up of another cycle has nothing spared to end.
         await run.custody.end('cs1');
+        expect(run.ended).toEqual([]);
+    });
+
+    it('hands the Agent on when the accepted replacement crashes before it took the Agent over', async () => {
+        const run = scenario();
+        await run.crash();
+        await run.settle();
+        expect(await run.crash(run.replacement)).toBe('scheduled');
+        await run.settle();
+        expect(run.spawned.map(options => options.adoptSessionHolder?.agentPid)).toEqual([held.agentPid, held.agentPid]);
+        expect(run.ended).toEqual([]);
+    });
+
+    it('keeps the Agent with the respawn when a replacement ends before it was accepted', async () => {
+        const run = scenario({ spawnSession: async options => {
+            run.spawned.push(options);
+            return run.spawned.length === 1 ? { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK } : { type: 'success' };
+        } });
+        await run.crash();
+        await run.settle();
+        // Its exit observation leaves early (another runner may be starting already): the Agent is not its to end.
+        await (await run.custody.spare(run.replacement))!.abandon();
+        expect(run.ended).toEqual([]);
+        expect(await run.crash(run.replacement)).toBe('scheduled');
+        await run.settle();
+        expect(run.spawned.map(options => options.adoptSessionHolder)).toEqual(Array.from({ length: 2 }, () => (
+            { socketPath: held.socketPath, holderPid: held.holderPid, agentPid: held.agentPid, turnId: 'turn-7' })));
         expect(run.ended).toEqual([]);
     });
 

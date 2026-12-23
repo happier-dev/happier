@@ -8,6 +8,8 @@ import { formatMachineBytes, formatMachinePartOfWhole } from '@/components/machi
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
+import { useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -18,23 +20,23 @@ import { describeStorageVolumeCleanupRefusal, isStorageSystemPartition, resolveS
  * in the pile as Happier's hatched ghost, and free — with the exact amounts beneath and, once something
  * is collected, the free space after cleanup. Totals are the machine's volume facts; nothing scans.
  */
-export const StorageVolumes = React.memo(function StorageVolumes(props: Readonly<{ summary: StorageSummary; compact: boolean }>) {
+export const StorageVolumes = React.memo(function StorageVolumes(props: Readonly<{ summary: StorageSummary; capacityKey?: MachineStorageKey; compact: boolean }>) {
     usePreferredLanguage();
     const volumes = props.summary.volumes.filter(volume => !isStorageSystemPartition(volume));
     if (volumes.length === 0) return null;
     return (
         <ItemGroup accessibilityLabel={t('machineStorage.volumes.label')}>
-            {volumes.map(volume => <StorageVolumeRow key={volume.volume.volumeId} volume={volume} compact={props.compact} />)}
+            {volumes.map(volume => <StorageVolumeRow key={volume.volume.volumeId} volume={volume} capacityKey={props.capacityKey} compact={props.compact} />)}
         </ItemGroup>
     );
 });
 
 /** One disk's bar; the review sheet reuses it with the reviewed bytes as the ghost and "after the Trash empties". */
 export const StorageVolumeRow = React.memo(function StorageVolumeRow(props: Readonly<{ volume: StorageVolume; compact: boolean; showDivider?: boolean;
-    after?: 'cleanup' | 'trashEmpties' }>) {
+    capacityKey?: MachineStorageKey; after?: 'cleanup' | 'trashEmpties' }>) {
     const language = usePreferredLanguage();
     const { theme } = useUnistyles();
-    const { volume } = props;
+    const volume = useMachineStorageVolume(props.capacityKey, props.volume);
     const name = storageVolumeName(volume);
     const hint = storageVolumeMountHint(volume);
     const parts = resolveStorageVolumeParts(volume);

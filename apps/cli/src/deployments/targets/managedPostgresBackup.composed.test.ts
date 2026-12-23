@@ -2,9 +2,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { TLSSocket } from 'node:tls';
+import { promisify } from 'node:util';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedNoticeArtifactV1, projectAccountNoticeInboxItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import * as identityStore from '@/daemon/identity/store';
 import { encodeBase64 } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -28,6 +39,7 @@ import { createDeploymentRestoreActionForHost } from '../actions/restore';
 import { createOwnServerDeploymentExecutor } from './ownServer/ownServerDeploymentExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ResticRequestV1 } from '@happier-dev/deployments';
@@ -40,6 +52,49 @@ const TREE_ID = 'c'.repeat(64);
 const SECRET_PASS = 'super-secret-pg-pass-99';
 const PASS_LINE = `ep-cool-123.neon.tech:5432:neondb:neon_user:${SECRET_PASS}\n`;
 const SECRET_URL = `postgresql://neon_user:${SECRET_PASS}@ep-cool-123.neon.tech:5432/neondb?sslmode=require`;
+
+function createManagedRestoreNoticeHome(accountId: string, environmentId: string) {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'managed-restore-fixture' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'http://managed-restore-notice-home.test';
+    const rows = new Map<string, { id: string } & Record<string, unknown>>();
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') {
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        }
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+        const row = rows.get(path.split('/')[3]!);
+        return { status: row ? 200 : 404, data: row ?? {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
+        const path = new URL(url).pathname;
+        if (path === '/v3/automations/query') return { status: 200, data: { automations: [], nextCursor: null } };
+        if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => rows.get(id) ?? null);
+        expect(path).toMatch(/^\/v1\/artifacts(?:\/|$)/);
+        const mutation = readCarrierMutation(body);
+        const id = typeof mutation.id === 'string' ? mutation.id : path.split('/').at(-1)!;
+        const version = Number(rows.get(id)?.bodyVersion ?? 0) + 1;
+        rows.set(id, { ...rows.get(id), ...mutation, id, ownerAccountId: accountId, access: 'owner',
+            publicAudience: 'none', encryptionMode: 'plain', headerVersion: version, bodyVersion: version,
+            seq: version, createdAt: 1, updatedAt: version });
+        return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
+    });
+    const store = createCredentialedAccountArtifactStore(credentials);
+    const listRestoreNotices = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const headers = await store.list({ kinds: [ACCOUNT_NOTICE_ARTIFACT_KIND_V1] });
+        return (await Promise.all(headers.items.map(async ({ artifactId }) => {
+            const artifact = await store.read(artifactId, { includeSharedAudience: false });
+            const notice = artifact && readOwnedNoticeArtifactV1(artifact, accountId);
+            return artifact && notice?.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && notice.source.kind === 'host'
+                && notice.source.topic === 'service_health' && notice.source.subject.kind === 'backup'
+                && notice.source.subject.environmentId === environmentId && notice.source.subject.check === 'restore'
+                ? [{ artifact, notice }] : [];
+        }))).flat();
+    });
+    return { credentials, serverHttpBaseUrl, listRestoreNotices };
+}
 
 function backupConfig(environmentId: string, targetLinkId: string): DeploymentBackupConfigurationV1 {
     return {
@@ -123,7 +178,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
         })).rejects.toMatchObject({ code: 'database_connection_unavailable' });
     });
 
-    it('backs up and restores an admitted managed PostgreSQL link with the password supplied only on stdin', async () => {
+    it.each(['entire database', 'project scope'] as const)('backs up, verifies, and restores %s using stdin for the password', async scope => {
         await withTempDir('managed-pg-backup-', async root => {
             const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -133,6 +188,14 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const machineId = 'machine-controller';
             const targetLinkId = 'managed-neon-pg';
             const environment = createManagedEnvironment({ serverId, machineId, targetLinkId, engine: 'postgres' });
+            const postgresScope = scope === 'project scope' ? {
+                includedSchemas: ['Public.Project', 'public'],
+                includedExtensions: ['project_tool'],
+                excludedSchemas: [{ name: 'extensions', projectObjectCount: 3 }],
+            } : undefined;
+            const archiveScope = postgresScope ? { postgresScope } : {};
+            const dumpArgs = ['-Fc', '--no-owner', '--no-acl', ...(postgresScope
+                ? ['--schema="Public.Project"', '--schema="public"', '--extension="project_tool"'] : [])];
 
             const dumpPayload = Buffer.from('PGDMP-managed-postgres-archive-bytes-v1');
             const dumpChecksum = createHash('sha256').update(dumpPayload).digest('hex');
@@ -147,10 +210,12 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const operations: Array<{ snapshot: ActionOperationSnapshotV1; input: Record<string, unknown> }> = [];
             const preparedById = new Map<string, ActionOperationSnapshotV1>();
 
+            const { credentials, serverHttpBaseUrl, listRestoreNotices } = createManagedRestoreNoticeHome(environment.environment.createdByAccountId,
+                environment.environment.id);
             const executor = createOwnServerDeploymentExecutor({
-                credentials: { token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                credentials,
                 serverId,
-                serverHttpBaseUrl: 'https://home.test',
+                serverHttpBaseUrl,
                 machineId,
                 readEnvironment: async () => environment,
                 readReceipt: async () => { throw new Error('Managed PostgreSQL backup must not require an own-server receipt'); },
@@ -159,12 +224,13 @@ describe('managed PostgreSQL portable backup & restore', () => {
                     acquire: async () => { throw new Error('Managed PostgreSQL backup must not acquire own-server Compose runtime'); },
                 },
                 managedPostgresBackup: {
-                    async resolveConnection({ targetLinkId: linkId, access }) {
+                    async resolveConnection({ targetLinkId: linkId, access, includeBackupScope }) {
                         expect(linkId).toBe(targetLinkId);
                         expect(access === 'read' || access === 'write').toBe(true);
                         return {
                             connectionString: SECRET_URL,
                             tls: { trust: 'verified' as const },
+                            ...(includeBackupScope ? archiveScope : {}),
                         };
                     },
                     async withRepository({ configuration }, effect) {
@@ -276,12 +342,17 @@ describe('managed PostgreSQL portable backup & restore', () => {
                     sourceId: `dump:${targetLinkId}`,
                     kind: 'dump',
                     producerChecksumSha256: dumpChecksum,
+                    schemaVersion: postgresScope ? 2 : 1,
+                    ...archiveScope,
                 })],
                 restoreCaptures: [expect.objectContaining({
                     sourceFormat: 'postgresCustom',
                     target: { service: targetLinkId, adapter: 'postgres-v1', database: 'neondb' },
+                    source: expect.objectContaining({ schemaVersion: postgresScope ? 2 : 1,
+                        producerChecksumSha256: dumpChecksum, ...archiveScope }),
                 })],
             });
+            expect(DeploymentBackupRunResultV1Schema.safeParse(backupResult).success).toBe(!postgresScope);
             // Zero secret leakage in receipt
             expect(JSON.stringify(backupResult)).not.toContain(SECRET_PASS);
             expect(JSON.stringify(backupResult)).not.toContain(SECRET_URL);
@@ -289,7 +360,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
             // Assert pg_dump argv has NO credentials and env carries libpq vars
             expect(pgCalls).toHaveLength(1);
             expect(pgCalls[0]!.tool).toBe('pg_dump');
-            expect(pgCalls[0]!.argv).toEqual(['-Fc', '--no-owner', '--no-acl']);
+            expect(pgCalls[0]!.argv).toEqual(dumpArgs);
             expect(pgCalls[0]!.argv.join(' ')).not.toContain(SECRET_PASS);
             expect(pgCalls[0]!.argv.join(' ')).not.toContain('neon_user');
             expect(pgCalls[0]!.argv.join(' ')).not.toContain('ep-cool-123.neon.tech');
@@ -317,6 +388,17 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 input: backupInput,
             });
 
+            const verified = await backupAction('deployments.backups.verify', {
+                ...backupInput, backupOperationId: 'op-backup-1', snapshotId: SNAPSHOT_ID, level: 'manifestReadBack',
+            }, { operationAcceptance: { actionId: 'deployments.backups.verify', operationId: 'op-verify-1', accept() {} } });
+            expect(verified).toMatchObject({ kind: 'verified', verified: true, snapshotId: SNAPSHOT_ID,
+                ...(postgresScope ? { schemaVersion: 2 } : {}), ...archiveScope });
+            const history = await backupAction('deployments.backups.history', backupInput, {});
+            expect(history).toMatchObject({ ...(postgresScope ? { schemaVersion: 2 } : {}),
+                history: { entries: [{ operationId: 'op-backup-1',
+                ...(postgresScope ? { excludedPostgresSchemas: postgresScope.excludedSchemas } : {}),
+            }] } });
+
             // 2. Prepare restore on managed PostgreSQL link
             const prepareInput = {
                 mode: 'prepare' as const,
@@ -333,6 +415,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
             });
             expect(prepared).toMatchObject({ kind: 'prepared', operationId: 'op-prepare-1' });
             expect(storedDumps.has(safetySnapshotId)).toBe(false);
+            expect(await listRestoreNotices()).toEqual([]);
             expect(JSON.stringify(prepared)).not.toContain(SECRET_PASS);
             expect(JSON.stringify(prepared)).not.toContain(SECRET_URL);
 
@@ -361,14 +444,49 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(pgCalls.some(call => call.tool === 'pg_restore')).toBe(false);
             expect(databasePayload).toEqual(latePayload);
 
+            await vi.waitFor(async () => expect((await listRestoreNotices()).length,
+                'the admitted managed Confirm failure must reach C1').toBe(1));
+            const [opened] = await listRestoreNotices();
+            if (!opened) throw new Error('The admitted managed Confirm omitted the persisted Updates item');
+            expect(opened.notice).toMatchObject({ healthPhase: 'open', resolved: false,
+                page: { kind: 'host', page: 'environment', targetLinkId, environment: { environmentId: environment.environment.id } },
+                source: { subject: { kind: 'backup', check: 'restore', environmentId: environment.environment.id } } });
+            expect(opened.notice.body).toContain('Operation: op-refused-confirm. Outcome: failed.');
+            expect(opened.notice.recoveryChoices).toBeUndefined();
+            expect(projectAccountNoticeInboxItemV1({ artifactId: opened.artifact.artifactId, serverId, createdAt: opened.artifact.createdAt,
+                header: opened.notice, pageRoute: '/inbox?view=updates' })).toMatchObject({ view: 'updates', read: false });
+
+            const rechecked = await restoreAction(prepareInput, {
+                operationAcceptance: { actionId: 'deployments.backups.restore', operationId: 'op-prepare-2', accept() {} },
+            });
+            expect(rechecked).toMatchObject({ kind: 'prepared', operationId: 'op-prepare-2' });
+            preparedById.set('op-prepare-2', {
+                operationId: 'op-prepare-2', actionId: 'deployments.backups.restore', state: 'succeeded',
+                createdAt: 5, updatedAt: 6, settledAt: 6, result: rechecked,
+            } as ActionOperationSnapshotV1);
+            expect(await listRestoreNotices()).toEqual([opened]);
+
             refuseSafetyDump = false;
-            const confirmed = await restoreAction(confirmInput, {
+            const confirmed = await restoreAction({ ...confirmInput, prepareOperationId: 'op-prepare-2' }, {
                 operationAcceptance: { actionId: 'deployments.backups.restore', operationId: 'op-confirm-1', accept() {} },
             });
             expect(confirmed).toMatchObject({
-                kind: 'restored', verified: true, nextAction: 'none',
-                evidence: { safetyBackup: { manifests: [{ snapshot: { snapshotId: safetySnapshotId } }] } },
+                kind: 'recoveryRequired', verified: false, nextAction: 'inspectManagedDatabase',
+                evidence: { code: 'restore_snapshot_incomplete',
+                    source: expect.objectContaining({ producerChecksumSha256: dumpChecksum, ...archiveScope }),
+                    safetyBackup: { manifests: [{ schemaVersion: postgresScope ? 2 : 1,
+                        snapshot: { snapshotId: safetySnapshotId }, ...archiveScope }] } },
             });
+            expect(confirmed).not.toMatchObject({ steps: expect.arrayContaining([{ id: 'health', status: 'completed' }]) });
+            await vi.waitFor(async () => {
+                const retained = await listRestoreNotices();
+                expect(retained).toHaveLength(1);
+                expect(retained[0]).toMatchObject({ artifact: { artifactId: opened.artifact.artifactId },
+                    notice: { healthPhase: 'open', resolved: false,
+                        body: expect.stringContaining('Operation: op-confirm-1. Outcome: failed.') } });
+                expect(retained[0]?.notice.recoveryChoices).toBeUndefined();
+            });
+            expect(pgCalls.filter(call => call.tool === 'pg_dump').map(call => call.argv)).toEqual([dumpArgs, dumpArgs, dumpArgs]);
             expect(storedDumps.get(safetySnapshotId)).toEqual(latePayload);
             expect(databasePayload).toEqual(dumpPayload);
             expect(JSON.stringify(confirmed)).not.toContain(SECRET_PASS);
@@ -396,7 +514,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
         });
     });
 
-    it('returns a typed failure when the native backup process fails', async () => {
+    it('publishes the admitted native backup failure in the managed Environment Updates', async () => {
         await withTempDir('managed-pg-scrub-', async root => {
             const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -407,9 +525,41 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const targetLinkId = 'managed-neon-pg';
             const environment = createManagedEnvironment({ serverId, machineId, targetLinkId, engine: 'postgres' });
 
+            const accountId = environment.environment.createdByAccountId;
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'managed-backup-fixture' })).toString('base64url')}.signature`;
+            const credentials = { token, encryption: null };
+            const serverHttpBaseUrl = 'http://managed-notice-home.test';
+            const rows = new Map<string, { id: string } & Record<string, unknown>>();
+            vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (path === '/v1/account/encryption/currentness') {
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+                }
+                if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+                const row = rows.get(path.split('/')[3]!);
+                return { status: row ? 200 : 404, data: row ?? {} };
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
+                const path = new URL(url).pathname;
+                if (path === '/v3/automations/query') return { status: 200, data: { automations: [], nextCursor: null } };
+                if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => rows.get(id) ?? null);
+                expect(path).toMatch(/^\/v1\/artifacts(?:\/|$)/);
+                const mutation = readCarrierMutation(input);
+                const id = typeof mutation.id === 'string' ? mutation.id : path.split('/').at(-1)!;
+                const version = Number(rows.get(id)?.bodyVersion ?? 0) + 1;
+                rows.set(id, { ...rows.get(id), ...mutation, id, ownerAccountId: accountId, access: 'owner',
+                    publicAudience: 'none', encryptionMode: 'plain', headerVersion: version, bodyVersion: version,
+                    seq: version, createdAt: 1, updatedAt: version });
+                return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
+            });
+
+            let failDump = true;
+            const dump = Buffer.from('managed-pg-dump\n');
+            const dumpChecksum = createHash('sha256').update(dump).digest('hex');
             const executor = createOwnServerDeploymentExecutor({
-                credentials: { token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
-                serverId, serverHttpBaseUrl: 'https://home.test', machineId,
+                credentials,
+                serverId, serverHttpBaseUrl, machineId,
                 readEnvironment: async () => environment,
                 readReceipt: async () => { throw new Error('unused'); },
                 writeTransition: async () => { throw new Error('unused'); },
@@ -422,16 +572,29 @@ describe('managed PostgreSQL portable backup & restore', () => {
                         return effect({
                             access: { repository: 's3:https://s3.test/b', passwordFilePath: '/p', credentialFiles: [], environmentVariableNames: [] },
                             signal: new AbortController().signal,
-                            async executeRestic() {
-                                return { kind: 'completed', exitCode: 0, stdout: JSON.stringify({ id: REPO_ID, version: 2 }), stdoutTruncated: false };
+                            async executeRestic({ argv }) {
+                                if (argv.includes('config')) return { kind: 'completed', exitCode: 0,
+                                    stdout: JSON.stringify({ id: REPO_ID, version: 2 }), stdoutTruncated: false };
+                                if (argv.includes('snapshots')) return { kind: 'completed', exitCode: 0, stdoutTruncated: false,
+                                    stdout: JSON.stringify([{ id: SNAPSHOT_ID, tree: TREE_ID, hostname: `happier-env-${environment.environment.id}`,
+                                        time: '2026-12-12T20:00:00Z', paths: [`/${targetLinkId}.dump`],
+                                        tags: ['happier', `env:${environment.environment.id}`, `src:dump:${targetLinkId}`, 'kind:dump'] }]) };
+                                if (argv.includes('tree') || argv.includes('blob')) return { kind: 'completed', exitCode: 0, stdoutTruncated: false,
+                                    stdout: JSON.stringify({ nodes: [{ name: `${targetLinkId}.dump`, type: 'file', size: dump.byteLength }] }) };
+                                if (argv.includes('dump')) return { kind: 'completed', exitCode: 0, stdout: '', stdoutTruncated: false,
+                                    stdoutBytes: dump.byteLength, stdoutChecksumSha256: dumpChecksum };
+                                throw new Error('Unrecognized Restic command for the managed backup');
                             },
                             async executePgDumpToRestic() {
-                                return {
+                                if (failDump) return {
                                     kind: 'completed', exitCode: 1, stdout: '', stdoutTruncated: false,
-                                    stderr: 'pg_dump: error: connection failed',
-                                    stderrTruncated: false,
-                                    producer: { exitCode: 1, checksumSha256: '0'.repeat(64) },
+                                    stderr: 'pg_dump: error: connection failed', stderrTruncated: false,
+                                    producer: { exitCode: 1, checksumSha256: dumpChecksum },
                                 };
+                                return { kind: 'completed', exitCode: 0, stdoutTruncated: false,
+                                    stdout: JSON.stringify({ message_type: 'summary', snapshot_id: SNAPSHOT_ID,
+                                        total_bytes_processed: dump.byteLength, total_files_processed: 1 }),
+                                    producer: { exitCode: 0, checksumSha256: dumpChecksum } };
                             },
                             async executeResticToPgRestore() { throw new Error('unused'); },
                         });
@@ -443,14 +606,45 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 serverId, machineId, assertCurrent: async () => {},
                 backup: executor.backup,
             });
-            const failed = await backupAction('deployments.backups.run', {
-                serverId, environmentId: environment.environment.id, machineId,
+            const backupInput = { serverId, environmentId: environment.environment.id, machineId,
                 installationId: identity.installationId, targetLinkId,
-                expectedRevision: environment.environment.revision, configRevision: 1,
-            }, {
-                operationAcceptance: { actionId: 'deployments.backups.run', operationId: 'op-fail-1', accept() {} },
+                expectedRevision: environment.environment.revision, configRevision: 1 };
+            const runBackup = (operationId: string, input = backupInput) => backupAction('deployments.backups.run', input, {
+                operationAcceptance: { actionId: 'deployments.backups.run', operationId, accept() {} },
             });
+            const failed = await runBackup('op-fail-1');
             expect(failed).toMatchObject({ ok: false, errorCode: 'backup_failed' });
+
+            await vi.waitFor(() => expect(rows.size, 'the admitted managed Run failure must reach C1').toBe(1));
+            const artifactId = [...rows.keys()][0]!;
+            const store = createCredentialedAccountArtifactStore(credentials);
+            const readNotice = async () => {
+                const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl,
+                    () => store.read(artifactId, { includeSharedAudience: false }));
+                return artifact && readOwnedNoticeArtifactV1(artifact, accountId);
+            };
+            const header = await readNotice();
+            expect(header).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false,
+                source: { subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' } } });
+            if (header?.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Expected the managed Environment notice');
+            expect(header.body).toContain('Operation: op-fail-1. Outcome: failed.');
+            expect(header).toMatchObject({ recoveryChoices: [{ actionId: 'deployments.backups.run', input: backupInput }] });
+            expect(projectAccountNoticeInboxItemV1({ artifactId, serverId, createdAt: 1, header, pageRoute: '/environment' }))
+                .toMatchObject({ view: 'updates', read: false, focus: { id: artifactId } });
+            const retained = rows.get(artifactId);
+            expect(await runBackup('op-stale', { ...backupInput, configRevision: 2 }))
+                .toMatchObject({ ok: false, errorCode: 'stale_input' });
+            expect(rows.get(artifactId)).toEqual(retained);
+
+            failDump = false;
+            const recovered = await runBackup('op-exact-success');
+            expect(recovered).toMatchObject({ kind: 'verified', operationId: 'op-exact-success',
+                manifests: [expect.objectContaining({ snapshot: expect.objectContaining({ snapshotId: SNAPSHOT_ID }) })] });
+            await vi.waitFor(async () => expect(await readNotice()).toMatchObject({
+                healthPhase: 'recovered', resolved: false,
+                body: expect.stringContaining('Operation: op-exact-success. Outcome: succeeded.'),
+            }));
+            expect([...rows.keys()]).toEqual([artifactId]);
         });
     });
 
@@ -552,6 +746,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 },
                 port: { resolveConnection, withRepository },
                 signal: new AbortController().signal,
+                async settleConfirm() { throw new Error('opened Restore settlement before admission'); },
             })).rejects.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
         }
         expect(resolveConnection).not.toHaveBeenCalled();
@@ -591,6 +786,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
             },
             port: { resolveConnection, withRepository },
             signal: new AbortController().signal,
+            async executeAdmittedBackup() { throw new Error('Rejected backup cannot settle as an admitted operation'); },
         })).rejects.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
         expect(resolveConnection).not.toHaveBeenCalled();
         expect(withRepository).not.toHaveBeenCalled();
@@ -674,6 +870,54 @@ describe('managed PostgreSQL portable backup & restore', () => {
             }
         }
 
+        const endpointRequest = {
+            environment: envWithWrite, targetLinkId, access: 'read' as const,
+            context: { actionRequestId: 'approved-backup' }, signal: new AbortController().signal,
+        };
+        // One port per provider declaration: Railway's proxy (`encrypted_unverified`), a Supabase-shaped pooler
+        // declaration that a retained direct writer does not match, and Neon/own-server links that declare nothing.
+        const declaredPort = (declared: (() => object | undefined)) => createManagedPostgresBackupPortForHost({
+            credentials: { token, encryption: null }, serverId, serverHttpBaseUrl: 'https://home.test', machineId, installationId,
+            async acquirePluginRuntimeRegistryLease() {
+                return {
+                    registry: { contributes: { backupDestinations: [] }, targetActionInvocations: {} as never,
+                        activateContributionsOnDemand: async () => {},
+                        async withManagedDataEndpoint(request, use) {
+                            expect(request.context).toBe(endpointRequest.context);
+                            expect(request.targetLinkId).toBe(targetLinkId);
+                            const endpoint = declared();
+                            return endpoint ? use(endpoint as never, undefined) : undefined;
+                        } },
+                    release() {},
+                };
+            },
+        });
+        const trustedProxyPort = (hostname: string) => declaredPort(() => ({
+            connectionString: `postgresql://${hostname}:5432/neondb`, trust: 'encrypted_unverified' as const }));
+        const proxyConnection = await trustedProxyPort('ep-cool-123.neon.tech').resolveConnection(endpointRequest);
+        const proxyLibpq = await prepareManagedPostgresLibpqEnv(proxyConnection);
+        try {
+            expect(proxyLibpq.env.PGSSLMODE).toBe('require');
+            expect(proxyLibpq.env).not.toHaveProperty('PGSSLROOTCERT');
+            expect(Buffer.from(proxyLibpq.pgPassLine).toString()).toBe(PASS_LINE);
+        } finally { await proxyLibpq.dispose(); }
+        // The declaration covers only its own endpoint: a retained writer on another host (a Supabase direct writer
+        // behind a declared session pooler) keeps its stored address with verified TLS, as before D44.
+        for (const port of [
+            trustedProxyPort('another-provider-endpoint.test'),
+            declaredPort(() => ({ connectionString: 'postgresql://aws-0-eu.pooler.supabase.com:5432/neondb', loginUsernameSuffix: '.ref' })),
+            declaredPort(() => undefined),
+        ]) {
+            const retained = await port.resolveConnection(endpointRequest).catch((error: unknown) => error);
+            expect(retained).toMatchObject({ tls: { trust: 'verified' } });
+            if (!retained || typeof retained !== 'object' || !('connectionString' in retained)) throw new Error('Expected a connection');
+            const retainedLibpq = await prepareManagedPostgresLibpqEnv(retained);
+            try {
+                expect(retainedLibpq.env.PGSSLMODE).toBe('verify-full');
+                expect(retainedLibpq.env.PGHOST).toBe('ep-cool-123.neon.tech');
+            } finally { await retainedLibpq.dispose(); }
+        }
+
         // 2. Keeps Workbench's exact selected.database !== input.database check intact when explicit database is supplied
         const wrongDbGrant = await sealMachineSecretGrant({
             issuer: machineSecretGrantTestIssuer,
@@ -743,6 +987,57 @@ describe('managed PostgreSQL portable backup & restore', () => {
         expect(axiosSpy).not.toHaveBeenCalled();
     });
 
+    it.skipIf(!existsSync('/usr/bin/openssl'))('selects the dump client from the authenticated PostgreSQL version on the selected TLS endpoint', async () => {
+        await withTempDir('managed-pg-server-version-', async root => {
+            const key = join(root, 'server.key');
+            const cert = join(root, 'server.crt');
+            await promisify(execFile)('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=provider-private-name']);
+            const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+            const sockets = new Set<Socket>();
+            const describePacket = (kind: string, value: Buffer) => {
+                const header = Buffer.alloc(5);
+                header.write(kind);
+                header.writeUInt32BE(value.length + 4, 1);
+                return Buffer.concat([header, value]);
+            };
+            const server = createServer(socket => {
+                sockets.add(socket);
+                socket.on('close', () => sockets.delete(socket));
+                socket.once('data', request => {
+                    if (request.length !== 8 || request.readUInt32BE(4) !== 80877103) return socket.destroy();
+                    socket.write('S');
+                    const secure = new TLSSocket(socket, { isServer: true, ...tls });
+                    secure.on('error', () => socket.destroy());
+                    secure.once('data', () => {
+                        secure.write(describePacket('R', Buffer.from([0, 0, 0, 3])));
+                        secure.once('data', login => {
+                            if (login[0] !== 112 || login.subarray(5).toString() !== `${SECRET_PASS}\0`) return socket.destroy();
+                            secure.write(Buffer.concat([
+                                describePacket('R', Buffer.alloc(4)),
+                                describePacket('S', Buffer.from('server_version\x0018.7 (provider build)\x00')),
+                                describePacket('S', Buffer.from('standard_conforming_strings\x00on\x00')),
+                                describePacket('Z', Buffer.from('I')),
+                            ]));
+                            secure.once('data', () => secure.end());
+                        });
+                    });
+                });
+            });
+            server.listen(0, '127.0.0.1');
+            await once(server, 'listening');
+            try {
+                const connection = { connectionString: `postgresql://writer:${SECRET_PASS}@127.0.0.1:${(server.address() as AddressInfo).port}/railway`,
+                    tls: { trust: 'encrypted_unverified' as const } };
+                await expect(Promise.resolve().then(() => resolveManagedPostgresClientImage(connection, new AbortController().signal)))
+                    .resolves.toBe('postgres:18');
+            } finally {
+                for (const socket of sockets) socket.destroy();
+                await new Promise<void>(resolve => server.close(() => resolve()));
+            }
+        });
+    });
+
     it('authorizes the PostgreSQL client image with public TLS options and keeps the password outside Docker creation', async () => {
         await withTempDir('managed-pg-docker-client-', async root => {
             const binDir = join(root, 'bin');
@@ -767,17 +1062,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 });
                 expect(docker.executable).toEqual({ kind: 'systemTool', id: 'docker' });
 
-                const env16 = createManagedEnvironment({ serverId: 'home', machineId: 'm1', targetLinkId: 'pg16', engine: 'postgres' });
-                env16.targetLinks[0]!.content.data = { engine: 'postgres', version: '16.4' };
-                const image = resolveManagedPostgresClientImage(env16, 'pg16');
-                expect(image).toBe('postgres:16');
-
-                // Absent or unrecognized version fails closed (no silent fallback to postgres:17)
-                const envMissingVersion = createManagedEnvironment({ serverId: 'home', machineId: 'm1', targetLinkId: 'pg-missing', engine: 'postgres' });
-                envMissingVersion.targetLinks[0]!.content.data = { engine: 'postgres' };
-                expect(() => resolveManagedPostgresClientImage(envMissingVersion, 'pg-missing')).toThrowError(expect.objectContaining({ code: 'unsupported_action' }));
-                envMissingVersion.targetLinks[0]!.content.data = { engine: 'postgres', version: 'latest' };
-                expect(() => resolveManagedPostgresClientImage(envMissingVersion, 'pg-missing')).toThrowError(expect.objectContaining({ code: 'unsupported_action' }));
+                const image = 'postgres:16';
 
                 // 1. Public-CA verified TLS (no custom CA — genuine saved Neon arm) writes runtime public CA roots to the scratch cert file and mounts it read-only
                 const publicCaLibpq = await prepareManagedPostgresLibpqEnv({
@@ -921,7 +1206,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
         });
     });
 
-    it('admits repository-only operations (inventory/verify/prune) on legacy managed links without a declared PostgreSQL version while refusing database commands fail-closed', async () => {
+    it('admits repository-only operations (inventory/verify/prune) on legacy managed links without a declared PostgreSQL version without opening a database connection', async () => {
         await withTempDir('managed-pg-missing-version-', async root => {
             const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
@@ -962,9 +1247,6 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 signal: new AbortController().signal,
             }, async () => 'ok')).rejects.not.toMatchObject({ code: 'unsupported_action', message: expect.stringContaining('PostgreSQL version') });
 
-            // 2. Database commands (pg_dump / pg_restore) still fail closed with unsupported_action when version is absent.
-            expect(() => resolveManagedPostgresClientImage(environment, targetLinkId))
-                .toThrowError(expect.objectContaining({ code: 'unsupported_action' }));
         });
     });
 });

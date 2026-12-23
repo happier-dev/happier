@@ -471,6 +471,7 @@ describe('ActionExecutor prepared invocation', () => {
 
   it('keeps Agent permission and approval-review controls on the current Session', async () => {
     const { caller } = sessionReadHarness();
+    const accountCaller = { ...caller('parent'), sessionListAccess: undefined };
     const changes: string[] = [];
     const executor = createExecutor({
       sessionPermissionRespond: async ({ sessionId }) => { changes.push(sessionId); return { answered: true }; },
@@ -483,14 +484,14 @@ describe('ActionExecutor prepared invocation', () => {
       { actionId: 'session.approval_reviewer.set', input: { enabled: false }, authority: 'present_user' },
     ] as const;
     for (const { actionId, input, authority } of cases) {
-      const context = { ...caller('parent'), authority };
+      const context = { ...accountCaller, authority };
       for (const sessionId of ['child', 'unrelated']) {
         await expect.soft(executor.execute(actionId, { ...input, sessionId }, context))
           .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' } });
       }
     }
     expect(changes).toEqual([]);
-    await expect(executor.execute('session.permission_mode.set', { sessionId: 'parent', permissionMode: 'read-only' }, caller('parent')))
+    await expect(executor.execute('session.permission_mode.set', { sessionId: 'parent', permissionMode: 'read-only' }, accountCaller))
       .resolves.toMatchObject({ ok: true, result: { updated: true } });
     expect(changes).toEqual(['parent']);
   });
@@ -547,7 +548,7 @@ describe('ActionExecutor prepared invocation', () => {
         ['session.instructions.set', { sessionId, serverId: 'home', expectedMetadataRevision: 2, ref: null },
           'intent.context', { kind: 'detach', entryId: 'session.instructions' }],
       ] as const) {
-        const prepared = await executor.prepare(actionId, input, caller('parent'));
+        const prepared = await executor.prepare(actionId, input, { ...caller('parent'), sessionListAccess: undefined });
         expect(prepared.kind).toBe('ready');
         if (prepared.kind !== 'ready') throw new Error(`Expected admitted registered setter: ${JSON.stringify(prepared.result)}`);
         await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true, result: { ok: true, version: 3 } });
@@ -716,7 +717,6 @@ describe('ActionExecutor prepared invocation', () => {
       surface: 'agent',
       authority: 'account_automation',
       defaultSessionId: 'admitted-session',
-      sessionListAccess: 'led_subtree',
     } as const;
     await expect(executor.execute('session.list', {}, context)).resolves.toEqual({ ok: true, result: payload });
     expect(sessionList.mock.calls[0]?.[0]).not.toHaveProperty('query');
@@ -1092,6 +1092,8 @@ describe('ActionExecutor prepared invocation', () => {
       approvalsUpdate,
       approvalsResolveBlockingDecision,
       approvalsWaitForDecision,
+      // This process holds the waiter, so it decides in place as a host that holds one does.
+      admitOpenApprovalDecision: () => resolveWaiter ? { kind: 'local' } : null,
       sessionList,
       readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['session.list']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
     });

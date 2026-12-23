@@ -151,6 +151,39 @@ describe('Work map edit mode', () => {
     }
   });
 
+  it('cuts a borrowed name to one line while its accessible name keeps every word', () => {
+    const asks = 'Read every issue on the board and write one short triage note for each of them';
+    const mounted = mountThroughReactNativeWeb(
+      inSurface(
+        <HappierWorkMapView
+          map={buildHappierWorkMap({
+            relationships: 'authored',
+            nodes: [
+              { nodeId: 'asks', label: asks, labelLines: 1, parentNodeId: null },
+              { nodeId: 'named', label: 'Sort the issues', parentNodeId: null },
+            ],
+          })}
+          mode="edit"
+          rootLayout="sequence"
+          selectedNodeId={null}
+          testIDPrefix="map"
+          accessibilityLabelForNode={(node) => node.label}
+          onOpen={() => {}}
+          renderSlot={() => null}
+        />,
+      ),
+    );
+    try {
+      const label = (id: string) => getComputedStyle(mounted.container.querySelector(`[data-testid="map-node-${id}-label"]`)!);
+      expect(label('asks').textOverflow).toBe('ellipsis');
+      expect(label('asks').whiteSpace).toBe('nowrap');
+      expect(label('named').textOverflow).not.toBe('ellipsis');
+      expect(mounted.container.querySelector('[data-testid="map-node-asks"]')!.getAttribute('aria-label')).toBe(asks);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('keeps the inline title field active while the card stops opening', () => {
     const onOpen = vi.fn();
     const mounted = mountThroughReactNativeWeb(

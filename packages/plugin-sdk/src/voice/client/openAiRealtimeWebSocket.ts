@@ -33,7 +33,7 @@ export type CreateRealtimeWebSocket = (
 // provider envelope while staying aligned with the one host control budget.
 const INBOUND_CONTROL_MAX_BYTES = 512 * 1024;
 
-function providerError(code: 'provider_response_invalid' | 'voice_connection_backpressure' | 'voice_connection_not_open'): Error {
+function providerError(code: 'provider_response_invalid' | 'voice_connection_backpressure' | 'voice_connection_not_open' | 'voice_connection_failed'): Error {
   return Object.assign(new Error(code), { code });
 }
 
@@ -183,14 +183,15 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
             if (!closing) handlers.onRemoteClose(`${input.diagnosticPrefix}_websocket_error`);
             return;
           }
-          settle(() => reject(providerError('provider_response_invalid')));
+          // A handshake the network refuses is a connection failure, not a provider verdict.
+          settle(() => reject(providerError('voice_connection_failed')));
         });
         listen(ws, 'close', (raw) => {
           const event = record(raw);
           if (closing) return;
           const stopCause = isHostedVoiceConversationStopCause(event?.reason) ? event.reason : null;
           const nativeErrorReason = stopCause ?? readPublicCloseReason(event?.reason);
-          const code = stopCause ?? 'provider_response_invalid';
+          const code = stopCause ?? (opened ? 'provider_response_invalid' : 'voice_connection_failed');
           const error = Object.assign(new Error(code), { code });
           const failureCause = { ...projectActionFailureCauseV1(error, `${input.diagnosticPrefix}.websocket.close`, { allowUnknownErrorCode: false }),
             ...(typeof event?.code === 'number' && Number.isInteger(event.code) ? { nativeErrorCode: String(event.code) } : {}),

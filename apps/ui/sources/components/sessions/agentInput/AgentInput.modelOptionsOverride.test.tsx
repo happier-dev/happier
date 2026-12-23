@@ -180,8 +180,12 @@ vi.mock('@/components/sessions/sourceControl/status', () => ({
     useHasMeaningfulScmStatus: () => false,
 }));
 
-vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
+vi.mock('@/components/sessions/pickers/OptionPickerOverlay', async () => {
+    const { OptionPickerPaneSlotsContext } = await import('@/components/sessions/pickers/optionPickerPaneSlots');
+    return {
     OptionPickerOverlay: (props: any) => {
+        // The Agent's own options are drawn inside the model list's scroll area.
+        const paneSlots = React.useContext(OptionPickerPaneSlotsContext);
         if (props.title === 'agentInput.model.title') {
             lastOptionPickerOverlayProps = props;
         }
@@ -211,9 +215,12 @@ vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
                 },
                 option.label,
             )) ?? null,
+            paneSlots?.leading ?? null,
+            paneSlots?.trailing ?? null,
         );
     },
-}));
+    };
+});
 
 vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
     useKeyboardHeight: () => 0,
@@ -891,41 +898,53 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(screen.findByTestId('agent-input-content-popover')).toBeNull();
     });
 
-    it('opens profile chip popover content instead of invoking the legacy profile click callback when custom content exists', async () => {
+    it('shows a cold saved Preset when the profile chip opens and releases its catalog on close', async () => {
         const onProfileClick = vi.fn();
+        const closeCatalog = vi.fn();
         storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: { composer: { orderedIds: [], placements: { profile: 'pinned' } } } });
 
-        const screen = await renderScreen(React.createElement(AgentInput, {
-                    value: 'hello',
-                    placeholder: 'placeholder',
-                    onChangeText: () => {},
-                    onSend: () => {},
-                    autocompleteKinds: [],
-                    autocompleteSuggestions: async () => [],
-                    agentType: 'codex',
-                    permissionMode: 'default',
-                    onPermissionModeChange: () => {},
-                    modelMode: 'default',
-                    onModelModeChange: () => {},
-                    onProfileClick,
-                    profilePopover: {
-                        renderContent: ({ requestClose }: { requestClose: () => void }) => React.createElement(
-                            'Pressable',
-                            { testID: 'profile-close-button', onPress: requestClose },
-                            null,
-                        ),
+        function ColdStartComposer() {
+            const [catalogOpen, setCatalogOpen] = React.useState(false);
+            return React.createElement(AgentInput, {
+                value: 'hello',
+                placeholder: 'placeholder',
+                onChangeText: () => {},
+                onSend: () => {},
+                autocompleteKinds: [],
+                autocompleteSuggestions: async () => [],
+                agentType: 'codex',
+                permissionMode: 'default',
+                onPermissionModeChange: () => {},
+                modelMode: 'default',
+                onModelModeChange: () => {},
+                onProfileClick,
+                profilePopover: {
+                    onRequestOpen: () => setCatalogOpen(true),
+                    onRequestClose: () => {
+                        setCatalogOpen(false);
+                        closeCatalog();
                     },
-                } as any));
+                    renderContent: ({ requestClose }) => React.createElement(
+                        'Pressable',
+                        { testID: catalogOpen ? 'saved-preset-row' : 'built-in-preset-row', onPress: requestClose },
+                        catalogOpen ? 'Saved Preset' : 'Code',
+                    ),
+                },
+            });
+        }
+
+        const screen = await renderScreen(React.createElement(ColdStartComposer));
         const profileChip = screen.findByTestId('agent-input-profile-chip');
         expect(profileChip).toBeTruthy();
+        expect(screen.findByTestId('saved-preset-row')).toBeNull();
 
         await screen.pressByTestIdAsync('agent-input-profile-chip');
 
         expect(onProfileClick).not.toHaveBeenCalled();
-        expect(screen.findByTestId('agent-input-content-popover')).toBeTruthy();
-        expect(screen.findByTestId('profile-close-button')).toBeTruthy();
-        await screen.pressByTestIdAsync('profile-close-button');
+        expect(screen.findByTestId('saved-preset-row')).toBeTruthy();
+        await screen.pressByTestIdAsync('saved-preset-row');
         expect(screen.findByTestId('agent-input-content-popover')).toBeNull();
+        expect(closeCatalog).toHaveBeenCalledOnce();
     });
 
     it('opens the permission chip with the shared popover instead of invoking the legacy permission click callback', async () => {
@@ -1404,7 +1423,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(screen.findByTestId('agent-input-chip-picker-popover')).toBeTruthy();
         expect(screen.findByTestId('agent-input-chip-picker.option:engine:codex')).toBeTruthy();
         expect(lastPopoverProps?.anchorRef).toBe(agentChip.props.ref);
-        // With the rail shown the engine picker may span the composer column; without it, 570 (below).
+        // With a detail pane the engine picker may span the composer column; without one, 570 (below).
         const { layout } = await import('@/components/ui/layout/layout');
         expect(lastPopoverProps?.maxWidthCap).toBe(layout.maxWidth);
         expect((lastOptionPickerOverlayProps?.options ?? []).map((o: any) => o.value)).toEqual(['default', 'session-model']);
@@ -1676,8 +1695,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         });
     });
 
-    it('caps the engine popover at 570px when the rail is hidden in stacked layout', async () => {
-        mockWindowWidth = 520;
+    it('caps the engine popover at 570px when no Agent has a detail to show beside it', async () => {
         lastOptionPickerOverlayProps = null;
         lastPopoverProps = null;
 
@@ -1697,12 +1715,10 @@ describe('AgentInput (modelOptionsOverride)', () => {
                         {
                             id: 'agent:codex',
                             label: 'Codex',
-                            detailDescription: 'Frontier agentic coding model.',
                         },
                         {
                             id: 'agent:claude',
                             label: 'Claude',
-                            detailDescription: 'General-purpose assistant.',
                         },
                     ],
                     agentPickerSelectedOptionId: 'agent:codex',
@@ -1899,6 +1915,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
                     onPermissionModeChange: () => {},
                     modelMode: 'default',
                     onModelModeChange: () => {},
+                    // No model claims Speed here, so it is the Agent's own option.
+                    modelOptionsOverride: [{ value: 'default', label: 'Default', description: '' }],
                     acpConfigOptionsOverride: [
                         {
                             id: 'speed',

@@ -7,6 +7,7 @@ import {
   defineProtocolUnion,
   defineProtocolUtf8String,
 } from '@happier-dev/plugin-sdk/protocol';
+import { ScmPullRequestChangedFilesPageV1ProtocolSchema, ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/plugin-sdk/actions';
 import {
   TriageConfiguredSourceConnectedAccountInstanceV1Schema,
@@ -84,14 +85,15 @@ const ContinuationSchema = defineProtocolString({
   minLength: 1,
 });
 
-const pagedPlaneInput = defineProtocolObject({
+const pagedPlaneFields = {
   v: defineProtocolLiteral(1),
   instance: TriageConfiguredSourceConnectedAccountInstanceV1Schema,
   localRef: TriageSourceEntryLocalRefV1Schema,
   lastKnownLocator: TriageEntryLocatorV1Schema,
   /** Present only for a following page, and only as this source minted it. */
   continuation: ContinuationSchema.optional(),
-}, { policy: 'closed' });
+} as const;
+const pagedPlaneInput = defineProtocolObject(pagedPlaneFields, { policy: 'closed' });
 
 const unpagedPlaneInput = defineProtocolObject({
   v: defineProtocolLiteral(1),
@@ -253,9 +255,17 @@ export type BitbucketOverviewResultV1 = ReturnType<typeof BitbucketOverviewResul
 
 /* ---------------------------------------------------------------------- diff */
 
-export const BitbucketDiffInputV1Schema = pagedPlaneInput;
+const CommitOidSchema = defineProtocolString({ pattern: '^[a-f0-9]{40}$' });
+export const BitbucketDiffInputV1Schema = defineProtocolObject({
+  ...pagedPlaneFields,
+  comparison: defineProtocolUnion([
+    defineProtocolLiteral('head'),
+    defineProtocolObject({ baseOid: CommitOidSchema, headOid: CommitOidSchema }, { policy: 'closed' }),
+  ]).optional(),
+}, { policy: 'closed' });
 export const BitbucketProjectedDiffstatRowV1Schema = defineProtocolObject({
   path: TextSchema,
+  previousPath: TextSchema.optional(),
   status: LabelSchema,
   linesAdded: CountSchema,
   linesRemoved: CountSchema,
@@ -283,5 +293,7 @@ export const BitbucketDiffResultV1Schema = defineProtocolUnion([
     raw: BitbucketRawDiffV1Schema.optional(),
   }, { policy: 'closed' }),
   BitbucketDetailUnavailableSchema,
+  ScmPullRequestHeadEvidenceV1ProtocolSchema,
+  ScmPullRequestChangedFilesPageV1ProtocolSchema,
 ]);
 export type BitbucketDiffResultV1 = ReturnType<typeof BitbucketDiffResultV1Schema.parse>;

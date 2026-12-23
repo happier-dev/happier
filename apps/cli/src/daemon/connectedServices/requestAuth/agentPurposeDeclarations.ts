@@ -1,4 +1,4 @@
-import { ConnectedAccountPurposeDeclarationsV1Schema } from '@happier-dev/protocol/connect/connected-account-purposes';
+import { ConnectedAccountPurposeDeclarationsV1Schema, selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedServiceBindingsV2, ConnectedAccountPurposeDeclarationV1, PluginContributionIdentityV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
@@ -158,6 +158,7 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
     agentId: string;
     contributions: AgentSpawnPurposeContributions;
     catalogEntry?: AgentSpawnPurposeCatalogEntry | null;
+    sessionSource?: 'local' | 'cloud';
 }>): ResolvedAgentSpawnPurposeDeclarations | null {
     const projection = resolveAgentContribution(
         input.contributions,
@@ -214,9 +215,12 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
         declarationsByPurpose.get(use.purpose)?.materializationKinds?.includes('environment') !== true
     ))) return null;
     if (environmentUnsetUses?.some((use) => !declarationsByPurpose.has(use.purpose))) return null;
+    const applicableDeclarations = input.sessionSource
+        ? selectAgentConnectedAccountPurposesForSessionSource(declarations.data, input.sessionSource)
+        : declarations.data;
     const consumer = Object.freeze({ ...identity.data });
     const authorizedPurposes = Object.freeze(
-        declarations.data.map((declaration) => {
+        applicableDeclarations.map((declaration) => {
             const purpose = Object.freeze({
                 consumer,
                 purpose: declaration.purpose,
@@ -241,7 +245,7 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
         authorizedPurposes.map((scope) => [scope.purpose.purpose, scope]),
     );
     const fileMaterializationPurposes = Object.freeze(
-        declarations.data.flatMap((declaration) => {
+        applicableDeclarations.flatMap((declaration) => {
             if (declaration.materializationKinds?.includes('files') !== true) return [];
             const scope = authorizedPurposesByLocalId.get(declaration.purpose);
             return scope ? [scope] : [];
@@ -249,7 +253,7 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
     );
     const qualifiedRequestAuthUses: readonly QualifiedConnectedAccountRequestAuthUseV1[] | null =
         requestAuthUses?.success
-            ? Object.freeze(requestAuthUses.data.map((use): QualifiedConnectedAccountRequestAuthUseV1 =>
+            ? Object.freeze(requestAuthUses.data.filter(use => authorizedPurposesByLocalId.has(use.purpose)).map((use): QualifiedConnectedAccountRequestAuthUseV1 =>
                 Object.freeze({
                     purpose: Object.freeze({
                         consumer,
@@ -263,7 +267,7 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
             : null;
     const qualifiedFileEnvironmentUses = fileEnvironmentUses === undefined
         ? null
-        : Object.freeze(fileEnvironmentUses.map((use): AgentSpawnQualifiedFileEnvironmentUse => {
+        : Object.freeze(fileEnvironmentUses.filter(use => authorizedPurposesByLocalId.has(use.purpose)).map((use): AgentSpawnQualifiedFileEnvironmentUse => {
             const scope = authorizedPurposesByLocalId.get(use.purpose);
             if (!scope) throw new Error('connected_account_launch_file_environment_purpose_unavailable');
             return Object.freeze({
@@ -275,7 +279,7 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
         }));
     const qualifyEnvironmentUses = (uses: readonly AgentConnectedAccountEnvironmentUse[] | undefined) => uses === undefined
         ? null
-        : Object.freeze(uses.map((use): AgentSpawnQualifiedEnvironmentUse => {
+        : Object.freeze(uses.filter(use => authorizedPurposesByLocalId.has(use.purpose)).map((use): AgentSpawnQualifiedEnvironmentUse => {
             const scope = authorizedPurposesByLocalId.get(use.purpose);
             if (!scope) throw new Error('connected_account_launch_environment_purpose_unavailable');
             return Object.freeze({
@@ -288,23 +292,15 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
     const qualifiedEnvironmentUnsetUses = qualifyEnvironmentUses(environmentUnsetUses);
     return Object.freeze({
         consumer,
-        declarations: Object.freeze([...declarations.data]),
+        declarations: Object.freeze([...applicableDeclarations]),
         snapshot: Object.freeze({
-            purposes: Object.freeze(authorizedPurposes.map((scope) => scope.purpose)),
+            purposes: Object.freeze(authorizedPurposes.map(scope => scope.purpose)),
             authorizedPurposes,
             fileMaterializationPurposes,
-            ...(qualifiedRequestAuthUses
-                ? { requestAuthUses: qualifiedRequestAuthUses }
-                : {}),
-            ...(qualifiedFileEnvironmentUses
-                ? { fileEnvironmentUses: qualifiedFileEnvironmentUses }
-                : {}),
-            ...(qualifiedEnvironmentUses
-                ? { environmentUses: qualifiedEnvironmentUses }
-                : {}),
-            ...(qualifiedEnvironmentUnsetUses
-                ? { environmentUnsetUses: qualifiedEnvironmentUnsetUses }
-                : {}),
+            ...(qualifiedRequestAuthUses ? { requestAuthUses: qualifiedRequestAuthUses } : {}),
+            ...(qualifiedFileEnvironmentUses ? { fileEnvironmentUses: qualifiedFileEnvironmentUses } : {}),
+            ...(qualifiedEnvironmentUses ? { environmentUses: qualifiedEnvironmentUses } : {}),
+            ...(qualifiedEnvironmentUnsetUses ? { environmentUnsetUses: qualifiedEnvironmentUnsetUses } : {}),
         }),
     });
 }
@@ -316,7 +312,7 @@ export function resolveLaunchPurposeDeclarations(input: Parameters<typeof resolv
     bindings?: ConnectedServiceBindingsV2;
     purposeDemand?: 'agent';
 }>): readonly ResolvedAgentSpawnPurposeDeclarations[] {
-    const agent = resolveAgentSpawnPurposeDeclarations(input);
+    const agent = resolveAgentSpawnPurposeDeclarations({ ...input, sessionSource: input.sessionSource ?? 'local' });
     if (!agent) return [];
     if (input.purposeDemand === 'agent') return [agent];
     const declaredTools = resolveSystemToolLaunchPurposeDeclarations(input.contributions);

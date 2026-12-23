@@ -1,6 +1,5 @@
 import type { AnalyticsBreakdownDimensionV1, AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
-import type { ReferralChannelRow } from './attribution.js';
 import type { AnalyticsVisitMetrics } from './visits.js';
 import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
@@ -19,6 +18,11 @@ export type AnalyticsWindow = Readonly<{
     serviceName?: string;
     signal?: AbortSignal;
 }>;
+
+/** A referral read, optionally attributing tagged publications to the goal events their visitors reached. */
+export type ReferralQuery = AnalyticsWindow & Readonly<{
+    attribution?: ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1['referralChannels']['input']['parse']>['attribution'];
+}>;
 export type Page = Readonly<{ limit: number; offset?: number }>;
 
 export type AnalyticsExportInput = AnalyticsWindow & Page & { format?: 'json' | 'ndjson' };
@@ -31,15 +35,30 @@ export function projectAnalyticsExport(input: AnalyticsExportInput, events: Anal
         : { format: 'json', events, hasMore, nextOffset };
 }
 
+export type OverviewBreakdownKind = 'device' | 'service' | 'path' | 'referrer' | 'event' | 'browser';
+
 export interface AnalyticsStore {
     exportEvents(input: AnalyticsExportInput): Promise<Result<'export'>>;
     deleteActor(partition: string, actorId: string): Promise<Result<'deleteActor'>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[]): Promise<{ accepted: number }>;
     queryTrend(input: AnalyticsWindow & { bucketMs: number; event?: string }): Promise<Result<'trend'>>;
+    queryOverviewTrends?(input: AnalyticsWindow & { previousSince: number; bucketMs: number }): Promise<{
+        trend: Result<'trend'>;
+        previous: Result<'trend'>;
+        pageviews: Result<'trend'>;
+        previousPageviews: Result<'trend'>;
+    }>;
     queryVisits(input: AnalyticsWindow & { bucketMs: number }): Promise<AnalyticsVisitMetrics>;
+    queryOverviewVisits?(input: AnalyticsWindow & { previousSince: number; bucketMs: number }): Promise<{
+        current: AnalyticsVisitMetrics;
+        previous: AnalyticsVisitMetrics;
+    }>;
     queryWebVitals(input: WebVitalsQuery): Promise<{ rows: WebVitalsRow[]; hasMore: boolean }>;
-    queryReferralChannels(input: AnalyticsWindow): Promise<{ rows: ReferralChannelRow[] }>;
+    queryReferralChannels(input: ReferralQuery): Promise<Result<'referralChannels'>>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;
+    queryOverviewBreakdowns?(input: AnalyticsWindow & { limit: number; kinds: readonly OverviewBreakdownKind[] }): Promise<
+        Partial<Record<OverviewBreakdownKind, Result<'breakdown'>>>
+    >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
     queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number }): Promise<
         Pick<Result<'funnelRead'>, 'steps'> & {

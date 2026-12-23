@@ -58,7 +58,13 @@ import { DeploymentReceiptDetail } from './DeploymentReceiptDetail';
 import { projectSourceRoute } from '@/components/projects/sources/ProjectSourcesScreen';
 import { DeploymentDatabasePage } from './DeploymentDatabasePage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { buildDeploymentEnvironmentHref, DEPLOYMENT_NEW_REPOSITORY_DRAFT, ENVIRONMENT_AUTOMATIONS_DESTINATION } from './deploymentNavigation';
+import {
+  buildDeploymentEnvironmentHref,
+  DEPLOYMENT_NEW_REPOSITORY_DRAFT,
+  ENVIRONMENT_AUTOMATIONS_DESTINATION,
+  consumeDeploymentProposedServiceEditDraft,
+  readDeploymentProposedServiceEditDraft,
+} from './deploymentNavigation';
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { useOpenDeploymentRecoveryDestination } from './deploymentRecoveryNavigation';
@@ -136,7 +142,6 @@ export const ProjectDeploymentsBody = React.memo(
   },
 );
 
-const NO_OPENED_SOURCES: ReadonlySet<string> = new Set();
 const NO_VISIBLE_ENVIRONMENT_HEALTH: readonly string[] = Object.freeze([]);
 const NO_ENVIRONMENTS: readonly DeploymentEnvironmentCollectionV1['items'][number][] = Object.freeze([]);
 
@@ -150,7 +155,7 @@ function ProjectDeploymentsTitle({ title }: Readonly<{ title: string }>) {
  * source first; saving this checkout as a source (Projects' editor) stays the second way forward.
  */
 function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 | null }>) {
-  const composition = useProjectsSourcesComposition(NO_OPENED_SOURCES);
+  const composition = useProjectsSourcesComposition();
   const saveSource = useProjectSaveAsSource(composition);
   const openNewApp = useOpenNewApp();
   const deployApp = () => openNewApp();
@@ -184,7 +189,7 @@ export const ProjectDeploymentsView = React.memo(
       /** The Action owner's callbacks; the dev specimen renders without them. */
       actions?: (Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>,
         'rollback' | 'restore' | 'restart' | 'cancel' | 'deploy' | 'readLogs' | 'prepareCreate' | 'setBindings' | 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'addDomain' | 'removeDomain' | 'verifyDomain' | 'setController' | 'updateEnvironment'> &
-        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted'>>) | null;
+        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted' | 'closeBrokerGrants'>>) | null;
       demand: DeploymentReadDemandV1;
       accountId: string;
       serverId: string;
@@ -252,6 +257,7 @@ const ProjectDeploymentsPage = React.memo(
     const routeDefaults = readProjectRouteStringParam(params.deploymentSettings) === 'defaults';
     const routeTab = readProjectRouteStringParam(params.deploymentTab);
     const routeSection = readProjectRouteStringParam(params.deploymentSection);
+    const routeServiceEditDraftId = readProjectRouteStringParam(params.deploymentServiceEditDraftId);
     const [databaseRecovery, setDatabaseRecovery] = React.useState<Readonly<{
       serverId: string; accountId: string; environmentId: string | null; service: string;
     }>>();
@@ -306,9 +312,14 @@ const ProjectDeploymentsPage = React.memo(
     });
     const selectionRef = React.useRef(selection);
     selectionRef.current = selection;
+    const routeServiceEditDraftIdRef = React.useRef(routeServiceEditDraftId);
+    routeServiceEditDraftIdRef.current = routeServiceEditDraftId;
     const setSelection = React.useCallback((next: Selection) => {
       const current = selectionRef.current;
       const sameEnvironment = next.environmentId === current.environmentId;
+      if (!sameEnvironment) {
+        consumeDeploymentProposedServiceEditDraft(routeServiceEditDraftIdRef.current);
+      }
       // Keep the underlying Environment address for history after the local draft is gone.
       router.setParams(next.drafting ? { newDefinition: LOCAL_ENVIRONMENT_DRAFT, deployMachine: undefined } : {
         newDefinition: undefined,
@@ -319,7 +330,7 @@ const ProjectDeploymentsPage = React.memo(
         deploymentService: next.database ?? undefined,
         deploymentDetachTarget: undefined,
         // Another Environment opens on its Overview.
-        ...(sameEnvironment ? {} : { deploymentTab: undefined, deploymentSection: undefined }),
+        ...(sameEnvironment ? {} : { deploymentTab: undefined, deploymentSection: undefined, deploymentServiceEditDraftId: undefined }),
       });
     }, [router]);
     const navigateEnvironment = React.useCallback((next: DeploymentEnvironmentDestinationV1) => {
@@ -427,10 +438,12 @@ const ProjectDeploymentsPage = React.memo(
     const teardown = props.actions?.teardown;
     const link = props.actions?.link;
     const setBindings = props.actions?.setBindings;
+    // Grant closes a removal leaves pending are retried from the removal's own result.
+    const closeBrokerGrants = props.actions?.closeBrokerGrants;
     const disposition = React.useMemo(
       () => deleteEnvironment && unlink && teardown && link && setBindings
-        ? { deleteEnvironment, unlink, teardown, link, setBindings } : null,
-      [deleteEnvironment, link, setBindings, teardown, unlink],
+        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(closeBrokerGrants ? { closeBrokerGrants } : {}) } : null,
+      [closeBrokerGrants, deleteEnvironment, link, setBindings, teardown, unlink],
     );
     const inspectPlatformTarget = props.actions?.inspectPlatformTarget;
     const checkPlatformTarget = props.actions?.checkPlatformTarget;
@@ -467,6 +480,23 @@ const ProjectDeploymentsPage = React.memo(
     const openDetailDatabase = React.useCallback(
       (database: string) => setSelection({ environmentId, deploymentId: null, database }),
       [environmentId, setSelection],
+    );
+    const routeProposedServiceEdit = React.useMemo(
+      () => environmentId && routeServiceEditDraftId
+        ? readDeploymentProposedServiceEditDraft({
+            draftId: routeServiceEditDraftId,
+            serverId: props.serverId,
+            environmentId,
+          })
+        : null,
+      [environmentId, props.serverId, routeServiceEditDraftId],
+    );
+    const dismissProposedServiceEdit = React.useCallback(
+      () => {
+        consumeDeploymentProposedServiceEditDraft(routeServiceEditDraftId);
+        router.setParams({ deploymentServiceEditDraftId: undefined });
+      },
+      [routeServiceEditDraftId, router],
     );
     const detachReview = React.useMemo(
       () => routeDetachTarget
@@ -670,6 +700,8 @@ const ProjectDeploymentsPage = React.memo(
           destination={destination}
           onNavigate={navigateEnvironment}
           detachReview={detachReview}
+          proposedServiceEdit={routeProposedServiceEdit}
+          onDismissProposedServiceEdit={dismissProposedServiceEdit}
           onOpenReceipt={openDetailReceipt}
           onOpenDatabase={openDetailDatabase}
         />

@@ -12,6 +12,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createSessionListOrganizationSnapshotRequest } from '@/sync/engine/sessions/sessionListOrganizationSnapshotRequest';
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
+import { t } from '@/text';
 
 const modal = vi.hoisted(() => ({
   prompt: vi.fn(),
@@ -53,6 +54,7 @@ describe('Settings section organizer', () => {
       folder('existing-project-folder', 'Project folder', 'a0', null, true),
     ];
     const writes: string[] = [];
+    let refuseNextFolderWrite = false;
     home = await serveActionHomes({
       homes: [
         {
@@ -96,6 +98,10 @@ describe('Settings section organizer', () => {
             CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(
               request.body,
             );
+          if (refuseNextFolderWrite) {
+            refuseNextFolderWrite = false;
+            return Response.json({ error: 'unavailable' }, { status: 503 });
+          }
           const previous = folders.find(
             (folder) => folder.folderId === input.folderId,
           );
@@ -153,12 +159,22 @@ describe('Settings section organizer', () => {
       organizer = useSessionSectionsOrganizer();
       return null;
     }
-    await renderScreen(
+    // Reopening Settings can mount with a complete filing census already loaded from Home.
+    await act(async () => {
+      await fetchAndApplySessionOrganizationSnapshot({
+        credentials, serverId: server.id, serverUrl: server.serverUrl,
+        request: createSessionListOrganizationSnapshotRequest(),
+      });
+    });
+    await expect(renderScreen(
       <InjectedAuthProvider credentials={credentials}>
         <Probe />
       </InjectedAuthProvider>,
-    );
+    )).resolves.toBeDefined();
     const titles = () => organizer!.sections.map((section) => section.title);
+    expect(organizer!.sections).toMatchObject([
+      { sectionId: 'existing-section', title: 'Existing', memberCount: 4 },
+    ]);
 
     modal.prompt.mockImplementationOnce(async (_title, _message, options) => {
       await options.beforeConfirm('Launch');
@@ -185,10 +201,25 @@ describe('Settings section organizer', () => {
     await act(async () => {
       await organizer!.rename(launch);
     });
-    modal.prompt.mockResolvedValueOnce('Release');
+    refuseNextFolderWrite = true;
+    let refusal: string | undefined;
+    let retainedAfterRefusal: string[] | undefined;
+    modal.prompt.mockImplementationOnce(async (_title, _message, options) => {
+      try {
+        await options.beforeConfirm?.('Release');
+      } catch (error) {
+        refusal = options.describeFailure?.(error);
+        retainedAfterRefusal = titles();
+        await options.beforeConfirm('Release');
+      }
+      return 'Release';
+    });
     await act(async () => {
       await organizer!.rename(launch);
     });
+    expect(refusal).toBe(t('errors.serverError'));
+    expect(retainedAfterRefusal).toEqual(['Existing', 'Launch', 'Backlog']);
+    expect(modal.alert).not.toHaveBeenCalled();
     await waitForHomeGovernance(() =>
       expect(titles()).toEqual(['Existing', 'Release', 'Backlog']),
     );
@@ -221,15 +252,6 @@ describe('Settings section organizer', () => {
     await waitForHomeGovernance(() =>
       expect(titles()).toEqual(['Existing', 'Backlog', 'Release']),
     );
-
-    // Load the authorized census through its real Home request and store. No Session list page supplies these rows.
-    await act(async () => {
-      await fetchAndApplySessionOrganizationSnapshot({
-        credentials, serverId: server.id, serverUrl: server.serverUrl,
-        request: createSessionListOrganizationSnapshotRequest(),
-      });
-    });
-    expect(organizer!.sections.find(section => section.sectionId === 'existing-section')?.memberCount).toBe(4);
 
     // Delete previews only direct Sessions, while the named child moves up with its own Session still inside.
     modal.confirm.mockResolvedValueOnce(false);

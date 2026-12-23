@@ -35,7 +35,7 @@ export async function readRunnerConsentDisplayFactsInTx(input: Readonly<{
     ]);
     if (!account || !team) return null;
 
-    const profile = projectAccountDisplayProfileV1(account);
+    const profile = projectAccountDisplayProfileV1(account, false);
     const requesterName = resolveAccountDisplayLabelV1(profile) ?? "Happier member";
     const homeName = resolveAuthPolicyFromEnv(process.env).accountServicePresentation?.displayName
         ?? resolveJoinScreenHomeDisplayName(process.env)

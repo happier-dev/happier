@@ -3,6 +3,7 @@ import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 
+import { readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -43,7 +44,7 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
     // A content-only socket row has no HTTP owner/grant authority. Complete bytes
     // still need that exact authenticated projection before a consumer admits them.
     const needsAuthority = artifact !== null && artifact.isDecrypted !== false
-        && (!artifact.ownerAccountId || artifact.access === undefined);
+        && (readArtifactOwnerKey(artifact) === undefined || artifact.access === undefined);
     const requiresPreview = artifact !== null && artifact.isDecrypted !== false
         && (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)
             || (artifact.body !== null && typeof artifact.body === 'object'

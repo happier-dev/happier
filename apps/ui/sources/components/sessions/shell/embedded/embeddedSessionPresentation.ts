@@ -82,17 +82,26 @@ export function readEmbeddedSessionPresentation(
  * The composer affordances an embedded presentation allows, derived once for every composer that
  * renders it — the embedded Session's own and the Settings embed preview's sample composer. The
  * embedded arm never mounts voice; the engine picker shows only when the presentation offers the
- * model picker; `attachments: false` removes the attach affordance.
+ * model picker; `attachments: false` removes the attach affordance. An embedded Session sits in a card
+ * or pane its host sizes (a Side Chat, a peek, an embed), so its chips wrap whole, as a Workflow
+ * step's do, instead of clipping on a scrolling rail.
  */
 export function resolveEmbeddedComposerControls(
     presentation: SessionViewEmbeddedPresentation | null,
-): Readonly<{ voiceAffordance: 'none'; engineControls: 'auto' | 'none'; attachments: boolean; allowPlacementCustomization: false }> | null {
+): Readonly<{
+    voiceAffordance: 'none';
+    engineControls: 'auto' | 'none';
+    attachments: boolean;
+    allowPlacementCustomization: false;
+    actionBarLayout: 'wrap';
+}> | null {
     if (!presentation) return null;
     return {
         voiceAffordance: 'none',
         engineControls: presentation.modelPicker === true ? 'auto' : 'none',
         attachments: presentation.attachments !== false,
         allowPlacementCustomization: false,
+        actionBarLayout: 'wrap',
     };
 }
 

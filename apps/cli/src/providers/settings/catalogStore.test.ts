@@ -190,13 +190,13 @@ it.each(['owner', 'other-account'] as const)('settles approved Provider authorin
 });
 
 it.each([
-  { status: 401, body: { error: 'invalid_token' }, errorCode: 'not_authenticated', settled: 'failed' },
-  { status: 403, body: { error: 'credential_scope_denied' }, errorCode: 'credential_scope_denied', settled: 'failed' },
-  { status: 431, body: null, errorCode: 'request_headers_too_large', settled: 'failed' },
-  { status: 500, body: { error: 'internal' }, errorCode: 'internal', settled: 'open' },
-  { status: 200, body: { resources: 'malformed' }, errorCode: 'home_invalid', settled: 'open' },
-  { status: null, body: null, errorCode: 'home_unreachable', settled: 'open' },
-])('settles an approval under the Home cause when the Saved Secret read ends with $status', async ({ status, body, errorCode, settled }) => {
+  { status: 401, body: { error: 'invalid_token' }, errorCode: 'not_authenticated' },
+  { status: 403, body: { error: 'credential_scope_denied' }, errorCode: 'credential_scope_denied' },
+  { status: 431, body: null, errorCode: 'request_headers_too_large' },
+  { status: 500, body: { error: 'internal' }, errorCode: 'internal' },
+  { status: 200, body: { resources: 'malformed' }, errorCode: 'home_invalid' },
+  { status: null, body: null, errorCode: 'home_unreachable' },
+])('settles an approval under the Home cause when the Saved Secret read ends with $status', async ({ status, body, errorCode }) => {
   const credentials = { token: 'provider-requester', encryption: null };
   const base = 'https://provider-requester-home.invalid';
   const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
@@ -245,13 +245,8 @@ it.each([
     .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
   const result = await executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
     { ...requester, surface: 'ui', authority: 'present_user' });
-  if (settled === 'open') {
-    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false });
-    expect(stored).toMatchObject({ status: 'open' });
-  } else {
-    expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode } } });
-    expect(stored).toMatchObject({ status: 'failed' });
-  }
+  expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode } } });
+  expect(stored).toMatchObject({ status: 'failed' });
   expect(writes).not.toHaveBeenCalled();
 });
 

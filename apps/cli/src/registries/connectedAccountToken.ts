@@ -5,12 +5,13 @@ import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { deriveServerIdFromUrl } from '@/server/serverId';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/client/qualifiedConnectedAccountApi';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
-import type { RegistryHttpCredentialV1 } from './registryHttp';
+import type { RegistryHttpCredentialV1, RegistryHttpCredentialResolutionV1 } from './registryHttp';
 
 type HostingRegistry = Parameters<typeof createHostScmHostingProviderRuntimeServices>[0];
 
@@ -52,24 +53,28 @@ export async function readRegistryHostingTokenV1(input: Readonly<{
 
 /** Keep Connected Accounts requester-qualified; Machine native login follows the retained admission. */
 export async function readRegistryConnectedAccountTokenV1(input: Readonly<{
-  source: RegistrySourceV1; operationContext: SavedSecretOperationContextV1;
+  source: RegistrySourceV1; operationContext?: SavedSecretOperationContextV1;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   controller: PluginReloadController; signal?: AbortSignal;
-}>): Promise<RegistryHttpCredentialV1 | null> {
+}>): Promise<RegistryHttpCredentialResolutionV1> {
   if (!readGitHubRepositoryV1(input.source.url)) return null;
   const operation = input.operationContext;
+  const admission = input.machineAdmission ?? operation?.machineAdmission;
+  const allowNativeAccountCredentials = admission !== undefined && admission.actorAccountId === admission.custodianAccountId;
+  const anonymous = admission && !allowNativeAccountCredentials ? { state: 'github_account_required' } as const : null;
+  if (!operation) return anonymous;
   const accountId = readAccountIdFromToken(operation.credentials.token);
-  if (!accountId || operation.machineAdmission && operation.machineAdmission.actorAccountId !== accountId)
+  if (!accountId || admission && admission.actorAccountId !== accountId)
     throw new RegistryFetchErrorV1({ state: 'auth_failed' });
-  const admission = operation.machineAdmission;
-  const allowNativeAccountCredentials = admission !== undefined
-    && (accountId === admission.custodianAccountId || admission.role === 'manage');
+  if (!operation.readSnapshot()) return anonymous;
   const lease = input.controller.tryAcquireRuntimeRegistry();
-  if (!lease) return null;
+  if (!lease) return anonymous;
   try {
     const features = await fetchServerFeaturesSnapshot({ serverUrl: operation.serverHttpBaseUrl,
       token: operation.credentials.token, signal: input.signal });
     const api = createConnectedServiceCredentialApi(operation.credentials);
     const runtime = createRequesterConnectedAccountPurposeBindingRuntime({ operationContext: operation, accountId,
+      serverId: deriveServerIdFromUrl(operation.serverHttpBaseUrl),
       reloadController: input.controller, signal: input.signal, isCurrent: operation.isCurrent,
       allowNativeAccountCredentials,
       getAccountEncryptionMode: options => runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, () => api.getAccountEncryptionMode(options)),
@@ -77,7 +82,7 @@ export async function readRegistryConnectedAccountTokenV1(input: Readonly<{
     await lease.registry.activateContributionsOnDemand((lease.registry.contributes.scmHostingProviders ?? []).flatMap(entry =>
       entry.pluginId ? [{ pluginId: entry.pluginId, family: 'scmHostingProviders' as const, localId: entry.definition.id }] : []));
     return await readRegistryHostingTokenV1({ ...input, allowNativeAccountCredentials, registry: { ...lease.registry,
-      resolveConnectedAccountPurposeBindingOwner: () => runtime.purposes.owner } });
+      resolveConnectedAccountPurposeBindingOwner: () => runtime.purposes.owner } }) ?? anonymous;
   } catch (error) {
     input.signal?.throwIfAborted();
     if (error instanceof RegistryFetchErrorV1) throw error;

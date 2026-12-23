@@ -65,6 +65,8 @@ export type PaneColumnsHostProps = Readonly<{
     detailsOverPage?: boolean;
     /** Details is a companion beside the page's own content (Workflow settings): closing it never leaves that content. */
     detailsCompanion?: boolean;
+    /** The open details can gain a companion in the action rail after first paint (a plugin page's item). */
+    detailsHostPluginNavigation?: boolean;
     bottomOpen?: boolean;
     /** The open neighbours take the retained main column's place. */
     mainHidden?: boolean;
@@ -212,9 +214,9 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const [railReportsVacant, setRailVacant] = React.useState(false);
     // Treat the rail as vacant only when More has another home, so panels and Customize stay reachable.
     const railVacant = railReportsVacant && railTail?.railMoreHost != null;
-    // Details can acquire a companion after its first paint. Its rail keeps the same slot while
+    // A plugin detail can acquire a companion after its first paint. Its rail keeps the same slot while
     // vacant, so neither the split width nor the dock/overlay decision changes when the icon arrives.
-    const collapseVacantRail = railVacant && !detailsOpen;
+    const collapseVacantRail = railVacant && !(detailsOpen && props.detailsHostPluginNavigation);
     const railWidthPx = props.actionRail != null && !collapseVacantRail ? PANE_ACTION_RAIL_WIDTH : 0;
     const dockContainerWidthPx = Math.max(0, hostWidthPx - railWidthPx);
     const mainMinPx = requestedMainHidden ? 0 : (props.mainMinWidthPx ?? PANE_SIZING_DEFAULTS.mainMinPx);

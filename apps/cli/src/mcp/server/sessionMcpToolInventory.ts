@@ -11,7 +11,7 @@ import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { createMcpActionEnablementWithServerFeatureAvailability } from './createMcpActionEnablement';
+import { createMcpActionEnablementWithServerFeatureAvailability, isSessionWakeControlAvailable, resolveMcpVoiceActionTransport } from './createMcpActionEnablement';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from './projectComputeToolExposure';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
@@ -21,6 +21,8 @@ import { configuration } from '@/configuration';
 import { createDaemonPluginToolCatalogReader } from './daemonPluginToolCatalogReader';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { logger } from '@/ui/logger';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 
 const MAX_SHARED_BUILT_IN_INVENTORIES = 32;
 // Share only immutable, context-independent first-party built-in presentation
@@ -126,6 +128,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
     lifetimeSignal?: AbortSignal;
 }>) {
     const env = resolveCliFeatureDecisionEnvironment();
+    const listeners = new Set<() => Promise<void>>();
     // Compute env-derived policies once at construction; only re-evaluate if their
     // underlying env keys (e.g. test `vi.stubEnv`) or organizationPolicy actually change.
     let cachedBuildPolicyEnv = BUILD_POLICY_ENV_KEYS.map((key) => env[key]);
@@ -165,7 +168,9 @@ export function createSessionMcpToolInventory(params: Readonly<{
         }
         return localPolicy;
     };
-    const surface = params.client.getRunActionInvocation?.()?.surface === 'voice' ? 'voice' : 'agent';
+    const actionInvocation = params.client.getRunActionInvocation?.();
+    const surface = actionInvocation?.surface === 'voice' ? 'voice' : 'agent';
+    const voiceActionTransport = resolveMcpVoiceActionTransport(actionInvocation, env);
     const daemonCatalog: Readonly<{
         read: NonNullable<HappyMcpSessionClient['readDaemonPluginToolCatalog']>;
         dispose?: () => void;
@@ -234,6 +239,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             sessionMemoryEnabled: surface === 'voice' ? undefined : readSessionMemoryEnabledV1(metadata),
             happierToolsEnabled: params.happierToolsEnabled ?? isSessionHappierToolsEnabled(metadata),
             sessionToolsBootstrap: params.readSessionToolsBootstrap?.(),
+            sessionWakeAvailable: isSessionWakeControlAvailable(params.client),
             sessionMachineId: location?.machineId ?? null,
             sessionRootPath: location?.path ?? null,
             sessionWorkspace,
@@ -254,6 +260,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             || previous.sessionMemoryEnabled !== inputs.sessionMemoryEnabled
             || previous.happierToolsEnabled !== inputs.happierToolsEnabled
             || previous.sessionToolsBootstrap !== inputs.sessionToolsBootstrap
+            || previous.sessionWakeAvailable !== inputs.sessionWakeAvailable
             || previous.sessionMachineId !== inputs.sessionMachineId
             || previous.sessionRootPath !== inputs.sessionRootPath
             || !areStringArraysEqual(previous.requiredDirectActionIds, inputs.requiredDirectActionIds)
@@ -306,15 +313,18 @@ export function createSessionMcpToolInventory(params: Readonly<{
         // the same snapshot. Short-circuit on reference equality first, then
         // compare their actual facts (including occurrence fences) before rebuilding.
         if (!inventory || !areInputsEqual(inputs)) {
+            const previousInventory = inventory;
             const snapshot = structuredClone(inputs);
             const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
                 actionSettingsProvider: { getActionsSettings: () => inputs.actionsSettings },
                 surface,
                 hasAuthenticatedRuntime: params.hasAuthenticatedRuntime,
+                voiceActionTransport,
                 authorityScope: params.authorityScope,
                 sessionToolsBootstrap: inputs.sessionToolsBootstrap,
                 readAgentId: () => inputs.agentId,
                 readSessionMemoryEnabled: () => inputs.sessionMemoryEnabled,
+                readSessionWakeAvailable: () => inputs.sessionWakeAvailable,
                 readServerFeaturesSnapshot: () => inputs.serverFeatures,
                 env,
             });
@@ -412,8 +422,26 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 localPolicy: inputs.localPolicy,
                 pluginToolCatalog: inputs.pluginToolCatalog,
             };
+            const presentation = (value: NonNullable<typeof inventory>) => value.registrations.map(({ tool, meta }) => ({
+                ...meta,
+                name: tool.name,
+                inputSchema: zodSchemaToJsonSchemaObject(meta.inputSchema, { target: 'draft-7', reused: 'ref' }),
+                ...(meta.outputSchema ? { outputSchema: zodSchemaToJsonSchemaObject(meta.outputSchema, { target: 'draft-7', reused: 'ref' }) } : {}),
+            }));
+            if (previousInventory && listeners.size > 0 && !isDeepStrictEqual(presentation(previousInventory), presentation(inventory))) {
+                void Promise.all([...listeners].map(notify => notify()))
+                    .catch(error => logger.warnLocalFile('[happierMCP] Tool catalog notification failed', error));
+            }
         }
         return inventory;
     };
-    return Object.assign(readInventory, { readPluginToolCatalog, dispose: () => daemonCatalog.dispose?.() });
+    const unsubscribeCatalogChanges = daemonCatalog.read.subscribeChanges?.(() => {
+        void readPluginToolCatalog(params.lifetimeSignal).then(readInventory)
+            .catch(error => logger.warnLocalFile('[happierMCP] Tool catalog refresh failed', error));
+    });
+    return Object.assign(readInventory, {
+        readPluginToolCatalog,
+        subscribeChanges(listener: () => Promise<void>) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        dispose: () => { listeners.clear(); unsubscribeCatalogChanges?.(); daemonCatalog.dispose?.(); },
+    });
 }

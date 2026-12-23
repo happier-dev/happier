@@ -187,7 +187,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'teams',
         title: 'Teams & sharing — sessions, machines & keys | Happier',
         description:
-            'Share live coding sessions, machines, and scoped credentials with teammates under end-to-end encryption and role-scoped access controls.',
+            'Share live Sessions, Machines, and scoped credentials with your team. Encrypted Accounts protect supported Session content end to end.',
         ogTitle: 'Share sessions, machines and credentials without sharing keys',
         ogDescription:
             'Collaborate across your team with E2EE sharing, role-scoped access, and clear audit trails.',
@@ -347,10 +347,10 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'insights',
         title: 'Insights — product analytics tied to deploys | Happier',
         description:
-            'Cookieless pageviews, sources and named funnels per Environment, kept on your own Home beside your traces, with each deploy compared before and after.',
+            'Cookieless pageviews, sources and named funnels per Environment. Open the live release marker to compare equal windows before and after it.',
         ogTitle: 'Product analytics tied to every deploy, on your own Home',
         ogDescription:
-            'Cookieless pageviews and events, live traffic, click-to-filter breakdowns, funnels and automatic before-and-after deploy comparison, with agents to investigate a drop.',
+            'Cookieless pageviews and events, live traffic, click-to-filter breakdowns and named funnels. Compare the live release on demand and ask an agent to investigate a drop.',
         data: insightsData,
     },
     {

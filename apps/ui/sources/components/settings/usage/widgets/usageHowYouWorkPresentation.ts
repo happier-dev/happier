@@ -1,9 +1,14 @@
 import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterval, type UsagePortraitLabels } from '@happier-dev/plugin-ui/presentation';
+import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getPreferredLanguage, t } from '@/text';
+import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
+import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { ScheduledWorkflowRow } from '@/components/workflows/triggers/scheduledWorkflowRows';
+import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTriggerGroups';
 import { formatUsageDuration as formatSharedUsageDuration, formatUsageDurationCompact as formatSharedUsageDurationCompact,
   formatUsageUtcOffset, type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
 export { formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
@@ -20,6 +25,25 @@ export function formatUsageClockMinutes(minutes: number): string {
   if (!Number.isFinite(minutes)) return t('usage.board.howYouWork.notRecorded');
   const whole = Math.round(minutes);
   return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+/** Use the calendar day shown by Usage and the Workflow owner's admitted next occurrences. */
+export function selectUsageLaterToday(rows: readonly ScheduledWorkflowRow[], nowMs: number, timeZoneOffsetMinutes: number) {
+  const { bucketStartMs, bucketEndMs } = resolveUsageCalendarInstant(nowMs, timeZoneOffsetMinutes);
+  return rows.flatMap(({ key, set, trigger }) => {
+    const at = trigger.nextRunAt;
+    if (at === null || at <= nowMs || at >= bucketEndMs) return [];
+    const start = (at - bucketStartMs) / MINUTE_MS;
+    return [{ id: key, set, start }];
+  }).reverse();
+}
+
+export function presentUsageSchedulePoint(point: ReturnType<typeof selectUsageLaterToday>[number],
+  resolveWorkflowTitle: (ref: string) => string | null): IntervalTimelineInterval {
+  const { id, set, start } = point;
+  const label = workflowTriggerDisplayNameV1({ name: set.name }) ?? describeTriggerTarget(set.target, resolveWorkflowTitle);
+  const timeLabel = formatUsageClockMinutes(Math.floor(start));
+  return { id, label, kind: 'point', start, end: null, startLabel: timeLabel, datum: { label, value: timeLabel } };
 }
 
 /** "3 h 12 min", "18 min", "40 s": a measured duration. A measured nothing reads "0 s", never blank. */
@@ -267,7 +291,7 @@ export function formatUsageNightWindow(night: Readonly<{ startHour: number; endH
         offset: formatUsageUtcOffset(timeZoneOffsetMinutes) });
 }
 export function formatUsageClockHour(hour: number): string {
-    return `${String(hour).padStart(2, '0')}:00`;
+    return formatUsageHourLabel(hour);
 }
 
 /** Your planet's row names and figure wording, shared by its body and its first read. */
@@ -319,11 +343,11 @@ export function usageNightGridPresentation(input: Readonly<{
         label: t('usage.board.howYouWork.nightGrid'),
         // Monday-first, as the Rhythm punch card reads.
         rows: [1, 2, 3, 4, 5, 6, 0].map((weekday) => ({ id: String(weekday), label: input.weekdayLabel(weekday) })),
-        columns: hours.map((hour) => ({ id: String(hour), label: hour === hours[0] || hour % 3 === 0 ? String(hour).padStart(2, '0') : '' })),
+        columns: hours.map((hour) => ({ id: String(hour), label: hour === hours[0] || hour % 3 === 0 ? formatUsageHourLabel(hour) : '' })),
         cells: Array.from({ length: 7 }, (_, weekday) => hours.map((hour) => {
             const value = counts.get(`${weekday}:${hour}`) ?? 0;
             return { id: `${weekday}:${hour}`, row: String(weekday), column: String(hour),
-                label: `${input.weekdayLabel(weekday)} · ${String(hour).padStart(2, '0')}:00`, value, valueLabel: input.eventsLabel(value),
+                label: `${input.weekdayLabel(weekday)} · ${formatUsageHourLabel(hour)}`, value, valueLabel: input.eventsLabel(value),
                 color: value > 0 ? withUsageAccentAlpha(input.accentColor, 0.2 + 0.8 * value / peak) : input.emptyColor };
         })).flat(),
     };

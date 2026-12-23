@@ -3,6 +3,11 @@ import { createActionExecutor, buildActionExecuteResultFromRecordedApprovalExecu
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
+import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -14,15 +19,19 @@ describe('Workflow model reservation approval custody', () => {
   it.each(['missing-run', 'wrong-discussion', 'wrong-slot', 'wrong-invocation', 'wrong-request', 'wrong-launch',
     'wrong-authorization', 'cancelled', 'terminal', 'cancel-requested', 'reclaim',
     'cancel-after-admission',
-    'cancelled-root', 'terminal-root', 'missing-starter', 'substituted-starter', 'causal', 'generated-workspace', 'read-only-workspace', 'wrong-generated-launch'] as const)(
+    'cancelled-root', 'terminal-root', 'missing-starter', 'substituted-starter', 'causal', 'generated-workspace', 'read-only-workspace', 'wrong-generated-launch', 'profile'] as const)(
     'replays only the exact live accepted invitation (%s)', async variant => {
       const runId = 'accepted-run';
       const slot = `workflow:${runId}:invocation-1`;
+      const profile = variant === 'profile' ? AIBackendProfileSchema.parse({
+        id: 'review-preset', name: 'Review Preset', defaultPermissionMode: 'read-only', createdAt: 1, updatedAt: 1,
+      }) : undefined;
       const launch = { executionTarget: { serverId: 'home', machineId: 'machine' },
         directory: { kind: 'path' as const, path: '/repo' },
-        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        ...(profile ? { profileId: profile.id } : {}) };
       const generatedWorkspace = variant === 'generated-workspace' || variant === 'read-only-workspace' || variant === 'wrong-generated-launch';
-      const inviteLaunch = generatedWorkspace ? { ...launch, directory: { kind: 'path' as const,
+      let inviteLaunch: SessionSpawnNewSelectionV2 = generatedWorkspace ? { ...launch, directory: { kind: 'path' as const,
         path: variant === 'wrong-generated-launch' ? '/other' : '/worktrees/candidate' },
         ...(variant === 'read-only-workspace' ? { permissionMode: 'read-only' as const } : {}) } : launch;
       const origin = { kind: 'direct' as const, authenticatedStarterV1: {
@@ -44,15 +53,24 @@ describe('Workflow model reservation approval custody', () => {
             machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' },
             ...(generatedWorkspace ? { originalCommittedRevision: 'a'.repeat(40) } : {}) }, origin,
           authorization: { principal: { kind: 'host' } } },
-        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+          ...(profile ? { readLaunchProfile: async () => profile } : {}) },
       });
       if (!materialized.ok) throw new Error(materialized.error.code);
       const accepted = materialized.snapshot;
-      const input = { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: slot, launch: inviteLaunch } };
+      if (profile) {
+        const step = resolveWorkflowAcceptedStepSelectionV1(accepted.materializedLeaves[0]!, undefined, accepted.inputs);
+        if (step.participant?.kind !== 'model') throw new Error('Expected the accepted model participant');
+        inviteLaunch = resolveWorkflowSessionLaunch({ launch: step.participant.launch, selection: step.selection,
+          workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } });
+      }
+      const input = { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: slot, launch: projectNativeJsonValueForTransport(inviteLaunch) } };
       let request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
         createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Review invitation',
         actionId: 'discussion.invite', actionArgs: input, approval: { flow: 'deferred', result: 'none' },
         decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+        // Stored before nested Profile admission. The reservation does not own the following Workflow start.
+        ...(profile ? { launchProfile: { profileId: profile.id, revision: { updatedAt: profile.updatedAt } } } : {}),
         executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
           ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}),
           caller: { kind: 'workflowRun', runId, authorization: accepted.authorization,
@@ -172,7 +190,7 @@ describe('Workflow model reservation approval custody', () => {
         return;
       }
       if (variant === 'reclaim' || variant === 'cancel-after-admission' || variant === 'causal'
-        || variant === 'generated-workspace' || variant === 'read-only-workspace') {
+        || variant === 'generated-workspace' || variant === 'read-only-workspace' || variant === 'profile') {
         // Admission-only ruling: no DB/currentness recheck follows the execution
         // claim. A later DB control change is not the executor's local Stop signal.
         // A removable orphan reservation may remain, never a native Session start.

@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from '../invocation.js';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 import { decodeGithubJsonResponse } from '../../observations/githubApiClient.js';
 import { admitGithubEntryInvocation } from '../admission.js';
@@ -16,9 +16,9 @@ function record(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function changeBranch(input: unknown, context: PluginInvocationContext, operation: 'restore'): Promise<GithubPullRequestHeadBranchRestoreResultV1>;
-function changeBranch(input: unknown, context: PluginInvocationContext, operation: 'delete'): Promise<GithubPullRequestHeadBranchDeleteResultV1>;
-async function changeBranch(input: unknown, context: PluginInvocationContext, operation: 'restore' | 'delete'):
+function changeBranch(input: unknown, context: GithubTriageInvocationContext, operation: 'restore'): Promise<GithubPullRequestHeadBranchRestoreResultV1>;
+function changeBranch(input: unknown, context: GithubTriageInvocationContext, operation: 'delete'): Promise<GithubPullRequestHeadBranchDeleteResultV1>;
+async function changeBranch(input: unknown, context: GithubTriageInvocationContext, operation: 'restore' | 'delete'):
   Promise<GithubPullRequestHeadBranchRestoreResultV1 | GithubPullRequestHeadBranchDeleteResultV1> {
   const parsed = GithubPullRequestHeadBranchRestoreInputV1Schema.safeParse(input);
   if (!parsed.success) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_mutation_input_invalid' } };
@@ -75,5 +75,5 @@ async function changeBranch(input: unknown, context: PluginInvocationContext, op
     ? toTriageFailure(classifyGithubResponseFailure(settled.result.response, dependencies.now())) : settled.result.failure };
   return { kind: 'uncertain' };
 }
-export const restoreGithubPullRequestHeadBranchAction = (input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestHeadBranchRestoreResultV1> => changeBranch(input, context, 'restore');
-export const deleteGithubPullRequestHeadBranchAction = (input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestHeadBranchDeleteResultV1> => changeBranch(input, context, 'delete');
+export const restoreGithubPullRequestHeadBranchAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestHeadBranchRestoreResultV1> => changeBranch(input, context, 'restore');
+export const deleteGithubPullRequestHeadBranchAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestHeadBranchDeleteResultV1> => changeBranch(input, context, 'delete');

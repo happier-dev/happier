@@ -250,6 +250,56 @@ describe('PluginListingScreen', () => {
         }
     });
 
+    it('says what Install still needs from state when no Machine is chosen', async () => {
+        const { t } = await import('@/text');
+        const prompt = t('settingsPlugins.targetSelection.noMachine');
+        state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false, installTargetPrompt: prompt });
+        const screen = await renderListing();
+        const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
+        const consentText = (Array.isArray(consent) ? consent : [consent]).join('');
+        expect(consentText).toContain(prompt);
+        expect(consentText).not.toContain(t('settingsPlugins.surfaces.listingChooseMachine'));
+    });
+    it('offers no Install on selector when the Home has no Machine, leaving the notice and consent to lead', async () => {
+        state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
+            readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
+        const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.consent')).toBeTruthy();
+        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
+    });
+    it('keeps the Install on selector while a Machine can still be chosen', async () => {
+        state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
+            readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } } });
+        const screen = await renderListing();
+        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector'
+            && node.props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
+    });
+    describe('with no Machine in the Home', () => {
+        const noMachine = async () => {
+            const { t } = await import('@/text');
+            const prompt = t('settingsPlugins.targetSelection.noMachine');
+            state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false, installTargetPrompt: prompt,
+                readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
+            return prompt;
+        };
+        const consentOf = (screen: Awaited<ReturnType<typeof renderListing>>) => {
+            const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
+            return (Array.isArray(consent) ? consent : [consent]).join('');
+        };
+        it('leaves the Machine line to the page notice, so the consent says only where the code comes from', async () => {
+            const prompt = await noMachine();
+            const screen = await renderListing();
+            expect(consentOf(screen).length).toBeGreaterThan(0);
+            expect(consentOf(screen)).not.toContain(prompt);
+        });
+        it('keeps the Machine line on the consent in a pane, which has no notice', async () => {
+            const prompt = await noMachine();
+            const { PluginListingView } = await import('./PluginListingScreen');
+            const screen = await renderSettingsView(<PluginListingView sourceId="marketplace:curated" pluginId="acme.tools"
+                presentation="pane" state={state.value as never} />);
+            expect(consentOf(screen)).toContain(prompt);
+        });
+    });
     it('says the catalog does not list the contents when the listing declares none', async () => {
         const { t } = await import('@/text');
         state.value = screenState({ discoverEntries: [{ ...listing, contributions: [] }] });

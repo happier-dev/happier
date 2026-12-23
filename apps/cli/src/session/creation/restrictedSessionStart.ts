@@ -1,4 +1,3 @@
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -45,17 +44,10 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         throw error;
       }
     },
-    readSavedSecretRevision: async ref => {
-      const parsed = parseSavedSecretRefV1(ref);
-      if (parsed.kind !== 'shared_resource') return null;
-      const { withExactSavedSecretResourceForOperation, SavedSecretOperationAdmissionError } = await import('@/settings/secrets/savedSecretCatalogRead');
-      try {
-        return await withExactSavedSecretResourceForOperation({ credentials, serverHttpBaseUrl, resourceId: parsed.resourceId, signal,
-          isCurrent: () => !signal?.aborted }, material => material.revision);
-      } catch (error) {
-        if (error instanceof SavedSecretOperationAdmissionError && !signal?.aborted) return null;
-        throw error;
-      }
+    readSavedSecretRevisions: async resourceIds => {
+      const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+      return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
+        resourceIds, signal, isCurrent: input.isCurrent });
     },
   });
 }

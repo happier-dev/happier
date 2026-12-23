@@ -1,8 +1,10 @@
 import type { ActionRequiredAuthority, ActionSurfaces } from './metadata.js';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1,
+  type ActionId } from './actionIds.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { ActionSessionAddressV1 } from './sessionTargetV1.js';
 import type { ApprovalExecutionOriginV1 } from '../approvals/approvalRequestV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { AUTH_TOKEN_KIND_AUTHORITIES, type AuthTokenAuthority, type AuthTokenKind } from '../auth/authToken.js';
 
 export const AUTHORITY_CEILING_HEADER_V1 =
@@ -42,14 +44,27 @@ export function isPresentUserHostInvocation(
 }
 
 /**
+ * Home delivered this Action to the Session its signed authorization names. The Session's receipt for that
+ * delivery is a carrier, not a Session caller, so who asked is read without it. Any other receipt stays.
+ */
+export function readHomeDeliveredContextV1(ctx: ActionExecutorContext): ActionExecutorContext {
+  const { rpcSessionAuthorization: delivery, ...delivered } = ctx;
+  const target = ctx.externalActionExecutionAuthorization?.binding.target;
+  return delivery?.authority === 'sessionOwner' && target?.kind === 'session' && target.sessionId === delivery.sessionId
+    ? delivered : ctx;
+}
+
+/**
  * The present person's own Account app press for exactly this Action, admitted
- * once by Home and relayed to its executor. Session, Workflow, terminal and
- * public-API origins never qualify; the binding is read, not re-decided.
+ * once by Home and relayed to its executor, which can be the Session it names.
+ * Session, Workflow, terminal and public-API origins never qualify; the binding
+ * is read, not re-decided.
  */
 export function isHomeAdmittedPresentUserHostInvocation(
-  ctx: ActionExecutorContext,
+  invocation: ActionExecutorContext,
   actionId: ActionId,
 ): boolean {
+  const ctx = readHomeDeliveredContextV1(invocation);
   const binding = ctx.externalActionExecutionAuthorization?.binding;
   return (
     !!binding &&
@@ -113,16 +128,39 @@ export function resolveInvocationAuthority(
   return 'account_automation';
 }
 
-/** Spend a host-admitted press on one exact nested Session Send in this invocation. */
+/** The one existing Session that a Send, or a handoff naming it, writes to. Its own Action validates the input. */
+function readSessionWriteDestination(actionId: ActionId, input: unknown): Partial<ActionSessionAddressV1> | undefined {
+  const fields = readRecord(input);
+  if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    return typeof fields.sessionId === 'string' ? { sessionId: fields.sessionId } : undefined;
+  }
+  if (actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) return undefined;
+  const choice = readRecord(fields.sessionChoice);
+  if (choice.kind !== 'existing') return undefined;
+  if (typeof choice.session === 'string') return { sessionId: choice.session };
+  const addresses = readRecord(choice.session).addresses;
+  const address = Array.isArray(addresses) && addresses.length === 1 ? readRecord(addresses[0]) : {};
+  return typeof address.sessionId === 'string' && typeof address.serverId === 'string'
+    ? { sessionId: address.sessionId, serverId: address.serverId } : undefined;
+}
+
+/**
+ * The one decision that a person's press reaches a Session: spend it on one exact Send, or one handoff that
+ * makes that Send. A pressed Action holds its admitted Session; a press that calls the host Action itself
+ * names the Session there and is held to its Home.
+ */
 export function createConfirmedSessionSendClaimV1(
-  target: ActionSessionAddressV1,
+  target: Readonly<{ serverId: string; sessionId?: string }>,
   sameHome: (admitted: string, destination: string) => boolean,
-): (sessionId: unknown, serverId: string | undefined) => string | undefined {
+): (actionId: ActionId, input: unknown, serverId: string | undefined) => string | undefined {
   let pending = true;
-  return (sessionId, serverId) => {
-    if (!pending || sessionId !== target.sessionId || serverId === undefined || !sameHome(target.serverId, serverId)) return undefined;
+  return (actionId, input, serverId) => {
+    const destination = pending ? readSessionWriteDestination(actionId, input) : undefined;
+    const home = destination?.serverId ?? serverId;
+    if (!destination?.sessionId || home === undefined || !sameHome(target.serverId, home)
+      || target.sessionId !== undefined && destination.sessionId !== target.sessionId) return undefined;
     pending = false;
-    return target.sessionId;
+    return destination.sessionId;
   };
 }
 

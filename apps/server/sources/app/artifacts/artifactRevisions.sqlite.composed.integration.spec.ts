@@ -207,6 +207,40 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
+    it('tells who saved an earlier version of a Team item to its managers, not to its viewers', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Release team' } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: manager.id, role: 'admin' },
+            { teamId: team.id, accountId: viewer.id, role: 'member' }] });
+        const id = crypto.randomUUID();
+        const provenance = (bodyVersion: number) => encodePlainArtifactStoredContent({ v: 1, artifactId: id, bodyVersion, provenance: {
+            savedBy: { kind: 'person', accountId: manager.id },
+            source: { machineId: 'manager-laptop', path: 'private/notes.md', sha: 'a'.repeat(64), sessionId: 'manager-session' } } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(manager.id), payload: {
+                id, owner: { kind: 'team', teamId: team.id }, header: encodePlainArtifactStoredContent({ title: 'Release notes' }),
+                body: body('First'), provenance: provenance(1), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER } });
+            expect(created.statusCode, created.body).toBe(200);
+            const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(manager.id), payload: {
+                body: body('Second'), expectedBodyVersion: 1, provenance: provenance(2) } });
+            expect(updated.json()).toMatchObject({ success: true, bodyVersion: 2 });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: viewer.id,
+                accessLevel: 'view', createdByAccountId: manager.id } });
+            for (const [reader, first, current] of [[manager, provenance(1), provenance(2)], [viewer, null, null]] as const) {
+                const read = async (path: string) => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}${path}`, headers: headers(reader.id) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                };
+                expect(await read('')).toMatchObject({ body: body('Second'), provenance: current });
+                expect.soft((await read('/revisions')).revisions).toEqual([
+                    expect.objectContaining({ bodyVersion: 1, body: body('First'), provenance: first })]);
+                expect.soft(await read('/revisions/1')).toMatchObject({ bodyVersion: 1, body: body('First'), provenance: first });
+            }
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('keeps one stored body and zero earlier versions once a built-in %s approval settles', async mode => {
         const owner = await db.account.create({ data: { encryptionMode: mode, ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const id = crypto.randomUUID();

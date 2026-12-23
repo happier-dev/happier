@@ -3,9 +3,8 @@ import nacl from 'tweetnacl';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema, ScmDiffFileResponseSchema } from '@happier-dev/protocol';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -35,7 +34,10 @@ import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } fr
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 
 const processIdentity = vi.hoisted(() => vi.fn());
-vi.mock('@/daemon/processIdentity', () => ({ readProcessIdentityByPid: processIdentity }));
+vi.mock('@/daemon/processIdentity', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/processIdentity')>(),
+  readProcessIdentityByPid: processIdentity,
+}));
 
 // The daemon catalog and Machine RPC are process/network boundaries. Everything
 // beneath them, including physical plugin admission and registered SCM, is real.
@@ -180,6 +182,7 @@ describe('Session SCM daemon placement', () => {
           if (request.operation.kind !== 'action.execute') throw new Error('Unexpected daemon operation');
           expect(request.operation).toMatchObject({ scmWorkspace: { machineId, directory: cwd },
             executionRun: { runId: 'scm-run', occurrenceId: 'scm-occurrence' } });
+
           const outcome = await daemon(request.operation, { sessionId, isCurrent: async () => true, signal: lifetime.signal });
           return Response.json({ ok: true, result: { kind: 'action.execution', requestId: request.operation.requestId, outcome } });
         });

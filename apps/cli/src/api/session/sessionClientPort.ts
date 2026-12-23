@@ -1,3 +1,4 @@
+import type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 import type { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { RpcHandlerManagerLike } from '@/api/rpc/types';
 import type { QuestionSessionSnapshot } from '@/agent/permissions/sessionQuestionManager';
@@ -26,12 +27,10 @@ import type {
   PendingMaterializationDeliveryTiming,
 } from './pendingQueueV2Transport';
 import type { CommittedUserMessageSeqListener } from './committedUserMessageSeqTracker';
-import type { CommittedTranscriptLocalIdBaseline } from './client/transcript/committedTranscriptLocalIdBaseline';
+import type { CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 
-/** Source-local notification continuation; the outbox still owns commit and cancellation. */
-export type SessionPersonalFollowCommit = Readonly<{ localId: string; committedSequence: number;
-  personalFollow?: SessionActivityChangedResult['personalFollow'] }>;
+export type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 
 export type SessionProviderInputConsumer = ((message: UserMessage) => boolean | void) & Readonly<{
   /** Must read the live queue: collected/dispatched inputs are not retained context. */
@@ -89,7 +88,7 @@ export interface SessionClientPort {
   sessionId: string;
   rpcHandlerManager: RpcHandlerManagerLike;
   readQuestionSessionSnapshot?(sessionId: string): Promise<QuestionSessionSnapshot | null>;
-  yieldQuestionTurn?(sourceTurnId: string): Promise<boolean>;
+  prepareQuestionTurnYield?(sourceTurnId: string): (() => Promise<boolean>) | null;
   readQuestionWaitTurnId?(): string | null;
   /** Re-evaluates one completed-turn candidate on Home publication or reconnect. */
   observeFinishedTurn?(turnId: string, onFinished: () => void): () => void;
@@ -120,8 +119,6 @@ export interface SessionClientPort {
   updateMetadata(updater: (metadata: Metadata) => Metadata): void | Promise<void>;
   updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void>;
   updateAgentState(updater: (state: AgentState) => AgentState): void | Promise<void>;
-  /** Runtime-owned availability of the incumbent rich Activity alert sender. */
-  setOwnerActivityDelivery?(delivery: 'rich_sender' | 'home_required'): void;
   updateRuntimeActivityProjection?(projection: Readonly<{
     runtimeActivityState: 'active' | 'idle' | 'unknown';
     runtimeActivityActiveCount: number;

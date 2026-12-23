@@ -28,6 +28,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
     const project = (item: MenuItem, category?: string): DropdownMenuItem => ({
         id: item.id,
         title: item.label,
+        ...(item.identifier ? { identifier: true } : {}),
         subtitle: item.subtitle,
         disabled: item.disabled || Boolean(item.action && !canCommitActions),
         destructive: item.destructive,
@@ -65,6 +66,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
                 },
             } : {}),
             title: submenu.title,
+            ...(submenu.inPlace ? { inPlace: true as const } : {}),
             ...(submenu.search ? { search: true, searchPlaceholder: submenu.search.placeholder } : {}),
             ...(submenu.emptyLabel === undefined ? {} : { emptyLabel: submenu.emptyLabel }),
             ...(submenu.onOpen ? { onOpen: submenu.onOpen } : {}),

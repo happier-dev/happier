@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { databaseActionLocalIdV1, TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
 import { localCaptureBackground } from '../background.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
@@ -60,6 +60,7 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         seen.push(input.environmentId);
         if (input.environmentId !== address.environmentId) throw new PluginError({ code: 'source_access_denied' });
         return { environment: { ...input, revision: 1 }, collectorMachineId: 'collector', capabilities: { events: true },
+            servingDeploymentId: 'repeat',
             readProductAnalytics: async () => {
                 privateReads.push(input.environmentId);
                 if (productContentUnavailable) throw new PluginError({ code: 'deployment_content_unavailable' });
@@ -151,8 +152,8 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         expect(privateReads).toEqual(['shop']);
         const compare = (kind: 'events' | 'funnelConversion' | 'product', funnelId?: string) => {
             vi.setSystemTime(now);
-            return host.invokeAction('capture/regressions/compare', { ...address, windowMs: 1000,
-                serviceName: 'app', measure: { kind }, ...(funnelId ? { funnelId } : {}) });
+            return host.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), { ...address, windowMs: 1000,
+                serviceName: 'app', measure: { kind }, ...(funnelId ? { funnelId } : {}) }, { surface: 'plugin' });
         };
         productContentUnavailable = true;
         expect(await compare('events')).toMatchObject({ status: 'comparable', change: 1, liveDeploymentId: 'repeat',

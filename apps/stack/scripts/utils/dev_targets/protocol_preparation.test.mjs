@@ -1,45 +1,172 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { watch } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
-import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { prepareRevisionInstall } from '../../build/source_revision_install.mjs';
+import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
+import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, readSharedValidationView, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
+import { runAdmittedTask, runHostAdmittedTask } from '../proc/admission_client.mjs';
+import { readSlotAddress } from '../proc/admission_socket.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
 
-test('a cold validation basis waits without a writer and releases its installer grant before the payload',
+test('a queued replica uses a matching revision install published before its grant', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, async t => {
+  const root = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { admissionRoot } = await installNativeAdmissionFixture({ root });
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const totalMemoryKiB = 64 * 1024 * 1024;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: path => ({ device: path, availableBytes: 60_000_000_000, totalBytes: 60_000_000_000 }),
+  });
+  let availableMemoryKiB = 1;
+  const sampleResources = async () => ({ availableMemoryKiB, totalMemoryKiB });
+  const broker = createAdmissionBroker({
+    root: admissionRoot, oldLockPath: join(root, 'legacy-admission.lock'),
+    sampleResources,
+    readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
+    readCpuCapacity: () => 16,
+    readRotationalDisk: () => true,
+    readIoFullPressure: () => 0,
+    admitDisk: disk,
+    checkDisk: disk,
+  });
+  await broker.start();
+  t.after(() => broker.close());
+  const installSlots = new Set();
+  const slots = watch(admissionRoot, (_event, file) => {
+    if (file && readSlotAddress(admissionRoot, file)) installSlots.add(file);
+  });
+  t.after(() => slots.close());
+  const fixtureEnv = buildNativeAdmissionFixtureEnv();
+  const installLog = join(root, 'install-log');
+  const { binDir } = writeFakeBin({ root, name: 'pnpm', content: `#!${process.execPath}
+const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
+if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+if (!process.argv.includes('install')) process.exit(97);
+appendFileSync(${JSON.stringify(installLog)}, 'install\\n');
+mkdirSync('node_modules', { recursive: true });
+writeFileSync('node_modules/witness.cjs', 'module.exports = "published installation";');
+` });
+  const env = {
+    ...fixtureEnv, PATH: [binDir, dirname(process.execPath), fixtureEnv.PATH].join(delimiter),
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'), HAPPIER_STACK_ENV_FILE: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
+    HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+  };
+  const setup = async (name, version = '1.0.0') => {
+    const checkout = join(root, name);
+    await mkdir(checkout);
+    await writeFile(join(checkout, 'package.json'), JSON.stringify({
+      private: true, packageManager: 'pnpm@12.14.0',
+      scripts: { postinstall: `node prepare-${version}.cjs` },
+    }));
+    await writeFile(join(checkout, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(checkout, 'pnpm-lock.yaml'), '# same lockfile\n');
+    return checkout;
+  };
+  const publisher = await setup('publisher');
+  const repoDir = await setup('replica');
+  const changed = await setup('changed', '2.0.0');
+  const stop = new AbortController();
+  const signal = AbortSignal.any([t.signal, stop.signal]);
+  const validate = checkout => withRemoteValidationDependencies({
+    repoDir: checkout, env, signal, log: () => {},
+  }, async ({ borrowed }) => {
+    assert.equal(borrowed, true);
+    const { default: value } = await import(pathToFileURL(join(checkout, 'node_modules/witness.cjs')).href);
+    return value;
+  });
+  const pending = validate(repoDir).then(value => ({ value }), error => ({ error }));
+  const waitForQueue = async () => {
+    while (broker.status().waitingCount === 0) await delay(10, undefined, { signal });
+  };
+  let cold;
+  try {
+    await Promise.race([waitForQueue(), pending.then(() => assert.fail('the cold replica must queue'))]);
+    const publication = await prepareRevisionInstall({
+      baseDir: publisher, treesRoot: basisTreesRoot(env), workspaceDirs: [],
+      env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '0' }, signal,
+    });
+    assert.equal(publication.prepared, true);
+    const noReuse = Symbol('replica still needs a grant');
+    const result = await Promise.race([pending, delay(2_000, noReuse, { ref: false, signal })]);
+    if (result === noReuse) availableMemoryKiB = totalMemoryKiB;
+    const { value, error } = await pending;
+    if (error) throw error;
+    assert.equal(value, 'published installation');
+    assert.equal(await readFile(installLog, 'utf8'), 'install\n');
+    assert.equal(installSlots.size, 0, 'matching replica must finish without a dependency-install grant');
+    assert.notEqual(result, noReuse, 'matching replica must run while the install broker remains unavailable');
+
+    cold = validate(changed).then(value => ({ value }), error => ({ error }));
+    await Promise.race([waitForQueue(), cold.then(() => assert.fail('changed manifest must still queue'))]);
+    availableMemoryKiB = totalMemoryKiB;
+    const different = await cold;
+    if (different.error) throw different.error;
+    assert.equal(different.value, 'published installation');
+    assert.equal(await readFile(installLog, 'utf8'), 'install\ninstall\n');
+    assert.equal(installSlots.size, 1, 'changed install inputs still take one dependency-install grant');
+  } finally {
+    stop.abort();
+    await Promise.allSettled([pending, cold]);
+  }
+});
+
+test('a cold validation basis gives up the disk turn while waiting for a replica writer',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const root = await mkdtemp('/var/tmp/hstack-');
     t.after(() => rm(root, { recursive: true, force: true }));
     const native = await installNativeAdmissionFixture({ root });
     const requestedClasses = [];
     const totalMemoryKiB = 64 * 1024 * 1024;
-    let availableMemoryKiB = 1;
+    let availableMemoryKiB = totalMemoryKiB;
+    let stagingCapacity = 21_000_000_000;
+    const storage = join(root, 'storage');
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: path => {
+        const capacity = path === join(storage, 'source-revision-trees') ? stagingCapacity : 60_000_000_000;
+        return { device: path, availableBytes: capacity, totalBytes: capacity };
+      },
+    });
     const broker = createAdmissionBroker({
       root: native.admissionRoot,
       oldLockPath: join(root, 'legacy-admission.lock'),
       sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
       readCpuCapacity: () => 16,
-      admitDisk: ({ resourceClass }) => {
-        requestedClasses.push(resourceClass);
-        return { admitted: true };
+      readRotationalDisk: () => true,
+      readIoFullPressure: () => 0,
+      admitDisk: request => {
+        requestedClasses.push(request.resourceClass);
+        return disk(request);
       },
+      checkDisk: disk,
     });
     await broker.start();
     t.after(() => broker.close());
     const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+    const { renderCommandReplicaOwner } = await import('./remote_commands.mjs');
     const repoDir = join(root, 'basis');
     const workerRepoDir = join(root, 'incompatible-lender');
     const installLog = join(root, 'install-log');
@@ -81,30 +208,34 @@ appendFileSync(${JSON.stringify(installLog)}, JSON.stringify({
 mkdirSync('node_modules', { recursive: true });
 writeFileSync('node_modules/installed.txt', 'basis dependency');
 ` });
-    const env = {
+    const baseInstallEnv = {
       ...baseEnv, PATH: [binDir, dirname(process.execPath), baseEnv.PATH].join(delimiter),
       HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
-      HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+      HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: storage,
+      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
-      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_ENV_FILE: '',
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'), HAPPIER_STACK_ENV_FILE: '',
       HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
       HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
-      HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+      HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0',
+      npm_execpath: '', npm_node_execpath: '',
     };
-    env.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(repoDir, env);
+    baseInstallEnv.FIXTURE_DEPENDENCY_WRITER = resolveDependencyRefreshLockPath(repoDir, baseInstallEnv);
     for (const checkout of [repoDir, workerRepoDir]) {
       await mkdir(checkout);
       await writeFile(join(checkout, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
       await writeFile(join(checkout, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
       await writeFile(join(checkout, 'pnpm-lock.yaml'), `# ${checkout}\n`);
     }
+    await mkdir(join(repoDir, '.happier'));
+    await writeFile(join(repoDir, '.happier/command-replica.json'), renderCommandReplicaOwner({ repoDir, executorRepoDir: workerRepoDir }));
     const uiDir = join(repoDir, 'apps/ui');
     await mkdir(uiDir, { recursive: true });
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({
       name: '@happier-dev/app', scripts: { 'postinstall:real': 'node postinstall.mjs' },
     }));
     const cancellation = new AbortController();
-    const invoke = async () => await withRemoteValidationDependencies({
+    const invoke = async (env = baseInstallEnv) => await withRemoteValidationDependencies({
       repoDir, workerRepoDir, env, signal: AbortSignal.any([t.signal, cancellation.signal]), log: () => {},
     }, async ({ borrowed, env: payloadEnv }) => {
       assert.equal(borrowed, true);
@@ -117,9 +248,31 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
       assert.equal(await readFile(join(repoDir, uiOutput), 'utf8'), 'prepared by UI postinstall');
       return await readFile(join(repoDir, 'node_modules/installed.txt'), 'utf8');
     });
+    await assert.rejects(invoke(), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    // Exact phase workers already own their validation slot when preparing a basis.
+    await runHostAdmittedTask({ className: 'focused-validation', repoDir, env: baseInstallEnv },
+      async admittedEnv => {
+        await assert.rejects(invoke(admittedEnv), { code: 'HSTACK_DISK_UNAVAILABLE' });
+      });
+    await assert.rejects(access(installLog), { code: 'ENOENT' });
+    assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env: baseInstallEnv }), false);
+    stagingCapacity = 60_000_000_000;
+    availableMemoryKiB = 1;
+    requestedClasses.length = 0;
     let settled = false;
     const cold = invoke().then(value => ({ value }), error => ({ error })).finally(() => { settled = true; });
-    let warm;
+    const replicaHeld = Promise.withResolvers();
+    const releaseReplica = Promise.withResolvers();
+    const coldWaitingForReplica = Promise.withResolvers();
+    const write = process.stderr.write;
+    t.mock.method(process.stderr, 'write', function (chunk, ...args) {
+      const message = String(chunk);
+      if (message.includes(baseInstallEnv.FIXTURE_DEPENDENCY_WRITER) && message.includes('waiting for dependency refresh lock')) {
+        coldWaitingForReplica.resolve();
+      }
+      return write.call(this, chunk, ...args);
+    });
+    let warm, precedingValidation;
     try {
       while (!settled && broker.status().waitingCount === 0) await delay(10, undefined, { signal: t.signal });
       if (settled) {
@@ -132,9 +285,29 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
         assert.fail(`basis installation ran before admission: ${launches.trim()}`);
       }
       assert.equal(broker.status().waitingCount, 1, 'a mismatched lender must send the real basis install to admission');
-      assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env }), false);
+      assert.equal(isDependencyRefreshLockActive({ installDir: repoDir, env: baseInstallEnv }), false);
       await assert.rejects(access(installLog), { code: 'ENOENT' });
+      // Another replica validation can acquire the view while the cold run is
+      // queued for capacity. It retains the writer through its read payload.
+      precedingValidation = withDependencyRefreshLock({ installDir: repoDir, env: baseInstallEnv, signal: t.signal }, async () => {
+        replicaHeld.resolve();
+        await releaseReplica.promise;
+      });
+      await replicaHeld.promise;
       availableMemoryKiB = totalMemoryKiB;
+      await Promise.race([
+        coldWaitingForReplica.promise,
+        cold.then(() => assert.fail('the cold run must wait for the replica writer')),
+      ]);
+      await assert.rejects(access(installLog), { code: 'ENOENT' });
+      const unrelatedResult = await runAdmittedTask({
+        root: native.admissionRoot, machine: 'fixture', className: 'source-replica', floorKiB: 1024,
+        repoDir: workerRepoDir, env: baseInstallEnv, signal: t.signal, noWait: true,
+        cacheBaseDir: baseInstallEnv.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes: 4096,
+      }, async () => 'independent writer admitted');
+      assert.equal(unrelatedResult, 'independent writer admitted');
+      releaseReplica.resolve();
+      await precedingValidation;
       const { value, error } = await cold;
       if (error) throw error;
       assert.equal(value, 'basis dependency');
@@ -148,16 +321,18 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
         'the evaluator must drain its UI package manager in the same process group');
       assert.equal(postinstall.slot, launch.slot, 'UI postinstall inherits the basis installer grant');
       assert.equal(postinstall.writer, true);
-      assert.deepEqual(requestedClasses, ['dependency-install']);
+      assert.ok(requestedClasses.includes('dependency-install'));
+      const completedRequestCount = requestedClasses.length;
       while (broker.status().activeCount > 0) await delay(10, undefined, { signal: t.signal });
       availableMemoryKiB = 1;
       warm = invoke();
       assert.equal(await warm, 'basis dependency');
       assert.equal(await readFile(installLog, 'utf8'), installed);
-      assert.deepEqual(requestedClasses, ['dependency-install']);
+      assert.equal(requestedClasses.length, completedRequestCount, 'warm reuse requires no installer admission');
     } finally {
       cancellation.abort();
-      await Promise.allSettled([cold, warm]);
+      releaseReplica.resolve();
+      await Promise.allSettled([cold, warm, precedingValidation]);
     }
   });
 
@@ -387,8 +562,8 @@ test('cold worker dependency installation preserves the disk owner floor refusal
   const commandTemp = await mkdtemp('/var/tmp/hstack-');
   t.after(() => rm(commandTemp, { recursive: true, force: true }));
   const workerRepoDir = join(root, 'worker'), repoDir = join(root, 'replica');
-  const bin = join(root, 'bin'), scratchRoot = join(root, 'scratch');
-  await Promise.all([workerRepoDir, repoDir, bin, scratchRoot].map(path => mkdir(path)));
+  const bin = join(root, 'bin');
+  await Promise.all([workerRepoDir, repoDir, bin].map(path => mkdir(path)));
   for (const repo of [workerRepoDir, repoDir]) {
     await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
     await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
@@ -396,18 +571,22 @@ test('cold worker dependency installation preserves the disk owner floor refusal
   }
   await mkdir(join(workerRepoDir, 'node_modules'));
   await writeFile(join(workerRepoDir, 'node_modules/installed-tool'), 'admitted dependency');
-  await writeFile(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999936 64 100%% /\\n"\n', { mode: 0o700 });
   const installerStarted = join(root, 'installer-started');
   await writeFile(join(bin, 'pnpm'), `#!/bin/sh\nif [ "$1" = --version ]; then printf '12.14.0\\n'; exit 0; fi\nprintf invoked > '${installerStarted}'\nexit 91\n`, { mode: 0o700 });
-  withPatchedProcessEnv(t, { PATH: bin + delimiter + process.env.PATH, TMPDIR: scratchRoot });
-  // The modeled worker exposes no historical system scratch. All other
-  // filesystem observations, custody and reclamation logic remain real.
-  const readDirectory = fs.readdirSync;
-  const systemScratch = t.mock.method(fs, 'readdirSync', (path, ...args) =>
-    path === '/var/tmp' ? [] : readDirectory(path, ...args));
-  syncBuiltinESMExports();
-  t.after(() => { systemScratch.mock.restore(); syncBuiltinESMExports(); });
-  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+  const native = await installNativeAdmissionFixture({ root });
+  const memoryKiB = 64 * 1024 * 1024;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'fixture', availableBytes: 65_536, totalBytes: 1_000_000_000 }),
+  });
+  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: join(root, 'legacy.lock'),
+    sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+    readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+    readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
+  await broker.start();
+  t.after(() => broker.close());
+  const env = { ...buildNativeAdmissionFixtureEnv(), PATH: bin + delimiter + process.env.PATH,
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
+    HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture', HAPPIER_STACK_HOME_DIR: join(root, 'home'),
     HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'),
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp,
     HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '131072' };
@@ -419,12 +598,8 @@ test('cold worker dependency installation preserves the disk owner floor refusal
     assert.equal(await readFile(join(repoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
   });
   await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# cold dependency identity\n');
-  await assert.rejects(call(() => assert.fail('refused installation must never launch validation')), error => {
-    assert.equal(error.code, 'WORKER_DISK_FLOOR_NOT_MET');
-    assert.equal(error.minimumFreeBytes, 131072);
-    assert.equal(error.filesystems[0].availableBytes, 65536);
-    return true;
-  });
+  await assert.rejects(call(() => assert.fail('refused installation must never launch validation')),
+    { code: 'HSTACK_DISK_UNAVAILABLE' });
   await assert.rejects(access(installerStarted), { code: 'ENOENT' });
   await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
   assert.equal(await readFile(join(workerRepoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
@@ -589,6 +764,173 @@ test('finite worker validation keeps private links and caches and recovers inter
   assert.equal(await readFile(join(packetModules, 'private-install'), 'utf8'), 'fresh ordinary preparation');
   assert.deepEqual(await snapshot(lender), before);
   await assert.rejects(stat(interruptedTemp), { code: 'ENOENT' });
+});
+
+test('a parked worker command shares its pinned view and delays replacing its checkout view', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+  timeout: 15_000,
+}, async t => {
+  const { renderCommandReplicaOwner } = await import('./remote_commands.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-shared-reader-' });
+  const worker = join(root, 'worker');
+  const firstReplica = join(root, 'first');
+  const otherReplica = join(root, 'other');
+  const launcher = fileURLToPath(new URL('./remote_validation_dependency_view.mjs', import.meta.url));
+  const prepare = async (repo, identity) => {
+    await mkdir(join(repo, '.happier'), { recursive: true });
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# ' + identity);
+    await writeFile(join(repo, '.happier/command-replica.json'), renderCommandReplicaOwner({ repoDir: repo, executorRepoDir: worker }));
+    const protocol = join(repo, 'packages/protocol');
+    await mkdir(join(protocol, 'scripts'), { recursive: true });
+    await writeFile(join(protocol, 'package.json'), '{"name":"@happier-dev/protocol","type":"module"}');
+    await writeFile(join(protocol, 'scripts/generate-exports.mjs'), `
+      import witness from '@fixture/witness';
+      import { writeFile } from 'node:fs/promises';
+      export const prepareProtocolExports = ({ packageRoot }) => writeFile(packageRoot + '/prepared', witness);
+    `);
+  };
+  await prepare(worker, 'first installation');
+  await prepare(firstReplica, 'first installation');
+  await prepare(otherReplica, 'second installation');
+  const installLog = join(root, 'install-log');
+  const { binDir } = writeFakeBin({ root, name: 'pnpm', content: `#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+if (!process.argv.includes('install')) process.exit(97);
+const value = fs.readFileSync('pnpm-lock.yaml', 'utf8');
+fs.appendFileSync(${JSON.stringify(installLog)}, value + '\\n');
+fs.mkdirSync('node_modules/@fixture/witness', { recursive: true });
+fs.writeFileSync('node_modules/@fixture/witness/package.json', '{"name":"witness","version":"1.0.0","main":"index.cjs"}');
+fs.writeFileSync('node_modules/@fixture/witness/index.cjs', 'module.exports = ' + JSON.stringify(value));
+` });
+  const env = {
+    ...process.env, PATH: [binDir, dirname(process.execPath), process.env.PATH].join(delimiter),
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+    HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0', HAPPIER_STACK_SKIP_REFRESH_DEPS: '0',
+    HAPPIER_DEV_TARGET_EXECUTION: '0', HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+  };
+  for (const repoDir of [firstReplica, otherReplica]) {
+    await prepareRevisionInstall({ baseDir: repoDir, treesRoot: basisTreesRoot(env), workspaceDirs: ['packages/protocol'], env, signal: t.signal });
+  }
+  const fixture = `
+    const { execFileSync } = require('node:child_process');
+    const { readFileSync } = require('node:fs');
+    execFileSync(process.execPath, [${JSON.stringify(entry)}, '--prepare-protocol-exports', process.cwd()], { stdio: 'inherit' });
+    const read = () => readFileSync(require.resolve('@fixture/witness'), 'utf8');
+    console.log(require('@fixture/witness'));
+    const before = read();
+    if (process.argv[1] === 'park') {
+      process.stdin.resume();
+      process.stdin.on('end', () => { if (read() !== before) process.exitCode = 89; });
+    }
+  `;
+  const start = async (repo, mode) => {
+    const scratch = await mkdtemp('/var/tmp/hstack-');
+    t.after(() => rm(scratch, { recursive: true, force: true }));
+    const child = spawn(process.execPath, [launcher, repo, worker, '--', process.execPath, '-e', fixture, mode], {
+      cwd: repo, env: { ...env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch },
+    });
+    let stdout = '';
+    let stderr = '';
+    const ready = Promise.withResolvers();
+    child.stdout.on('data', data => {
+      stdout += data;
+      if (stdout.includes('\n')) ready.resolve(stdout.trim());
+    });
+    child.stderr.on('data', data => { stderr += data; });
+    const completed = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', code => {
+        ready.resolve(null);
+        resolve({ code, stdout: stdout.trim(), stderr });
+      });
+    });
+    return { ready: ready.promise, completed, release: () => child.stdin.end(), cancel: () => child.kill('SIGTERM') };
+  };
+  const parked = await start(firstReplica, 'park');
+  let compatible;
+  let different;
+  let replacement;
+  try {
+    const started = await parked.ready;
+    if (started === null) assert.fail((await parked.completed).stderr);
+    assert.equal(started, '# first installation');
+    const writerActiveDuringPayload = isDependencyRefreshLockActive({ installDir: firstReplica, env });
+    compatible = await start(firstReplica, 'read');
+    compatible.release();
+    different = await start(otherReplica, 'read');
+    different.release();
+    const pending = Symbol('compatible command waited for the parked payload');
+    const results = await Promise.race([Promise.all([compatible.completed, different.completed]), delay(4_000, pending, { ref: false })]);
+    assert.notEqual(results, pending, 'a matching command must finish while the first payload stays parked');
+    assert.equal(writerActiveDuringPayload, false, 'the payload must hold shared dependency custody');
+    assert.equal(results[0].code, 0, results[0].stderr);
+    assert.equal(results[0].stdout, '# first installation');
+    assert.equal(results[1].code, 0, results[1].stderr);
+    assert.equal(results[1].stdout, '# second installation');
+    assert.equal((await inspectDependencyRefresh({ installDir: firstReplica, env })).required, true,
+      'an ordinary read must not claim the borrowed publication as its own');
+    assert.equal(await readFile(join(firstReplica, 'packages/protocol/prepared'), 'utf8'), '# first installation');
+
+    const cancelled = await start(firstReplica, 'park');
+    try {
+      assert.equal(await cancelled.ready, '# first installation');
+    } finally {
+      cancelled.cancel();
+    }
+    const cancellation = await cancelled.completed;
+    assert.equal(cancellation.code, 1, cancellation.stderr);
+    assert.match(cancellation.stderr, /ABORT_ERR/u);
+
+    await writeFile(join(firstReplica, 'pnpm-lock.yaml'), '# second installation');
+    replacement = await start(firstReplica, 'read');
+    replacement.release();
+    const waitForWriter = async () => {
+      while (!isDependencyRefreshLockActive({ installDir: firstReplica, env })) await delay(25, null, { signal: t.signal });
+    };
+    await Promise.race([waitForWriter(), replacement.ready.then(() => assert.fail('an incompatible view mounted while a reader was active'))]);
+  } finally {
+    parked.release();
+    await Promise.allSettled([parked.completed, compatible?.completed, different?.completed, replacement?.completed]);
+  }
+  assert.equal((await parked.completed).code, 0, (await parked.completed).stderr);
+  const replaced = await replacement.completed;
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.equal(replaced.stdout, '# second installation');
+  assert.equal(await readFile(join(firstReplica, 'packages/protocol/prepared'), 'utf8'), '# second installation');
+  assert.equal(await readFile(installLog, 'utf8'), '# first installation\n# second installation\n');
+
+  const protocolModules = join(firstReplica, 'packages/protocol/node_modules');
+  const remove = fsPromises.rm;
+  const failRetirement = t.mock.method(fsPromises, 'rm', async (path, ...args) => {
+    await remove(path, ...args);
+    // Interrupt the real checkout writer after one mounted scope disappeared.
+    if (path === protocolModules) throw Object.assign(new Error('interrupted mount retirement'), { code: 'EIO' });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(withDependencyRefresh({ installDir: firstReplica, env, signal: t.signal }, async () => {
+      assert.fail('refresh must not run through a partially retired view');
+    }), { code: 'EIO' });
+  } finally {
+    failRetirement.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await readSharedValidationView(firstReplica)).ready, false,
+    'the published root must stop admitting viewers before any scope disappears');
+  const recovered = await start(firstReplica, 'read');
+  recovered.release();
+  const recovery = await recovered.completed;
+  assert.equal(recovery.code, 0, recovery.stderr);
+  assert.equal(recovery.stdout, '# second installation');
+
+  await withDependencyRefresh({ installDir: firstReplica, env, signal: t.signal }, async () => {
+    await assert.rejects(access(protocolModules), { code: 'ENOENT' });
+    await mkdir(join(firstReplica, 'node_modules'));
+  });
+  assert.equal((await inspectDependencyRefresh({ installDir: firstReplica, env })).required, false);
 });
 
 for (const basis of ['matching', 'changed', 'linked']) {
@@ -798,17 +1140,23 @@ test('paired exact validation reuses private Prisma outputs only for matching ge
     const { generateServerClients } = await import('${new URL('../../testkit/core/server_generator_fixture.mjs', import.meta.url).href}');
     const { existsSync, readFileSync } = await import('node:fs');
     const read = path => existsSync(path) ? readFileSync(path) : null;
+    if (process.env.HAPPIER_BUILD_DB_PROVIDERS !== 'all') process.exit(25);
+    (await import('node:fs')).appendFileSync(process.env.HSTACK_TEST_GENERATOR_LOG + '.checks', 'x');
     if (readStaleServerGeneratedClients({ repoDir: process.cwd(), readSchema: read, readStamp: read }).length) {
       await generateServerClients(process.cwd());
     }
   `, { mode: 0o755 });
-  const run = async (name, expected) => {
-    const repoDir = join(root, name);
+  const run = async (name, expected, scoped = false) => {
+    const scratch = scoped ? await mkdtemp('/var/tmp/hstack-') : root;
+    if (scoped) t.after(() => rm(scratch, { recursive: true, force: true }));
+    const repoDir = join(scratch, name);
     await cp(basis, repoDir, { recursive: true, filter: path => !path.endsWith('/node_modules') });
     const proc = join(repoDir, 'apps/stack/scripts/utils/proc');
     await mkdir(proc, { recursive: true });
     await symlink(fileURLToPath(new URL('../proc/pm.mjs', import.meta.url)), join(proc, 'pm.mjs'));
-    await withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/cli', env, retainGeneratedClients: name === 'RED' }, async ({ borrowed }) => {
+    await withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/cli',
+      env: { ...env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch },
+      retainGeneratedClients: !scoped && name === 'RED', reuseWorkerClients: scoped }, async ({ borrowed }) => {
       assert.equal(borrowed, true);
       assert.deepEqual(await readGeneratedClientFields(repoDir), { default: expected, sqlite: ['id'], mysql: ['id'] });
       await writeFile(join(repoDir, 'apps/server/generated/default-client/index.js'), 'mutated by test');
@@ -827,6 +1175,20 @@ test('paired exact validation reuses private Prisma outputs only for matching ge
   await writeFile(join(basis, 'apps/server/scripts/generateClients.ts'), '\n// generator edit\n', { flag: 'a' });
   await run('GREEN', ['owner']);
   assert.equal(await generations(), 5, 'schema and generator edits each require generation');
+
+  await run('RED', ['owner'], true);
+  env.HAPPIER_BUILD_DB_PROVIDERS = 'sqlite';
+  await run('GREEN', ['owner'], true);
+  await run('BASELINE', ['owner'], true);
+  assert.equal(await generations(), 6, 'separate command scratch reuses a pristine seed before each test writes');
+  assert.equal(await readFile(env.HSTACK_TEST_GENERATOR_LOG + '.checks', 'utf8'), 'x'.repeat(9),
+    'every checkout still runs its own provider freshness check');
+  await writeFile(join(basis, 'apps/server/scripts/generateClients.ts'), '\n// new generator\n', { flag: 'a' });
+  await run('GREEN', ['owner'], true);
+  assert.equal(await generations(), 7, 'a different generator cannot reuse the worker seed');
+  env.PRISMA_GENERATE_NO_ENGINE = '1';
+  await run('GREEN', ['owner'], true);
+  assert.equal(await generations(), 8, 'an overridden Prisma toolchain must prepare its own outputs');
 });
 
 test('borrowed server validation refreshes Prisma from the basis schema before launching', {

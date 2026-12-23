@@ -1,7 +1,10 @@
 import { appendHeartbeatDiagnostic } from './heartbeatDiagnostic.mjs';
+import { yieldVitestWriterAfterSetup } from '../../../scripts/testing/vitestNodeCommand.mjs';
 
 export default class VitestHeartbeatReporter {
   async onTestModuleStart(testModule) {
+    // The core suites build CLI and server dependencies in global setup.
+    await yieldVitestWriterAfterSetup();
     const diagnosticPath = process.env.HAPPIER_CI_DIAGNOSTIC_PATH;
     if (!diagnosticPath) return;
     await appendHeartbeatDiagnostic(diagnosticPath, {

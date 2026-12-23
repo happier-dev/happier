@@ -23,6 +23,12 @@ When you use **Save to library** from a layer’s menu, use **Editable parameter
 
 Use a Switch as the **Show when** setting for dependent fields. Fill hides those fields while the switch is off, and skips fields whose bound layers are fully locked.
 
+## Reuse library components and images
+
+In 0.3 development builds, open **Insert → Components**, choose a library, then choose **Components** or **Images** to place an item in the Work.
+
+A dot beside a placed component in **Layers** means a library update is available. Select a child bound to an editable parameter to focus its field. Choose **Update** to use the latest component while keeping matching local values, or **Reset overrides** to restore the latest library defaults. Use **Undo** to reverse an update, reset, or library image placement.
+
 ## Reset a placed component field
 
 Select a component placed from a library and open **Parameters**. Changed fields show **Reset**. Reset restores only that field to the placed component’s original value and can be undone. An image slot that originally had no picture has no Reset value.
@@ -46,11 +52,25 @@ Choose **Send to Social** to review the filled formats in the Social Composer. D
 3. Choose the format if the Work has multiple formats. Select any row to see its slide. On desktop, press a cell to edit it. On your phone, select a row in the **Rows** sheet to edit its values.
 4. Fix flagged values, then choose **Create slides**. With a template stored in Happier, choose **One Work per row** if each slide should open as its own Work. Studio points to the row and parameter when a value is missing or invalid.
 
+If some Works are created and other rows fail, Studio shows the result beside each row. Choose **Retry failed rows** to try those rows again. If Studio could not confirm a write, check Design Home for that Work before creating another copy.
+
 Choose **Ask agent to fill rows** to open Side Chat with the template’s parameter keys. Give the agent your brief, then copy its JSON into **Paste rows**.
 
 Choose **Download PNGs** to save one PNG per row in a ZIP file.
 
 Changing values and looking through previews leaves the original Work unchanged.
+
+## Review a Store update
+
+If you follow updates for a Store template and have edited your copy, choose **Update available** in Studio. On desktop, compare your saved copy with the new Store version side by side. On your phone, switch between the two above the preview.
+
+Read **What changed** before applying the update. **You edited this too** marks a part that changed in both versions. Choose **Keep mine as a separate copy** to keep your edited Work and open the new Store version separately. Choose **Replace my changes** to apply the new version to your current Work, or **Cancel** to keep editing.
+
+## Send a marked area to a Session
+
+In Studio, choose **Draw**, mark the area to change, add a note and choose **Send to session**. This opens a composer with a PNG of the marked area and its frames, plus the Work name and revision. It uses your Redesign Session preference or opens a new Session draft when none is set. Review the draft, then choose **Send** in the composer.
+
+The marks and note stay with their page and variant in the open Work until you choose **Clear**. If the composer could not open, choose **Retry**. For an image over your attachment size limit, mark a smaller area. A request waiting for approval stays visible without Retry. If Happier cannot confirm it opened the composer, check the destination before retrying.
 
 ## Related
 

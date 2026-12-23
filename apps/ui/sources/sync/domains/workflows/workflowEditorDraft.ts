@@ -5,6 +5,7 @@ import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } fr
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowDefinitionEditabilityV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { findLast } from '@/utils/findLast';
 
 export type WorkflowEditorDraft = WorkflowDefinitionDraftV1 & Readonly<{
   draftId: string;
@@ -66,6 +67,25 @@ export function createWorkflowEditorDraft(params: Readonly<{
   return setWorkflowFinalOutput({ ...draft, blocks: [firstStep] }, {
     kind: 'result', producer: { blockId: firstStep.id, scope: { kind: 'current' } }, path: [],
   });
+}
+
+const lastRootStepResult = (draft: WorkflowEditorDraft) => {
+  const last = findLast(draft.blocks, (block) => block.kind === 'step');
+  return last === undefined ? null : { kind: 'result', producer: { blockId: last.id, scope: { kind: 'current' } }, path: [] } as const;
+};
+
+/**
+ * A Workflow reports its last step until the person picks another result: when an edit changes which root step is
+ * last, a Result that was reporting the previous last step's whole result moves with it. Any other choice stays.
+ */
+export function followLastWorkflowStep(before: WorkflowEditorDraft, after: WorkflowEditorDraft): WorkflowEditorDraft {
+  if (before.blocks === after.blocks) return after;
+  const previous = lastRootStepResult(before);
+  const next = lastRootStepResult(after);
+  if (previous === null || next === null || next.producer.blockId === previous.producer.blockId
+    || !pluginJsonValuesEqual(before.finalOutput, previous)
+    || (after.finalOutput !== undefined && !pluginJsonValuesEqual(after.finalOutput, previous))) return after;
+  return setWorkflowFinalOutput(after, next);
 }
 
 export type WorkflowStarterExampleInsertion = Readonly<{

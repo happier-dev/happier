@@ -71,8 +71,7 @@ function StoreSavedPresetHandoff(
 }
 
 /**
- * "New preset" from the door: the provider picker the Presets page uses, kept in place so the item travels into the
- * new preset's editor already added. Its name is left for the editor to give (the provider's, as Add does).
+ * "New preset" keeps the shared picker in place so the item travels into the selected configuration's editor.
  */
 function StoreNewPresetHandoff(
   props: Readonly<{
@@ -113,6 +112,7 @@ function StoreNewPresetHandoff(
           serverId={props.serverId}
           presetOnly
           onSelectProvisioner={setSelection}
+          onSelectSetupOnly={serverId => setSelection({ serverId, provisioner: '' })}
         />
       </ItemList>
     );

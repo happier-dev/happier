@@ -17,6 +17,8 @@ export type AuthRouteStepAction = Readonly<{
     label: string;
     onPress: () => void;
     disabled?: boolean;
+    /** The owner's pending answer: the button shows the shared busy state while it holds. */
+    loading?: boolean;
     testID?: string;
     /** The primary's mark after its words: the forward arrow by default, another glyph, or `null` for none. */
     iconName?: IconName | null;
@@ -79,6 +81,7 @@ export function UnauthenticatedRouteStep(props: Omit<RouteStepProps, 'title'> & 
                 title={props.primary.label}
                 onPress={props.primary.onPress}
                 disabled={props.primary.disabled}
+                loading={props.primary.loading}
                 iconName={props.primary.iconName}
             />
             {props.secondary ? (

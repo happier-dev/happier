@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path';
 // the bytes actually committed to stable storage.
 const DIRECTORY_SYNC_UNSUPPORTED_CODES = new Set(['EINVAL', 'EISDIR', 'ENOTSUP']);
 
-async function syncOpenPath(path: string): Promise<void> {
-  const handle = await open(path, 'r');
+async function syncOpenPath(path: string, flags: 'r' | 'r+'): Promise<void> {
+  const handle = await open(path, flags);
   try {
     await handle.sync();
   } finally {
@@ -17,9 +17,16 @@ async function syncOpenPath(path: string): Promise<void> {
   }
 }
 
+async function syncFile(path: string): Promise<void> {
+  // Windows FlushFileBuffers requires a handle opened for writing.
+  await syncOpenPath(path, process.platform === 'win32' ? 'r+' : 'r');
+}
+
 async function syncDirectoryIfSupported(path: string): Promise<void> {
+  // Node's Windows directory handles do not support this sync operation.
+  if (process.platform === 'win32') return;
   try {
-    await syncOpenPath(path);
+    await syncOpenPath(path, 'r');
   } catch (error) {
     if (!DIRECTORY_SYNC_UNSUPPORTED_CODES.has(String((error as NodeJS.ErrnoException).code ?? ''))) throw error;
   }
@@ -30,7 +37,7 @@ export async function syncPersonalHomeParentDirectory(path: string): Promise<voi
 }
 
 export async function syncPersonalHomeFileAndParent(path: string): Promise<void> {
-  await syncOpenPath(path);
+  await syncFile(path);
   await syncPersonalHomeParentDirectory(path);
 }
 
@@ -58,7 +65,7 @@ export async function syncPersonalHomeTree(
     throw new Error(`Personal Home restore candidate must not be a symbolic link: ${path}`);
   }
   if (!info.isDirectory()) {
-    await syncOpenPath(path);
+    await syncFile(path);
     return;
   }
   for (const name of await readdir(path)) await syncPersonalHomeTree(join(path, name), options);
@@ -73,14 +80,14 @@ export async function renamePersonalHomePathDurably(sourcePath: string, targetPa
 }
 
 export async function replacePersonalHomeFileDurably(temporaryPath: string, targetPath: string): Promise<void> {
-  await syncOpenPath(temporaryPath);
+  await syncFile(temporaryPath);
   await rename(temporaryPath, targetPath);
   await syncPersonalHomeParentDirectory(targetPath);
 }
 
 /** Publishes a completed sibling temporary file without ever replacing caller-owned bytes. */
 export async function publishPersonalHomeFileNoClobberDurably(temporaryPath: string, targetPath: string): Promise<void> {
-  await syncOpenPath(temporaryPath);
+  await syncFile(temporaryPath);
   await link(temporaryPath, targetPath);
   await syncPersonalHomeParentDirectory(targetPath);
   await unlink(temporaryPath);

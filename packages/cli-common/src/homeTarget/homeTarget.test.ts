@@ -8,6 +8,7 @@ import {
   createTransferableHomeTargetInput,
   parseHomeTargetInput,
   parseResolvedHomeTarget,
+  resolveHomeCertificateTarget,
   resolveHomeTarget,
   type SavedHomeTargetProfile,
 } from './homeTarget.js';
@@ -24,6 +25,17 @@ const descriptor = {
 };
 
 describe('Home target input and resolution', () => {
+  it('uses a declared HTTPS gateway when the saved default is only the authentication audience', () => {
+    expect(resolveHomeCertificateTarget({ descriptor, savedApplicationUrl: descriptor.canonicalServerUrl })).toEqual({
+      status: 'ready',
+      applicationUrl: 'https://route.example.test',
+    });
+    expect(resolveHomeCertificateTarget({
+      descriptor,
+      selectedApplicationUrl: 'https://route.example.test:8443',
+    })).toEqual({ status: 'unavailable', reason: 'no_approved_application_origin' });
+  });
+
   it('transfers URL profiles without the controller-local route', async () => {
     const target = await resolveHomeTarget({
       input: { kind: 'https_url', url: 'https://home.example.test', localUrl: 'http://127.0.0.1:3010' },

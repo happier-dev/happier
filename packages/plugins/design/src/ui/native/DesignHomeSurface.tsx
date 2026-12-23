@@ -58,12 +58,13 @@ import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui'
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { listDesignArtifacts } from '../designArtifactReads.js';
 import { duplicateDesignArtifact } from '../designArtifactWrites.js';
-import { designProjectLabel, listDesignProjects } from '../designProjects.js';
+import { listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
   designStudioSystemsPath,
   designStudioSystemPath,
   designStudioWorkPath,
+  openDesignStudio,
   readDesignSocialDraft,
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
@@ -106,7 +107,6 @@ import {
   designExecute,
   errorText,
   handOffDesignRedesign,
-  openDesignStudio,
   type DesignCreateWorkOptions,
   type RedesignHandoff,
   type RedesignSource,
@@ -125,11 +125,6 @@ const KIND_ARTIFACT: Readonly<Record<DesignCatalogKind, string>> = {
 const KIND_TITLE: Readonly<Record<DesignCatalogKind, string>> = {
   work: 'Design works',
   system: 'Design systems',
-};
-/** Works and Design systems read as one catalog (lab Home "Designs"): one group, ordered by the chosen sort. */
-const GROUPS = {
-  axis: [{ key: 'designs', title: 'Designs' }],
-  groupOf: () => 'designs',
 };
 /** A listed design with its cover, once that is read. */
 type HomeRow = DesignCatalogRow & Readonly<{ cover?: DesignCover }>;
@@ -170,7 +165,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         const result = await listDesignArtifacts(
           designExecute(hostApi),
           KIND_ARTIFACT[kind],
-          {},
+          { includeBinaryBodyPresence: true },
           signal ? { signal } : { signal: new AbortController().signal },
         );
         const { rows } = readDesignCatalogPage(
@@ -220,7 +215,7 @@ function useProjectLabels(
             new Map(
               projects.map((project) => [
                 project.projectKey,
-                designProjectLabel(project.label),
+                project.label,
               ]),
             ),
           );
@@ -424,30 +419,41 @@ function HomeFolderRail(props: Readonly<{
 const HOME_CARD_MIN_WIDTH = 220;
 /** Two covers share the phone catalog's row (lab home-home-390). */
 const HOME_PHONE_CARD_MIN_WIDTH = 160;
-/** The narrowest folder card (a mark, a name and a count): two still share a phone's row (lab home-home-390). */
-const HOME_FOLDER_MIN_WIDTH = 150;
+function homeCatalogCardMinWidth(stacked: boolean): number {
+  return stacked ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH;
+}
 
 /** Home's enclosing folder split owns when the catalog fills the phone; Collection still owns its grid geometry. */
 function HomeCatalog(props: Omit<CollectionProps<HomeRow>, 'minCardWidth'>) {
   const layout = useHappierCollectionLayout();
-  return <Collection {...props} minCardWidth={layout?.mode === 'stacked' ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH} />;
+  const stacked = layout?.mode === 'stacked';
+  return <Collection
+    {...props}
+    minCardWidth={homeCatalogCardMinWidth(stacked)}
+    scroll={stacked ? 'page' : props.scroll}
+  />;
 }
 
 /** The folders inside the open place, before its designs (lab Home "Folders N"): one press opens a folder. */
 function HomeFolderCards(props: Readonly<{
   folders: readonly DesignFolder[];
   tree: DesignFolderTree;
+  canCollapse: boolean;
+  expanded: boolean;
+  onExpandedChange(expanded: boolean): void;
   onOpen(folderId: string): void;
 }>) {
+  const layout = useHappierCollectionLayout();
+  const stacked = layout?.mode === 'stacked';
+  const collapsible = stacked && props.canCollapse;
   if (props.folders.length === 0) return null;
   return (
     <Stack gap="small" testID="design.home.folders.cards">
-      <Row gap="small">
-        <Text variant="heading" value="Folders" />
-        <Text variant="heading" tone="secondary" value={String(props.folders.length)} />
-      </Row>
-      {/* Compact folder cards, four to a desktop row and two to a phone's, above the designs. */}
-      <Columns columns={4} minColumnWidth={HOME_FOLDER_MIN_WIDTH} gap="small" rowGap="small" testID="design.home.folders.grid">
+      <ContentInset>
+        <NavigationList.Group title="Folders" presentation="section" count={props.folders.length}
+          {...(collapsible ? { expanded: props.expanded, onExpandedChange: props.onExpandedChange } : {})} />
+      </ContentInset>
+      {!collapsible || props.expanded ? <Columns presentation="collectionCards" minColumnWidth={homeCatalogCardMinWidth(stacked)} testID="design.home.folders.grid">
         {props.folders.map((folder) => {
           const count = designCount(props.tree.count(folder.id), 'item');
           return (
@@ -469,7 +475,7 @@ function HomeFolderCards(props: Readonly<{
             </Column>
           );
         })}
-      </Columns>
+      </Columns> : null}
     </Stack>
   );
 }
@@ -642,15 +648,22 @@ function RedesignFlowSheet({
     setSending(true);
     setHandoff(undefined);
     void onRedesign(source)
-      .then(setHandoff, (error) =>
-        setHandoff({ outcome: errorText(error, 'The request could not be sent.') }),
+      .then((answer) => {
+        // The new Session's composer holds the request now, so the sheet makes way for it.
+        if (answer.newDraftOpened) {
+          if (source.kind === 'url') setDraft('');
+          onOpenChange(false);
+        } else setHandoff(answer);
+      }, (error) =>
+        setHandoff({ delivered: false, outcome: errorText(error, 'The request could not be sent.') }),
       )
       .finally(() => setSending(false));
   };
   return (
     <FlowSheet
       open={open}
-      onOpenChange={onOpenChange}
+      // A request on its way keeps its sheet, as the disabled Cancel says: its answer lands here.
+      onOpenChange={(next) => { if (!sending) onOpenChange(next); }}
       title="Redesign a live page"
       subtitle="A URL, an image or an app window. Your configured Session rebuilds it as editable frames."
       testID="design.home.redesign.sheet"
@@ -668,7 +681,9 @@ function RedesignFlowSheet({
               onPress={() =>
                 onOpenSession(session).then(
                   () => onOpenChange(false),
-                  (error) => setHandoff({ session, outcome: errorText(error, 'The Session could not be opened.') }),
+                  (error) => setHandoff(current => current && current === handoff
+                    ? { ...current, outcome: errorText(error, 'The Session could not be opened.') }
+                    : current),
                 )
               }
               testID="design.home.redesign.open"
@@ -715,6 +730,7 @@ function RedesignFlowSheet({
             setDraft(value);
             setHandoff(undefined);
           }}
+          disabled={sending}
           testID="design.home.redesign.url"
         /> : null}
       </Stack>
@@ -781,6 +797,7 @@ export function DesignHomePage({
     [folders.index.folders, folders.index.placements, rows],
   );
   const [chosenFolder, setChosenFolder] = useState<string | null>(null);
+  const [expandedFolder, setExpandedFolder] = useState<string | null | undefined>(undefined);
   // A folder deleted elsewhere closes back to All designs.
   const openFolder =
     chosenFolder !== null && tree.byId.has(chosenFolder) ? chosenFolder : null;
@@ -939,7 +956,6 @@ export function DesignHomePage({
   const model = useHappierCollection<HomeRow>({
     items: visibleRows,
     keyOf,
-    groups: GROUPS,
     order: compareDesignCatalogRows(sort),
     openKey: null,
     onOpenChange: (key) => {
@@ -950,8 +966,17 @@ export function DesignHomePage({
       if (row) openRow(row);
     },
   });
-  const anatomy = useMemo<CollectionAnatomy<HomeRow>>(
-    () => ({
+  const anatomy = useMemo<CollectionAnatomy<HomeRow>>(() => {
+    const description = (row: HomeRow, compact: boolean) => {
+      const { cover } = row;
+      if (row.kind === 'system')
+        return cover?.kind === 'system' ? designSystemMeta(cover.face) : 'Design system';
+      return [
+        projectLabel(row) ?? (compact ? 'No Project' : 'Not linked to a Project'),
+        cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
+      ].filter(Boolean).join(' · ');
+    };
+    return {
       // A grid card's face is its cover; the list keeps the kind's mark.
       glyph: (row) =>
         view === 'grid' ? null : (
@@ -961,37 +986,27 @@ export function DesignHomePage({
           </Stack>
         ),
       title: (row) => row.title,
-      description: (row) => {
-        const { cover } = row;
-        if (row.kind === 'system')
-          return cover?.kind === 'system' ? designSystemMeta(cover.face) : 'Design system';
-        return [
-          projectLabel(row) ?? 'Not linked to a Project',
-          cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
-        ]
-          .filter(Boolean)
-          .join(' · ');
-      },
+      description: (row) => description(row, false),
       preview: (row) => <HomeCover row={row} covers={covers} />,
       previewAspectRatio: COVER_ASPECT,
       age: (row) => designDateLabel(row.updatedAt) || null,
       card: {
+        description: (row) => <Text variant="meta" tone="secondary" numberOfLines={1} value={description(row, true)} />,
         facts: (row) =>
           row.team ? <Badge tone="neutral">Shared with Team</Badge> : null,
       },
       accessibilityLabel: (row) =>
         [
           row.title,
-          row.kind === 'system' ? 'Design system' : projectLabel(row),
+          description(row, false),
           row.team ? 'Shared with Team' : undefined,
         ]
           .filter(Boolean)
           .join(', '),
       testID: (row) => `design.home.${row.kind}.${row.id}`,
       columnTitles: { title: 'Name', age: 'Edited' },
-    }),
-    [covers, projectLabel, view],
-  );
+    };
+  }, [covers, projectLabel, view]);
 
   const firstRun =
     !works.catalog.pending &&
@@ -1138,22 +1153,9 @@ export function DesignHomePage({
           {failures}
           <CollectionToolbar
             slots={slots}
-            // The scope chips stand at every width (lab library-all): a short scope is the whole filter.
-            scope={scopeControl}
+            sectionSwitch={<>{slots.title}</>}
             refine={{
               label: 'Sort designs',
-              render: () => (
-                <Select
-                  presentation="menu"
-                  label="Sort designs"
-                  value={sort}
-                  options={DESIGN_CATALOG_SORTS.map(({ id, label }) => ({
-                    value: id,
-                    label,
-                  }))}
-                  onChange={(value) => setSort(value as DesignCatalogSort)}
-                />
-              ),
               foldedChoices: {
                 groups: [
                   {
@@ -1171,9 +1173,8 @@ export function DesignHomePage({
                 onSelect: (id) => setSort(id as DesignCatalogSort),
               },
             }}
-            // Folded, this menu holds Sort as well, so it keeps its name while the folders are unread or unavailable.
             more={{
-              label: 'More',
+              label: 'View options',
               items: folders.create ? [{ id: 'new-folder', label: 'New folder', icon: 'folder' }] : [],
               onSelect: () => {
                 // Folders show under All only, so the new one is in view once it is made.
@@ -1182,10 +1183,10 @@ export function DesignHomePage({
               },
             }}
             views={{
-              label: 'View',
+              label: 'View options',
               value: view,
               options: [
-                { value: 'grid', label: 'Grid' },
+                { value: 'grid', label: 'Grid', icon: 'grid' },
                 { value: 'list', label: 'List', icon: 'list' },
               ],
               onChange: (value) => setView(value === 'list' ? 'list' : 'grid'),
@@ -1200,8 +1201,17 @@ export function DesignHomePage({
               },
             }}
           />
+          {scopeControl}
           {folderPath}
-          <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder} />
+          <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder}
+            canCollapse={!search && visibleRows.length > 0}
+            expanded={expandedFolder === openFolder}
+            onExpandedChange={(expanded) => setExpandedFolder(expanded ? openFolder : undefined)} />
+          {visibleRows.length > 0 ? (
+            <ContentInset>
+              <NavigationList.Group title="Designs" presentation="section" count={visibleRows.length} />
+            </ContentInset>
+          ) : null}
         </>
       )}
     />
@@ -1227,7 +1237,10 @@ export function DesignHomePage({
       {createFolderOpen && folders.create ? (
         <DesignCreateFolderSheet
           onClose={() => setCreateFolderOpen(false)}
-          onCreate={(name) => folders.create!(name, openFolder)}
+          onCreate={async (name) => {
+            await folders.create!(name, openFolder);
+            setExpandedFolder(openFolder);
+          }}
         />
       ) : null}
       <RedesignFlowSheet

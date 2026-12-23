@@ -66,7 +66,8 @@ import type {
 } from '@happier-dev/protocol/spawnSession';
 import { CheckpointCodeRollbackResultSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
-import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
+import { isSessionStopConfirmed, SessionStopResultSchema, type SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionMetadataMutationFailureCodeV1, type SessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -90,7 +91,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { supportsSessionForkRequestId } from '@/utils/system/versionUtils';
 import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
-import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { executeAccountHomeCloudAction, executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
 import { log } from '@/log';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -1372,16 +1373,18 @@ export async function sessionStop(sessionId: string, stopIntent: SessionStopInte
 
 export async function sessionStopWithServerScope(
     sessionId: string,
-    opts: Omit<Parameters<typeof stopSessionUsingCanonicalStrategy>[0], 'sessionId' | 'recordStopHold'> & Readonly<{
+    opts: Omit<Parameters<typeof stopSessionUsingCanonicalStrategy>[0], 'sessionId' | 'recordStopHold' | 'stopAtHome'> & Readonly<{
         actionContext?: ActionExecutorContext;
+        account?: Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
     }>,
 ): Promise<SessionStopResponse> {
     let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     let stopResult: Awaited<ReturnType<typeof stopSessionUsingCanonicalStrategy>>;
     let holdFailure: SessionMetadataMutationFailureCodeV1 | undefined;
     try {
+        const requestId = opts.actionContext?.actionRequestId ?? randomUUID();
         const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, actionContext: opts.actionContext,
-            stopIntent: opts.stopIntent, requestId: randomUUID(), requestedAtMs: nowServerMs() });
+            stopIntent: opts.stopIntent, requestId, requestedAtMs: nowServerMs() });
         if (hold.kind === 'refused') throw new Error('Explicit Stop caller unavailable');
         let serverId = opts.scope?.serverId ?? opts.serverId ?? null;
         if (opts.stopIntent === 'explicit_stop' && !opts.scope) {
@@ -1394,6 +1397,17 @@ export async function sessionStopWithServerScope(
         stopResult = await stopSessionUsingCanonicalStrategy({
             ...opts, sessionId, serverId,
             ...(scope ? { scope } : {}), ...(isCurrent ? { isCurrent } : {}),
+            stopAtHome: async session => {
+                if (!scope) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                const account = opts.account ?? accountContext ?? (accountContext = await captureLazyActionAccountContext(
+                    scope.serverId, opts.signal, undefined, scope,
+                ));
+                const input = opts.stopIntent === 'explicit_stop' ? { sessionId } : { sessionId, stopIntent: opts.stopIntent };
+                return await executeAccountHomeCloudAction({
+                    account, actionId: SESSION_STOP_ACTION_ID_V1, input,
+                    sessionEncryptionMode: session.encryptionMode, requestId, context: opts.actionContext, signal: opts.signal,
+                });
+            },
             ...(hold.kind === 'hold' && accountLifetime ? { recordStopHold: async () => {
                 // The scoped metadata owner writes the hold. Physical Stop can still proceed if its write fails.
                 await getSyncSingleton().patchSessionMetadataWithRetry(sessionId,
@@ -1412,6 +1426,15 @@ export async function sessionStopWithServerScope(
             message: error instanceof Error ? error.message : 'Session Stop control unavailable' };
     } finally {
         accountContext?.dispose();
+    }
+    if ('homeAction' in stopResult) {
+        const { homeAction } = stopResult;
+        if (!homeAction.ok) return { ...homeAction, sessionId, stopped: false, success: false };
+        const receipt = SessionStopResultSchema.safeParse(homeAction.result);
+        if (!receipt.success || receipt.data.sessionId !== sessionId) {
+            return { ok: false, errorCode: 'outcome_unknown', sessionId, stopped: false, success: false };
+        }
+        return { ...receipt.data, success: isSessionStopConfirmed(receipt.data) };
     }
     if (!stopResult.success && stopResult.reason === 'refused') {
         return { ...stopResult.refusal, sessionId, stopped: false, success: false,

@@ -7,7 +7,8 @@ import { KeepStack, type KeepStackItem } from '@/components/sessions/keepOrLetGo
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import type { useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
+import type { MachineStorageResult } from '@/sync/domains/machines/storage/machineRpc';
+import type { useLocalHistoryDue, useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { t } from '@/text';
@@ -24,6 +25,7 @@ type SheetProps = Readonly<{
     rows: readonly LocalHistorySessionRowV1[];
     sources?: readonly LocalHistorySourceStatus[];
     target: Pick<ReturnType<typeof useMachineLocalHistory>, 'key' | 'keep' | 'letGo' | 'setNever'>;
+    beginDueReview: ReturnType<typeof useLocalHistoryDue>['beginReview'];
     onChanged?: () => void;
 }>;
 
@@ -37,6 +39,28 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     const [savingRetention, setSavingRetention] = React.useState(false);
     const [reads] = React.useState(() => ({ current: new Map<string, Promise<string | null>>() }));
     const lifetime = React.useRef<AbortController | null>(null);
+    const changes = React.useRef({ pending: 0, changed: false, finished: false });
+    const settleDueReview = React.useRef<((changed: boolean) => void) | null>(null);
+    const { beginDueReview, onChanged } = props;
+    const closeDuplicate = React.useEffectEvent(() => props.onClose());
+    const flush = React.useCallback(() => {
+        const batch = changes.current;
+        if (!batch.finished || batch.pending > 0 || !settleDueReview.current) return;
+        settleDueReview.current(batch.changed);
+        settleDueReview.current = null;
+        if (batch.changed) onChanged?.();
+        batch.changed = false;
+    }, [onChanged]);
+    const finish = React.useCallback(() => {
+        changes.current.finished = true;
+        flush();
+    }, [flush]);
+    React.useLayoutEffect(() => {
+        changes.current.finished = false;
+        settleDueReview.current = beginDueReview();
+        if (!settleDueReview.current) closeDuplicate();
+        return finish;
+    }, [beginDueReview, finish]);
     React.useEffect(() => () => {
         lifetime.current?.abort();
         lifetime.current = null;
@@ -83,12 +107,28 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         };
     }), [props.rows, sources]);
 
+    async function writeChange<T>(write: () => Promise<MachineStorageResult<T>>, changed: (value: T) => boolean) {
+        const batch = changes.current;
+        batch.pending += 1;
+        try {
+            const result = await write();
+            if (result.ok && changed(result.value)) batch.changed = true;
+            return result;
+        } finally {
+            batch.pending -= 1;
+            // A dismissed sheet still owns the outcome of every write it started.
+            flush();
+        }
+    }
+
     async function decide(item: KeepStackItem, choice: 'keep' | 'letGo') {
         const row = rows.get(item.id);
         if (!row || (choice === 'letGo' && !row.kept)) return { ok: true as const };
-        const result = await props.target[choice]([{ source: row.source, remoteSessionId: row.remoteSessionId }]);
+        const result = await writeChange(
+            () => props.target[choice]([{ source: row.source, remoteSessionId: row.remoteSessionId }]),
+            value => value.changed > 0,
+        );
         if (!result.ok) return { ok: false as const, message: localHistoryFailureMessage(result) };
-        props.onChanged?.();
         return { ok: true as const };
     }
 
@@ -109,12 +149,12 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
                     confirmText: label, signal: controller.signal,
                 });
                 if (!accepted || controller.signal.aborted) return;
-                const result = await props.target.setNever(sourceRef);
+                const result = await writeChange(() => props.target.setNever(sourceRef), () => true);
                 if (!result.ok) {
                     Modal.alert(t('machineStorage.localHistory.changeFailed'), localHistoryFailureMessage(result));
                     return;
                 }
-                props.onChanged?.();
+                finish();
                 props.onClose();
             } finally {
                 setSavingRetention(false);
@@ -135,7 +175,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
                 : <KeepStack items={items} onKeep={item => decide(item, 'keep')} onLetGo={item => decide(item, 'letGo')}
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
                     renderDeckFooter={renderRetentionChoice}
-                    onComplete={() => setDone(true)} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}
+                    onComplete={() => { finish(); setDone(true); }} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}
                     letGoHint={t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
         </KeepOrLetGoFrame>
     );

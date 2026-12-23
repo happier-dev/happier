@@ -711,6 +711,37 @@ export function readSavedSecretTransferSourceV1(settings: Readonly<Record<string
   return { secrets, complete: sourceComplete && secrets.length === raw.length, ...source };
 }
 
+/**
+ * An older secret this Account can't open. It keeps its old copy untouched and holds up nothing else: the import is
+ * complete without it.
+ */
+export type SavedSecretUnreadableImportV1 = Readonly<{ secretId: string; name: string; updatedAt: number }>;
+
+/**
+ * Whether an Account Settings document still carries a secret that only its import turns into a Saved Secret (0.2 kept
+ * them in the document). Answered from the document alone, so a reader that shows no values can ask it for free.
+ *
+ * `unreadable` names the ones an import already found it can't open: they stay in the document and are not due again.
+ */
+export function hasLegacySavedSecretSourceV1(settings: Readonly<Record<string, unknown>>,
+  unreadable: readonly SavedSecretUnreadableImportV1[] = []): boolean {
+  const source = readSavedSecretTransferSourceV1(settings);
+  return source.secrets.some(secret => !unreadable.some(known => known.secretId === secret.id && known.updatedAt === secret.updatedAt)) || source.inferenceCredential !== undefined
+    || source.legacyChatCredential !== undefined || Boolean(source.legacyVoiceCredentials?.length);
+}
+
+/** An older secret still in the document: one its import has yet to bring over, or one this Account can't open. */
+export type RemainingLegacySavedSecretV1 = Readonly<{ secretId?: string; name: string; status: 'pending' | 'unreadable' }>;
+
+/** What a value-free list still has to mention, by name, so it never passes for the whole Account. */
+export function listRemainingLegacySavedSecretsV1(settings: Readonly<Record<string, unknown>>,
+  unreadable: readonly SavedSecretUnreadableImportV1[] = []): RemainingLegacySavedSecretV1[] {
+  const source = readSavedSecretTransferSourceV1(settings);
+  return [...source.secrets.map(({ id, name }): RemainingLegacySavedSecretV1 => ({ secretId: id, name,
+    status: unreadable.some(known => known.secretId === id) ? 'unreadable' : 'pending' })),
+  ...(source.inferenceCredential ? [{ name: source.inferenceCredential.displayName, status: 'pending' as const }] : [])];
+}
+
 /** Receipt of the exact predecessor carrier, not a synthesized Settings record. */
 function readLegacyVoiceTransferCredentialsV1(
   settings: Readonly<Record<string, unknown>>,

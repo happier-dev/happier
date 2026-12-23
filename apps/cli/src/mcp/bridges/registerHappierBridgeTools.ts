@@ -1,11 +1,10 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import { ErrorCode, McpError, type ProgressNotification, type RequestMeta } from '@modelcontextprotocol/sdk/types.js';
+import { SdkErrorCode, SdkError } from "@/mcp/sdk/client";
+import type { Client, RequestOptions, ProgressNotification, RequestMeta } from "@/mcp/sdk/client";
 
 type BridgeRequestExtra = Readonly<{
   signal?: AbortSignal;
   _meta?: RequestMeta;
-  sendNotification?: (notification: ProgressNotification) => Promise<void>;
+  notify?: (notification: ProgressNotification) => Promise<void>;
 }>;
 
 export type HappierBridgeCallOptions = Readonly<{
@@ -30,15 +29,15 @@ export function forwardHappierBridgeTool(
 }
 
 function forwardTool(name: string, callHttpTool: HappierBridgeToolCaller) {
-  return async (args: unknown, extra?: BridgeRequestExtra) => {
+  return async (args: unknown, extra?: BridgeRequestExtra): ReturnType<Client['callTool']> => {
     const progressToken = extra?._meta?.progressToken;
     const pendingProgressNotifications: Promise<void>[] = [];
     const onprogress = (
       (typeof progressToken === 'string' || typeof progressToken === 'number')
-      && typeof extra?.sendNotification === 'function'
+      && typeof extra?.notify === 'function'
     )
       ? (progress: Readonly<{ progress: number; total?: number; message?: string }>) => {
-        const notification = extra.sendNotification?.({
+        const notification = extra.notify?.({
           method: 'notifications/progress',
           params: { ...progress, progressToken },
         }).catch((error) => {
@@ -67,7 +66,7 @@ function forwardTool(name: string, callHttpTool: HappierBridgeToolCaller) {
           { type: 'text', text: `Failed to call tool ${name}: ${error instanceof Error ? error.message : String(error)}` },
         ],
         isError: true,
-        ...(error instanceof McpError && error.code === ErrorCode.RequestTimeout
+        ...(error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout
           ? { structuredContent: { code: error.code } }
           : {}),
       };

@@ -40,7 +40,9 @@ type DestinationRouter = ReturnType<typeof useRouter> & {
     redirect: ReturnType<typeof useRouter>['replace'];
     replaceAdmitted: ReturnType<typeof useRouter>['replace'];
     pushRetainingCurrent: ReturnType<typeof useRouter>['push'];
+    canReturnToRetained?: () => boolean;
     returnToRetained?: () => boolean;
+    returnTo?: DestinationNavigation['returnTo'];
     retainCurrent: () => void;
 };
 
@@ -266,6 +268,7 @@ function DestinationNavigationChrome(props: Readonly<{
     }), [identityKey, publishTitle, titlePublication]);
     const identityPublisher = React.useMemo(() => publicationOnly ? { setPageTitle: publisher.setPageTitle } : publisher, [publicationOnly, publisher]);
     const canGoBack = props.navigation?.canGoBack?.() ?? false;
+    const showsDefaultBack = canGoBack && options.headerBackVisible !== false;
     const tintColor = options.headerTintColor ?? theme.colors.chrome.header.foreground;
     const chromeShown = props.phone && options.headerShown !== false;
     // Only the trailing actions are lent: `headerLeft` is the hidden header's way back, which the page header's
@@ -289,11 +292,11 @@ function DestinationNavigationChrome(props: Readonly<{
     </DestinationHeaderOptionsContext.Provider>;
     return <DestinationHeaderOptionsContext.Provider value={updateOptions}>
         <NavigationTitleChromeProvider showsTitle={chromeShown} pageTopOpen={props.phone && !chromeShown}
-            showsBack={chromeShown && Boolean(hasChrome) && Boolean(options.headerLeft || back || options.headerFallbackLeft || canGoBack)} publisher={publisher}>
+            showsBack={chromeShown && Boolean(hasChrome) && Boolean(options.headerLeft || back || options.headerFallbackLeft || showsDefaultBack)} publisher={publisher}>
             {chromeShown && hasChrome ? <View testID="workspace-destination-header">
                 <Header title={titleNode}
                     subtitle={(options as Readonly<{ headerSubtitle?: string }>).headerSubtitle}
-                    headerLeft={options.headerLeft ? () => options.headerLeft!({ tintColor, canGoBack }) : () => back ?? options.headerFallbackLeft?.({ tintColor, canGoBack }) ?? (canGoBack
+                    headerLeft={options.headerLeft ? () => options.headerLeft!({ tintColor, canGoBack }) : () => back ?? options.headerFallbackLeft?.({ tintColor, canGoBack }) ?? (showsDefaultBack
                         ? <DefaultBackButton tintColor={tintColor} onPress={() => props.navigation?.back()} /> : null)}
                     headerRight={options.headerRight ? () => options.headerRight!({ tintColor, canGoBack }) : undefined} />
             </View> : null}
@@ -361,7 +364,7 @@ export function useDestinationGlobalParams<T extends Record<string, string | str
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
     const focused = useWorkspaceFocusedRoute();
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = useGlobalSearchParams();
+    const params = focused ? null : useGlobalSearchParams();
     if (focused) return focused.target.params as T;
     return params as T;
 }
@@ -381,8 +384,8 @@ export function useDestinationGlobalParamsSelector<T>(select: (params: Destinati
         route ? select(route.target.params) : NO_FOCUSED_SELECTION, [select]));
     // Without a focused tab Expo's route is current (no workspace leads it); it moves only on Expo navigation.
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = useGlobalSearchParams();
-    return focused === NO_FOCUSED_SELECTION ? select(params) : focused as T;
+    const params = focused === NO_FOCUSED_SELECTION ? useGlobalSearchParams() : null;
+    return focused === NO_FOCUSED_SELECTION ? select(params!) : focused as T;
 }
 const NO_FOCUSED_SELECTION: unique symbol = Symbol('no focused route');
 

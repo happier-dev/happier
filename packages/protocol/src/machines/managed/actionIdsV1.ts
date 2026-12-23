@@ -1,4 +1,6 @@
 import { MACHINE_REBOOT_ACTION_IDS } from '../rebootActionIdsV1.js';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from './acquireActionIdV1.js';
+export { MANAGED_ACQUIRE_ACTION_ID_V1 };
 /** Bound Setup continues the exact admitted acquisition or its explicit Retry. */
 export const MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1 = ['machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const;
 import { RPC_METHODS } from '../../rpc/methods.js';
@@ -111,7 +113,6 @@ export function isMachineSetupOperationActionIdV1(actionId: string): actionId is
 }
 
 export const MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 = 'machines.managed.bootstrap.retry';
-export const MANAGED_ACQUIRE_ACTION_ID_V1 = 'machines.managed.acquire';
 export const MANAGED_CANCEL_ACTION_ID_V1 = 'machines.managed.cancel';
 export const MANAGED_INSPECT_ACTION_ID_V1 = 'machines.managed.inspect';
 export const MANAGED_EXEC_ACTION_ID_V1 = 'machines.managed.exec';

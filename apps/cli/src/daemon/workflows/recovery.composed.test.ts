@@ -1,3 +1,5 @@
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
@@ -35,7 +37,7 @@ import {
 import { createWorkflowRunRecoveryReader, createWorkflowInvocationRecoveryFactWriter } from './recovery';
 import { createWorkflowInvocationRecoveryObserver } from './daemonRuntime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import type { AvailableAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -51,6 +53,9 @@ import { SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/ses
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { logger } from '@/ui/logger';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createReviewRecordPortV1, type ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 
 const accountId = 'account-1';
 const machineId = 'machine-1';
@@ -59,21 +64,25 @@ const now = '2026-09-08T12:00:00.000Z';
 const availability = { pause: false, resumeBoundary: false,
     restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] };
 
-it.each(['deny', 'approve', 'cancel', 'expiry'] as const)(
+it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry'] as const)(
   'retires cancelled Run approval custody once after a pushed %s receipt', async outcome => {
     const rootId = 'approval-root';
     const childId = 'approval-child';
+    // A built-in Action whose result stays with the person who approved it.
+    const privateActionId = outcome === 'approve_private' ? 'usage.sources.root.set' as const : null;
+    const actionId = privateActionId ?? 'example.workflow/actions/update';
+    const privateSource = { serverId: 'home', machineId, sourceId: 'old-root' };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
-      blocks: [{ kind: 'action', id: 'leaf', actionId: 'example.workflow/actions/update', input: {} }] };
+      blocks: [{ kind: 'action', id: 'leaf', actionId, input: {} }] };
     const kit = createWorkflowRunStorageTestkit({ accountId, runId, machineId, now, origin: { kind: 'direct' },
       acceptedEnvelope: directAcceptedEnvelope({ definition, materializedLeaves: [{ sourceKey: '$root', blockId: 'leaf',
-        kind: 'action', actionId: 'example.workflow/actions/update', actionInput: {}, authoredWorkspace: { kind: 'inherit' },
+        kind: 'action', actionId, actionInput: {}, authoredWorkspace: { kind: 'inherit' },
         selection: {}, executionTarget: { kind: 'session' },
         actionContract: { inputSchema: {}, outputSchema: { type: 'object', properties: { updated: { type: 'boolean' } },
           required: ['updated'], additionalProperties: false } } }] }) });
-    const execution = { kind: 'action' as const, actionId: 'example.workflow/actions/update',
+    const execution = { kind: 'action' as const, actionId,
       actionRequestId: 'invocation', localInputId: 'input', input: {},
-      output: { kind: 'approval_request_created', artifactId: 'receipt', actionId: 'action.invoke' } };
+      output: { kind: 'approval_request_created', artifactId: 'receipt', actionId: privateActionId ?? 'action.invoke' } };
     const seal = (root: boolean) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: root ? rootId : childId,
         sequence: root ? '0' : '1', parentRecordId: root ? null : rootId, memberOrdinal: '0', attempt: '0' },
@@ -89,7 +98,15 @@ it.each(['deny', 'approve', 'cancel', 'expiry'] as const)(
     let settled = false;
     let wake: (() => void) | undefined;
     const changed = new Promise<void>(resolve => { wake = resolve; });
-    const request = () => ({ v: 1, kind: 'plugin_target_action', status: !settled ? 'open'
+    const privateRequest = () => ApprovalRequestV2Schema.parse({ v: 2, status: settled ? 'executed' : 'open',
+      createdAtMs: 1, updatedAtMs: settled ? 3 : 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+      summary: 'Update', actionId: privateActionId, actionArgs: privateSource, approval: { flow: 'blocking', result: 'required' },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        serverIdentityId: 'home-identity', accountId, machineId, actionId: privateActionId, requestId: 'invocation',
+        caller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      ...(settled ? { decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: true, effectAttempted: true, result: {} } } : {}) });
+    const request = () => privateActionId ? privateRequest() : ({ v: 1, kind: 'plugin_target_action', status: !settled ? 'open'
       : outcome === 'deny' ? 'rejected' : outcome === 'cancel' ? 'canceled' : outcome === 'approve' ? 'executed' : 'failed',
       createdAtMs: 1, updatedAtMs: settled ? 3 : 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
       summary: 'Update', qualifiedActionId: execution.actionId, input: {}, secretInputPaths: [],
@@ -118,6 +135,7 @@ it.each(['deny', 'approve', 'cancel', 'expiry'] as const)(
     settled = true;
     wake?.();
     await vi.waitFor(() => expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' }));
+    if (privateActionId) expect(kit.rowById(childId)?.index.lifecycle).toBe('completed');
     const revision = kit.run().revision;
     await recover('control', undefined, runId);
     expect(kit.run().revision).toBe(revision);
@@ -589,10 +607,13 @@ function directAcceptedEnvelope(params: Readonly<{
   runId?: string;
   definition?: WorkflowDefinitionV1;
   materializedLeaves?: WorkflowMaterializedLeafV1[];
+  reviewRound?: ReviewRoundBindingV1;
   discussion?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
   sealMode?: { mode: 'plain' } | Pick<Extract<Parameters<typeof sealWorkflowAcceptedSnapshotStoredEnvelopeV1>[0], { mode: 'e2ee' }>, 'mode' | 'runDataKey' | 'randomBytes'>;
 }> = {}) {
-  const definition: WorkflowDefinitionV1 = params.definition ?? { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'agent.test', localId: 'test' } } }, blocks: [{
+  const definition: WorkflowDefinitionV1 = params.definition ?? { version: 1,
+    inputs: params.reviewRound ? [{ name: 'reviewRound', valueType: 'json', required: true }] : [],
+    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'agent.test', localId: 'test' } } }, blocks: [{
     kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' },
   }] };
   return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -602,7 +623,7 @@ function directAcceptedEnvelope(params: Readonly<{
       startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {},
       materializedLeaves: params.materializedLeaves ?? [{ sourceKey: '$root', blockId: 'step', kind: 'step',
         authoredWorkspace: { kind: 'inherit' }, selection: definition.defaults, executionTarget: { kind: 'session' } }],
-      source: { kind: 'inline' }, inputs: {}, machineId,
+      source: { kind: 'inline' }, inputs: params.reviewRound ? { reviewRound: params.reviewRound } : {}, machineId,
       executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' }, originalCommittedRevision: 'a'.repeat(40) },
       origin: { kind: 'direct', originSessionId: 'session-origin', ...(params.discussion ? { discussion: params.discussion } : {}) },
@@ -666,13 +687,18 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
     observationAvailable?: boolean;
     initialReason?: WorkflowProgressEnvelopeV1['reason'];
   }> = {}) {
+    const secret = new Uint8Array(32).fill(7);
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) },
     }) : undefined;
     const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes: (length: number) => new Uint8Array(length).fill(3) });
+    const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+    const census = encryption.witness.mode === 'e2ee' ? await createEncryptedWorkflowRunKeyCensusFixture({
+      accountId, runId, witness: encryption.witness, recoverySecret: secret, randomBytes,
+    }) : undefined;
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census, randomBytes });
     const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
       : { ...prepared.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(3) };
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
@@ -1471,6 +1497,68 @@ describe('workflow Run startup/reconnect recovery', () => {
     expect(first.run().workflowCustodyState).toBe('pending');
     expect(first.rowById(childId)?.index.lifecycle).toBe('completed');
     expect(second.run().workflowCustodyState).toBe('settled');
+  });
+
+  it('settles a later recovery page and queued Run when the first Review write fails', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const prepared = await records.start({ reviewId: 'stopped-review', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'workflow', reviewerIds: ['reviewer'], startedAt: 1 });
+    const rootId = 'cancelled-root';
+    const stoppedRun = async (id: string, reviewRound?: ReviewRoundBindingV1) => {
+      const kit = createWorkflowRunStorageTestkit({ accountId, runId: id, machineId, now, origin: { kind: 'direct' },
+        acceptedEnvelope: directAcceptedEnvelope({ runId: id, reviewRound }) });
+      await kit.execute({ operation: 'initialize', runId: id, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(rootId, id),
+        rootInvocation: { id: rootId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId: id, recordId: rootId,
+            sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root',
+            invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: rootId },
+        })) } });
+      kit.requestControl('cancelled');
+      return kit;
+    };
+    const blocked = await stoppedRun(runId, prepared.reviewRound);
+    const later = await stoppedRun('b053c588-e121-4265-bf9d-b815cae82381');
+    const hinted = await stoppedRun('028dbe2b-1599-4bf8-bb56-1c9a0d290fb7');
+    const kits = new Map([blocked, later, hinted].map(kit => [kit.run().id, kit]));
+    const candidate = (kit: typeof blocked) => ({ run: kit.run(), parentAttempt: 0 });
+    const writeStarted = createDeferred();
+    const finishWrite = createDeferred();
+    const unavailable = createReviewRecordPortV1({
+      read: async reviewId => reviewId === prepared.reviewRound.reviewId ? prepared.updateHandle : null,
+      create: async () => { throw new Error('Recovery cannot create a Review'); },
+      update: async () => {
+        writeStarted.resolve();
+        await finishWrite.promise;
+        return { ok: false, errorCode: 'version_mismatch' };
+      },
+    });
+    const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+      storage: { execute: async (operation, options) => {
+        if (operation.operation !== 'recovery.list') return await kits.get(operation.runId as string)!.execute(operation, options);
+        if (typeof operation.runId === 'string') return { candidates: [candidate(kits.get(operation.runId)!)] };
+        if (operation.cursor === 'next') return { candidates: [candidate(later)] };
+        return { candidates: [candidate(blocked)], nextCursor: 'next' };
+      } },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      reconcileInvocation: async () => { throw new Error('Stop must not launch work'); },
+      resolveReviewServices: async () => ({ records: unavailable }),
+    });
+    const warning = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warning.mockRestore());
+    const broad = recover('startup');
+    await Promise.race([writeStarted.promise, broad.then(() => { throw new Error('Review settlement was not attempted'); })]);
+    const outcomes = Promise.allSettled([broad, recover('control', undefined, runId), recover('control', undefined, hinted.run().id)]);
+    finishWrite.resolve();
+    const [broadOutcome, blockedOutcome, hintedOutcome] = await outcomes;
+    expect(later.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(hinted.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(broadOutcome.status).toBe('fulfilled');
+    expect(hintedOutcome.status).toBe('fulfilled');
+    expect(blockedOutcome).toMatchObject({ status: 'rejected', reason: { code: 'version_mismatch' } });
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('Review settlement'), { runId, errorCode: 'version_mismatch' });
+    expect(blocked.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
+    expect((await records.read(prepared.reviewRound.reviewId))?.rounds[0]?.state).toBe('running');
   });
 
   it.each(['transient', 'approval'] as const)('keeps return hints exact while another non-Session publication is %s and retains concurrent Run demand', async hold => {

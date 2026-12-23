@@ -194,6 +194,9 @@ export const Animated = {
         __getValue: () => (typeof left === 'number' ? left : left.__getValue())
             * (typeof right === 'number' ? right : right.__getValue()),
     }),
+    event: (_argMapping: unknown, config?: { listener?: (...args: unknown[]) => void }) => (
+        (...args: unknown[]) => config?.listener?.(...args)
+    ),
     createAnimatedComponent: (component: any) => component,
     timing: (_value: any, _config: any) => ({
         start: (cb?: any) => {

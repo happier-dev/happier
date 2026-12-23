@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_not_installed": "Not installed · get it from cua.ai/docs/lume",
   "machineLume.presentation.lume_transport": "Lume isn’t running · start it with lume serve",
   "machineLume.presentation.lume_http": "Connection unavailable",
-  "machineLume.presentation.lume_response": "Runtime response unavailable"
+  "machineLume.presentation.lume_response": "Runtime response unavailable",
+  "plugins.machine.lume.actions.prepare-build": "Prepare Lume base VM",
+  "plugins.machine.lume.actions.prepare-inspect": "Inspect Lume prepared image",
+  "plugins.machine.lume.actions.prepare-destroy": "Delete Lume prepared image",
+  "plugins.machine.lume.actions.install": "Install Lume",
+  "plugins.machine.lume.actions.check": "Check Lume availability",
+  "plugins.machine.lume.actions.options": "Read Lume image and storage choices",
+  "plugins.machine.lume.actions.acquire": "Create Lume guest",
+  "plugins.machine.lume.actions.reconcile": "Recover exact Lume guest acquisition",
+  "plugins.machine.lume.actions.bootstrap": "Resolve protected Lume SSH bootstrap",
+  "plugins.machine.lume.actions.inspect": "Inspect exact Lume guest",
+  "plugins.machine.lume.actions.power": "Change Lume guest power",
+  "plugins.machine.lume.actions.destroy": "Delete exact Lume guest"
 }

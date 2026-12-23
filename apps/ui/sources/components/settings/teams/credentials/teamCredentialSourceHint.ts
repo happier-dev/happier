@@ -1,3 +1,5 @@
+import { TeamCredentialSourceLocatorV1Schema, type TeamCredentialSourceLocatorV1 } from '@happier-dev/protocol/teams';
+
 import type { TeamCredentialSourceCandidatePresentationV1 } from '@/hooks/teams/composeTeamCredentialProviderSourceOffer';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
@@ -36,6 +38,15 @@ export function findTeamCredentialSourceCandidateForHint(
     hint: TeamCredentialSourceHint,
 ): TeamCredentialSourceCandidatePresentationV1 | null {
     return candidates.find((row) => row.candidate.offeredByResourceId === null && candidateMatchesHint(row, hint)) ?? null;
+}
+
+/** The hinted credential as the source owner's administration read addresses it. */
+export function teamCredentialSourceLocatorForHint(hint: TeamCredentialSourceHint): TeamCredentialSourceLocatorV1 {
+    return TeamCredentialSourceLocatorV1Schema.parse(hint.kind === 'connected_account'
+        ? { v: 1, kind: hint.kind, target: { kind: 'account', account: hint.account } }
+        : hint.kind === 'connected_pool'
+            ? { v: 1, kind: hint.kind, target: { kind: 'group', service: hint.service, groupId: hint.groupId } }
+            : { v: 1, kind: hint.kind, connectionId: hint.connectionId });
 }
 
 /** The resource through which this Team already offers the hinted credential, if it does. */

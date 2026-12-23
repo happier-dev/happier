@@ -5,7 +5,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { TextInput } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { SelectionListInputMirror } from './SelectionListInputMirror';
+import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX, SelectionListSearchHeaderLeadingSlot } from './SelectionListSearchHeaderLeadingSlot';
 import { SelectionListStartEllipsisInputValue } from './SelectionListStartEllipsisInputValue';
 import { selectionListTestId } from './_shared';
@@ -75,6 +77,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The projected plugin-ui theme uses s16 for a page-inset Collection row.
     searchGlyphOnPageEdge: {
         paddingStart: theme.space.s16 - SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX,
+    },
+    // The list is the page: the glyph's ink stands under the page title, the trailing controls end on the same inset.
+    searchOnPageTextEdge: {
+        paddingStart: HAPPIER_PAGE_METRICS.pageTextInsetPx - SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX,
+        paddingEnd: HAPPIER_PAGE_METRICS.pageTextInsetPx,
     },
     // Trailing controls (close, a filter) stand side by side on the field's line, the head row's icon-button rhythm.
     rightAdornment: {
@@ -282,6 +289,7 @@ export type SelectionListSearchHeaderProps = Readonly<{
  * the leading-slot transition.
  */
 export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps): React.ReactElement {
+    const pageTextEdge = React.useContext(SelectionListPageTextEdgeContext);
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const reducedMotion = useReducedMotionPreference();
@@ -445,7 +453,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     return (
         <Animated.View
             testID={props.testID}
-            style={[styles.container, !showBack && props.leadingSearchIcon !== false && styles.searchGlyphOnPageEdge, props.style, shakeStyle]}
+            style={[styles.container, !showBack && props.leadingSearchIcon !== false && styles.searchGlyphOnPageEdge, pageTextEdge && styles.searchOnPageTextEdge, props.style, shakeStyle]}
         >
             {props.leadingSearchIcon === false && !showBack ? null : <SelectionListSearchHeaderLeadingSlot
                 rootTestID={props.testID}

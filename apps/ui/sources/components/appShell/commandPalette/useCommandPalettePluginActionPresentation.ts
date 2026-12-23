@@ -7,7 +7,7 @@ import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/c
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { usePluginUiClientExecutableRegistrationRevision } from '@/components/plugins/reactNative/clientExecutableContributions';
-import { createPluginContributedActionController, type PluginContributedActionController, type PluginContributedActionCurrentSnapshot } from '@/components/plugins/actions/pluginContributedActionController';
+import { createPluginContributedActionController, type PluginContributedActionController, type PluginContributedActionCurrentSnapshot, type PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
 import { useSessionMachineControlTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -16,7 +16,7 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -25,9 +25,6 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { useMachineListForServerSelection } from '@/sync/domains/state/storage';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-
-// Both palette scopes present Action forms, including input types and Resources.
-const COMMAND_PALETTE_PROJECTION_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'familiesById.inputTypes', 'resourcesById'] as const;
 
 const selectAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
 const selectManageAffordances = (machines: readonly Machine[]) => JSON.stringify(machines.map(machine => [machine.id, canManageMachine(machine)]));
@@ -50,9 +47,9 @@ export function CommandPalettePluginActionProjectionDemand() {
     const demands = React.useMemo(() => {
         const byTarget = new Map<string, { target: MachineAdministrationTargetV1; sections: Set<string> }>();
         if (installed?.kind === 'available') for (const plugin of installed.plugins) for (const installation of plugin.installations) {
-            const declaration = installation.declaration;
-            // An unknown source-bound declaration cannot prove that it has no Actions.
-            if (declaration && !declaration.contributes?.actions?.some(hasGlobalPalettePlacement)) continue;
+            const { actionPlacements } = installation;
+            // A missing placement index cannot prove that a source-bound plugin has no palette Actions.
+            if (actionPlacements && !actionPlacements.some(hasGlobalPalettePlacement)) continue;
             const { serverIdentityId, machineId } = installation.materialization;
             const key = JSON.stringify([serverIdentityId, machineId]);
             let demand = byTarget.get(key);
@@ -60,9 +57,9 @@ export function CommandPalettePluginActionProjectionDemand() {
                 demand = { target: { serverIdentityId, machineId }, sections: new Set() };
                 byTarget.set(key, demand);
             }
-            // AppShell already presents complete mounted plugin slices while the rest
-            // of the Machine's catalogue stays passive.
-            for (const section of mountedPluginUiSections(plugin.pluginId)) demand.sections.add(section);
+            for (const section of slicePluginSections(PRESENTED_PLUGIN_SLICE_SECTIONS, plugin.pluginId)) {
+                demand.sections.add(section);
+            }
         }
         return [...byTarget].map(([key, { target, sections }]) => ({ key, target, sections: [...sections].sort() }));
     }, [installed]);
@@ -113,6 +110,7 @@ const CommandPaletteMachineActionProjectionDemand = React.memo(function CommandP
 export type CommandPalettePluginActionPresentation = Readonly<{
     controller: PluginContributedActionController;
     scope: 'global' | 'session';
+    descriptors?: readonly PluginContributedActionDescriptor[];
     signal: AbortSignal;
 }>;
 
@@ -148,7 +146,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         accountLifetime,
         machineId,
         serverId,
-        sections: COMMAND_PALETTE_PROJECTION_SECTIONS,
+        sections: PRESENTED_PLUGIN_SLICE_SECTIONS,
         enabled: demanded && activeSessionId !== null && machineId !== null,
         load: presented,
     });
@@ -314,10 +312,12 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         } satisfies PluginContributedActionController;
     }, [clientExecutableRegistrationRevision, manageAffordances]);
 
-    return React.useMemo(() => (
-        snapshot
-            ? { controller, scope, signal: actionScope.signal }
-            : undefined
-    ), [actionScope.signal, controller, scope, snapshot]);
+    return React.useMemo(() => {
+        if (!snapshot) return undefined;
+        // The modal's command publisher runs after commit. Resolve the visible
+        // descriptors here so the translation owner sees demand in this render.
+        const descriptors = presented ? controller.list({ placement: 'commandPalette', scope }) : undefined;
+        return { controller, scope, descriptors, signal: actionScope.signal };
+    }, [actionScope.signal, controller, presented, scope, snapshot]);
 }
 

@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,6 +80,23 @@ describe('invalid durable mutation startup quarantine', () => {
 
     afterEach(async () => {
         await rm(configurationMock.activeServerDir, { recursive: true, force: true });
+    });
+
+    it('quarantines unreadable recovered history without blocking ordinary mutations', async () => {
+        const validRow = createPersistedSessionEndRow('valid-session-end');
+        await writeRawOutbox([validRow]);
+        const queuePath = resolveSessionClientDurableMutationOutboxPath('session-1');
+        const historyDir = join(dirname(queuePath), 'recovered-history');
+        const historyPath = join(historyDir, basename(queuePath));
+        await mkdir(historyDir, { recursive: true });
+        await writeFile(historyPath, '{"v":1,"mutations":[', 'utf8');
+
+        await expect(loadSessionClientDurableMutationOutbox('session-1')).resolves.toMatchObject([validRow]);
+        await expect(readRawOutbox()).resolves.toEqual({ v: 1, mutations: [validRow] });
+        await expect(loadSessionClientDurableMutationDeadLetters('session-1')).resolves.toEqual([
+            expect.objectContaining({ kind: 'outbox_file', reason: 'invalid_outbox_file' }),
+        ]);
+        await expect(readFile(historyPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('preserves the original queue when durable quarantine append fails', async () => {

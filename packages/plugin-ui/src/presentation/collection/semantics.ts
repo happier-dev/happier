@@ -15,6 +15,11 @@ export function encodeHappierSectionRowCellKey(authorKey: string): string {
   return `row:${authorKey.length}:${authorKey}`;
 }
 
+// Android reads the same position in both accessibility nodes and scroll events.
+export function nativeCollectionItem(rowIndex: number, heading = false) {
+  return { rowIndex, itemIndex: rowIndex, columnIndex: 0, rowSpan: 1, columnSpan: 1, heading };
+}
+
 export type HappierSelectableRole = 'radio' | 'option' | 'button' | undefined;
 
 /**

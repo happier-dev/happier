@@ -1,11 +1,11 @@
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { SESSION_OPTIMISTIC_PENDING_THINKING_MS } from '@/sync/domains/session/attention/runtimePresentation';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
+import { buildSessionListServerScopedRowKey, normalizeSessionListKeyParts } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { t } from '@/text';
 import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
@@ -153,6 +153,46 @@ describe('buildSessionListRowViewModels', () => {
         const second = buildSessionListRowViewModels(input);
         expect(second[0]).toBe(first[0]);
         expect(second[1]).toBe(first[1]);
+    });
+
+    it('retains independently projected Session occurrences without serializing cache keys', () => {
+        const sessionRows = Array.from({ length: 18 }, (_, index) => {
+            const serverId = index % 2 === 0 ? 'first:home' : 'second:home';
+            const sessionId = `needsYou:"working":${Math.floor(index / 2)}`;
+            return {
+                type: 'session' as const, serverId, sessionId,
+                keyParts: normalizeSessionListKeyParts(serverId, sessionId),
+            };
+        });
+        const listItems = sessionRows.flatMap(row => [
+            { ...row, groupKey: 'files', occurrenceRole: 'base' as const },
+            { ...row, groupKey: 'attention', occurrenceRole: 'needsYou' as const },
+            { ...row, groupKey: 'active', occurrenceRole: 'working' as const },
+        ]);
+        const input = {
+            listItems, reachableSessionDisplayById: new Map(),
+            rowRenderableByKey: new Map(sessionRows.map(row => [rowKey(row), createRenderableSession(row.sessionId)])),
+            pinnedSessionKeys: new Set<string>(), sessionTags: {}, selectedSessionId: null,
+            showServerBadge: false, showPinnedServerBadge: false, relativeNowMs: 1_000, runtimeNowMs: 1_000,
+        };
+        const stringify = vi.spyOn(JSON, 'stringify');
+        try {
+            const first = buildSessionListRowViewModels(input);
+            expect(first.map(row => row?.groupKey)).toEqual(listItems.map(row => row.groupKey));
+            expect(new Set(first).size).toBe(listItems.length);
+            for (let pass = 1; pass < 20; pass += 1) {
+                const next = buildSessionListRowViewModels(input);
+                expect(next.every((row, index) => row === first[index])).toBe(true);
+            }
+            const occurrenceKeySerializations = stringify.mock.calls.filter(([value]) => (
+                Array.isArray(value) && value.length === 2
+                && typeof value[0] === 'string' && value[0].startsWith('session:')
+                && (value[1] === 'needsYou' || value[1] === 'working')
+            )).length;
+            expect(occurrenceKeySerializations).toBe(0);
+        } finally {
+            stringify.mockRestore();
+        }
     });
 
     it('selects row-local runtime, reminder and stale Home deadlines, never the age label', () => {

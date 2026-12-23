@@ -163,24 +163,9 @@ async function projectPages() {
     return resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'workspace-a', serverId: 'home' } });
 }
 
-vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
-    DropdownMenu: (props: Record<string, any>) => React.createElement(
-        'DropdownMenu',
-        props,
-        typeof props.trigger === 'function'
-            ? props.trigger({ open: props.open, toggle: () => props.onOpenChange(!props.open) })
-            : props.trigger,
-        ...(props.items ?? []).map((item: Record<string, any>) => item.rightElement),
-    ),
-}));
-
 vi.mock('expo-blur', () => ({
     BlurView: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) =>
         React.createElement('BlurView', props, children),
-}));
-
-vi.mock('@/agents/registry/AgentIcon', () => ({
-    AgentIcon: (props: Record<string, unknown>) => React.createElement('AgentIcon', props),
 }));
 
 vi.mock('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon', () => ({
@@ -191,20 +176,6 @@ vi.mock('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon', ()
 vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
     useSessionCollaborationDestinationAvailabilityState: () => collaborationAdmissionState.state,
     useSessionCollaborationDestinationEntryAdmitted: () => collaborationAdmissionState.state === 'available',
-}));
-
-vi.mock('@/components/sessions/board/useSessionBoardFeatureEnabled', () => ({
-    useSessionBoardFeatureEnabled: () => false,
-}));
-
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
-    usePreferredServerIdForSession: (target: { serverId?: string | null }) => target.serverId ?? null,
-}));
-
-vi.mock('@/components/ui/layout/layout', () => ({
-    layout: { maxWidth: 960 },
-    useLayoutMaxWidth: () => 960,
-    useLayoutMaxWidthStyle: () => ({ maxWidth: 960 }),
 }));
 
 // Prepare the module after the canonical boundary options are installed. Module transformation
@@ -221,6 +192,14 @@ function MountedSessionCockpitTabBar(props: Omit<React.ComponentProps<typeof Ses
     return <SessionBarSubject {...props} catalog={catalog} />;
 }
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+
+/** Press the bar's More: its rows exist only while it is open. */
+async function openMore(screen: Awaited<ReturnType<typeof renderScreen>>, pageKind: 'session' | 'project' | 'discussion') {
+    await act(async () => { screen.pressByTestId(`${pageKind}-cockpit-tab-more`); });
+    // The menu opens after the press that asked for it has settled.
+    await vi.waitFor(() => expect(screen.tree.findByType(DropdownMenu).props.open).toBe(true));
+    return screen.tree.findByType(DropdownMenu);
+}
 
 describe('cockpit tab bars', () => {
     let initialStorageState: ReturnType<typeof import('@/sync/domains/state/storageStore').storage.getState>;
@@ -439,7 +418,6 @@ describe('cockpit tab bars', () => {
 
     it('puts the Project pages on the bar in order, the rest behind More with their selected state (D44)', async () => {
         const { ProjectCockpitTabBar } = await import('./ProjectCockpitTabBar');
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { resolveDetailNavigationItems } = await import('@/components/appShell/rightSidebar/detailNavigationItems');
         const catalogPages = await projectPages();
         const items = resolveDetailNavigationItems({ scope: 'project', presentation: 'mobile',
@@ -458,7 +436,7 @@ describe('cockpit tab bars', () => {
         const onBar = pages.filter((page) => screen.findHostByTestId(`project-cockpit-tab-${page}`) !== null);
         // The bar holds a prefix of the pages; whatever does not fit is reachable from More.
         expect(onBar).toEqual(pages.slice(0, onBar.length));
-        const menu = screen.root.findByType(DropdownMenu);
+        const menu = await openMore(screen, 'project');
         // What is behind More; the bar's own pages come back last, under Pinned.
         const behindMore = menu.props.items.filter((item: { category?: string }) => item.category !== 'pinned').map((item: { id: string }) => item.id);
         expect([...onBar, ...behindMore.filter((id: string) => pages.includes(id))]).toEqual(pages);
@@ -589,7 +567,7 @@ describe('cockpit tab bars', () => {
             />,
         );
 
-        expect(screen.getTextContent()).toContain('en:agentInput.agent.codex');
+        expect(screen.getTextContent()).toContain('Codex');
         const icon = screen.findHostByTestId('session-cockpit-tab-chat-agent-icon');
         expect(icon?.type).toBe('SessionAgentCatalogIdentityIcon');
         expect(icon?.props).toMatchObject({
@@ -838,10 +816,9 @@ describe('cockpit tab bars', () => {
                     onSurfacePress={() => {}}
                 />,
             );
-            expect(screen.tree.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
+            expect((await openMore(screen, 'session')).props.items).toEqual(expect.arrayContaining([
                 expect.objectContaining({ id: 'collaboration' }),
             ]));
-            await act(async () => { screen.tree.findByType(DropdownMenu).props.onOpenChange(true); });
             expect(screen.findHostByTestId('session-cockpit-more-fact:collaboration')).not.toBeNull();
 
             // Plain unread discussion stays quiet here, as on the desktop rail.
@@ -873,7 +850,7 @@ describe('cockpit tab bars', () => {
         expect(browserTab?.props.accessibilityLabel).toBe('en:browserSurface.title');
         expect(browserTab?.props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
         expect(servicesTab).toBeNull();
-        const menu = screen.tree.findByType(DropdownMenu);
+        const menu = await openMore(screen, 'session');
         expect(menu.props.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'services', title: 'en:localServices.inventory.title' }),
         ]));
@@ -887,7 +864,6 @@ describe('cockpit tab bars', () => {
 
     it('lists the page\'s ⋯ actions after its navigation in More, the list the desktop header reads (ruling b, 11-14)', async () => {
         const { ProjectCockpitTabBar } = await import('./ProjectCockpitTabBar');
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { resolveDetailNavigationItems } = await import('@/components/appShell/rightSidebar/detailNavigationItems');
         const { usePublishDetailPageMenuActions } = await import('../pageMenuActions');
         const availableOn = vi.fn();
@@ -909,6 +885,7 @@ describe('cockpit tab bars', () => {
                 terminalTabAvailable={true} onSurfacePress={() => {}} />
         </>;
         const screen = await renderScreen(bar(true));
+        await openMore(screen, 'project');
         const ids = () => screen.root.findByType(DropdownMenu).props.items.map(item => item.id);
         expect(ids().filter(id => id.endsWith('availableOn'))).toHaveLength(1);
         expect(ids().filter(id => id === 'terminal' || id.endsWith(':terminal'))).toEqual(['terminal']);
@@ -919,6 +896,8 @@ describe('cockpit tab bars', () => {
         expect(availableOn).toHaveBeenCalledTimes(1);
         // A page that stops offering its actions takes them out of More.
         await screen.update(bar(false));
+        await openMore(screen, 'project');
+        expect(ids()).toContain('customize');
         expect(ids().some(id => id.endsWith('availableOn'))).toBe(false);
     });
 
@@ -938,7 +917,7 @@ describe('cockpit tab bars', () => {
         );
 
         expect(screen.findHostByTestId('session-cockpit-tab-browser')).toBeNull();
-        const menu = screen.tree.findByType(DropdownMenu);
+        const menu = await openMore(screen, 'session');
         expect(menu.props.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'browser', title: 'en:browserSurface.title' }),
         ]));
@@ -967,7 +946,7 @@ describe('cockpit tab bars', () => {
         }
         expect(screen.findHostByTestId('session-cockpit-tab-tabs')).toBeNull();
         expect(screen.tree.findAllByType('GestureHandlerScrollView' as never)).toHaveLength(0);
-        const items = screen.tree.findByType(DropdownMenu).props.items as readonly Record<string, unknown>[];
+        const items = (await openMore(screen, 'session')).props.items as readonly Record<string, unknown>[];
         // One More presentation for every detail kind (orchestrator ruling 11-04): what is behind More,
         // pages before companions, never a second copy of the bar, then Customize.
         expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(['tabs', 'navigation', 'browser', 'services', 'customize']));
@@ -978,7 +957,6 @@ describe('cockpit tab bars', () => {
         expect(items.find((item) => item.id === 'navigation')?.category).toBe('companions');
         expect(screen.tree.findByType(DropdownMenu).props.popoverPhonePresentation).toBeUndefined();
         // Every tool behind More can be pinned, not only plugins.
-        await act(async () => { screen.tree.findByType(DropdownMenu).props.onOpenChange(true); });
         expect(screen.findHostByTestId('session-cockpit-pin:navigation')?.props.accessibilityState?.checked).toBe(false);
     });
 
@@ -996,7 +974,7 @@ describe('cockpit tab bars', () => {
         const tabs = screen.findAll((node) => typeof node.type === 'string' && /^session-cockpit-tab-(chat|terminal|browse)$/.test(node.props.testID ?? ''))
             .map((node) => node.props.testID as string);
         expect([...new Set(tabs)]).toEqual(['session-cockpit-tab-chat', 'session-cockpit-tab-terminal', 'session-cockpit-tab-browse']);
-        const items = screen.tree.findByType(DropdownMenu).props.items as readonly Record<string, unknown>[];
+        const items = (await openMore(screen, 'session')).props.items as readonly Record<string, unknown>[];
         expect(items.map((item) => item.id)).not.toContain('git');
         expect(items.map((item) => item.id)).not.toContain('tabs');
         expect(items.map((item) => item.id)).toContain('customize');
@@ -1032,7 +1010,7 @@ describe('cockpit tab bars', () => {
         expect(screen.tree.findAllByType('GestureHandlerScrollView' as never)).toHaveLength(0);
         expect(screen.findHostByTestId('session-cockpit-tab-tabs')).toBeTruthy();
         expect(screen.findHostByTestId('session-cockpit-tab-navigation')).toBeNull();
-        const items = screen.tree.findByType(DropdownMenu).props.items as readonly Record<string, unknown>[];
+        const items = (await openMore(screen, 'session')).props.items as readonly Record<string, unknown>[];
         expect(items.find((item) => item.id === 'navigation')).toEqual(expect.objectContaining({
             category: 'companions',
             subtitle: 'en:phoneNav.bar.heldInMore',
@@ -1064,15 +1042,14 @@ describe('cockpit tab bars', () => {
             <MountedSessionCockpitTabBar sessionId="sess_1" activeSurface="chat" terminalTabAvailable={true}
                 openDetailsTabCount={0} onSurfacePress={() => {}} />,
         );
-        const menu = () => screen.tree.findByType(DropdownMenu);
-        const items = menu().props.items as readonly Record<string, unknown>[];
+        const menu = await openMore(screen, 'session');
+        const items = menu.props.items as readonly Record<string, unknown>[];
         const pinnedRows = items.filter((item) => item.category === 'pinned').map((item) => item.id);
         expect(pinnedRows).toEqual(expect.arrayContaining(['browse', 'git', 'companion', 'terminal']));
-        expect(menu().props.categoryTitles).toEqual({ pinned: 'en:phoneNav.bar.pinnedSection' });
+        expect(menu.props.categoryTitles).toEqual({ pinned: 'en:phoneNav.bar.pinnedSection' });
         const ids = items.map((item) => item.id);
         expect(ids.indexOf('git')).toBeGreaterThan(ids.indexOf('services'));
         expect(ids.at(-1)).toBe('customize');
-        await act(async () => { menu().props.onOpenChange(true); });
         expect(screen.findHostByTestId('session-cockpit-pin:git')?.props.accessibilityState?.checked).toBe(true);
     });
 
@@ -1091,7 +1068,7 @@ describe('cockpit tab bars', () => {
         );
         const screen = await renderScreen(renderBar());
 
-        const menu = screen.tree.findByType(DropdownMenu);
+        const menu = await openMore(screen, 'session');
         expect(menu.props.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'plugin:acme.review:review-panel', title: 'Review' }),
         ]));
@@ -1344,8 +1321,7 @@ it('projects addressed Discussion phone choices without reading shared desktop c
     expect(screen.findHostByTestId('discussion-cockpit-tab-participants')).not.toBeNull();
     expect(screen.findHostByTestId('discussion-cockpit-tab-agents')).toBeNull();
     expect(screen.findHostByTestId('discussion-cockpit-tab-details')).toBeNull();
-    await act(async () => { screen.pressByTestId('discussion-cockpit-tab-more'); });
-    expect(screen.tree.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
+    expect((await openMore(screen, 'discussion')).props.items).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: 'discussionDetails' }),
     ]));
     await act(async () => { screen.tree.findByType(DropdownMenu).props.onSelect('discussionDetails'); });
@@ -1370,7 +1346,7 @@ it('scrolls a Project bar whose pinned pages do not fit, and keeps More to what 
     const narrow = await renderScreen(await bar());
     expect(pages.filter(page => narrow.findHostByTestId(`project-cockpit-tab-${page}`) === null)).toEqual([]);
     expect(narrow.tree.findAllByType('GestureHandlerScrollView' as never)).toHaveLength(1);
-    const behindMore = narrow.tree.findByType(DropdownMenu).props.items.filter((item: { category?: string }) => item.category !== 'pinned').map((item: { id: string }) => item.id);
+    const behindMore = (await openMore(narrow, 'project')).props.items.filter((item: { category?: string }) => item.category !== 'pinned').map((item: { id: string }) => item.id);
     expect(behindMore.filter((id: string) => pages.includes(id))).toEqual([]);
     expect(observed.at(-1)).toBe(true);
     await narrow.unmount();
@@ -1410,7 +1386,7 @@ it('folds a phone bar to one More that lists every item, showing the selected on
     </CockpitBarFoldedContext.Provider>);
     expect(screen.findHostByTestId('project-cockpit-tab-code')).toBeNull();
     expect(screen.findHostByTestId('project-cockpit-tab-more')?.props.accessibilityLabel).toContain('code');
-    const items = screen.tree.findByType(DropdownMenu).props.items.map((item: { id: string }) => item.id);
+    const items = (await openMore(screen, 'project')).props.items.map((item: { id: string }) => item.id);
     expect(items).toEqual(expect.arrayContaining(['overview', 'code', 'changes', 'scripts', 'services', 'context', 'customize']));
     await screen.unmount();
 });
@@ -1423,7 +1399,7 @@ it('keeps every pinned Discussion entry on a narrow bar, scrolling, beside one p
     expect(screen.findHostByTestId('discussion-cockpit-tab-details')).not.toBeNull();
     expect(screen.tree.findAllByType('GestureHandlerScrollView' as never)).toHaveLength(1);
     expect(screen.root.findAll(node => typeof node.type === 'string' && node.props.testID === 'discussion-cockpit-tab-more')).toHaveLength(1);
-    expect(screen.tree.findByType(DropdownMenu).props.items.filter((item: { category?: string }) => item.category !== 'pinned')
+    expect((await openMore(screen, 'discussion')).props.items.filter((item: { category?: string }) => item.category !== 'pinned')
         .map((item: { id: string }) => item.id)).not.toContain('discussionDetails');
     await screen.unmount();
 });

@@ -121,7 +121,7 @@ export function projectPluginHostedWebArtifactEntryV1(input: Readonly<{
             security: input.hostedWebPolicy.security,
         } : {}),
         bridge: Object.freeze({ allowedMessages: Object.freeze([
-            'ready' as const, 'hostApi' as const,
+            'ready' as const, 'hostApi' as const, 'heightChanged' as const,
             ...(input.source.kind === 'artifact' ? [PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1] : []),
             ...(input.mountedRender ? [PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1] : []),
         ]) }),
@@ -787,6 +787,9 @@ function projectGeneratedUiViews(
                 && view.definition.sessionInputPath !== undefined
                 ? { sessionInputPath: view.definition.sessionInputPath }
                 : {}),
+            ...(selectedBinding.kind === 'inline' && selectedBinding.role === 'widget'
+                && 'headerInputPath' in view.definition && view.definition.headerInputPath !== undefined
+                ? { headerInputPath: view.definition.headerInputPath } : {}),
             ...(selectedBinding.kind === 'inline'
                 && selectedBinding.role === 'widget'
                 ? { home: 'home' in view.definition && view.definition.home !== undefined

@@ -18,6 +18,20 @@ export {
   type RpcErrorCode,
 } from './errorIdentity.js';
 
+/**
+ * The daemon RPC manager answers a failed handler with `{ error, errorCode?, failureCause, ... }`
+ * and no `ok`/`type` envelope; an unknown throw carries no transport code. Decode that reply into
+ * the RPC failure it reports so callers classify it instead of validating it as domain output.
+ */
+export function readMachineRpcFailureReply(raw: unknown): Error | undefined {
+  if (!raw || typeof raw !== 'object' || !('error' in raw) || typeof raw.error !== 'string' || 'ok' in raw || 'type' in raw) {
+    return undefined;
+  }
+  const reply = raw as Record<string, unknown>;
+  return createRpcCallError({ ...reply, error: raw.error,
+    errorCode: typeof reply.errorCode === 'string' ? reply.errorCode : undefined });
+}
+
 export function createRpcCallError(opts: {
   error: string; errorCode?: string | null | undefined; failureCause?: unknown; effectAttempted?: unknown;
   details?: unknown; machineAvailabilityDiagnostic?: unknown;

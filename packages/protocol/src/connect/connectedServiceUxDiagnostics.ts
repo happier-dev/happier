@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ConnectedAccountCatalogUnavailableReasonV1Schema } from './connectedAccountCatalogSchemasV1.js';
+import { ConnectedAccountCatalogUnavailableReasonV1Schema } from './connectedAccountCatalogUnavailableReasonV1.js';
 
 import {
   ConnectedServiceAuthGroupIdSchema,

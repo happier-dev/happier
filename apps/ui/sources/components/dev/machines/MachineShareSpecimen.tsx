@@ -30,6 +30,13 @@ const STATES = {
     policy: { enabled: false },
     isolation: { kind: 'disabled' },
   },
+  // The same Machine also runs the owner's Home (this computer's Personal Home).
+  isolationOffHome: {
+    platform: 'linux',
+    policy: { enabled: false },
+    isolation: { kind: 'disabled' },
+    hostsHome: true,
+  },
   isolationOffMac: {
     platform: 'darwin',
     policy: { enabled: false },
@@ -146,6 +153,7 @@ function readController(id: StateId): Controller {
     actions: ACTIONS,
     response: null,
     guestExecution: readGuestExecution(id),
+    hostsHome: 'hostsHome' in STATES[id],
     viewerRow: null,
     inherited: [],
     canLeave: false,
@@ -195,7 +203,7 @@ function open(id: StateId) {
   });
 }
 
-/** Dev specimen: a Machine's share sheet for each way its agents run. `?state=isolationOff|isolationOffMac|isolationOn|separateUsers`. */
+/** Dev specimen: a Machine's share sheet for each way its agents run. `?state=isolationOff|isolationOffHome|isolationOffMac|isolationOn|separateUsers`. */
 export function MachineShareSpecimen(props: Readonly<{ state?: string }>) {
   React.useEffect(() => {
     if (props.state && isStateId(props.state)) open(props.state);

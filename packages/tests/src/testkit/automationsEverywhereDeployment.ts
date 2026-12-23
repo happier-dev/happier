@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
-import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol';
+import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema,
+  type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -64,19 +65,23 @@ export async function prepareAutomationsEverywhereDeployment(params: Readonly<{
   machine: Readonly<{ homeDir: string; target: Readonly<{ machineId: string }> }>;
   docker: Awaited<ReturnType<typeof createOwnServerDockerBoundary>>;
   invoke: (actionId: ActionId, input: unknown) => Promise<unknown>;
+  createEnvironment?: (input: DeploymentEnvironmentCreateIntentInputV1) => Promise<unknown>;
 }>) {
   const { serverId, projectSourceId, machine, docker, invoke } = params;
   const image = await docker.registerImage('app', 'approval-check');
   const document = JSON.stringify({ services: { app: { image: image.registryReference,
     ...(params.volumeBackup ? { volumes: ['data:/data'] } : {}) } },
     ...(params.volumeBackup ? { volumes: { data: {} } } : {}) });
-  const environment = DeploymentActionOutputSchemasV1['deployments.environments.create'].parse(await invoke('deployments.environments.create', {
+  const createInput = {
     serverId, projectSourceId, requestKey: randomUUID(),
     name: params.name ?? 'Approval deployment', retainPreviousDeployments: 1,
     definition: { from: 'compose', document, profiles: [], services: ['app'] },
     protection: params.protection ?? 'nonProduction', purpose: 'standard', deployerMode: 'managers',
     controllerMachineId: machine.target.machineId, buildMachineId: machine.target.machineId,
-  }));
+  } satisfies DeploymentEnvironmentCreateIntentInputV1;
+  const environment = DeploymentEnvironmentCreateResultV1Schema.parse(await (params.createEnvironment
+    ? params.createEnvironment(createInput)
+    : invoke('deployments.environments.create', createInput)));
   if (!environment.ok) throw new Error(`Environment setup: ${environment.error}`);
   const identity = MachineInstallationIdentityV1Schema.parse(JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')));
   const target = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(await invoke('deployments.targets.link', {

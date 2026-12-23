@@ -53,3 +53,10 @@ export function useHappierDataTextStyles(theme: HappierUiTheme): HappierDataText
     };
   }, [localization?.locale, theme, typography]);
 }
+
+/** The caption faces for text drawn in an SVG, which takes no app text style and falls back to the browser's serif. */
+export function useHappierSvgTextFaces(theme: HappierUiTheme): Readonly<{ regular: string | undefined; strong: string | undefined }> {
+  const { caption, captionStrong } = useHappierDataTextStyles(theme);
+  return useMemo(() => ({ regular: caption.fontFamily as string | undefined, strong: captionStrong.fontFamily as string | undefined }),
+    [caption, captionStrong]);
+}

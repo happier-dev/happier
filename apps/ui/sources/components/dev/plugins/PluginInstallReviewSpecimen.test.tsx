@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -206,9 +206,12 @@ it('reviews one Machine’s pending check consent and returns it to the mixed bu
             : undefined;
         return storeBulkInstallRequest(id, machineId, buildBulkInstallRequest({ id, machineId, now, checks, unevaluated: machineId === 'unevaluated' }));
     });
+    const stringify = vi.spyOn(JSON, 'stringify');
+    onTestFinished(() => { stringify.mockRestore(); });
     const screen = await openBulkInstallReview(rows, now);
     // The no-check neighbor stays eligible while consent holds only the checked Machine.
     await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.installOnMachines.outcome.ordinary')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('settingsPlugins.installReviewSections.identity');
     expect(screen.findByTestId('settings.plugins.installOnMachines.install')?.props.disabled).toBe(false);
     expect(screen.findByTestId('settings.plugins.installOnMachines.outcome.checked')).toBeNull();
     expect.soft(screen.getTextContent()).toContain('capabilities.store.softwarePage.installOnOne(machine=ordinary)');
@@ -252,6 +255,11 @@ it('reviews one Machine’s pending check consent and returns it to the mixed bu
     await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody('bulk-consent-checked') ?? 'null')).toMatchObject({
         decision: { kind: 'approve' }, automaticChecks: { humanDecision: { kind: 'approve' }, consents: [{ decision: 'skip' }] },
     }));
+    const cloneAttempts = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value.some(
+        (fact: unknown) => typeof fact === 'object' && fact !== null && 'key' in fact && fact.key === 'identity'
+            && 'title' in fact && fact.title === 'settingsPlugins.installReviewSections.identity' && 'value' in fact,
+    ));
+    expect(cloneAttempts, 'mounted consent facts are kept as render data').toHaveLength(0);
     await screen.unmount();
 });
 

@@ -4,6 +4,9 @@ import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 
+export { WorkflowCanvasDiscussionSourceV1Schema, type WorkflowCanvasDiscussionSourceV1,
+  type WorkflowCanvasDiscussionCreationV1 } from './workflowProgressV1.js';
+
 /** Host-only publication custody carried by the existing Action approval owner. */
 export const DiscussionWorkflowReplyReturnV1Schema = z.strictObject({
   kind: z.literal('workflow_invocation'), serverId: z.string().check(z.minLength(1)),

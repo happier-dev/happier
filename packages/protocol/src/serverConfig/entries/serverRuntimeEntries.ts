@@ -1,10 +1,10 @@
 import {
     EXTERNAL_ACTION_RELAY_REQUEST_SOCKET_MIN_BUFFER_BYTES_V2,
     EXTERNAL_ACTION_RELAY_RESPONSE_SOCKET_MIN_BUFFER_BYTES_V2,
-} from '../../actions/externalActionApi.js';
+} from '../../actions/externalActionLimits.js';
 import { defineServerConfigRegistry } from '../serverConfigEntry.js';
 import { resolveEmbeddedFeaturePolicyEnv } from '../../features/embeddedFeaturePolicy.js';
-import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from '../../machines/machineReachabilityV1.js';
+import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from '../../machines/machinePresenceTiming.js';
 
 const PER_PROCESS_IDENTITY = 'Identifies one server process; a single stored value cannot describe several replicas.';
 const BUILD_POLICY_CEILING = 'Build policy is the ceiling a Home feature switch must never lift.';

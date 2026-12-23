@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, ProjectSourcesUpdateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, ProjectSourcesUpdateOutputV1Schema, type ProjectSourceAttachmentIntentV1, type ProjectSourcesUpdateInputV1, type ProjectSourcesUpdateOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectOrganizationUpdateOutputV1Schema } from '@happier-dev/protocol/projects/projectOrganizationV1';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
@@ -25,7 +27,8 @@ type ProjectSessionDefaultsRead = Snapshot & Readonly<{
     input: ProjectSessionDefaultsGetInputV1;
     scope: ServerAccountScope | null;
     refresh: () => Promise<void>;
-    applyDefaultsReceipt: (layer: 'personal-project' | 'project', row: ProjectSessionDefaultsRowV1) => void;
+    applyPersonalDefaultsReceipt: (row: ProjectSessionDefaultsRowV1) => void;
+    applySourceReceipt: (result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => void;
 }>;
 
 /** The editor and authoring use the same Project anchor and linked Source. */
@@ -117,20 +120,31 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
     const refresh = React.useCallback(async () => {
         if (input.demanded && lifecycle.target) await lifecycle.loader.invalidate(lifecycle.target);
     }, [input.demanded, lifecycle]);
-    const applyDefaultsReceipt = React.useCallback((layer: 'personal-project' | 'project', row: ProjectSessionDefaultsRowV1) => {
+    const applyPersonalDefaultsReceipt = React.useCallback((row: ProjectSessionDefaultsRowV1) => {
         setStored(previous => {
             if (previous.key !== key || !previous.snapshot.data) return previous;
             const data = previous.snapshot.data;
-            return { key, snapshot: { ...previous.snapshot, data: layer === 'personal-project'
-                ? { ...data, personalDefaultsRow: row, context: { ...data.context, personalProjectDefaults: row.defaults } }
-                : { ...data, sourceDefaultsRow: row, context: { ...data.context, projectDefaults: row.defaults } } } };
+            return { key, snapshot: { ...previous.snapshot, data: { ...data, personalDefaultsRow: row,
+                context: { ...data.context, personalProjectDefaults: row.defaults } } } };
+        });
+    }, [key]);
+    const applySourceReceipt = React.useCallback((result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => {
+        setStored(previous => {
+            const data = previous.snapshot.data;
+            if (previous.key !== key || !data?.source || result.source.revision < data.source.revision) return previous;
+            const { id, revision, name, owner } = result.source;
+            const row = result.sessionDefaults;
+            return { key, snapshot: { ...previous.snapshot, data: {
+                ...data, source: { id, revision, name, owner },
+                ...(row ? { sourceDefaultsRow: row, context: { ...data.context, projectDefaults: row.defaults } } : {}),
+            } } };
         });
     }, [key]);
     const visible: Snapshot = !input.demanded ? EMPTY : resolution.kind !== 'bound'
         ? { data: null, status: resolution.kind === 'resolving' ? 'loading' : 'unavailable', error: resolution }
         : snapshot;
-    return React.useMemo(() => reuse ?? { ...visible, input: selected, scope, refresh, applyDefaultsReceipt },
-        [reuse, visible, selected, scope, refresh, applyDefaultsReceipt]);
+    return React.useMemo(() => reuse ?? { ...visible, input: selected, scope, refresh, applyPersonalDefaultsReceipt, applySourceReceipt },
+        [reuse, visible, selected, scope, refresh, applyPersonalDefaultsReceipt, applySourceReceipt]);
 }
 
 const NO_DEFAULTS: ProjectSessionDefaultsV1 = Object.freeze({});
@@ -141,36 +155,46 @@ export function useProjectSessionDefaultsEditor(input: Readonly<{
 }>) {
     const { read, scope } = input;
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState<unknown>(null);
-    const editable = read.status === 'ready' && read.scope !== null && (scope === 'personal-project'
+    const editable = (read.status === 'ready' || read.status === 'refreshing') && read.scope !== null && (scope === 'personal-project'
         ? Boolean(read.input.projectRef) : Boolean(read.input.sourceRef && read.data?.canManageSource));
-    const save = React.useCallback(async (next: ProjectSessionDefaultsV1 | null) => {
-        if (!editable || !read.scope || !read.data || busy) return;
-        const current = scope === 'personal-project' ? read.data.personalDefaultsRow?.defaults : read.data.sourceDefaultsRow?.defaults;
-        if (isProjectSessionDefaultsEditUnchanged(current, next)) return;
-        setBusy(true); setError(null);
-        try {
-            let savedRow: ProjectSessionDefaultsRowV1 | undefined;
-            if (scope === 'personal-project' && read.input.projectRef) {
-                const result = ProjectOrganizationUpdateOutputV1Schema.parse(await executeProjectDefaultsAction(read.scope,
-                    'projects.organization.update', { projectRef: read.input.projectRef, expectedRevision: 'absent',
-                        sessionDefaults: { expectedRevision: read.data.personalDefaultsRow?.revision ?? 'absent', defaults: next } }));
-                if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
-                if ('sessionDefaults' in result) savedRow = result.sessionDefaults;
-            } else if (read.input.sourceRef && read.data.source) {
-                const result = ProjectSourcesUpdateOutputV1Schema.parse(await executeProjectDefaultsAction(read.scope,
-                    'projects.sources.update', { ...read.input.sourceRef, expectedRevision: read.data.source.revision,
-                        patch: { sessionDefaults: { expectedRevision: read.data.sourceDefaultsRow?.revision ?? 'absent', defaults: next } } }));
-                if (!result.ok) throw Object.assign(new Error(result.error), { code: result.error });
-                savedRow = result.sessionDefaults;
-            }
-            if (savedRow) {
-                read.applyDefaultsReceipt(scope, savedRow);
-                announceAccessibilityMessage(t('projects.sessionDefaults.saved'));
-            }
-        } catch (failure) { setError(failure); throw failure; }
+    const write = React.useCallback(async (operation: () => Promise<void>) => {
+        setBusy(true);
+        try { await operation(); }
         finally { setBusy(false); }
+    }, []);
+    const writeSource = React.useCallback(async (patch: ProjectSourcesUpdateInputV1['patch']) => {
+        if (!editable || scope !== 'project' || busy || !read.scope || !read.input.sourceRef || !read.data?.source) return;
+        const result = ProjectSourcesUpdateOutputV1Schema.parse(await executeProjectDefaultsAction(read.scope,
+            PROJECT_SOURCE_UPDATE_ACTION_ID_V1, { ...read.input.sourceRef, expectedRevision: read.data.source.revision, patch }));
+        if (!result.ok) throw createActionExecuteFailureError({ ok: false, errorCode: result.error, error: result.error,
+            effectAttempted: result.effectAttempted });
+        read.applySourceReceipt(result);
+        announceAccessibilityMessage(t('projects.sessionDefaults.saved'));
     }, [read, scope, editable, busy]);
+    const save = React.useCallback(async (next: ProjectSessionDefaultsV1 | null) => {
+        const { scope: accountScope, data, input: { projectRef } } = read;
+        if (!editable || !accountScope || !data || busy) return;
+        const current = scope === 'personal-project' ? data.personalDefaultsRow?.defaults : data.sourceDefaultsRow?.defaults;
+        if (isProjectSessionDefaultsEditUnchanged(current, next)) return;
+        await write(async () => {
+            if (scope === 'personal-project' && projectRef) {
+                const result = ProjectOrganizationUpdateOutputV1Schema.parse(await executeProjectDefaultsAction(accountScope,
+                    'projects.organization.update', { projectRef, expectedRevision: 'absent',
+                        sessionDefaults: { expectedRevision: data.personalDefaultsRow?.revision ?? 'absent', defaults: next } }));
+                if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+                if ('sessionDefaults' in result && result.sessionDefaults) {
+                    read.applyPersonalDefaultsReceipt(result.sessionDefaults);
+                    announceAccessibilityMessage(t('projects.sessionDefaults.saved'));
+                }
+            } else {
+                await writeSource({ sessionDefaults: { expectedRevision: data.sourceDefaultsRow?.revision ?? 'absent', defaults: next } });
+            }
+        });
+    }, [read, scope, editable, busy, write, writeSource]);
+    const saveCrewAttachment = React.useCallback((attachment: ProjectSourceAttachmentIntentV1) => write(async () => {
+        await writeSource({ attachment });
+        await read.refresh();
+    }), [write, writeSource, read.refresh]);
     return { defaults: (scope === 'personal-project' ? read.data?.personalDefaultsRow?.defaults : read.data?.sourceDefaultsRow?.defaults) ?? NO_DEFAULTS,
-        save, access: editable ? { editable: true as const } : { editable: false as const, reason: 'project' as const }, busy, error };
+        save, saveCrewAttachment, access: editable ? { editable: true as const } : { editable: false as const, reason: 'project' as const }, busy };
 }

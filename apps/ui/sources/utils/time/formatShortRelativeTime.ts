@@ -129,8 +129,9 @@ export function formatShortRelativeTime(timestamp: number): string {
     return formatShortRelativeTimeAt(timestamp, Date.now());
 }
 
-export function formatShortRelativeTimeAt(timestamp: number, nowMs: number): string {
-    return shortRelativeTimeDisplay(timestamp, nowMs).label;
+/** The long form expands the same age band into spoken words. */
+export function formatShortRelativeTimeAt(timestamp: number, nowMs: number, style: 'compact' | 'long' = 'compact'): string {
+    return shortRelativeTimeDisplay(timestamp, nowMs, style).label;
 }
 
 /** Next change of the same label (on the wall-clock minute for minute and hour labels), so an old row does not tick every minute. */
@@ -138,29 +139,29 @@ export function readShortRelativeTimeRefreshAtMs(timestamp: number, nowMs: numbe
     return shortRelativeTimeDisplay(timestamp, nowMs).nextAtMs;
 }
 
-function shortRelativeTimeDisplay(timestamp: number, nowMs: number): Readonly<{ label: string; nextAtMs: number | null }> {
+function shortRelativeTimeDisplay(timestamp: number, nowMs: number, style: 'compact' | 'long' = 'compact'): Readonly<{ label: string; nextAtMs: number | null }> {
     const { deltaMs: diff, minutes, hours, days } = relativeTimeUnits(timestamp, nowMs);
     if (!Number.isFinite(diff)) return { label: '', nextAtMs: null };
     if (diff < 0) return { label: '', nextAtMs: timestamp };
 
-    const seconds = Math.floor(diff / 1000);
-    if (seconds < 60) return { label: t('time.nowShort'), nextAtMs: alignedBoundaryMs(timestamp + MINUTE_MS, MINUTE_MS) };
+    const long = style === 'long';
+    if (minutes < 1) return { label: t(long ? 'time.justNow' : 'time.nowShort'), nextAtMs: alignedBoundaryMs(timestamp + MINUTE_MS, MINUTE_MS) };
 
     if (minutes < 60) {
-        return { label: t('time.compactAge.minutes', { count: minutes }), nextAtMs: alignedBoundaryMs(timestamp + (minutes + 1) * MINUTE_MS, MINUTE_MS) };
+        return { label: t(long ? 'time.minutesAgo' : 'time.compactAge.minutes', { count: minutes }), nextAtMs: alignedBoundaryMs(timestamp + (minutes + 1) * MINUTE_MS, MINUTE_MS) };
     }
 
-    if (hours < 24) return { label: t('time.compactAge.hours', { count: hours }), nextAtMs: alignedBoundaryMs(timestamp + (hours + 1) * HOUR_MS, MINUTE_MS) };
+    if (hours < 24) return { label: t(long ? 'time.hoursAgo' : 'time.compactAge.hours', { count: hours }), nextAtMs: alignedBoundaryMs(timestamp + (hours + 1) * HOUR_MS, MINUTE_MS) };
 
-    if (days < 7) return { label: t('time.compactAge.days', { count: days }), nextAtMs: timestamp + (days + 1) * 86_400_000 };
+    if (days < 7) return { label: t(long ? 'sessionHistory.daysAgo' : 'time.compactAge.days', { count: days }), nextAtMs: timestamp + (days + 1) * 86_400_000 };
 
     const weeks = Math.floor(days / 7);
-    if (weeks < 5) return { label: t('time.compactAge.weeks', { count: weeks }), nextAtMs: timestamp + (weeks + 1) * 7 * 86_400_000 };
+    if (weeks < 5) return { label: t(long ? 'time.weeksAgo' : 'time.compactAge.weeks', { count: weeks }), nextAtMs: timestamp + (weeks + 1) * 7 * 86_400_000 };
 
     const months = Math.floor(days / 30);
-    if (months < 12) return { label: t('time.compactAge.months', { count: months }), nextAtMs: timestamp + (months + 1) * 30 * 86_400_000 };
+    if (months < 12) return { label: t(long ? 'time.monthsAgo' : 'time.compactAge.months', { count: months }), nextAtMs: timestamp + (months + 1) * 30 * 86_400_000 };
 
     // Twelve 30-day months end at 360 days, before the first 365-day year.
     const years = Math.max(1, Math.floor(days / 365));
-    return { label: t('time.compactAge.years', { count: years }), nextAtMs: timestamp + (years + 1) * 365 * 86_400_000 };
+    return { label: t(long ? 'time.yearsAgo' : 'time.compactAge.years', { count: years }), nextAtMs: timestamp + (years + 1) * 365 * 86_400_000 };
 }

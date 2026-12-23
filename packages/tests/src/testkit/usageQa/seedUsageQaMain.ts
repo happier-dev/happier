@@ -1,8 +1,10 @@
 import { mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
+import { formatRecoveryKey } from '@happier-dev/protocol';
 
 import { isUsageQaPreset, seedUsageQaAccount, USAGE_QA_PRESETS } from '../usageAnalytics';
+import { provisionUsageQaSeedAccount } from './provisionUsageQaSeedAccount';
 
 async function main() {
   const { values } = parseArgs({
@@ -28,12 +30,14 @@ async function main() {
   await mkdir(dirname(keyFile), { recursive: true, mode: 0o700 });
   const file = await open(keyFile, 'wx', 0o600);
   try {
+    const seedHome = url.origin + url.pathname.replace(/\/+$/, '');
+    const account = await provisionUsageQaSeedAccount(seedHome, async seed => {
+      await file.writeFile(`${formatRecoveryKey(seed)}\n`);
+    });
     const seeded = await seedUsageQaAccount({
-      baseUrl: baseUrl.replace(/\/+$/, ''),
+      baseUrl: seedHome,
       preset,
-      async saveRecoveryKey(key) {
-        await file.writeFile(`${key}\n`);
-      },
+      ...account,
     });
     process.stdout.write(`${JSON.stringify({ preset, ...seeded.counts, quotaRecords: seeded.quota.length })}\n`);
   } finally {

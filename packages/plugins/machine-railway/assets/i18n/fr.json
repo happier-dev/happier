@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Vérifier l’accès à Railway",
+  "plugins.machine.railway.actions.options": "Choisir un environnement Railway",
+  "plugins.machine.railway.actions.acquire": "Créer un bac à sable Railway",
+  "plugins.machine.railway.actions.reconcile": "Récupérer un bac à sable Railway",
+  "plugins.machine.railway.actions.bootstrap": "Préparer l’instance invitée Railway",
+  "plugins.machine.railway.actions.inspect": "Inspecter un bac à sable Railway",
+  "plugins.machine.railway.actions.power": "Gérer l’alimentation d’un bac à sable Railway",
+  "plugins.machine.railway.actions.destroy": "Supprimer un bac à sable Railway",
+  "plugins.machine.railway.actions.observe-cleanup": "Suivre la suppression du bac à sable Railway",
+  "plugins.machine.railway.actions.prepare-build": "Créer un point de contrôle préconfiguré Railway",
+  "plugins.machine.railway.actions.prepare-inspect": "Inspecter un point de contrôle préconfiguré Railway",
+  "plugins.machine.railway.actions.prepare-destroy": "Supprimer un point de contrôle préconfiguré Railway",
+  "plugins.machine.railway.actions.exec": "Exécuter une commande dans l’instance invitée Railway",
+  "plugins.machine.railway.actions.put-file": "Écrire un fichier dans l’instance invitée Railway"
+}

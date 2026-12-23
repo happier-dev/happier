@@ -5,11 +5,13 @@ import { HappierSkeletonRows } from '@happier-dev/plugin-ui/presentation';
 import { CollectionLoadingRows } from '@happier-dev/plugin-ui/components';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { PluginSurfacePageHeaderContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { PluginAppPageEntryLoading } from '@/components/plugins/shared/PluginAppPageEntryLoading';
 import { usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { usePageSurfaceStateSize, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { useSidePaneTextEdgePx } from '@/components/ui/lists/listPresentation';
 import { Typography } from '@/constants/Typography';
 import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
@@ -18,6 +20,8 @@ import {
     type SurfaceStateAction,
     type SurfaceStateAccessibilitySemantics,
 } from '@/components/ui/surfaces/SurfaceStateCard';
+import { WidgetFrameLoadingBody } from '@/components/widgets/frame/WidgetFrameLoadingBody';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import {
     isPluginSurfaceCauseOutsidePlugin,
@@ -141,6 +145,7 @@ export function PluginSurfaceFallback(props: Readonly<{
     // The host's line about this body (a widget's Machine notice) and this failure are one failure, said once.
     const hostNotice = useClaimedHostFailureNotice(card.kind !== 'loading', isPluginSurfaceCauseOutsidePlugin(props.reasonCode));
     const inWidget = useSurfaceStateQuietActions();
+    const inWidgetFrame = useIsWidgetFrameBody();
     const title = hostNotice?.sentence ?? card.title;
     usePublishPluginSurfaceStateTitle(card.kind === 'loading' ? null : title);
     const action = card.kind === 'loading' ? undefined : hostNotice && hostNotice.action !== undefined
@@ -158,6 +163,10 @@ export function PluginSurfaceFallback(props: Readonly<{
         </View>;
     }
     if (card.kind === 'loading') {
+        if (inWidgetFrame) return <View testID={props.testID}>
+            <WidgetFrameLoadingBody testID={`${props.testID}-loading-skeleton`} accessibilityLabel={card.title} />
+            <PluginSurfaceLoadingDiagnostic testID={props.testID} diagnosticCode={presentation.diagnosticCode} />
+        </View>;
         const skeleton = (
             <PluginSurfaceLoadingSkeleton
                 testID={props.testID}
@@ -166,16 +175,19 @@ export function PluginSurfaceFallback(props: Readonly<{
                 shape={pageIdentity?.loadingFrame ?? (placementSize === 'line' ? 'line' : 'column')}
             />
         );
+        const loadingHeader = pageHeader ? <PluginMachineExecutionChipPlacePendingContext.Provider value>
+            {pageIdentity?.loadingHeader ?? pageHeader}
+        </PluginMachineExecutionChipPlacePendingContext.Provider> : null;
         if (pageIdentity?.loadingFrame === 'collection-detail') {
-            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={pageIdentity.loadingHeader ?? pageHeader}>
+            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={loadingHeader}>
                 {skeleton}
             </PluginAppPageEntryLoading>;
         }
         if (!pageHeader) return skeleton;
         // A Collection page fills its content area under its toolbar; every other page sits in the page column.
         return pageIdentity?.loadingFrame === 'collection'
-            ? <View style={{ flex: 1 }}>{pageHeader}{skeleton}</View>
-            : <PageFrame content="column" style={{ flex: 1 }}>{pageHeader}{skeleton}</PageFrame>;
+            ? <View style={{ flex: 1 }}>{loadingHeader}{skeleton}</View>
+            : <PageFrame content="column" style={{ flex: 1 }}>{loadingHeader}{skeleton}</PageFrame>;
     }
     if (hostNotice?.replacement) return <>{pageHeader}{hostNotice.replacement}</>;
     return (
@@ -216,9 +228,13 @@ function PluginSurfaceLoadingSkeleton(props: Readonly<{
     const pluginTheme = usePluginUiTheme(theme);
     const reducedMotion = useReducedMotionPreference();
     const readingLine = Typography.variant('reading').lineHeight;
+    const paneEdgePx = useSidePaneTextEdgePx();
     return (
         <View testID={props.testID} style={props.shape === 'line' ? undefined
-            : { flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0 }}>
+            : { flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0,
+                // In a side pane the loaded list stands on the pane's text edge, so its stand-ins do too.
+                paddingHorizontal: props.shape === 'column' && paneEdgePx !== undefined
+                    ? Math.max(0, paneEdgePx - pluginTheme.spacing.medium) : 0 }}>
             {props.shape === 'line' ? (
                 <HappierSkeletonRows
                     testID={`${props.testID}-loading-skeleton`}
@@ -249,14 +265,17 @@ function PluginSurfaceLoadingSkeleton(props: Readonly<{
                     reducedMotion={reducedMotion}
                 />
             )}
-            {props.diagnosticCode ? (
-                <View
-                    testID={`${props.testID}-diagnostic-${props.diagnosticCode}`}
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    style={{ width: 0, height: 0 }}
-                />
-            ) : null}
+            <PluginSurfaceLoadingDiagnostic testID={props.testID} diagnosticCode={props.diagnosticCode} />
         </View>
     );
+}
+
+function PluginSurfaceLoadingDiagnostic(props: Readonly<{ testID: string; diagnosticCode: string | null }>): React.ReactElement | null {
+    if (!props.diagnosticCode) return null;
+    return <View
+        testID={`${props.testID}-diagnostic-${props.diagnosticCode}`}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={{ width: 0, height: 0 }}
+    />;
 }

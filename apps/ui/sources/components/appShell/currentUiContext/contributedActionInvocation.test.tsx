@@ -24,6 +24,58 @@ const { useCurrentUiContextVoiceToolPort } = await import('@/components/appShell
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
+it.each(['mounted', 'headless'] as const)('settles a cold Account Action that opens a destination from a %s caller', async caller => {
+    await account.restore({ accountId: 'draft-owner', machines: [], currentAccount: true, serverIdentityId: 'srv_cold_draft' });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the draft owner Account');
+    const execution = { artifactId: 'account-runtime', exportName: 'activate' };
+    const authored = definePlugin({ id: 'example.cold-draft', version: '1.0.0', actions: {
+        open: { title: 'Open draft', surfaces: ['ui'],
+            execution: { target: 'account', account: execution, invokingUi: true },
+            inputSchema: defineProtocolObject({ findingId: defineProtocolString() }, { policy: 'closed' }),
+            run: async ({ findingId }, context) => {
+                if (!context.ui) throw new Error('Expected client Action authoring');
+                await context.ui.openSurface('draft', { findingId });
+                return { status: 'opened' };
+            } },
+    } });
+    const installed = await installPortableAccountPluginReleaseForTest({
+        manifest: authored.manifest, accountLifetime: lifetime, publishProjection: false,
+        activate: api => authored.activateAccount(api, execution),
+    });
+    const { registerCurrentUiContextActionPort } = await import('./currentUiContextActionRuntime');
+    const { createCurrentUiContextVoiceToolPort } = await import('./currentUiContextVoiceToolPort');
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const opened: unknown[] = [];
+    const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
+        createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: () => null,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readNavigationBinding: () => ({ targetKind: 'app', registerOwner: () => () => {},
+                openSurface: async (request, sourceAccount) => {
+                    opened.push({ request, sourceAccount });
+                    return { ok: true };
+                } }),
+        }));
+    try {
+        const execute = createFrontDoorActionExecute();
+        const input = { findingId: 'review-finding-11' };
+        const action = { pluginId: authored.manifest.id, localId: 'open' };
+        const result = await execute('action.invoke', { action, input }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+            ...(caller === 'headless' ? { interactivePresentation: 'unavailable' } : {}),
+        });
+        if (caller === 'headless') {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'plugin_surface_open_unavailable' });
+            expect(opened).toEqual([]);
+        } else {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'opened' } });
+            expect(opened).toEqual([{ request: { destination: { pluginId: action.pluginId, localId: 'draft' }, input },
+                sourceAccount: lifetime.scope }]);
+        }
+    } finally { unregister(); await installed.dispose(); }
+});
+
 it('settles an absent captured Account declaration after census despite an unrelated establishing Machine', async () => {
     await account.restore({ accountId: 'receipt-guest', machines: [] });
     const lifetime = captureActiveServerAccountScopeLifetime()!;

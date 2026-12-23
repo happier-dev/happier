@@ -52,6 +52,7 @@ import { fetchAccountEncryptionMode, getCachedAccountEncryptionMode } from '@/sy
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import {
     reconcileHomeRemoteAlertEnrollment,
@@ -75,47 +76,17 @@ import {
     invalidateAccountProfileHttpCache,
     resolveAccountProfileHttpCacheScope,
 } from '@/sync/api/account/accountProfileHttpCache';
-import {
-    readHomeAccountDepartures,
-    subscribeHomeCredentialChange,
-} from '@/sync/runtime/orchestration/homeAccountChange';
+import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export { invalidateAccountProfileHttpCache };
-
-let accountProfileDepartureSubscriptionInstalled = false;
-
-function ensureAccountProfileCacheDepartureSubscription(): void {
-    if (accountProfileDepartureSubscriptionInstalled) return;
-    accountProfileDepartureSubscriptionInstalled = true;
-    try {
-        subscribeHomeCredentialChange((event, { accountLeft }) => {
-            if (!accountLeft && !event.previousCredentials) return;
-            if (event.previousCredentials) {
-                invalidateAccountProfileHttpCache({
-                    credentials: event.previousCredentials,
-                    serverId: event.serverId,
-                });
-            }
-            if (event.credentials) {
-                invalidateAccountProfileHttpCache({
-                    credentials: event.credentials,
-                    serverId: event.serverId,
-                });
-            }
-        });
-    } catch {
-        accountProfileDepartureSubscriptionInstalled = false;
-    }
-}
 
 type HomeNotificationSettingsTarget = Readonly<{
     id: string;
     serverUrl: string;
     serverIdentityId?: string | null;
     legacyServerIds?: readonly string[];
-    runtimeOrigin?: string;
-}>;
+}> & HomeTransportFields;
 
 function areCredentialsCurrent(
     expected: AuthCredentials,
@@ -209,7 +180,7 @@ export async function fetchHomeNotificationSettings(
     try {
         const request = createServerRequestForExplicitServerScope({
             serverUrl: home.serverUrl,
-            ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
+            ...homeTransportFields(home),
             token: credentials.token,
             // A read: borrow this Home's admitted socket observation when one is held.
             accountEncryptionObservation: captureAccountEncryptionObservationForHome({
@@ -484,8 +455,6 @@ export async function fetchAndApplyProfile(params: {
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!shouldContinue()) return;
 
-    ensureAccountProfileCacheDepartureSubscription();
-
     const request = params.request ?? serverFetch;
     const query = new URLSearchParams();
     if (params.includeDeploymentArrival) query.set('includeDeploymentArrival', '1');
@@ -627,7 +596,7 @@ async function deletePushTokenThroughHomeTransport(params: Readonly<{
     try {
         await deletePushTokenApi(params.credentials, params.token, {
             apiEndpoint: params.transport.canonicalServerUrl,
-            runtimeOrigin: params.transport.runtimeOrigin,
+            ...homeTransportFields(params.transport),
         });
         return true;
     } catch {
@@ -696,29 +665,34 @@ export async function registerPushTokenIfAvailable(params: {
         confirmedRegistrations.clear();
         clearActivityNotificationContext();
         const tokens = loadExpoPushTokensToUnregister();
-        let cleanupFailed = false;
-        const profiles = listServerProfiles();
-        let allHomesReachable = profiles.length > 0;
-        for (const profile of profiles) {
-            const profileScopeId = resolveServerProfileScopeId(profile);
-            const serverCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
-                serverId: profileScopeId,
-            }).catch(() => null);
-            if (!serverCredentials) {
-                allHomesReachable = false;
-                continue;
+        if (tokens.length > 0) {
+            let cleanupFailed = false;
+            const profiles = listServerProfiles();
+            let allHomesReachable = profiles.length > 0;
+            const cleanupResults = await Promise.allSettled(profiles.map(async (profile) => {
+                const profileScopeId = resolveServerProfileScopeId(profile);
+                const serverCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
+                    serverId: profileScopeId,
+                }).catch(() => null);
+                if (!serverCredentials) {
+                    allHomesReachable = false;
+                    return;
+                }
+                for (const token of tokens) {
+                    const cleaned = await unregisterPushTokenForHomeBestEffort({
+                        credentials: serverCredentials,
+                        token,
+                        serverUrl: profile.serverUrl,
+                        profile,
+                    });
+                    cleanupFailed = cleanupFailed || !cleaned;
+                }
+            }));
+            if (cleanupResults.some((result) => result.status === 'rejected')) {
+                cleanupFailed = true;
             }
-            for (const token of tokens) {
-                const cleaned = await unregisterPushTokenForHomeBestEffort({
-                    credentials: serverCredentials,
-                    token,
-                    serverUrl: profile.serverUrl,
-                    profile,
-                });
-                cleanupFailed = cleanupFailed || !cleaned;
-            }
+            if (allHomesReachable && !cleanupFailed) clearLastRegisteredExpoPushToken();
         }
-        if (tokens.length > 0 && allHomesReachable && !cleanupFailed) clearLastRegisteredExpoPushToken();
         log.log(`Push notification permission not granted (${permission.permission.status}); remote registrations withdrawn where reachable`);
         return;
     }
@@ -814,7 +788,7 @@ export async function registerPushTokenIfAvailable(params: {
                             serverUrl: transport.canonicalServerUrl,
                             serverIdentityId: profile.serverIdentityId,
                             legacyServerIds: profile.legacyServerIds,
-                            runtimeOrigin: transport.runtimeOrigin,
+                            ...homeTransportFields(transport),
                         }, serverCredentials);
                     } catch {
                         homeSettings = undefined;
@@ -876,7 +850,7 @@ export async function registerPushTokenIfAvailable(params: {
                                 serverUrl: transport.canonicalServerUrl,
                                 serverIdentityId: profile.serverIdentityId,
                                 legacyServerIds: profile.legacyServerIds,
-                                runtimeOrigin: transport.runtimeOrigin,
+                                ...homeTransportFields(transport),
                             }, serverCredentials)) ?? null;
                         } catch {
                             return null;
@@ -900,7 +874,7 @@ export async function registerPushTokenIfAvailable(params: {
                         serverCredentials,
                         createServerRequestForExplicitServerScope({
                             serverUrl: transport.canonicalServerUrl,
-                            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+                            ...homeTransportFields(transport),
                             token: serverCredentials.token,
                         }),
                     ) : null;
@@ -923,7 +897,7 @@ export async function registerPushTokenIfAvailable(params: {
                         await registerPushTokenApi(serverCredentials, token, {
                             serverId: profileScopeId,
                             apiEndpoint: transport.canonicalServerUrl,
-                            runtimeOrigin: transport.runtimeOrigin,
+                            ...homeTransportFields(transport),
                             clientServerUrl: transport.canonicalServerUrl,
                             retry: 'none',
                         });
@@ -984,7 +958,7 @@ export async function registerPushTokenIfAvailable(params: {
                         credentials: serverCredentials,
                         token,
                         apiEndpoint: transport.canonicalServerUrl,
-                        ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+                        ...homeTransportFields(transport),
                         serverId: profileScopeId,
                         remoteAlertsEnabled,
                         ...(pushHomeIdentity ? { homeServerIdentityId: pushHomeIdentity } : {}),

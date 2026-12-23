@@ -103,9 +103,30 @@ function createAccountScopedProviderReader<TRequest extends Readonly<{ machineId
   };
 }
 
+type LocalAdmittedProviderModelProjection = Readonly<{
+  machineId: string;
+  read: ProviderRuntimeModelProjectionReader;
+}>;
+
+export function withLocalAdmittedProviderModelProjection(
+  remote: ProviderRuntimeModelProjectionReader,
+  local: LocalAdmittedProviderModelProjection,
+): ProviderRuntimeModelProjectionReader {
+  return (request, signal, admittedPrimaryCredential) => {
+    if (request.machineId !== local.machineId || !request.sourceCatalog || !request.providerConnection) {
+      return remote(request, signal);
+    }
+    // The local worker has the Agent adapter and can project custom connections.
+    // Keep the exact connection selector, security fingerprint and host-private
+    // admission. The remote transport has its own Account material authority.
+    const { sourceCatalog: _sourceCatalog, ...selection } = request;
+    return local.read(selection, signal, admittedPrimaryCredential);
+  };
+}
+
 export function createAccountScopedProviderModelProjectionReader(input: AccountScopedProviderReadInput & Readonly<{
   /** Host-private projector bound to the Account already admitted on this Machine. */
-  localAdmittedProjection?: Readonly<{ machineId: string; read: ProviderRuntimeModelProjectionReader }>;
+  localAdmittedProjection?: LocalAdmittedProviderModelProjection;
 }>): ProviderRuntimeModelProjectionReader {
   const remote = createAccountScopedProviderReader<DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1>(input, {
     method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
@@ -118,18 +139,9 @@ export function createAccountScopedProviderModelProjectionReader(input: AccountS
         ? parsed.data : null;
     },
   });
-  const local = input.localAdmittedProjection;
-  if (!local) return remote;
-  return (request, signal, admittedPrimaryCredential) => {
-    if (request.machineId !== local.machineId || !request.sourceCatalog || !request.providerConnection) {
-      return remote(request, signal);
-    }
-    // The local worker has the Agent adapter and can project custom connections.
-    // Keep the exact connection selector, security fingerprint and host-private
-    // admission. The remote transport has its own Account material authority.
-    const { sourceCatalog: _sourceCatalog, ...selection } = request;
-    return local.read(selection, signal, admittedPrimaryCredential);
-  };
+  return input.localAdmittedProjection
+    ? withLocalAdmittedProviderModelProjection(remote, input.localAdmittedProjection)
+    : remote;
 }
 
 /** Explicit catalog reads use the same exact-Home/Account transport as Session

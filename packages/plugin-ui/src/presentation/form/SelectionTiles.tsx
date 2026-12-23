@@ -11,7 +11,7 @@ import { HappierListItem } from '../collection/List.js';
 import { HappierChevron } from '../collection/DisclosureChevron.js';
 import { HappierPageSheet, useHappierPageSection, type HappierPageSheetProps } from '../layout/PageSection.js';
 import type { HappierPageRowMetrics } from '../layout/pageRowMetrics.js';
-import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
+import { HAPPIER_PAINT_FADE_DURATION_CSS, HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import { useHappierHitArea } from '../interaction/hitArea.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
@@ -55,6 +55,8 @@ export type HappierSelectionTileOption<T extends string, I extends string = stri
   mark?: ReactNode;
   disabled?: boolean;
   badge?: string;
+  /** Visual tiles: a word on the preview's upper-start corner that names this picture's role ("Cover"). */
+  previewBadge?: string;
   /**
    * Card tiles: a quiet fact about this option right now ("Showing now", "Unreachable"): one quiet line under its
    * description, never a pill beside the name; it is part of the tile's accessible name.
@@ -297,8 +299,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
   footerPlacement?: 'below' | 'trailing';
   /**
    * Visual variant. A tile's own quiet operations (its "…" menu), drawn over the preview's top-right corner as a
-   * sibling of the choice, never inside it. `revealed` is true while the pointer is over the tile or the tile is
-   * chosen; touch devices, which have no hover, see it on the chosen tile.
+   * sibling of the choice, never inside it. `revealed` is true while the pointer is over the tile, focus is
+   * inside it, or the tile is chosen; touch devices, which have no hover, see it on the chosen tile.
    */
   renderOptionAccessory?: (params: Readonly<{ option: HappierSelectionTileOption<T, I>; selected: boolean; revealed: boolean }>) => ReactNode;
   /**
@@ -528,7 +530,9 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
   // Once measured, a grid that wraps gives every row the same tile width, so a short last
   // row lines up under the full rows instead of stretching across them.
   const wraps = columns < count && (fill || gridWidth > 0);
-  const measured = (gridWidth - VISUAL_GRID_GAP_PX * (columns - 1)) / columns;
+  // The web reports the grid's width rounded to a whole pixel, up to half a pixel more than it has. Columns sized to
+  // the rounded width would overrun the row and wrap the last one, so they share a width that is surely there.
+  const measured = (gridWidth - 0.5 - VISUAL_GRID_GAP_PX * (columns - 1)) / columns;
   const columnWidth = fill ? measured : Math.min(VISUAL_TILE_WIDTH_PX, measured);
   const columnBasis: ViewStyle | undefined = !wraps ? undefined
     : gridWidth > 0
@@ -565,7 +569,7 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
             {...(onHeight === undefined || accessory ? {} : { onLayout: (event: { nativeEvent: { layout: { height: number } } }) => onHeight(option.id, event.nativeEvent.layout.height) })}
             testID={option.testID ?? (props.testIdPrefix ? `${props.testIdPrefix}:${option.id}` : undefined)}
             accessibilityRole={action === undefined ? selectionAccessibilityRole : 'button'}
-            accessibilityLabel={option.title}
+            accessibilityLabel={option.previewBadge ? `${option.title}, ${option.previewBadge}` : option.title}
             accessibilityState={action !== undefined ? { disabled }
               : props.selectionMode === 'multiple'
               ? { checked: selected, disabled }
@@ -588,6 +592,11 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
             <View style={[styles.visualRing, selected ? styles.visualRingSelected : null]}>
               <View style={[styles.visualPreview, fill && !measuredPreview ? styles.visualPreviewFill : null, previewAspect, option.previewEdge === 'dashed' || option.action !== undefined ? styles.visualPreviewDashed : null]} pointerEvents="none">
                 {option.preview ?? null}
+                {option.previewBadge ? (
+                  <View style={styles.visualPreviewBadge}>
+                    {props.renderText({ role: 'badge', text: option.previewBadge, selected, compact: false, numberOfLines: 1 })}
+                  </View>
+                ) : null}
               </View>
             </View>
             {/* The caption is one block under the preview: its name and the sublabel stand line on line, each in its
@@ -797,13 +806,15 @@ function VisualTileAccessoryFrame(props: Readonly<{
   children: ReactNode;
 }>) {
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   return (
     <View style={props.style}
+      {...{ onFocus: () => setFocused(true), onBlur: () => setFocused(false) }}
       {...(props.onHeight === undefined ? {} : { onLayout: (event: { nativeEvent: { layout: { height: number } } }) => props.onHeight!(event.nativeEvent.layout.height) })}
       {...{ onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) }}>
       {props.children}
       <View style={visualAccessoryStyles.slot} pointerEvents="box-none">
-        {props.renderAccessory(hovered || props.selected)}
+        {props.renderAccessory(hovered || focused || props.selected)}
       </View>
     </View>
   );
@@ -1045,7 +1056,7 @@ const FILL_TILE_FRAME: ViewStyle = { width: '100%', maxWidth: '100%', minWidth: 
 /** A card's outline and its mark settle on the colour step of the motion scale; nothing in the card moves. */
 const CARD_PAINT_TRANSITION = Platform.OS === 'web' ? {
   transitionProperty: 'border-color, background-color',
-  transitionDuration: `${HAPPIER_MOTION_V1.hoverMs}ms`,
+  transitionDuration: HAPPIER_PAINT_FADE_DURATION_CSS,
   transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
 } as ViewStyle : null;
 
@@ -1616,6 +1627,18 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     },
     visualRingSelected: {
       borderColor: colors.ring,
+    },
+    // A picture's role on its corner: the badge pill on the preview's own ground, so it reads over any picture.
+    visualPreviewBadge: {
+      position: 'absolute',
+      top: 6,
+      left: 6,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: colors.tileBorder,
+      backgroundColor: colors.previewBackground,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
     },
     visualPreview: {
       height: VISUAL_PREVIEW_HEIGHT_PX,

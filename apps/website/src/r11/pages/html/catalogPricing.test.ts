@@ -4,7 +4,6 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol
 import { expect, it, vi } from 'vitest';
 
 import { render } from '../../../entry-server';
-import { HTML as features } from './features';
 
 const usd = (minor: number) => `$${minor % 100 === 0 ? minor / 100 : (minor / 100).toFixed(2)}`;
 
@@ -27,7 +26,7 @@ it('keeps handwritten prices out of public page templates and navigation', () =>
     expect(literalPrices).toEqual([]);
 });
 
-it('renders catalog prices in the Features teaser and in both versions of its featured link', () => {
+it('renders offline catalog prices in the Features hub and shared navigation', () => {
     const monthly = (id: string) => usd(CATALOG.config.plans.find((plan) => plan.id === id)!
         .prices.find((price) => price.interval === CATALOG.billingInterval)!.amountMinor);
 
@@ -36,7 +35,6 @@ it('renders catalog prices in the Features teaser and in both versions of its fe
     const hub = rendered.querySelector('main .r11-door[href="/features/self-hosting"]');
     expect(nav?.textContent).toContain(`${monthly('plus')}/mo`);
     expect(hub?.textContent).toContain(`${monthly('plus')}/mo`);
-    expect(features).toContain(`Plus (${monthly('plus')}/mo)`);
 });
 
 it('prerenders published monthly prices consistently across the site', async () => {
@@ -61,6 +59,38 @@ it('prerenders published monthly prices consistently across the site', async () 
         expect(featuresPage.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]')?.textContent)
             .toContain(`${usd(plusPrice.amountMinor)}/mo`);
         expect(page('/open').querySelector('#main')?.textContent).toContain(`Plus (${usd(plusPrice.amountMinor)} a month)`);
+    } finally {
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    }
+});
+
+it('preserves published Plus limits without advertising a monthly price when none was published', async () => {
+    const plus = CATALOG.config.plans.find(plan => plan.id === 'plus')!;
+    vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
+        v: 1, baseLimits: CATALOG.free.limits, graceDays: CATALOG.config.graceDays, teams: null, addOns: null,
+        plans: [{ id: plus.id, name: plus.name, limits: { ...plus.limits, sessionRetentionDays: 42 }, prices: [] }],
+    });
+    vi.resetModules();
+    try {
+        const { render: renderWithHome } = await import('../../../entry-server');
+        const page = (path: string) => new DOMParser().parseFromString(renderWithHome(path), 'text/html');
+        const plans = page('/plans');
+        const featuresPage = page('/features');
+        const column = plans.querySelector('[data-plan-col="plus"]');
+        const cloudService = plans.querySelector('.run');
+        expect(column?.querySelector('[data-fact="history"] dd')?.textContent).toContain('42 days');
+        expect(cloudService?.textContent).toContain('42 days');
+        expect.soft(column?.querySelector('[data-price]')).toBeNull();
+        expect.soft(cloudService?.querySelector('.run__price b')).toBeNull();
+        for (const teaser of [
+            featuresPage.querySelector('main .r11-door[href="/features/self-hosting"]'),
+            featuresPage.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]'),
+            page('/open').querySelector('#funding .funding > li:first-child p'),
+        ]) {
+            expect(teaser).not.toBeNull();
+            expect.soft(teaser?.textContent).not.toMatch(/\$\s*\d|\bPlus\b/);
+        }
     } finally {
         vi.unstubAllGlobals();
         vi.resetModules();

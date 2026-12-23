@@ -10,7 +10,7 @@ import type {
 import { PlanSupporterBody } from '@/components/settings/plans/PlanSupporterScreen';
 import type { AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 
-export const PLANS_SPECIMEN_STATES = ['plus', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate', 'full'] as const;
+export const PLANS_SPECIMEN_STATES = ['plus', 'ended', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate', 'full'] as const;
 export type PlansSpecimenState = (typeof PLANS_SPECIMEN_STATES)[number];
 
 const DAY_MS = 86_400_000;
@@ -133,9 +133,23 @@ function full(nowMs: number): AccountPlanResponseV1 {
     };
 }
 
+/** A person whose Plus was refunded a day ago: Free again, with Plus history limits for the rest of the grace. */
+function ended(nowMs: number): AccountPlanResponseV1 {
+    const free = response('free', nowMs);
+    const plus = CLOUD_PLANS.find((plan) => plan.id === 'plus')!;
+    const { sessionRetentionDays, subagentRetentionDays, toolOutputRetentionDays, pinnedSessions } = plus.limits;
+    return {
+        ...free,
+        plan: { id: plus.id, name: plus.name, via: 'account', source: 'polar', endsAt: nowMs - DAY_MS, renews: false,
+            graceEndsAt: nowMs + (HAPPIER_CLOUD_PLANS_CATALOG_V1.config.graceDays - 1) * DAY_MS, overdue: false },
+        limits: { ...free.limits, sessionRetentionDays, subagentRetentionDays, toolOutputRetentionDays, pinnedSessions },
+    };
+}
+
 function response(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1 {
     if (state.startsWith('yearly')) return yearly(state, nowMs);
     if (state === 'full') return full(nowMs);
+    if (state === 'ended') return ended(nowMs);
     if (state === 'lowering-one' || state === 'lowering-several') {
         return lowering(state === 'lowering-several', nowMs, response('free', nowMs));
     }

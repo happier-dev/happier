@@ -116,6 +116,29 @@ describe('embed draft', () => {
         expect(moved?.grant?.create?.placement).toEqual({ folderId: null, tagIds: ['tag-inbound'] });
     });
 
+    it('keeps the stored chat and computer scope when another permission changes', () => {
+        const targets = { sessions: ['session-in-scope'], machines: ['machine-in-scope'] };
+        const original = summaryFor(draft());
+        const stored = { ...original, grant: { ...original.grant, targets } };
+        const read = readEmbedDraft(stored);
+
+        expect(buildEmbedUpdateInput(stored, read)).toBeNull();
+        const updated = buildEmbedUpdateInput(stored, { ...read, access: { ...read.access, send: false } });
+        expect(updated?.grant?.targets).toEqual(targets);
+    });
+
+    it('holds a new chat edit until the creation computer is in scope', () => {
+        const original = summaryFor(setEmbedNewChat(setEmbedSessions(draft(), CREATE), true));
+        const read = readEmbedDraft(original);
+        const outside = { ...read, access: { ...read.access, targets: { sessions: ['chosen-session'], machines: [] } } };
+        const inside = { ...outside, access: { ...outside.access, targets: { sessions: [], machines: [CREATE.machineId] } } };
+
+        expect(readEmbedDraftIssue(outside)).toBe('create_not_granted');
+        expect(buildEmbedUpdateInput(original, outside)).toBeNull();
+        expect(readEmbedDraftIssue(inside)).toBeNull();
+        expect(buildEmbedUpdateInput(original, inside)?.grant?.targets).toEqual(inside.access.targets);
+    });
+
     it('turns sessions off as one decision: no creation grant and no new chats', () => {
         const on = setEmbedNewChat(setEmbedSessions(draft(), CREATE), true);
         const off = setEmbedSessions(on, null);
@@ -147,5 +170,13 @@ describe('embed draft', () => {
         expect(readEmbedDraftIssue(choosing)).toBe('models_required');
         expect(buildEmbedUpdateInput(original, choosing)).toBeNull();
         expect(readEmbedDraftIssue(readEmbedDraft(original))).toBeNull();
+    });
+
+    it('holds "only these chats" with none chosen as an issue, never as a grant or an update', () => {
+        const original = summaryFor(draft());
+        const choosing = { ...readEmbedDraft(original), access: { ...readEmbedDraft(original).access, targets: { sessions: [], machines: [] } } };
+
+        expect(readEmbedDraftIssue(choosing)).toBe('targets_required');
+        expect(buildEmbedUpdateInput(original, choosing)).toBeNull();
     });
 });

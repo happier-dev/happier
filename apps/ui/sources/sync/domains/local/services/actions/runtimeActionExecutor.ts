@@ -72,7 +72,7 @@ import type {
     LocalServicePublicPreviewStatusClientResult,
     LocalServicePublicPreviewFailureReason,
 } from '../publicPreview/api';
-import { publishLocalServicePublicPreviewSnapshot } from '../publicPreview/sharedStore';
+import { publishLocalServicePublicPreviewCreation, publishLocalServicePublicPreviewSnapshot } from '../publicPreview/sharedStore';
 
 export type CreateLocalServicesRuntimeActionExecutorInput = Readonly<{
     /** Captured by the existing UI Action Account owner, never resolved from ambient state on reply. */
@@ -575,13 +575,17 @@ export function createLocalServicesRuntimeActionExecutor(
                 signal: args.context.signal,
             });
             if (!result.ok) return routeFailureResult(args.context, 'public_preview', result.reason, result);
-            publishPublicPreviewSnapshot(onPublicPreviewSnapshot, {
-                machineId,
-                serverId,
-                sessionId: request.data.sessionId,
-                previewId: request.data.previewId,
-                snapshot: result.response.snapshot,
-            });
+            if (result.response.snapshot) {
+                publishPublicPreviewSnapshot(onPublicPreviewSnapshot, {
+                    machineId,
+                    serverId,
+                    sessionId: request.data.sessionId,
+                    previewId: request.data.previewId,
+                    snapshot: result.response.snapshot,
+                });
+            } else if (mayPublishCatalog(serverId)) {
+                publishLocalServicePublicPreviewCreation({ serverId, ...catalogScope }, result.response.exposure);
+            }
             return requiresAgentEgressRedaction(args.context)
                 ? redactLocalServicePublicPreviewCreateResponseForAgentEgress(result.response)
                 : result.response;

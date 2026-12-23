@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -12,6 +13,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
@@ -39,9 +41,9 @@ export const REPLACED_HOME_RECORD_REVISION = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
  * signed seal recipient for the current root. `originalCurrentness` is what the same Home served before the first
  * replacement.
  */
-export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeId: string; accountId: string }>) {
-  const { homeId, accountId } = input;
-  const [original, middle, current] = [31, 32, 33].map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
+export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeId: string; accountId: string; firstKeyByte?: number }>) {
+  const { homeId, accountId, firstKeyByte = 31 } = input;
+  const [original, middle, current] = [0, 1, 2].map(offset => firstKeyByte + offset).map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
   const contentRoot = deriveAccountContentRootV2(current);
   const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
   recipient.secretKey.fill(0);
@@ -104,6 +106,10 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     historyStatus: 200,
     historyReads: 0,
     exactSessionReads: [] as string[],
+    disconnectHistory: false,
+    onHistoryRead: undefined as (() => void) | undefined,
+    onRePaired: undefined as (() => void) | undefined,
+    currentnessStatus: 200,
     currentnessReads: 0,
     signIns: 0,
     machines: new Map<string, Record<string, unknown>>(),
@@ -130,18 +136,21 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     accessKeys: new Map<string, string>(),
     /** Every bearer token a request carried. */
     bearers: new Set<string>(),
+    /** Tokens of sign-ins that were signed out; the Home refuses them. */
+    signedOut: new Set<string>(),
     unexpected: [] as string[],
   };
   const currentRecipientFingerprint = computeContentPublicKeyFingerprint(await deriveAccountXWingDraft11PublicKey(account.contentRoot));
   const app = fastify();
-  app.addHook('onRequest', async request => {
+  app.addHook('onRequest', async (request, reply) => {
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
     if (bearer) state.bearers.add(bearer);
+    if (bearer && state.signedOut.has(bearer)) return reply.code(401).send({ error: 'invalid_token' });
   });
   let origin = '';
   const features = (authenticated: boolean) => ({
     features: state.features,
-    capabilities: { serverIdentity: { serverIdentityId: state.servedHome } },
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: state.servedHome } },
     ...(!authenticated || state.authenticatedDescriptor !== 'missing' ? {
       homeConnectionDescriptor: {
         v: 1, homeServerIdentityId: state.servedHome, canonicalServerUrl: state.canonicalOrigin ?? origin,
@@ -170,12 +179,26 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   // This Home issues no refresh credentials, as Homes released before them answer.
   app.post(ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
-  app.post('/v1/account/sign-ins/logout', async () => ({ status: 'signed_out' }));
+  app.post('/v1/account/sign-ins/logout', async request => {
+    const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (bearer) state.signedOut.add(bearer);
+    return { status: 'signed_out' };
+  });
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
   const currentness = () => state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
-  app.get('/v1/account/encryption/currentness', async () => { state.currentnessReads += 1; return currentness(); });
+  app.get('/v1/account/encryption/currentness', async (_request, reply) => {
+    state.currentnessReads += 1;
+    if (state.currentnessStatus !== 200) return reply.code(state.currentnessStatus).send({});
+    return currentness();
+  });
   app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async (request, reply) => {
     state.historyReads += 1;
+    state.onHistoryRead?.();
+    if (state.disconnectHistory) {
+      reply.hijack();
+      reply.raw.destroy();
+      return;
+    }
     if (state.phase !== 'replaced' || (request.body as { homeId?: string }).homeId !== homeId) return reply.code(404).send({});
     if (state.historyStatus !== 200) return reply.code(state.historyStatus).send({});
     return account.history;
@@ -184,21 +207,27 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const body = request.body as Record<string, unknown> & { id: string; rePairSignIn?: boolean };
     const incumbent = state.machines.get(body.id);
     // The Home's registration rule: a sent content key must match the claimed fingerprint, and a Machine keeps the
-    // first fingerprint it was registered with (only an App approve-again after a key replacement may move it).
+    // first fingerprint it was registered with. After a key replacement a re-pair may move it, with an installation
+    // binding signed by the Account's current key.
     const sentKey = typeof body.contentPublicKey === 'string'
       ? computeContentPublicKeyFingerprint(new Uint8Array(Buffer.from(body.contentPublicKey, 'base64'))) : null;
     const claimed = typeof body.contentPublicKeyFingerprint === 'string' ? body.contentPublicKeyFingerprint : sentKey;
     const kept = state.machineFingerprints.get(body.id) ?? null;
-    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint;
+    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint
+      && await verifyMachineInstallationBindingV1({ binding: body.installationBinding, accountMlDsa65Pk: account.history.binding.mlDsa65Pk,
+        expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
+          installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) } }) !== null;
     if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed && !approvedAgain)) {
       return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
     }
     if ((!kept || approvedAgain) && claimed) state.machineFingerprints.set(body.id, claimed);
-    const row = incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
+    const row = { ...(incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,
-      installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 };
+      installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
+      contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null };
     state.machines.set(body.id, row);
+    if (body.rePairSignIn) state.onRePaired?.();
     return { machine: row, ...(body.rePairSignIn ? { machineSignInRePair: true } : {}) };
   });
   app.get('/v1/machines/:machineId', async (request, reply) => {

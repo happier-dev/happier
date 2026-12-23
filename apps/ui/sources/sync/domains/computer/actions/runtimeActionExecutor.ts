@@ -54,8 +54,12 @@ export function createComputerRuntimeActionExecutor(input: Readonly<{
             if (!input.executeAgentAction) return refuse('present_user_required');
             const machineId = readMachineId(args.input);
             if (!machineId) return refuse('invalid_parameters');
+            // computer.target.get stays off voice, so voice's own consent read crosses as ui.
+            // Every other caller, an Agent above all, keeps the surface it asked from.
+            const surface = args.hostInternal === true && args.actionId === 'computer.target.get'
+                && args.context.surface === 'voice' ? 'ui' : args.context.surface;
             return await input.executeAgentAction({ ...args, context: { ...args.context,
-                externalActionTarget: { kind: 'machine', machineId } } });
+                surface, externalActionTarget: { kind: 'machine', machineId } } });
         }
         if (!PRESENT_USER_ACTION_IDS.has(args.actionId)) {
             return refuse('present_user_required');

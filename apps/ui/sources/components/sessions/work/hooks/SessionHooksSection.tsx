@@ -16,7 +16,7 @@ import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { useSessionHooks, type SessionHooksReadFailure, type SessionHooksState } from './useSessionHooks';
+import { sessionHookReadOnlyFact, sessionHookTitle, useSessionHooks, type SessionHooksReadFailure, type SessionHooksState } from './useSessionHooks';
 
 const TEST_ID = 'session-setup-hooks';
 
@@ -66,25 +66,28 @@ export function SessionHooksContent(props: SessionHooksContentProps) {
                 : null;
     if (!hooks) return state ?? <SkeletonRows testID={`${TEST_ID}-loading`} rows={2} accessibilityLabel={t('sessionHooks.title')} />;
     if (hooks.length === 0) return state ?? <SurfaceStateCard testID={`${TEST_ID}-empty`} size="line" kind="empty" title={t('sessionHooks.empty')} />;
-    const restartToApply = hooks.some(hook => hook.restartRequired && !hook.policyReadOnly);
+    const restartToApply = hooks.some(hook => hook.restartRequired && sessionHookReadOnlyFact(hook) === null);
     return <>
         {state}
         <WorkSectionDescription>{t('sessionHooks.description')}</WorkSectionDescription>
         {restartToApply ? <WorkSectionDescription testID={`${TEST_ID}-restart`}>{t('sessionHooks.restartToApply')}</WorkSectionDescription> : null}
         {hooks.map((hook, index) => {
-            const facts = joinHappierFacts(hook.event === hook.name ? null : hook.event, scopeLabel(hook.scope),
-                hook.policyReadOnly ? t('sessionHooks.readOnly') : null);
+            const title = sessionHookTitle(hook);
+            // The host's reason replaces the switch; a state it couldn't read shows no On or Off.
+            const readOnly = sessionHookReadOnlyFact(hook);
+            const facts = joinHappierFacts(hook.event === hook.name || !hook.event ? null : hook.event, scopeLabel(hook.scope), readOnly);
             const source = formatPathRelativeToHome(hook.source, props.homeDir);
             const pending = props.pendingHookId === hook.id;
             return <Item key={hook.id} testID={`${TEST_ID}-row:${hook.id}`}
-                title={hook.name}
+                title={title}
                 subtitle={joinHappierFacts(facts, source)}
                 loading={pending}
                 showChevron={false}
                 showDivider={index < hooks.length - 1}
-                {...(hook.policyReadOnly ? { mode: 'info' as const, detail: hook.enabled ? t('common.on') : t('common.off') } : {
-                    rightElement: <Switch testID={`${TEST_ID}-switch:${hook.id}`} accessibilityLabel={joinHappierFacts(hook.name, facts, source)}
-                        value={hook.enabled} disabled={state !== null || props.pendingHookId != null}
+                {...(readOnly !== null ? { mode: 'info' as const,
+                    ...(hook.enabled === null ? {} : { detail: hook.enabled ? t('common.on') : t('common.off') }) } : {
+                    rightElement: <Switch testID={`${TEST_ID}-switch:${hook.id}`} accessibilityLabel={joinHappierFacts(title, facts, source)}
+                        value={hook.enabled === true} disabled={state !== null || props.pendingHookId != null}
                         onValueChange={enabled => props.onToggle(hook, enabled)} />,
                 })} />;
         })}
@@ -123,7 +126,7 @@ function OwnedSessionHooks(props: Readonly<{ sessionId: string; serverId: string
     const offlineMachine = presence.reachability === 'unknown' || presence.reachability === 'reachable' ? null
         : presence.sentenceName ?? presence.name ?? t('common.machine');
     const onRetry = React.useCallback(() => fireAndForget(read(), { tag: 'SessionHooksSection.read' }), [read]);
-    const enabledCount = hooks?.filter(hook => hook.enabled).length ?? 0;
+    const enabledCount = hooks?.filter(hook => hook.enabled === true).length ?? 0;
     return <WorkSection testID={TEST_ID} nativeID="hooks" anatomy="page" icon="lightning" title={t('sessionHooks.title')}
         count={enabledCount} summary={hooks ? t('sessionWork.comingUp.enabledCount', { count: enabledCount }) : '—'}
         setupDefaultExpanded={false}>

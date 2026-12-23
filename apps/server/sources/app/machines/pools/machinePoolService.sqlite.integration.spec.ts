@@ -169,7 +169,7 @@ describe("machinePoolService (SQLite integration)", () => {
         const input = { poolId, requestKey: 'locality', purpose: 'session' as const,
             repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/repo' } };
         const baseline = await resolveMachinePool({ accountId: ownerId, io: io(['m-fast', 'm-slow']), input });
-        expect(baseline).toMatchObject({ ok: true, value: { kind: 'resolved', repositoryLocality: 'unavailable' } });
+        expect(baseline).toMatchObject({ ok: true, value: { kind: 'resolved', repositoryLocality: 'none' } });
         if (!baseline.ok || baseline.value.kind !== 'resolved') throw new Error('Expected available pool');
         const localMachine = baseline.value.machineId === 'm-fast' ? 'm-slow' : 'm-fast';
         await expect(resolveMachinePool({ accountId: ownerId, io: io(['m-fast', 'm-slow']),

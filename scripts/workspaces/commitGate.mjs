@@ -1,32 +1,39 @@
 #!/usr/bin/env node
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commitLane } from '../board/postBoardEntry.mjs';
+import { commitLane, commitSecurityReview } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
-  commitPluginManifests } from './commitPluginManifests.mjs';
-import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
-  canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
+  commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
+import { COMMIT_SOURCE_PATH, authoredExportFindings, commitChangedPaths, commitLocalImportClosure,
+  canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, generatedOutputImportFindings, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { checkoutHunksMatch, duplicatesNewInsertion, nonTextChange, textHunks } from './commitCheckoutHunks.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
-import { PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
+import { PUBLICATION_LOCK_WAIT_NOTICE_MS, activeRenderReplay, commitGateLockPath, reserveRenderReplay,
+  waitForRenderReplay, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch, waitForCommitGateDisk } from './commitGateScratch.mjs';
+import { COMMIT_RENDERER_STALLED } from './workerRowsProgress.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
+export const supportsPublishFirstGeneratedOutputs = true;
+
+export function validateRollingGeneratedProof({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs }) {
+  return publishFrozenCommit({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs,
+    rollingGeneratedOutputs: true, proofOnly: true });
+}
 
 const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy === true;
 
 const pass = { verdict: 'pass', check: null, findings: [], notes: [] };
 const refusal = (check, findings) => ({ verdict: 'refused', check, findings, notes: [] });
 const stale = detail => ({ gate: refusal('stale_base', [detail]) });
-const typeScriptPath = /\.(?:[cm]?ts|tsx)$/u;
 const compilerConfig = /(?:^|\/)tsconfig[^/]*\.json$/u;
 const changesProtocolSourceShape = paths => paths.some(({ path, status }) =>
   path.startsWith('packages/protocol/src/') && (status === 'A' || status === 'D'));
@@ -106,11 +113,6 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
         const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
         return await commitTypeCoherenceFindings({ repo, base, tree, env, bundledPluginSources: true });
       }],
-      ['type coherence', async () => {
-        if (!paths.some(row => typeScriptPath.test(row.path))) return [];
-        const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
-        return await commitTypeCoherenceFindings({ repo, base, tree, env });
-      }],
     ]) ?? pass;
   } finally {
     if (!cacheDir) rmSync(scratch, { recursive: true, force: true });
@@ -118,7 +120,8 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, git = gitIn(repo) }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining,
+  registeredOutput, rollingOwnsProtocolExports = false, checkUncommitted = true, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -136,51 +139,65 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     const manifests = await changedBundledManifestFindings({ repo, tree, paths });
     if (manifests.length) return refusal('bundled plugin declaration assets', manifests);
   }
+  for (const { path } of paths) {
+    if (path !== 'packages/protocol/src/actions/actionApprovalPolicy.ts'
+      && path !== 'packages/protocol/src/actions/approvalProfiles.ts') continue;
+    // A moved or reindented Ask-first rule survives. A stale copy drops it.
+    const diff = git(['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--text', '-U0', base, tree, '--', path]);
+    const changes = new Map();
+    for (const line of diff.split('\n')) {
+      if (!/^[+-].*\bcredentialRequiresApproval\b/u.test(line)) continue;
+      const rule = line.slice(1).replace(/\s+/gu, '');
+      changes.set(rule, (changes.get(rule) ?? 0) + (line[0] === '+' ? 1 : -1));
+    }
+    if ([...changes.values()].some(delta => delta < 0)) {
+      return refusal('credential Ask-first', [`${path}: removed credentialRequiresApproval. Reapply your edits on the current policy.`]);
+    }
+  }
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
-  if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
-    const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
+  const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
+  if (!intervening && sources.length) {
     const prior = failedImports ?? replay?.passed;
-    if (intervening) {
-      importFindings?.push(...prior.importFindings);
-    } else {
-      const sourcePaths = new Set(sources.map(({ path }) => path));
-      const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
-      const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
-      if (!sameSyntax && syntaxBase !== tree) {
-        const started = performance.now();
-        const syntax = await commitSourceSyntax({ repo, base: syntaxBase, tree });
-        onCheck?.('syntax', Math.round(performance.now() - started));
-        if (syntax.findings.length) return refusal('syntax', syntax.findings);
-      }
-      let observe = prior?.observe;
-      let findings = prior?.importFindings;
-      // An import refusal did not reach replay.checked. Compare it against
-      // its own revisions, even if an earlier parent passed the whole gate.
-      if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
-        && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree,
-          moved: prior.base === previous?.base && prior.tree === previous?.tree ? moved : undefined })) {
-        onCheck?.('reused local import closure', 0);
-      } else {
-        observe = replay && { files: sourcePaths, missingDirectories: new Set(),
-          reverseTerms: new Set(), workingSources: new Map() };
-        const started = performance.now();
-        ({ findings } = commitLocalImportClosure({ repo, base, tree, observe }));
-        onCheck?.('local import closure', Math.round(performance.now() - started));
-      }
-      if (findings.length && !importFindings) {
-        if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings };
-        return refusal('local import closure', findings);
-      }
-      importFindings?.push(...findings);
-      if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
-        const started = performance.now();
-        const missingNames = await commitMissingNames({ repo, base, tree, paths: sources });
-        onCheck?.('missing names', Math.round(performance.now() - started));
-        if (missingNames.length) return refusal('missing names', missingNames);
-      }
-      if (replay) replay.passed = { base, tree, sources, observe, importFindings: findings };
+    const sourcePaths = new Set(sources.map(({ path }) => path));
+    const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
+    const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
+    if (sources.length && !sameSyntax && syntaxBase !== tree) {
+      const started = performance.now();
+      const syntax = await commitSourceSyntax({ repo, base: syntaxBase, tree });
+      onCheck?.('syntax', Math.round(performance.now() - started));
+      if (syntax.findings.length) return refusal('syntax', syntax.findings);
     }
+    let observe = prior?.observe;
+    let findings = prior?.importFindings;
+    let generatedImports = prior?.generatedImports;
+    // An import refusal did not reach replay.checked. Compare it against
+    // its own revisions, even if an earlier parent passed the whole gate.
+    if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
+      && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree,
+        moved: prior.base === previous?.base && prior.tree === previous?.tree ? moved : undefined })) {
+      onCheck?.('reused local import closure', 0);
+    } else {
+      observe = replay && { files: sourcePaths, missingDirectories: new Set(),
+        reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
+      const started = performance.now();
+      ({ findings, generatedImports } = commitLocalImportClosure({
+        repo, base, tree, observe, generatedModuleTables, registeredOutput, checkUncommitted,
+      }));
+      onCheck?.('local import closure', Math.round(performance.now() - started));
+    }
+    if (findings.length) {
+      if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings, generatedImports };
+      return refusal('local import closure', findings);
+    }
+    if (sources.length && (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path)))) {
+      const started = performance.now();
+      const missingNames = await commitMissingNames({ repo, base, tree,
+        paths: namesRemaining ? sources.filter(({ path }) => namesRemaining(path)) : sources });
+      onCheck?.('missing names', Math.round(performance.now() - started));
+      if (missingNames.length) return refusal('missing names', missingNames);
+    }
+    if (replay) replay.passed = { base, tree, sources, observe, importFindings: findings };
   }
   if (!intervening && paths.some(row => DEPENDENCY_INPUT.test(row.path))
     && (!sameSlice(path => DEPENDENCY_INPUT.test(path))
@@ -189,7 +206,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     if (lockfile.findings.length) return refusal('lockfile', lockfile.findings);
   }
   // Path status uses --no-renames, so a rename is a deletion and an addition.
-  if (!intervening && changesProtocolSourceShape(paths)) {
+  if (!rollingOwnsProtocolExports && !intervening && changesProtocolSourceShape(paths)) {
     const { checkCommitGeneratedOutputFreshness, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
     if (!sameSlice(path => path.startsWith('packages/protocol/src/')) || !replay?.protocolInputs
       || recordedGeneratedInputsChanged(replay.protocolInputs, treeChanges.map(({ path }) => path))) {
@@ -227,10 +244,11 @@ function isCheckedOut(git, ref) {
     && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
 }
 
-function blockedFastForward(ref, remote) {
+function blockedFastForward(ref, remote, conflicts = []) {
+  const detail = conflicts.length ? ' Conflicting paths: ' + JSON.stringify(conflicts) + '.' : '';
   return { gate: { verdict: 'incomplete', check: 'origin publication', reason: {
     code: 'origin_fast_forward_failed',
-    message: `Could not fast-forward ${ref} to ${remote}. Preserve local changes and reconcile the checkout before replaying.`,
+    message: `Could not fast-forward ${ref} to ${remote}.${detail} Preserve local changes and reconcile the checkout before replaying.`,
   } } };
 }
 
@@ -252,12 +270,11 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
   if (!incoming.length || changedPaths?.some(path => incoming.includes(path))) return;
   const status = git(['--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
     '--untracked-files=no', '--no-renames', '--', ...incoming]).split('\0').filter(Boolean);
-  if (!status.length || status.some(row => !row.startsWith(' M '))) return;
-  // A directory at an incoming file can fail late during apply. Refuse all
-  // occupied additions, including ignored files that read-tree would replace.
-  const occupied = () => changes.some(({ status, path }) => status === 'A'
-    && lstatSync(join(repo, path), { throwIfNoEntry: false }));
-  if (occupied()) return false;
+  if (status.some(row => !row.startsWith(' M '))) return;
+  const additions = changes.filter(row => row.status === 'A').map(row => row.path);
+  const occupied = path => lstatSync(join(repo, path), { throwIfNoEntry: false });
+  const present = additions.filter(occupied);
+  if (!status.length && !present.length) return;
   const dirty = status.map(row => row.slice(3));
   const env = { ...objectEnv ?? originObjects(git, scratch), GIT_INDEX_FILE: join(scratch, 'origin-index'), GIT_LITERAL_PATHSPECS: '1' };
   const run = (args, options) => git(args, { env, ...options });
@@ -267,35 +284,48 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
   const hunks = (from, to, path) => run([...diff, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0',
     from, to, '--', path], { encoding: 'latin1' });
   run(['read-tree', head]);
-  run(['add', '-u', '--', ...dirty]);
+  // An upstream addition may already be on disk. Include it on both
+  // sides of the private merge so the checkout patch never writes it.
+  for (const path of present) {
+    if (!occupied(path)?.isFile()) return [path];
+    const blob = run(['hash-object', '--no-filters', '--', path]).trim();
+    if (blob !== run(['rev-parse', remote + ':' + path]).trim()) return [path];
+  }
+  if (present.length) run(['update-index', '-z', '--index-info'], { input: run(['ls-tree', '-z', remote, '--', ...present]) });
+  const upstreamBase = present.length ? run(['write-tree']).trim() : head;
+  if (dirty.length) run(['add', '-u', '--', ...dirty]);
   const before = run(['write-tree']).trim();
   const apply = ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn'];
   try {
-    run([...apply, '--cached', '--3way'], { input: patch(head, remote) });
+    const delta = patch(upstreamBase, remote);
+    if (delta.length) run([...apply, '--cached', '--3way'], { input: delta });
   } catch (error) {
-    if (error.status === 1 && run(['ls-files', '-u'])) return false;
+    if (error.status === 1) {
+      const conflicts = run(['diff', '--cached', '--name-only', '--diff-filter=U', '-z']).split('\0').filter(Boolean);
+      if (conflicts.length) return conflicts;
+    }
     throw error;
   }
   const merged = run(['write-tree']).trim();
   for (const path of dirty) {
     const landed = hunks(head, remote, path);
     const draft = hunks(head, before, path);
-    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return false;
+    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return [path];
     const edits = textHunks(draft);
     const update = textHunks(hunks(before, merged, path));
     if (update.some(hunk => !hunk.newCount) || !checkoutHunksMatch(textHunks(landed), edits, update)
-      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return false;
-    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return false;
+      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return [path];
+    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return [path];
     const filtered = run(['cat-file', '--filters', '--path=' + path, merged + ':' + path], { encoding: 'buffer' });
-    if (run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim()) return false;
+    if (run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim()) return [path];
   }
   return () => {
     run(['read-tree', before]);
-    const tracked = changes.filter(row => row.status !== 'A').map(row => row.path);
+    const tracked = changes.filter(row => row.status !== 'A' || present.includes(row.path)).map(row => row.path);
     run(['add', '--refresh', '--', ...tracked]);
     run(['diff-files', '--quiet', '--', ...tracked]);
     const input = patch(before, merged);
-    if (occupied()) return false;
+    if (additions.some(path => !present.includes(path) && occupied(path))) return false;
     if (input.length) run([...apply, '--index'], { input });
     return true;
   };
@@ -323,8 +353,9 @@ function knownCheckoutConflict(git, { repo, ref, changedPaths, render }) {
     try {
       read(['read-tree', '--dry-run', '-m', '-u', head, remote]);
     } catch {
-      if (dirtyFastForward(read, { repo, head, remote, changedPaths, scratch, objectEnv }) === false
-        && git(['rev-parse', '--verify', ref]).trim() === head) return blockedFastForward(ref, remote);
+      const preview = dirtyFastForward(read, { repo, head, remote, changedPaths, scratch, objectEnv });
+      if (Array.isArray(preview) && git(['rev-parse', '--verify', ref]).trim() === head)
+        return blockedFastForward(ref, remote, preview);
     }
   } catch {
     // Unknown state follows normal publication and its authoritative recovery.
@@ -365,9 +396,9 @@ function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) 
             { env: { ...process.env, LC_ALL: 'C' } });
         } catch (error) {
           // A lock, unfinished merge or any other Git failure is not permission to write.
-          if (error.status !== 1 || !error.stderr?.startsWith('error: Your local changes to the following files would be overwritten by merge:')) throw error;
+          if (error.status !== 1 || !/^error: (?:Your local changes to the following files|The following untracked working tree files) would be overwritten by merge:/u.test(error.stderr)) throw error;
           const install = dirtyFastForward(git, { repo, head, remote, scratch });
-          if (!install) return blockedFastForward(ref, remote);
+          if (typeof install !== 'function') return blockedFastForward(ref, remote, install);
           git(['diff', '--cached', '--quiet', head, '--']);
           if (git(['rev-parse', 'HEAD']).trim() !== head) return blockedFastForward(ref, remote);
           writeSync(2, `origin catch-up: if interrupted, reconcile checkout and index for ${head}..${remote}\n`);
@@ -407,33 +438,10 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
   return result;
 }
 
-async function publishFrozenCommit(options, beforePublish, withPublicationLock) {
-  const { repo, candidate, publication, ref = 'HEAD', rollingGeneratedOutputs } = options;
-  const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
-  if (target !== 'refs/heads/v0.3') return await finalizeAdmittedCommit(options, beforePublish, withPublicationLock, false);
-  const git = gitIn(repo);
-  const base = git(['rev-parse', candidate + '^']).trim();
-  const tree = git(['rev-parse', candidate + '^{tree}']).trim();
-  const paths = commitChangedPaths({ repo, base, tree }).map(({ path }) => path);
-  const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
-  const scope = rollingGeneratedOutputs ? 'none' : await publicationRenderScope({ repo, base, tree, paths });
-  const render = scope !== 'none';
-  if (!options.dry && !publication?.releasePreparation) {
-    const blocked = knownCheckoutConflict(git, { repo, ref: target, changedPaths: paths, render });
-    if (blocked) return blocked;
-  }
-  const run = (scopedOnly = false) => finalizeAdmittedCommit(options, beforePublish, withPublicationLock, scopedOnly, render);
-  const scoped = scope === 'scoped';
-  const admission = { repo, render, scoped, onWait: () => {
-    reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
-  } };
-  return await withCommitPreparation(admission, run, publication);
-}
-
-async function finalizeAdmittedCommit({
+async function publishFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication = {},
-}, beforePublish, withPublicationLock = withCommitLock, scopedOnly, render) {
+  rollingGeneratedOutputs = false, rollingGeneratedInputs, provenGeneratedOutputs = false, publication, queueFirst, proofOnly,
+}, beforePublish, withPublicationLock = withCommitLock) {
   const runGit = gitIn(repo);
   let replayDeadline;
   const git = (args, options) => {
@@ -456,44 +464,118 @@ async function finalizeAdmittedCommit({
       // An already-running pre-cutover writer can still verify its loaded function.
       if (!git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
       const source = git(['show', `${head}:${gatePath}`]);
-      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(publishFrozenCommit.toString())
-        && source.includes(finalizeAdmittedCommit.toString())) return;
+      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(publishFrozenCommit.toString())) return;
     }
     reportCommitPublicationSegment('stale-tooling', { candidate, head, boundary });
     return { gate: { verdict: 'incomplete', check: 'publication tooling',
       reason: { code: 'stale_publication_tooling', message: 'Replay on current tooling', head } } };
   };
   const currentTooling = boundary => checkTooling(git(['rev-parse', '--verify', targetRef]).trim(), boundary);
-  const toolingAtStart = currentTooling('start');
-  if (toolingAtStart) return toolingAtStart;
   const lane = commitLane(git, candidate);
-  if (targetRef === 'refs/heads/v0.3' && !lane) {
-    return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
+  if (targetRef === 'refs/heads/v0.3') {
+    if (!lane) return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
+    if (dry && !commitSecurityReview(git, candidate)) {
+      return { gate: refusal('commit security review', ['Add one Security-Review: <status> trailer to the commit message.']) };
+    }
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
-  const changedRows = commitChangedPaths({ repo, base, tree: originalTree });
-  const changedPaths = changedRows.map(({ path }) => path);
+  const changed = commitChangedPaths({ repo, base, tree: originalTree });
+  const changedPaths = changed.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
-    runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged,
-    isRollingDeferredProductOutput,
-    isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
-  const rollingOutput = path => isRollingGeneratedOutput(path)
-    || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
-  if (rollingGeneratedOutputs && (mergeParents.length || !changedPaths.length
-    || !changedPaths.every(rollingOutput))) {
+    runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
+    PROTOCOL_EXPORTS_MANIFEST, isRegisteredGeneratedOutput, isServerSchemaOutput, isWebsiteSliceOutput, publicationRenderScope,
+    renderRegisteredProductOutputs, renderBundledProductOutputs,
+    canReuseObservedBundledOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const usesRollingWriter = targetRef === 'refs/heads/v0.3';
+  const sourcePublisher = usesRollingWriter && !rollingGeneratedOutputs;
+  const protocolManifest = PROTOCOL_EXPORTS_MANIFEST;
+  const protocolRoot = posix.dirname(protocolManifest);
+  const registeredOutput = sourcePublisher ? {
+    owns: path => !isWebsiteSliceOutput(path) && isRegisteredGeneratedOutput(path),
+    packageOutput({ root, subpath, read }) {
+      if (root !== protocolRoot) return;
+      try {
+        const aliases = JSON.parse(read(`${protocolRoot}/export-aliases.json`) ?? '{}');
+        if (aliases && Object.hasOwn(aliases, subpath)) return protocolManifest;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    },
+  } : undefined;
+  const protocolFile = revision => {
+    const mode = git(['ls-tree', revision, '--', protocolManifest]).split(' ', 1)[0];
+    if (!mode) return;
+    if (mode !== '100644' && mode !== '100755') throw new SyntaxError('not a regular file');
+    const manifest = JSON.parse(git(['show', `${revision}:${protocolManifest}`]));
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new SyntaxError('not a JSON object');
+    const { exports, ...source } = manifest;
+    return { mode, manifest, exports, source };
+  };
+  let beforeManifest;
+  let afterManifest;
+  if (usesRollingWriter && changedPaths.includes(protocolManifest)) {
+    try {
+      beforeManifest = protocolFile(base);
+      afterManifest = protocolFile(originalTree);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return { gate: refusal('Protocol package manifest', [protocolManifest + ': expected a regular file containing a JSON object']) };
+    }
+  }
+  const exportsChanged = JSON.stringify(beforeManifest?.exports) !== JSON.stringify(afterManifest?.exports);
+  const onlyProtocolExports = beforeManifest && afterManifest && beforeManifest.mode === afterManifest.mode
+    && exportsChanged && Object.hasOwn(afterManifest.manifest, 'exports')
+    && JSON.stringify(beforeManifest.source) === JSON.stringify(afterManifest.source);
+  // The Website capture owns slice membership. The rolling writer updates existing bodies.
+  const copiedOutput = ({ path, status }) => isRegisteredGeneratedOutput(path)
+    && (!isWebsiteSliceOutput(path) || status === 'M');
+  const rollingOutput = change => isRollingGeneratedOutput(change.path)
+    || (rollingGeneratedInputs?.length > 0 && (change.path === protocolManifest ? onlyProtocolExports : copiedOutput(change)));
+  if (rollingGeneratedOutputs && (mergeParents.length || (!proofOnly && !changed.length) || !changed.every(rollingOutput))) {
     return { gate: refusal('rolling generated outputs', ['The rolling writer may publish only registered outputs from its renderer.',
-      ...changedPaths.filter(path => !rollingOutput(path)).map(path => `${path}: requires the source publication gate`),
+      ...changed.filter(change => !rollingOutput(change)).map(({ path }) => `${path}: requires the source publication gate`),
     ]) };
   }
-  const usesRollingWriter = targetRef === 'refs/heads/v0.3';
-  const excludedOutputs = usesRollingWriter && !rollingGeneratedOutputs
-    ? changedPaths.filter(isRollingGeneratedOutput) : [];
-  const suppliedProducts = usesRollingWriter && !rollingGeneratedOutputs
-    ? changedPaths.filter(isProductGeneratedOutput) : [];
+  if (proofOnly) {
+    const changedTooling = currentTooling('generated-proof');
+    if (changedTooling) return changedTooling;
+    const gate = await runCommitGate({ repo, base, tree: originalTree, git, rollingOwnsProtocolExports: usesRollingWriter,
+      checkUncommitted: false });
+    if (gate.verdict !== 'pass') return { gate };
+    // The proof judges the rendered outputs and their importers. Other broken imports belong to the ordinary
+    // checks. It names its captured commit, so tooling that lands meanwhile applies to the next capture.
+    const findings = generatedOutputImportFindings({ repo, tree: originalTree, generated: isRegisteredGeneratedOutput,
+      manifests: [PROTOCOL_EXPORTS_MANIFEST] });
+    return { gate: findings.length ? refusal('local import closure', findings) : gate };
+  }
+  const excludedOutput = change => copiedOutput(change) && !isServerSchemaOutput(change.path);
+  const excludedOutputs = sourcePublisher ? changed.filter(excludedOutput).map(({ path }) => path) : [];
+  const sourcePaths = sourcePublisher ? changed.filter(change => !excludedOutput(change)).map(({ path }) => path) : changedPaths;
+  let authoredManifest;
+  if (sourcePublisher && afterManifest && exportsChanged) {
+    const source = { ...afterManifest.manifest };
+    if (beforeManifest && Object.hasOwn(beforeManifest.manifest, 'exports')) source.exports = beforeManifest.exports;
+    else delete source.exports;
+    authoredManifest = {
+      mode: afterManifest.mode,
+      blob: git(['hash-object', '-w', '--stdin'], { input: JSON.stringify(source, null, 2) + '\n' }).trim(),
+    };
+  }
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
+  let selectedOutputs = [];
+  let scope = 'none';
+  let render = false;
+  const authoredGeneratedOutputs = excludedOutputs.length || Boolean(authoredManifest);
+  let scopedOnly;
   let scratch;
   let syncIndex = false;
   let published = false;
+  const preparation = publication ?? {};
+  const preparationDir = usesRollingWriter && !dry ? commitGateLockPath(repo) + '.prepare' : undefined;
+  const releasePreparation = () => {
+    preparation.releasePreparation?.();
+    delete preparation.releasePreparation;
+  };
 
   const replaceOutputs = (tree, entries, env) => {
     if (!entries.length) return tree;
@@ -520,18 +602,27 @@ async function finalizeAdmittedCommit({
   };
   const replay = {};
   let previous;
-  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
-    if (rollingGeneratedOutputs && head !== base && !intervening) {
-      const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
-      if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, tree: head, paths: moved,
-        inputs: rollingGeneratedInputs })) return stale('HEAD changed inputs since the generated files were rendered.');
-    }
-    const staleTooling = checkTooling(head, 'prepare');
-    if (staleTooling) return staleTooling;
-    let commit = candidate;
-    let tree = originalTree;
-    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
-    const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
+  // The committed-tooling loader keeps this object for one candidate across
+  // reloads. Offer the prior bundle to the new planner, never its verdict.
+  let previousBundle;
+  let releaseReplay;
+  let renderProtection;
+  const overlapsRenderProtection = (protection, paths) => {
+    const { selected, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges: true });
+    return generatorChanged || [...selected].some(name => !protection.selected || protection.selected.includes(name))
+      || recordedGeneratedInputsChanged(protection.paths, paths);
+  };
+  const finishReplay = reason => {
+    if (!releaseReplay) return;
+    if (releaseReplay.protection) reportCommitPublicationSegment('render-protection-ended', { candidate, reason });
+    releaseReplay();
+    releaseReplay = undefined;
+    renderProtection = undefined;
+  };
+  let authoredTree;
+  const replayCandidate = (head, env) => {
+    authoredTree ??= authoredManifest ? replaceOutputs(originalTree, [[protocolManifest, authoredManifest]], env) : originalTree;
+    let tree = authoredTree;
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -541,49 +632,141 @@ async function finalizeAdmittedCommit({
         return stale(`Packet base ${base} is no longer an ancestor of ${head}.`);
       }
     }
-    if (head !== base || exclude.length) {
+    if (head !== base || excludedOutputs.length) {
       const delta = git(['diff', '--binary', '--full-index', '--no-renames',
-        '--no-ext-diff', '--no-textconv', '-U3', base, candidate, '--',
-        ...exclude.map(path => `:(exclude,literal)${path}`)], { encoding: 'buffer' });
+        '--no-ext-diff', '--no-textconv', '-U3', base, authoredTree, '--',
+        ...excludedOutputs.map(path => `:(exclude,literal)${path}`)], { encoding: 'buffer' });
       git(['read-tree', head], { env });
       try {
         if (delta.length) git(['-c', 'apply.ignoreWhitespace=false', 'apply', '--3way', '--cached', '--whitespace=nowarn', '-'],
           { input: delta, env });
       } catch (error) {
         if (error.status !== 1) throw error;
-        const conflicts = git(['diff', '--name-only', '--diff-filter=U', '-z'], { env })
+        const conflicts = git(['diff', '--cached', '--name-only', '--diff-filter=U', '-z'], { env })
           .split('\0').filter(Boolean);
         return stale(conflicts.length ? `Patch conflicts with HEAD in: ${conflicts.join(', ')}.` : 'Patch could not be applied to HEAD.');
       }
       tree = git(['write-tree'], { env }).trim();
     }
+    return { head, tree };
+  };
+  // A published proof already covers these copies for their capture, and the next render picks up newer inputs.
+  // Only an edit to the same outputs, or to what a generator can read, still blocks them.
+  const provenOutputsMoved = moved => moved.some(path => packetPaths.has(path) || /(?:^|\/)\.gitattributes$/u.test(path));
+  let preflight;
+  const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
+    .some(({ path }) => packetPaths.has(path));
+  let syntaxHead;
+  const generated = isRegisteredGeneratedOutput;
+  const checkAuthoredSource = async (head, tree) => {
+    const started = performance.now();
+    const syntax = await commitSourceSyntax({ repo, base: head, tree });
+    reportCommitPublicationSegment('replay-check', {
+      candidate, head, tree, check: 'authored-syntax', elapsedMs: Math.round(performance.now() - started),
+    });
+    if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
+    if (scope !== 'full') {
+      syntaxHead = head;
+      return;
+    }
+    const nameStart = performance.now();
+    const paths = commitChangedPaths({ repo, base: head, tree, git })
+      .filter(({ path }) => COMMIT_SOURCE_PATH.test(path) && !generated(path));
+    const missing = await commitMissingNames({ repo, base: head, tree, paths });
+    reportCommitPublicationSegment('replay-check', {
+      candidate, head, tree, check: 'authored-names', elapsedMs: Math.round(performance.now() - nameStart),
+    });
+    if (missing.length) return { gate: refusal('missing names', missing) };
+    const exportStart = performance.now();
+    const findings = authoredExportFindings({ repo, base: head, tree, generated });
+    reportCommitPublicationSegment('replay-check', {
+      candidate, head, tree, check: 'authored-exports', elapsedMs: Math.round(performance.now() - exportStart),
+    });
+    if (findings.length) return { gate: refusal('local import closure', findings) };
+    syntaxHead = head;
+  };
+  const prepare = async (head, intervening, preparedRuntime, preparedBundle, previousRuntime) => {
+    if (rollingGeneratedOutputs && head !== base && !intervening) {
+      const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
+      if (provenGeneratedOutputs ? provenOutputsMoved(moved) : !rollingGeneratedInputs
+        || await rollingGeneratedInputsChanged({ repo, base, tree: head, paths: moved,
+          inputs: rollingGeneratedInputs, publishFirst: true })) return stale('HEAD changed inputs since the generated files were rendered.');
+    }
+    const staleTooling = checkTooling(head, 'prepare');
+    if (staleTooling) return staleTooling;
+    let commit = candidate;
+    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+    const applied = preflight?.head === head ? preflight : replayCandidate(head, env);
+    if (applied.gate) return applied;
+    let { tree } = applied;
     // Reject invalid merged source before the first expensive render. Only the
     // renderer's delta still needs parsing on this pass. Replays use the normal gate.
     let syntaxBase = head;
     if (render && !replay.checked && !preparedRuntime && !intervening) {
-      const started = performance.now();
-      const syntax = await commitSourceSyntax({ repo, base: head, tree });
-      reportCommitPublicationSegment('replay-check', {
-        candidate, head, tree, check: 'authored-syntax', elapsedMs: Math.round(performance.now() - started),
-      });
-      if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
+      if (!syntaxHead || packetMoved(syntaxHead, head)) {
+        const failure = await checkAuthoredSource(head, tree);
+        if (failure) return failure;
+      }
       syntaxBase = tree;
     }
     let runtime = preparedRuntime;
-    if (usesRollingWriter && !rollingGeneratedOutputs) {
+    if (render) {
       if (!runtime) {
+        const bundle = previousBundle ?? publication?.previousBundle;
+        // Scoped admission can take a full render seat, including through --queue-first.
+        const replaying = !releaseReplay?.protection && !dry && render && !scopedOnly && !intervening
+          && (previousRuntime || publication?.previousBundle);
+        if (replaying && !bundle && !preparation.protectedReplayAttempted) {
+          releaseReplay ??= reserveRenderReplay(repo);
+        }
+        const beforeBundledRender = replaying && bundle && !preparation.protectedReplayAttempted
+          ? ({ inputs, selected }) => {
+            if (!inputs) {
+              releaseReplay ??= reserveRenderReplay(repo);
+              return false;
+            }
+            const paths = [...new Set([...inputs, ...sourcePaths, ...bundle.inputs.filter(path => bundle.verified(path))])];
+            const protection = { ref: targetRef, candidate, paths, selected: selected ? [...selected] : null };
+            return withPublicationLock({ repo, lane }, ({ exclusive } = {}) => {
+              const currentHead = readHead();
+              if (currentHead !== head) {
+                reportCommitPublicationSegment('prepare-retry', {
+                  candidate, head, currentHead, reason: 'parent-moved-before-render-grant',
+                });
+                return true;
+              }
+              finishReplay('broadened');
+              releaseReplay = reserveRenderReplay(repo, exclusive ? { bundled: true, protection } : { bundled: true });
+              if (releaseReplay?.protection) {
+                renderProtection = protection;
+                preparation.protectedReplayAttempted = true;
+                reportCommitPublicationSegment('render-protection-started', { candidate, head, inputs: paths.length });
+              }
+              return false;
+            });
+          }
+          : undefined;
         const started = performance.now();
+        let refusedInputs;
         try {
-          const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
+          const pathsToRender = [...new Set([...sourcePaths, ...selectedOutputs])];
+          const options = { repo, base: head, tree, paths: pathsToRender, env: process.env,
+            recordRefusedInputs: inputs => { refusedInputs = inputs; } };
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
-            ...options, scopedOnly, previous: previousRuntime?.bundled,
+            ...options, scopedOnly, previous: bundle, beforeBundledRender,
+            toolingReloaded: !previousBundle,
           });
-          if (bundled?.requiresFullPreparation) return bundled;
+          if (bundled?.requiresFullPreparation || bundled?.retryOrigin) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
+          // A later writer can fail. The bundle planner compares its own
+          // source tree on retry, independently of the remaining writers.
+          previousBundle = bundled;
+          if (publication) publication.previousBundle = bundled;
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);
           const bundledTree = replaceOutputs(tree, bundleEntries, env);
-          const paths = new Set([...changedPaths, ...bundleEntries.map(([path]) => path)]);
+          const bundledMs = Math.round(performance.now() - started);
+          const paths = new Set([...pathsToRender, ...bundleEntries.map(([path]) => path)]);
           const translations = !bundled?.translations;
           let inline;
           let actionRoutingMs;
@@ -600,7 +783,7 @@ async function finalizeAdmittedCommit({
           }
           if (!inline) {
             const rendered = await renderRuntimeGeneratedOutputs({
-              ...options, tree: bundledTree, translations, scopedOnly: scopedOnly && !bundled, paths: [...paths],
+              ...options, tree: bundledTree, translations, scopedOnly, paths: [...paths],
             });
             if (rendered.requiresFullPreparation) return rendered;
             actionRoutingMs = rendered.actionRoutingMs;
@@ -610,36 +793,60 @@ async function finalizeAdmittedCommit({
             inline = { tree: bundledTree, paths, translations, entries, inputs: rendered.inputs, verified: rendered.verified };
           }
           const inlineTree = replaceOutputs(bundledTree, inline.entries, env);
-          const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree, rollingOwnsOutputs: true }, previousRuntime?.dto);
+          const inlineMs = Math.round(performance.now() - started) - bundledMs;
+          const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
+          const projections = await renderRegisteredProductOutputs({
+            ...options, tree: inlineTree, rollingOwnsOutputs: false, scopedOnly,
+            recordRefusedInputs: inputs => { refusedInputs = [...bundledInputs, ...inputs, ...inline.inputs]; },
+          }, previousRuntime?.projections);
+          if (projections.requiresFullPreparation) return projections;
           const projectedEntries = projections.entries.map(([path, output]) => [
             path, output === null ? null : decodeOutput(output),
           ]);
           const entries = [...bundleEntries, ...inline.entries, ...projectedEntries];
-          const unverifiable = suppliedProducts.filter(path => !inline.verified(path)
-            && !projections.verified(path) && !bundled?.verified(path));
-          if (unverifiable.length) return { gate: refusal('runtime generated outputs',
-            unverifiable.map(path => `${path}: no owning renderer verified this change`)) };
           const repaired = replaceOutputs(inlineTree, projectedEntries, env);
           const changed = new Set(commitChangedPaths({ repo, base: tree, tree: repaired }).map(({ path }) => path));
-          const staleProducts = suppliedProducts.filter(path => changed.has(path));
-          if (staleProducts.length) return { gate: refusal('runtime generated outputs',
-            staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
-          const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);
-          runtime = { entries, bundled, bundledInputs, inline, dto: projections.dto, renderedPaths: changed,
-            inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
+          // A render can return entries whose bytes and modes already match the
+          // candidate. A source-only packet has no generated entries to carry.
+          const sourceOnly = !authoredGeneratedOutputs && repaired === tree;
+          runtime = { entries: sourceOnly ? [] : entries, bundled, bundledInputs, inline, projections,
+            renderedPaths: changed, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
-          if (entries.length || runtime.inputs.length) reportCommitPublicationSegment('runtime-generated', {
-            candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs, entryCount: entries.length,
-          });
+          if (entries.length || runtime.inputs.length) {
+            const elapsedMs = Math.round(performance.now() - started);
+            reportCommitPublicationSegment('runtime-generated', {
+              candidate, head, elapsedMs, bundledMs, inlineMs, registeredMs: elapsedMs - bundledMs - inlineMs,
+              protocolReused: projections === previousRuntime?.projections, actionRoutingMs, entryCount: entries.length,
+            });
+            // Generation can outlive the gate that started it. Yield before
+            // spending another full import walk on a superseded verdict.
+            const currentHead = readHead();
+            const staleTooling = checkTooling(currentHead, 'runtime-generated');
+            if (staleTooling) return staleTooling;
+            if (!dry && sourceOnly && !releaseReplay && currentHead !== head && bundledInputs.length) {
+              const moved = commitChangedPaths({ repo, base: head, tree: currentHead, git });
+              if (recordedGeneratedInputsChanged(bundledInputs, moved.map(({ path }) => path))
+                && !canReuseObservedBundledOutputs(bundled, head, moved)) {
+                // The normal planner must settle the new writer inputs before
+                // structural checks on that parent. Keep the completed render for it.
+                previous = { head, runtime };
+                reportCommitPublicationSegment('prepare-retry', {
+                  candidate, head, currentHead, reason: 'parent-moved-after-render',
+                });
+                return { retryOrigin: true };
+              }
+            }
+          }
         } catch (error) {
+          if (error?.code === COMMIT_RENDERER_STALLED) throw error;
           const staleTooling = currentTooling('runtime-generated');
           if (staleTooling) return staleTooling;
           if (dependencyRefreshWriterBusy(error) || (!dry && error?.code === COMMIT_GATE_DISK_LOW)) throw error;
-          return { gate: refusal('runtime generated outputs', [
-            error.message, ...suppliedProducts.map(path => `${path}: not verified`),
+          return { refusedInputs, gate: refusal('runtime generated outputs', [
+            error.message,
           ]) };
         }
       } else tree = replaceOutputs(tree, runtime.entries, env);
@@ -647,24 +854,21 @@ async function finalizeAdmittedCommit({
     // A later refusal cannot undo the renderer's successful work. Keep it
     // for the existing input comparison if the parent moves during checks.
     if (!intervening && runtime) previous = { head, runtime };
-    const importFindings = rollingGeneratedOutputs ? [] : undefined;
-    const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
+    const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, git,
+      namesRemaining: scope === 'full' && syntaxBase !== head ? generated : undefined,
+      generatedModuleTables: runtime?.projections.generatedModuleTables,
+      registeredOutput: !render ? registeredOutput : undefined,
+      rollingOwnsProtocolExports: usesRollingWriter,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
       }) });
     if (replayGate.verdict !== 'pass') {
       const changedTooling = currentTooling('replay-check');
       if (changedTooling) return changedTooling;
-      const failedImports = replay.failedImports?.observe;
-      if (!intervening && failedImports && !retainedOutputs.length) {
-        // A source rename can require the lane's exact generated module until the
-        // rolling writer derives its authoritative bytes on the published source.
-        const required = excludedOutputs.filter(path => COMMIT_SOURCE_PATH.test(path)
-          && (failedImports.files.has(path)
-            || [...failedImports.missingDirectories].some(dir => path.startsWith(dir + '/'))));
-        if (required.length) return await prepare(head, required, undefined, runtime);
+      if (!intervening && sourcePublisher && !render && replay.failedImports?.generatedImports?.size) {
+        return { strictOutputs: [...replay.failedImports.generatedImports], head, tree };
       }
-      return { gate: replayGate };
+      return { gate: replayGate, runtime };
     }
     if (!usesRollingWriter) {
       const paths = replay.checked.paths.map(({ path }) => path);
@@ -687,13 +891,13 @@ async function finalizeAdmittedCommit({
         env: { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date },
       }).trim();
     }
-    return { commit, head, tree, retainedOutputs, runtime, importFindings };
+    return { commit, head, tree, runtime };
   };
   const workerFree = !sign && !mergeParents.length
     && (rollingGeneratedOutputs ? Boolean(rollingGeneratedInputs)
       : usesRollingWriter || changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path)));
-  const packetPaths = new Set(changedPaths);
-  const rebaseWithoutWorker = async (head, currentHead, { retainedOutputs, runtime }) => {
+  const packetPaths = new Set(sourcePaths);
+  const rebaseWithoutWorker = async (head, currentHead, { runtime, refusedInputs, gate }) => {
     const intervening = commitChangedPaths({ repo, base: head, tree: currentHead, git });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
     // Preparation already checked supplied manifests against their renderer and
@@ -701,30 +905,60 @@ async function finalizeAdmittedCommit({
     if (intervening.some(({ path }) => path === INDEXED_DECLARATION_READER
       || replay.passed?.observe.compilerInputs?.has(path))) return;
     // The frozen lockfile check materializes dependency inputs with git archive.
-    if (changedPaths.some(path => DEPENDENCY_INPUT.test(path))
+    if (sourcePaths.some(path => DEPENDENCY_INPUT.test(path))
       && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
     const movedPaths = intervening.map(({ path }) => path);
-    if (rollingGeneratedOutputs && await rollingGeneratedInputsChanged({
-      repo, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, git,
-    })) return;
+    if (rollingGeneratedOutputs && (provenGeneratedOutputs ? provenOutputsMoved(movedPaths) : await rollingGeneratedInputsChanged({
+      repo, base: head, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, publishFirst: true, conservative: true, git,
+    }))) return;
+    if (await protocolProjectionChanged({ repo }, runtime?.projections, movedPaths)) return;
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
-    if (runtime?.inputs.length && runtimeGeneratedInputsChanged({
-      repo, base: head, tree: currentHead, paths: movedPaths, inputs: runtime.inputs, git, conservative: true,
-    })) return;
-    if (replay.passed) {
-      reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'import inputs' });
-      if (!canReuseCommitImportCheck({ git, base: currentHead, prior: replay.passed, intervening })) return;
+    // Only compare repeated refusals when their captured sources stayed unchanged.
+    if (refusedInputs && recordedGeneratedInputsChanged(refusedInputs, movedPaths)) return;
+    if (runtime?.inputs.length) {
+      if (renderProtection && overlapsRenderProtection(renderProtection, movedPaths)) return;
+      // Reuse a complete writer observation for existing source edits. A
+      // captured add, removal or data change still requires ordinary replay.
+      const useObservedBundle = (!authoredGeneratedOutputs && !runtime.entries.length
+        && canReuseObservedBundledOutputs(runtime.bundled, head, intervening))
+        || (renderProtection && intervening.every(({ status, path }) =>
+          (status === 'M' && COMMIT_SOURCE_PATH.test(path)) || !recordedGeneratedInputsChanged(runtime.bundledInputs, [path])));
+      const inputs = useObservedBundle ? [...runtime.inline.inputs, ...runtime.projections.inputs,
+        ...runtime.bundledInputs.filter(path => runtime.bundled.verified(path))] : runtime.inputs;
+      if (runtimeGeneratedInputsChanged({
+        repo, base: head, tree: currentHead, paths: movedPaths, inputs, git, conservative: true,
+      })) return;
     }
+    const imports = gate?.check === 'local import closure' ? replay.failedImports : replay.passed;
+    // Ordinary source checks apply to the captured parent. The rolling checker
+    // owns incompatibilities introduced by a disjoint concurrent publication.
+    if (imports && (gate || !sourcePublisher || render)) {
+      if (gate && (imports.observe.workingSourcesUnstable
+        || [...imports.observe.workingSources.values()].some(digest => digest !== null))) return;
+      reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'import inputs' });
+      if (!canReuseCommitImportCheck({ git, base: currentHead, prior: imports, intervening })) return;
+    }
+    // A refusal can only be returned, never applied or published.
+    if (gate) return checkTooling(currentHead, 'repeated-refusal') ?? { gate };
     reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'apply checked packet' });
-    return await prepare(currentHead, retainedOutputs, intervening, runtime);
+    return await prepare(currentHead, intervening, runtime);
   };
   const publish = prepared => {
-    if (prepared.gate || prepared.requiresFullPreparation) return prepared;
-    const { commit, head, tree, importFindings } = prepared;
+    if (prepared.gate) return { gate: prepared.gate };
+    if (prepared.requiresFullPreparation) return prepared;
+    const { commit, head, tree } = prepared;
     if (!dry) {
       reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'publish' });
       const changedTooling = currentTooling('publish');
       if (changedTooling) return changedTooling;
+      const protectedReplay = preparationDir && activeRenderReplay(preparationDir, targetRef);
+      if (protectedReplay && protectedReplay.marker !== releaseReplay?.protection) {
+        const written = commitChangedPaths({ repo, base: head, tree, git }).map(({ path }) => path);
+        if (overlapsRenderProtection(protectedReplay, written)) {
+          reportCommitPublicationSegment('render-protection-wait', { candidate, protectedCandidate: protectedReplay.candidate });
+          return { waitForReplay: protectedReplay.marker };
+        }
+      }
       beforePublish?.({ commit, head, tree });
       syncIndex = isCheckedOut(git, targetRef);
       if (pushToOrigin) {
@@ -749,14 +983,19 @@ async function finalizeAdmittedCommit({
       }
     }
     return { commit, head, tree,
-      ...(prepared.runtime?.renderedPaths.size ? { renderedPaths: prepared.runtime.renderedPaths } : {}),
-      ...(importFindings?.length ? { importFindings: [...new Set(importFindings)] } : {}) };
+      ...(prepared.runtime?.renderedPaths.size ? { renderedPaths: prepared.runtime.renderedPaths } : {}) };
   };
 
-  let result;
-  scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
-  const removeScratch = registerCommitIndexScratch(scratch);
-  try {
+  let removeScratch;
+  const run = async (borrowed = false) => {
+    const toolingAtStart = currentTooling('start');
+    if (toolingAtStart) return toolingAtStart;
+    if (!scratch) {
+      scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
+      removeScratch = registerCommitIndexScratch(scratch);
+    }
+    scopedOnly = borrowed;
+    let result;
     const finalize = (head, run) => {
       // A dry result describes the checked parent. Only a writer needs to catch up with the ref.
       if (dry) return run(head);
@@ -780,7 +1019,7 @@ async function finalizeAdmittedCommit({
         const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
         if (!runtimeGeneratedInputsChanged({
           repo, base: previous.head, tree: head, paths: moved, inputs: previous.runtime.inputs,
-        })) {
+        }) && !await protocolProjectionChanged({ repo }, previous.runtime.projections, moved)) {
           runtime = previous.runtime;
           reportCommitPublicationSegment('runtime-generated-reused', { candidate, head, checkedHead: previous.head });
         } else if (previous.runtime.bundledInputs.length
@@ -789,31 +1028,53 @@ async function finalizeAdmittedCommit({
           reportCommitPublicationSegment('bundled-runtime-reused', { candidate, head, checkedHead: previous.head });
         }
       }
-      const prepared = await prepare(head, [], undefined, runtime, bundled, previous?.runtime)
+      const prepared = await prepare(head, undefined, runtime, bundled, previous?.runtime)
         .then(value => ({ value }), error => ({ error }));
       return prepared;
     };
+    let priorRefusal;
     do {
       // A retry keeps the packet's preparation admission. A moved HEAD can
       // reuse checked output under the lock, or trigger a new render here.
       const head = readHead();
       const prepared = await prepareHead(head);
+      // Replaying on a moved parent would immediately reclaim the stalled seat.
+      if (prepared.error?.code === COMMIT_RENDERER_STALLED) {
+        const { code, message } = prepared.error;
+        return { gate: { verdict: 'incomplete', check: 'runtime generated outputs', reason: { code, message } } };
+      }
       if (prepared.error?.code === COMMIT_GATE_DISK_LOW && !dry) {
+        const protectedAttempt = Boolean(releaseReplay?.protection);
+        finishReplay('disk');
         reportCommitPublicationSegment('preparation-queued', { candidate, head, reason: prepared.error.message });
-        await waitForCommitGateDisk(process.env, prepared.error.path);
+        const wait = () => waitForCommitGateDisk(process.env, prepared.error.path);
+        if (protectedAttempt) return { retryAfterProtection: true, wait };
+        await wait();
         result = { retryOrigin: true };
         continue;
       }
       if (dependencyRefreshWriterBusy(prepared.error)) {
+        const protectedAttempt = Boolean(releaseReplay?.protection);
+        finishReplay('dependencies');
+        if (protectedAttempt) return { retryAfterProtection: true, wait: waitForRenderDependencies };
         await waitForRenderDependencies();
         result = { retryOrigin: true };
         continue;
       }
-      if (prepared.value?.requiresFullPreparation) return prepared.value;
+      if (prepared.value?.requiresFullPreparation || prepared.value?.strictOutputs) return prepared.value;
+      if (prepared.value?.retryOrigin) {
+        result = prepared.value;
+        continue;
+      }
       let indexInterrupted = false;
       result = await finalize(head, async currentHead => {
         if (currentHead !== head) {
-          if (workerFree && prepared.value?.commit) {
+          const gate = prepared.value?.gate;
+          const comparable = (gate?.check === 'runtime generated outputs' && (prepared.value.refusedInputs?.length || prepared.value.runtime?.inputs.length))
+            || (gate?.check === 'local import closure' && replay.failedImports);
+          const lastRefusal = priorRefusal;
+          priorRefusal = undefined;
+          if (workerFree && (prepared.value?.commit || comparable)) {
             const started = performance.now();
             let rebased;
             replayDeadline = started + PUBLICATION_LOCK_WAIT_NOTICE_MS;
@@ -829,9 +1090,12 @@ async function finalizeAdmittedCommit({
             } finally {
               replayDeadline = undefined;
             }
-            if (rebased && rebased.gate?.check !== 'stale_base') {
+            // Retain a diagnostic only across an unrelated move. A relevant
+            // input change or a different finding starts the comparison over.
+            if (rebased && comparable && rebased.gate === gate) priorRefusal = JSON.stringify([gate.check, gate.findings]);
+            if (rebased && (!priorRefusal || priorRefusal === lastRefusal) && rebased.gate?.check !== 'stale_base') {
               const published = publish(rebased);
-              reportCommitPublicationSegment('lock-replayed', {
+              if (!published.waitForReplay) reportCommitPublicationSegment('lock-replayed', {
                 candidate, head, currentHead, heldMs: Math.round(performance.now() - started),
               });
               return published;
@@ -840,13 +1104,17 @@ async function finalizeAdmittedCommit({
           reportCommitPublicationSegment('prepare-retry', {
             candidate, head, currentHead,
             reason: 'parent-moved-after-prepare',
+            refusedCheck: prepared.value?.gate?.check,
+            importFinding: gate?.check === 'local import closure' ? gate.findings[0] : undefined,
           });
           return { retryOrigin: true };
         }
         if ('error' in prepared) throw prepared.error;
         return publish(prepared.value);
       });
-      if (result.syncOrigin) {
+      const retryAfterProtection = result.retryOrigin && Boolean(releaseReplay?.protection);
+      if (retryAfterProtection) finishReplay('parent-moved');
+      const syncOrigin = result.syncOrigin && (async () => {
         const { base, commit } = result.syncOrigin;
         try {
           await syncPublishedIndex({ repo, base, commit });
@@ -854,18 +1122,90 @@ async function finalizeAdmittedCommit({
           console.error(`WARNING HSTACK_SHARED_INDEX_SYNC_FAILED after origin catch-up ${base}..${commit}: ${error.message}`);
           return blockedFastForward(targetRef, commit);
         }
-      }
+      });
       if (indexInterrupted) rmSync(join(scratch, 'index.lock'), { force: true });
+      if (retryAfterProtection) return { retryAfterProtection, wait: syncOrigin };
+      const syncFailure = await syncOrigin?.();
+      if (syncFailure) return syncFailure;
     } while (result.retryOrigin);
+    return result.commit && syncIndex ? { ...result, syncIndex } : result;
+  };
+
+  if (usesRollingWriter && !dry && !publication?.releasePreparation) {
+    const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths: sourcePaths, render });
+    if (blocked) return blocked;
+  }
+  const checkAuthoredBeforeQueue = async () => {
+    if (!render) return;
+    // Full renders need the current producers even for disjoint edits. Only a Git tree survives
+    // the wait. A different parent requires a fresh replay.
+    const head = readHead();
+    if (authoredGeneratedOutputs || (scope === 'full' ? head !== base : packetMoved(base, head))) {
+      const dir = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
+      const cleanup = registerCommitIndexScratch(dir);
+      try {
+        preflight = replayCandidate(head, { ...process.env, GIT_INDEX_FILE: join(dir, 'index') });
+        if (preflight.gate) return head === readHead() ? checkTooling(head, 'preflight') ?? preflight : undefined;
+      } finally {
+        cleanup();
+      }
+    }
+    const failure = await checkAuthoredSource(preflight?.head ?? base, preflight?.tree ?? originalTree);
+    if (failure && head === readHead()) return checkTooling(head, 'preflight') ?? failure;
+  };
+  try {
+    if (!usesRollingWriter) return await run();
+    const packet = !dry && !rollingGeneratedOutputs && {
+      lane, subject: git(['show', '-s', '--format=%s', candidate]).trim(), paths: sourcePaths, revision: `${base}:${originalTree}`,
+    };
+    const admission = {
+      repo, render, scoped: false, queueFirst, packet,
+      async beforeQueue() {
+        const refusal = await checkAuthoredBeforeQueue();
+        // Authored checks can span a tooling rollout. Reload before allocating a
+        // full ticket so the current selector can still use scoped admission.
+        if (!refusal && scope === 'full') return currentTooling('preparation-queue');
+        return refusal;
+      },
+      onWait: () => reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped: admission.scoped }),
+      onRetryRank: (segment, ordinal) => reportCommitPublicationSegment(segment, { candidate, ordinal }),
+    };
+    for (;;) {
+      const result = await withCommitPreparation(admission, run, preparation);
+      if (result.strictOutputs) {
+        releasePreparation();
+        selectedOutputs = result.strictOutputs;
+        const paths = [...new Set([...sourcePaths, ...selectedOutputs])];
+        scope = await publicationRenderScope({ repo, base: result.head, tree: result.tree, paths });
+        if (scope === 'none') scope = 'full';
+        render = admission.render = true;
+        admission.scoped = scope === 'scoped';
+        admission.pluginEdit = admission.scoped && selectBundledManifestChecks(paths).selected.size > 0;
+        continue;
+      }
+      if (!result.waitForReplay && !result.retryAfterProtection) {
+        finishReplay(result.commit ? 'published' : result.gate?.reason?.code ?? result.gate?.verdict);
+        return result;
+      }
+      // A prepared overlapping packet waits on the existing reservation without
+      // taking a ref lock or leaving either preparation pool unusable.
+      finishReplay('older-protection');
+      releasePreparation();
+      admission.queueFirst = false;
+      if (result.waitForReplay) await waitForRenderReplay(preparationDir, result.waitForReplay);
+      const waitFailure = await result.wait?.();
+      if (waitFailure) return waitFailure;
+    }
   } catch (error) {
-    if (published) throw error;
+    if (!scratch || published) throw error;
     const staleTooling = currentTooling('failed-before-publication');
     if (staleTooling) return staleTooling;
     throw error;
   } finally {
-    removeScratch();
+    finishReplay('exited');
+    if (!publication) releasePreparation();
+    removeScratch?.();
   }
-  return result.commit && syncIndex ? { ...result, syncIndex } : result;
 }
 
 const send = message => new Promise((resolve, reject) => process.send(message, error => error ? reject(error) : resolve()));

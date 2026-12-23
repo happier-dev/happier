@@ -21,6 +21,8 @@ export function modelCatalogStateLabel(state: ModelCatalogRowState): string {
             return t('settingsVoice.local.models.state.evicted');
         case 'error':
             return t('settingsVoice.local.models.state.error');
+        case 'stopped':
+            return t('settingsVoice.local.models.state.stopped');
         case 'unknown':
             return t('settingsVoice.local.models.state.unknown');
         case 'unsupported':

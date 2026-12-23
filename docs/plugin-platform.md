@@ -12,6 +12,11 @@ Automation persistence checks its Account, contribution, source and current
 materialization through the canonical webhook correspondence owner. Pull and
 socket connections keep their existing observation transports.
 
+The installed daemon's Channels ingress supervisor carries its authenticated
+Home, Account and Machine into background Actions. Session creation enters
+normal authenticated Machine admission. The saved Channel binding and its
+principal policy still decide whether the provider occurrence may start a Session.
+
 Controllerless durable-push delivery uses Home's existing managed wake and
 webhook claim owners. Provider push handlers forward their Automation candidate
 to Channels observation ingress; Email declares no Automation Event source.
@@ -110,8 +115,13 @@ The daemon resolves the requesting Account's accepted checkout, reads its
 effective Project definition and prepares one dotenv snapshot for the declared
 config variables. The target list uses that snapshot even when a missing required
 binding would stop a launch. When discovery finds no matching database, the
-Project services and Session rail can show the relative filenames under
-**Where Happier looked**. Private dotenv values stay on the Machine. A launched
+Project services and Session rail show **Where Happier looked**. The list's optional
+`dotenvFilesRead` names the files it read. A request with
+`include: 'dotenvDiscovery'` also gets the missing relative files observed by the
+same snapshot, or why file checks were skipped. The App sends that request only when
+a person opens the row, because earlier daemons refuse it. When the
+Project declares no config variables, Happier skips dotenv file checks. Binding refusals carry their
+existing typed diagnostics. Private dotenv values stay on the Machine. A launched
 service database takes precedence for the same variable. Opening a listed dotenv
 target uses the same reader and requires the file to match the variable's winning
 source. The workbench refuses
@@ -473,6 +483,18 @@ caller-scoped Connection Action when the hint names their provider. Pairing,
 Event source definition changes and Collection reset can still require a
 provider census. The hints carry identities only.
 
+## Channel Workflow binding targets (unreleased 0.3)
+
+Channels exposes `binding/automation-targets-list-v1` for binding creation and
+retargeting. The daemon-placed read delegates to the canonical
+`automation.conversation.targets.list` host Action through the Channels
+occurrence's Action service, preserving normal plugin caller provenance.
+Automation owns eligibility, paging and nonsecret execution consequences;
+the SDK projects its exact input/result schemas for the Channels declaration.
+Clients consume this Channels Action rather than invoking the plugin-only host
+Action directly. Matching Protocol, SDK, Channels and UI source reload together;
+the existing target-list shapes, authority checks and wire epoch are unchanged.
+
 ## Channel Session status (unreleased 0.3)
 
 The Channels outward projection consumes accepted input provenance and the
@@ -727,7 +749,17 @@ shared presentation does not create a host-card override, live-resource seam or
 second transcript persistence path. See [skill runtime ownership](runtime-core.md#session-path-and-owners)
 and [private creator attribution](encryption.md).
 
-## Desktop destination presentation (unreleased 0.3)
+## Mounted destination presentation (unreleased 0.3)
+
+A mounted App Page can request `{ presentation: 'temporary' }` on
+`openSurface` to open a qualified App Page beside its current Workspace tab.
+The opened page's `pageBack()` closes that temporary tab and focuses the exact
+opener instance. Launch input and the return operation belong to that open.
+An older contribution without the qualified destination still returns the
+existing destination-unavailable result. When the opener has no Workspace tab,
+the page opens as an ordinary one and offers no `pageBack()`.
+
+### Desktop windows
 
 `PluginUiHostApi.openSurface(destination, input, { presentation: 'window' })`
 requests the same destination in a desktop window. The Protocol request owns this
@@ -1301,6 +1333,14 @@ schema remains the validation authority. Literal dotted property names and
 non-object roots cannot be represented by the existing field-path grammar.
 Confidential paths, contextual choices and consequence descriptions still need
 authored hints; derivation never infers secret handling or execution authority.
+
+An Action's literal `description` is agent text, like a host Action spec's.
+`readPluginActionPersonDescription` in the App's `sync/domains/plugins/ui/actionPresentation.ts`
+decides this once: Search, menus, forms, Settings and the Action picker
+show a contributed description only when it is declared with a translation key.
+An approval card and an "Ask first" confirmation without a declared body show any
+description, marked as the plugin's own text, because nothing else says what the press does.
+`contributedActionDefinition.ts` keeps the declared text for Voice and Workflow discovery.
 
 A contributed Action that opens its own editor can declare exactly
 `inputHints: { fields: [] }` to omit the host input form. Hints containing only
@@ -2211,6 +2251,13 @@ are closed known-field projections; diagnostic admission retains its existing
 strict schema and informational transcript messages keep their existing reader
 contract. See the [author example](../apps/docs/content/docs/plugins/agent-runtimes/acp.mdx#native-update-metadata).
 
+An Agent that emits a fixed account failure as a single assistant chunk can
+identify it with `sessionUpdates.projectOutputFailureNotice`. The ACP turn
+owner holds a matching chunk until `end_turn` confirms it and publishes
+the typed diagnostic through the existing failed-turn path. Further
+assistant output or foreground tool activity releases the held chunk as
+ordinary output. Account repair links stay in the Session transcript.
+
 A declarative ACP runtime can use `nativeChildActivity` when the vendor's
 metadata identifies each child independently. The declaration names the
 client capability and the fields for child start, context, and completion.
@@ -2306,6 +2353,10 @@ The Services fact adapter binds Resource columns to the public closed
 row supplies `environmentId`, `value`, and optional `provenance`, `trend` and
 `facts`. A Resource field selects the row's scalar by default. It can name a
 specific key in `facts` with `source.fact`, and an absent key stays unknown.
+A keyed field with `source.trend: true` can display its own `facts[key].trend`.
+The wide binding shares one Resource read and lists the mounted keys that request
+history in `trendFacts`. Scalar fields and folded bylines do not request keyed
+history. The row-wide `includeTrend` controls the top-level `trend`.
 The existing field ingress admits each selected value. A null value or absent
 row stays unknown, and producers can explain a null measurement through its
 provenance.
@@ -3053,6 +3104,11 @@ The Growth page and its column read Sites and Keywords through invoking-UI
 Account Actions. Both lists read the Home Account collections and can load while
 all Machines are offline.
 
+GitHub PRs & Issues uses invoking-UI Account Actions for its repository picker,
+finite HTTP operations and the Session relationship link. The exact GitHub
+Account remains the HTTP credential owner. Machine login, local Git, artifact
+downloads and checkpointed PR Watch keep their native execution.
+
 An Account Action can also declare `execution.agentInvokingUi.when` alongside
 `invokingUi: true` in 0.3 development source. The daemon sends a matching
 Session Agent invocation using the existing reverse Action RPC. That transport
@@ -3223,7 +3279,10 @@ enrolls the same confidential operands for failures, diagnostics and logs. A
 successful result returns to the requester that supplied those operands, so its
 projection redacts only host-materialized credential material (Saved Secrets,
 connected-account tokens); it never erases result values that merely coincide
-with an operand, such as a status word or a count. `approvalInputCustody: 'live_only'`
+with an operand, such as a status word or a count. A Workflow Run keeps listed
+values in the step's recorded input, beside its result and for the same readers;
+only a `secret` form field is hidden there. An up-front approval matches the
+recorded input exactly, so hiding a listed value would ask for that step again. `approvalInputCustody: 'live_only'`
 selects the existing live approval waiter even when no confidential value is
 present, so executable operands are not made durable replay input. These fields
 are part of the contributed declaration and its canonical host projection.
@@ -3265,6 +3324,15 @@ Action may still be running; its owner retains eventual effect settlement.
 Account-to-Machine calls release their per-call RPC connection on cancellation;
 they do not retain an acknowledgement that would keep an abandoned CLI alive.
 This does not terminate plugin code or promise that an outward effect stopped.
+
+In unreleased 0.3 source, automatic paid database reads are the exception to both
+rules. The provider may already have accepted a billable job, so the read waits
+for its handler and returns the provider's receipt after Stop, at any nesting
+depth. `retainAutomaticPaidActionResultAfterStop` decides which reads qualify.
+A Stop before the handler starts still prevents dispatch. When one plugin Action
+calls another through `services.actions.execute`, the caller receives the child's
+settled result even if the caller was stopped or replaced meanwhile. Its next
+call refuses.
 
 `options.observeAction(ref, input, invalidate, { signal })` installs dependencies
 without running the read handler. The target registers `observeRead` beside
@@ -3470,6 +3538,15 @@ notifies a selector only when its selected value changes by `Object.is`.
 Freshness, pending work, errors and subscription state remain separate snapshot
 dimensions available to the selector. Disabled bodies acquire nothing; typed
 projection does not add a second reader, watch or polling lifecycle.
+When the last live observer releases a watched snapshot, the store keeps its
+bytes and marks them stale. On resume, a matching admitted identity or digest
+restores freshness without a duplicate read. A changed or unknown baseline
+waits for the existing read. Review counts and finding rows wait for that
+confirmation before appearing as current.
+In 0.3 development source, Resource hooks in a retained `Tabs` panel release
+their read and watch demand while the panel is hidden. On return they resume
+through the same Resource entry and reconcile with its retained value. Other
+active consumers can keep the shared entry live.
 In unreleased 0.3 source, a same-process host producer can supply its reconciled
 immutable content identity to this same store. The store then compares that
 identity without requesting transport bytes or a digest; the typed producer
@@ -4046,6 +4123,15 @@ availability authorities.
 
 ### Portable Account Actions (0.3 development source)
 
+The optional `services.homeMedia` port binds bundled KLIPY media Actions to the
+admitted requester's Account and Home. Its shared admission owner reads the
+Home's built-in content services decision before personal-key execution, then
+uses the Home credential only when the personal key is absent and Home reports
+KLIPY configured. Home keeps that credential. UI and CLI composition supply the
+same requester-bound feature projection and transport; the picker consumes the
+Action result without another Home fallback. This is an unreleased 0.3 contract,
+not a per-plugin security boundary: plugins remain trusted code.
+
 `ActionsService.execute` and `PluginUiHostApi.executeAction` return an Action's
 domain result and reject host admission failures with `PluginError`. For
 `session.spawn_new`, a thrown `target_unavailable` refuses the target before
@@ -4324,13 +4410,12 @@ the one-shot runtime on settlement. Continuations carry only the attempt ID;
 the authentication host reads its addressed Home attempt to select the native
 Machine. The native RPC adapter does not infer that Machine from an omitted
 continuation operand or from the executing daemon's own identity.
-In 0.3 development, a mode that exchanges or verifies credentials with a
-third-party service in its portable Account runtime declares
-`browserReachability: 'unreachable'`. The authentication host uses the selected
-Machine for Connect, Reconnect and Test connection on web. A mode that stages
-credentials or configuration locally can run in the browser. Native apps use
-their native HTTP host. A provisioner's `browserReachable` separately describes
-its complete creation and bootstrap recipe.
+In 0.3 development, portable Account modes run in the App. Set
+`browserReachability: 'unreachable'` when a browser request or callback is
+blocked and record the observed refusal beside the mode. For these modes, the
+authentication host uses the selected Machine for Connect, Reconnect and Test
+connection on web. Native apps use their native HTTP host. A provisioner's
+`browserReachable` describes its complete creation and bootstrap recipe.
 Environment relay retains the exact resolved controller and original draft;
 an offline controller returns `machine_unavailable` with `role: 'controller'`
 without borrowing another Machine or Home.
@@ -4655,7 +4740,9 @@ size: `HappierPageHeader` draws the page title everywhere else (DESIGN.md "One t
 ### Page views a lens apart (0.3 development source)
 
 The page location owner writes ordinary host history: opening a detail from the current `backLocation`
-pushes one entry, and further selection changes within that detail replace it. Filters and ordering
+pushes one entry, and further selection changes within that detail replace it. Replacing the detail with the
+list behind it goes back to that entry (`DestinationNavigation.returnTo`); with no such entry (a detail opened by
+its link) it replaces. Filters and ordering
 without a detail declaration replace the current entry. Back and Forward traverse that same history.
 Plugin pages register no internal-Back replacement callback with the workspace.
 The request shape and wire version are unchanged.
@@ -4762,6 +4849,10 @@ existing status and retained check history. Key-flow checks use that same
 presentation. The Telemetry plugin's App metric widget binds a collector-backed
 Environment and metric, with an optional route for request metrics. The
 Environment and route choices come from the host's scoped option sources.
+Events, Pageviews and Unique visitors use the selected Environment's Collector
+Capture Resource for their rolling trend. The watch carries the admitted trend
+at mount and as matching data changes. An explicitly unsupported Resource can
+fall back to the existing finite trend Action.
 App vitals and Slowest routes use the same collector assignment. Deployment
 comparison in App metric is shown when available for the selected series.
 
@@ -8390,8 +8481,11 @@ form retains its own origin, while Session Search retains its Session's Machine.
 While Home Search is presented, its Action catalog requests the existing shared
 projection acquisition for installed Machines declaring global UI Actions with
 `commandPalette` placement. Source-bound installations whose declarations are
-unknown are discovered through that same read. Closing Search releases the
-demand; passive AppShell observers do not acquire catalogs while Search is idle.
+unknown are discovered through that same read. Closing Search releases its
+catalogue demand. A selected Machine-backed client Action keeps its origin
+through dismissal and until invocation completes, including when a catalogue
+result selects the Action. Passive AppShell observers do not acquire catalogs
+while Search is idle.
 
 In 0.3 development source, machine-bound Settings and App pages place that exact
 execution-origin selector once in the route's header actions.
@@ -9259,7 +9353,7 @@ fields and array entries survive composition, while later scalar values win.
 In 0.3 development source, Plugin UI `readResource` and `watchResource` also
 accept the closed host-read reference `{ hostRead: actionId, input }` for
 `usage.query`, `connectedServices.quota.get`, `connectedServices.pools.selection.get`,
-`artifact.get`, `discussion.get`, `review.get`, `reviews.comments.list`, `action.operations.get` and `deployments.environments.list`.
+`artifact.get`, `discussion.get`, `discussion.list`, `review.get`, `reviews.comments.list`, `action.operations.get` and `deployments.environments.list`.
 The quota Resource accepts personal sources. Team credential inputs receive
 `plugin_quota_personal_scope_required` at admission on native and hosted reads
 and watches.
@@ -9280,6 +9374,14 @@ JSON projection includes canonical controller availability, observed through the
 existing keyed Machine presence owner; a controller pause or reconnect changes the
 Resource digest independently of receipt readiness. An exact repository and pull
 request query may include deleted children to retain cleanup and publication history.
+For a deferred Action, a mounted plugin can use
+`readResource({ hostRead: 'approval.result', input: { artifactId, actionId } })`
+with the returned Ask receipt. The App binds the receipt to the originating plugin,
+Home, and Account and returns JSON with `settled` and the Action owner's typed
+`result`. The existing approval observer sets `settled` only after verifying the
+receipt's terminal Artifact. An interrupted or unconfirmed read leaves the Ask in
+Inbox. Canceling the read releases the observer without canceling the Ask.
+
 The operation read is qualified by Home, custodian Machine and operation id.
 A mounted plugin can also watch its own Action with
 `{ hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } }`.
@@ -9354,6 +9456,12 @@ sends one baseline and recomputes the selected page on committed changes in that
 partition. An idle watch and changes in another capture partition trigger zero
 reads. Selected detail and older pages still use the finite capture Actions.
 
+Product Live uses the same signed Resource for the selected Environment's
+`events/live` Action. Its reference omits the rolling window because the
+collector owns the Live Now horizon. While the panel is open, committed
+analytics changes in that Environment advance the snapshot through the
+existing Resource watch.
+
 The 0.3 development Workbench follows a selected Insight source's declared
 `changeResourceRef` through the same signed Resource continuation. The selected
 Action input and mounted contribution custody travel in the sealed requester
@@ -9385,15 +9493,31 @@ watch. On a different Machine the View shows that the Collector is elsewhere.
 A pinned Trend series can observe the Collector through the existing Account
 Action transport with the invoking Account or Session’s admitted access.
 
+The saved View detail can show the read timestamp and the exact saved query
+revision returned by Workbench. The same provenance appears in its Side Chat
+context. The bound read command keeps the launch input in the mounted host.
+
 `happier.analytics-views/actions/update` is the content owner for view edits. The Action
 returns the Artifact revision and `executableChanged` after the revision-guarded write. Pinning
 a different query revision or changing the ordered parameter values sets that fact.
+
+For a database chart, **Edit chart** opens a dedicated Workbench destination through the
+host's qualified navigation API. A Workbench installation that lacks the destination
+reports that the editor is unavailable. Workbench reads the exact Artifact and presents the
+same form that creates charts in the Console. Saving updates that Artifact. Saving or
+cancelling returns to its Saved View.
 
 The hosted consent Action pins the exact Analytics View Artifact revision and requires
 explicit Cloud access to its source. Publishing a saved database query requires a
 Verified revision and approval for its existing login. Publishing a cloud-hosted
 Product Analytics chart uses the chart's saved analytics operation with source consent.
 Views pinned to a Machine collector are unavailable for hosted enrollment.
+
+On the 0.3 development path, saving an executable change to a Workbench query
+marks the exact predecessor in the same Account collection write as the new
+draft. Hosted admission uses that marker to stop the next run of any affected
+consent. An explicit publication of an already-historical revision keeps its
+pin. A label-only edit preserves existing consent.
 
 Database Workbench Activity starts its first sample while the Account refresh
 cadence loads. When the cadence arrives it schedules subsequent samples.
@@ -9889,6 +10013,8 @@ In 0.3 development source, public `WidgetFrame` and the core widget adapter shar
 The rows inside a widget body and the lines-added/removed readout have one neutral owner each in public `/components`: `HappierWidgetGlanceRow` (mark, name, tag, quiet or attention fact, one trailing element; one pressable when it leads somewhere) and `HappierDiffStat` with its formatter `formatHappierDiffStat`. The root adapters `WidgetGlanceRow` and `DiffStat` supply the plugin theme and faces; core's `components/widgets/glance/WidgetGlanceRow.tsx` and `components/workspaces/scm/DiffStat.tsx` supply core's text owner (font scale), glyphs, density-aware spacing and inks. The version-control inks travel as the optional same-realm palette facts `versionControlAdded` / `versionControlRemoved`; a hosted frame without them draws the snapshot's success and danger inks. A plugin's glance row lays out on the regular spacing steps, because the public snapshot carries no density fact for them.
 
 The inline command/flag/identifier chip has one neutral owner in public `/components`, `HappierInlineCode` (mono face, the elevated-surface fill, one unbroken unit on the web). The root adapter `InlineCode` supplies the plugin theme's code face, inks and `xsmall` inset; core's `components/ui/text/InlineCode.tsx` supplies core's text owner (font scale), mono face, inks and density-aware `s4`. Public `ItemGroup.description` admits rich content (a localized sentence around `InlineCode`) set in the shared `HappierPageSectionText` description step; a string or `descriptionKey` keeps `resolveAuthorText` localization.
+
+The text scale a mounted surface reads (`accessibility.textScale`) is the person's resolved size: the in-app text size times the system's. Core projects it once from `useResolvedUiTextScale` (`components/ui/text/resolvedUiTextScale.ts`), and core layout that reserves room for shared text (the widget summary) reads the same hook. Every shared layout owner sizes lines, columns and breakpoints with that value. Who applies it to the words is a separate fact. On the web the app's stylesheet already draws compiled text at the in-app size (`useWebUiFontScale`), so the core host typography declares `stylesScaledByHost` and shared text styles with `styleScale` 1; native text and a hosted frame apply the scale in their styles. `resolveHappierTextScaleOwnership` returns both values: `metricScale` (the drawn scale, for layout) and `styleScale` (the scale a text applies itself).
 
 In 0.3 development source, four more presentation concepts have one neutral owner in public `/components`, a themed author adapter at the package root, and a core adapter that binds only typography, buttons and glyphs: the full state composition `HappierSurfaceState` (root `SurfaceState`, `LoadingState`, `ErrorState onRetry`; core `SurfaceStateCard`), the section action cluster `HappierFormActions` with its far-edge `trailing` slot and consequence/refusal `footnote` (root `Form.Actions`; core `SectionButtonRow`), the link handover `HappierLinkDelivery` (root `LinkDelivery` over the host clipboard, external-link and QR owners; core `TeamLinkDelivery`), and the settings-row value slot and status line `HappierSettingValueSlot` / `HappierSettingStatusLine` (root `SettingRow`, `SettingValueSlot`, `SettingStatusLine`; core `SchemaFieldRow`). Lifetimes, translations, announcers, schema drafts and writes stay with the core adapters and their domain owners. The Team adapter keeps a one-time invitation bearer in its own props: the neutral renderer never fetches, stores or reports a link, and plugin surfaces get no path to invitation secrets. `WorkosMark` and the Inbox approval card stay host-only.
 
@@ -10491,8 +10617,9 @@ widget’s inputs would become invalid, the editor names that widget.
 Home and widget areas render groups through one UI owner,
 `apps/ui/sources/components/widgets/group/**`: `WidgetGroupFrame` draws the
 group in the shared widget frame (no header row when untitled) and packs the
-children with `packWidgetGroupBands` (shorter-column packing; a full-width
-child takes its own band; a lone child fills its row in view mode and keeps
+children with `packWidgetGroupBands` (shorter-column packing; a band closes
+wherever both columns end on one line, so children beside each other share
+their edges; a full-width child takes its own band; a lone child fills its row in view mode and keeps
 its half beside an empty slot while customizing; one column on phones and at
 half width). In a two-column band, stacked children keep their own content
 heights as their neighbors load. A single child can fill its column's height.
@@ -12358,6 +12485,26 @@ endpoints are not selected as the fresh pipeline. Local-neural Auto follows the
 platform execution policy, without an inert latency-demotion state.
 
 ### SCM filesystem authority (0.3 development)
+
+`worktreeEnvironment.admitCheckout` is an optional daemon service for Actions
+placed on a specific Machine. It resolves the exact checkout from the
+requester's Account and returns admitted batched `readFiles` and, for write
+access, `replaceFile`. The replacement accepts the destination's `expectedHash`
+and optional `expectedOperandHashes` for other checkout files. The filesystem
+owner checks those hashes before the final replacement for inline and
+transfer-backed writes. Repo Design uses this guard to publish `work.json`
+after staging each changed file. A host without checkout admission leaves
+repo Design unavailable.
+
+An admitted checkout can issue `openReadTransfer({ paths })` for a finite set of
+relative files. The Worktree Environment's `readTransfer` and `closeTransfer`
+consume that opaque handle. The Machine's existing download store retains the
+checkout and native cleanup, with its existing expiry and shutdown lifecycle.
+Each continuation compares the original admitted requester, Home, Machine and
+installation; it does not re-read Project rows or re-authorize the checkout.
+Design carries one descriptor for demanded media and closes it after resolving
+inline or chunked bytes. This also lets its Account response defer an inline
+asset when the complete response exceeds the public Action envelope.
 
 The host command result marks failed executable resolution with the optional
 `executableMissing: true` field. Git and Sapling repository detectors translate
@@ -14537,11 +14684,26 @@ The external-author fixture in
 valid definitions and rejects unknown block kinds. This changes development
 source typing without changing the trigger runtime validator.
 
+Workflow producer references can select a completed item from an earlier
+for-each loop with `scope: { kind: 'item', loopBlockId, index }`. The index is a
+Workflow value expression evaluated where the reference is used. It selects the
+zero-based position in the original loop inputs, including positions where an
+earlier item failed. The reference is unresolved when the selected item or
+producer has not completed.
+
+Catalog Workflows can declare `canvasDiscussionPublication: { result }` on a
+`discussion.create` Action. `result` is an authored producer reference to the
+retained output being published. The executor carries the resolved reference
+through Action admission and approval replay. An unresolved
+publication fails with `discussion_workflow_producer_mismatch`.
+
 The CLI publisher [`generateBundledPluginEntries.ts`](../apps/cli/scripts/build-owned/generateBundledPluginEntries.ts) owns bundled semantic/catalog/daemon projections. Its build-owned [`uiDeclarations.mjs`](../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs) projects the semantic declarations for app-bundled UI. The UI publisher [`generateBundledPluginUiArtifacts.mjs`](../apps/ui/scripts/generateBundledPluginUiArtifacts.mjs) emits their discovery index beside the app-preseed byte inventory and exact per-plugin declaration modules. In development source, the index retains UI descriptors, referenced navigation copy, Account Action/Resource presentation, value-free Saved Secret source declarations, compiler graphs and Collection reader references. Installed bundled-first-party rows reuse the app-bundled declaration at the same plugin/version coordinate for source discovery; Machine census reports remain free of live manifests and this presentation does not grant execution. Full manifests, schemas and remaining copy load on plugin demand. Availability owns acquisition and rechecks current Account policy after loading; presentation manifests cannot authorize execution. Source preparation and retention follow those module references through the same inventory owner. Installed external releases retain their existing Availability path. Loaded-runtime latency and recovery remain separate validation. Finding a digest in the byte inventory does not admit a declaration, and no compiled custody hash joins the two. Change their inputs or producer, never an emitted projection; do not add handwritten Agent/Provider lists beside generated facts.
 
 `apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js` is an ignored app-preseed runtime output. Its single producer/check is `apps/ui/scripts/generateBundledPluginUiArtifacts.mjs`, invoked by `ensure:workspace:built`; it projects exact digest-addressed assets from the canonical SDK UI compiler's output, either package `dist/happier-plugin-ui/ui-artifacts.json` for explicit artifact preparation or private source inputs for live Expo. The committed sibling `.d.ts` owns its TypeScript shape, so source typechecks do not publish runtime artifacts. Change the UI generator or declaration, never the output. Platform-specific `.web`/`.ios`/`.android` inventories are retired and must stay absent. The CLI generator owns semantic/catalog/daemon projections and never this byte graph.
 
 In 0.3 development source, explicit web artifact construction and source QA web export share `apps/stack/scripts/build/build_source_web_ui.mjs#withSourceWebUiInputs`. It reuses the inventory producer via `scripts/prepareSourcePluginUiArtifacts.mjs`, compiling current authored manifests and UI entrypoints with the SDK's canonical compiler and explicit source resolution into private inputs. Finite preparation does not publish workspace dist or overwrite a live Expo inventory; Stack supplies its private inventory through `HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY`. Ordinary Expo uses the same `prepareSourcePluginUiInventory` compiler path without capturing live source and atomically publishes a consumer-owned inventory referencing content-addressed assets beside it (managed Expo state directory, or standalone `.expo/hstack`). Compiler scratch is removed after each invocation; distinct served graphs remain available for delayed browser/native asset requests, while identical bytes reuse their content paths. Live refresh waits for Metro's initial watcher, then the inventory producer atomically publishes complete new subtrees and individual file updates. macOS can report only the populated directory, so native watching must enumerate its children through the existing file-event handler. The patched fallback watcher attaches before listing new directories. Admission checks file existence and lexical/real watched roots, blocklist and extensions; unindexable candidates fail visibly with `plugin_ui_inventory_unindexable`, keep last-good and release the queue. Publication waits until Metro indexes every referenced asset; bundle and artifact-asset requests share that readiness check for external preparation, including Expo's asset query route. Readiness does not depend on CLI dist/materialization stamps. Expo retains browser/asset export and the web artifact owner retains final publication. Metro resolves explicit authored workspace exports, preferring nested `browser`/`react-native` source targets before portable `happier-source` targets; do not infer source paths from dist or replace platform branches with a generic source override. Interactive Metro refreshes its private inventory on bundled-plugin/compiler source changes through the same preparation owner; finite web exports select new bytes through explicit rebuild/reload. Public package builds retain their dist preparation inputs.
+
+The app-bundled discovery index gives global Search Action placement facts for each matching installed plugin version. Search requests the corresponding Machine contribution slices while the full Action declarations stay lazy. `PRESENTED_PLUGIN_SLICE_SECTIONS` names the sections Search reads, and the AppShell admits a plugin's slices by that same list. Approval subjects are not part of it: they become current with their own section. A routed call from an agent, the CLI or a Workflow can name a client Action whose plugin nothing on screen presents. The App then reads those sections once, for that plugin on the calling Machine, and holds its origin until the call settles. A Machine that is away or refuses is answered with its own reason.
 
 The first-paint index carries the authored fallback titles of bundled Health Check kinds. Saved Checks use those titles until their current declaration is available. The full Check schemas remain on demand with the other declarations.
 
@@ -15046,6 +15208,12 @@ cannot confirm durability or adoption. The Action failure carries the registry's
 installed state before retrying the effect. Optional resource and credential
 grants retain their canonical owners.
 
+In 0.3 development, closing an Install or Update review in the App without a yes
+answers the Machine through `plugins.change.decline`. The daemon's change owner then
+frees the prepared change, so another change to that plugin can start. Only the App
+offers this Action; Agents, plugins, MCP, the CLI and API tokens cannot answer for
+the person.
+
 Enable, disable, rollback, forget trust and update-policy controls use semantic
 Actions in this same plugin change family on UI, CLI, Agent and MCP. Reversible
 enable/disable, retained trusted-version rollback and update-policy edits are
@@ -15297,7 +15465,9 @@ in-process. The same `activate(api)` scope registers the callbacks through
 `api.databaseEngines.register`; the generic contribution catalogue and activation
 owner supply discovery and withdrawal. `context.services.databaseEngines` exposes
 enabled descriptors without loading drivers and demands only the selected engine
-when opening a connection. Dynamic Resources receive the same captured service.
+when opening a connection. The explicit Connect boundary passes verification
+intent to the selected engine. Read Actions open their connection for the
+requested operation. Dynamic Resources receive the same captured service.
 The workbench selects contributed schemes through its shared connection owner
 and invokes them behind the semantic `database.*` Actions, preserving the admitted
 access class, cancellation signal, and existing connection lifetime. Missing or
@@ -15309,6 +15479,13 @@ into their account or browser module graph. Action policy metadata lives beside
 the canonical Action IDs in Protocol and is re-exported by database-protocol;
 execution and signed credential admission consume its one access classifier. Matching development Protocol, SDK, CLI-common,
 and daemon source must reload together under the direct-cut contract.
+
+A saved BigQuery revision retains the SQL and parameters. The Account's paid
+automatic work setting controls the first scheduled admission. When admission
+sets a limit, Workbench passes its quote and precise maximum bytes to BigQuery
+with the resolved statement. BigQuery forwards that ceiling on the accepted job.
+The provider result continuation resumes the same job. Signed Usage settles the
+actual charge from that job.
 
 Protocol's `deploymentTargetRolesV1` source owns the strict runtime and qualified
 data-role inputs and normalized runtime results. Data
@@ -15399,8 +15576,11 @@ reads provider facts without creating or deploying a target. Both plugins'
 declared input types use a global, non-surface `target-options` Resource through
 the existing `action.options.resolve` partial-draft query contract above.
 Its read-only backing Action retains credential custody; draft account, product,
-project and environment selections do not grant authority. This is source
-wiring, not a claim that the platform-link UI or a real tenant journey is complete.
+project and environment selections do not grant authority. The backing Action
+refuses an explicit credential purpose name that differs from its declared
+binding with `deployment_access_denied` before acquiring credential material.
+This is source wiring, not a claim that the platform-link UI or a real tenant
+journey is complete.
 Vercel account choices use the selected Connected Account's configured Team
 scope and connection label. They do not enumerate personal or unrelated Team
 identities, so project-scoped tokens need no user or Team metadata access.
@@ -16096,6 +16276,12 @@ readers consume the extended closed error envelope together; no wire epoch or
 new presenter is introduced. Caller-authored
 HTML's existing restricted method ceiling is unchanged.
 
+A refused `hostApi.openSurface` carries a known navigation reason in
+`PluginError.data.failureCause`. Forward the cause with the same refusal
+code as `errorCode` to `presentActionFailure` for localized host copy. The
+carrier uses the existing code-only V1 cause shape. Earlier hosts that have
+the presenter can still use the coarse refusal code.
+
 The local daemon Action endpoint carries the caller's Action request ID on a
 refusal when the Action supplies no ID. The Agent shell bridge includes that ID
 in its JSON error when the Session tool supplies one. Pi includes the ID with
@@ -16136,6 +16322,13 @@ admission in `intentRegistry.ts` validates `intentInput.engines[agentId]` once
 through the canonical JSON Schema compiler before prompt loading or scope work.
 Omission means an empty options object; undeclared nonempty options are explicitly
 unsupported. Plugins own option names and descriptions; hosts have no vendor-key list.
+
+A plugin can declare `metadata.reviewDefaultScopes` to select a default profile
+for a Review scope. The CLI profile catalog applies those defaults before normal
+catalog order. Explicit profile selections keep their own profile and source
+custody. For a public Review start, the admitted inventory profile and its custody
+travel to the Run. DeepSec selects its change-review profile for worktree and
+selected paths and its security-audit profile for repository scope.
 
 An optional `optionsInputHints` declaration exposes a public subset of those
 options using the existing static, localized input-field grammar. Hosts resolve
@@ -16247,21 +16440,19 @@ processes may observe the key while that login runs. Happier captures native
 login output without publishing it, returns a secret-free key login failure,
 and runs reviews from the native file without placing the key in review arguments.
 
-CodeRabbit's adapter preflight consumes the host SCM Action's checkout facts
-once when admitting a captured comparison. A whole working-tree comparison must
-use the current HEAD; committed comparisons must end at current HEAD and pass
-their captured base through native `--base-commit`. Other captured scopes retain
-the visible `coderabbit_scope_unsupported` refusal. The adapter runs in the live
-checkout and introduces no captured-checkout lifecycle.
+The host Review SCM owner resolves checkout compatibility in the admitted Review
+workspace and includes it with the captured scope. For an attached Run, that
+result comes through the existing Run snapshot. CodeRabbit and DeepSec consume
+it during preflight without an Account Action. A whole working-tree comparison
+must match the current checkout. A committed comparison must end at its HEAD.
 
-DeepSec's adapter likewise consumes one host SCM snapshot at admission. Captured
-whole working-tree subjects must start at the current HEAD in the same repository;
-committed subjects must end there and require a clean tracked checkout. The
-adapter passes the host-selected paths with `--files-from`, because DeepSec
-2.3.12 reads current file contents even when native diff flags select the names.
-Partial working-tree subjects and other mismatches retain a visible
-`deepsec_execution_failed` refusal. Whole working-tree reviews use live bytes;
-there is no captured-checkout lifecycle or mid-run revalidation.
+CodeRabbit passes the captured base through native `--base-commit`. DeepSec
+also requires a clean tracked checkout for committed comparisons and passes
+the host-selected paths with `--files-from`. The engines run in the live
+checkout. Partial working-tree subjects, checkout mismatches and unavailable
+checkout facts retain the engine's visible scope refusal. DeepSec reports these
+as `deepsec_scope_failed`. Repository audits against a captured comparison use
+the same refusal.
 
 ### Workflow Review findings (0.3 development)
 

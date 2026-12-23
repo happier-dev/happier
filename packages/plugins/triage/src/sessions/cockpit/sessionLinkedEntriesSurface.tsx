@@ -22,6 +22,7 @@ import {
     defineUiSurface,
     projectPluginActionRejectionV1,
     usePluginHostApi,
+    usePluginHostReadiness,
     usePluginTheme,
     usePluginTranslation,
     useSurfaceContext,
@@ -37,7 +38,7 @@ import { projectTriageUnavailableLinkSources, type TriageUnavailableLinkSourceV1
 import type { TriageSessionLinkedEntryCandidateV1 } from './linkedEntrySearch.js';
 import { linkTriageSessionEntry, useTriageSessionLinkCandidates } from './useSessionLinkCandidates.js';
 import { formatTriageCompactAgeV1 } from '@happier-dev/triage-protocol/v1';
-import { readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
+import { presentTriageStateWordV1, readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { useTriageUnlinkLinkedEntry } from './useUnlinkLinkedEntry.js';
@@ -128,8 +129,9 @@ function entryMark(row: LinkedRow, sources: SurfaceContext['targetedContribution
         case 'merged':
         case 'done':
             return { name: readTriageEntryGlyphV1('resolved', subject), tone: 'accent' };
+        // Red says a pull request was closed without merging. A closed issue is simply over.
         case 'closed':
-            return { name: readTriageEntryGlyphV1('closed', subject), tone: 'danger' };
+            return { name: readTriageEntryGlyphV1('closed', subject), tone: subject === 'pullRequest' ? 'danger' : 'muted' };
         case 'notPlanned':
             return { name: readTriageEntryGlyphV1('closed', subject), tone: 'muted' };
         case 'suppressed':
@@ -144,13 +146,13 @@ function lifecycleTone(entry: LinkedEntry): TextTone {
         case 'open': return 'success';
         case 'merged':
         case 'done': return 'accent';
-        case 'closed': return 'danger';
+        case 'closed': return entry.kind === 'pullRequest' ? 'danger' : 'secondary';
         default: return 'secondary';
     }
 }
 
 function whereLabel(entry: LinkedEntry): string {
-    return [entry.number === null ? null : `#${entry.number}`, entry.repository].filter((part) => part !== null).join(' ');
+    return [entry.designation, entry.repository].filter((part) => part !== null).join(' ');
 }
 
 /** The one loud fact, only when there is one: a review that asks for changes. */
@@ -206,7 +208,7 @@ function LinkedRowFacts(props: Readonly<{ row: LinkedRow }>): React.ReactElement
                 {entry.stateLabel === '' || entry.lifecycle === 'open' ? null : (
                     <>
                         <Text variant="micro" tone="muted" value="·" />
-                        <Text variant="micro" tone={lifecycleTone(entry)} value={entry.stateLabel === 'Closed as completed' ? text('plugins.triage.sessionLinks.done', 'Done') : entry.stateLabel} />
+                        <Text variant="micro" tone={lifecycleTone(entry)} value={entry.stateLabel === 'Closed as completed' ? text('plugins.triage.sessionLinks.done', 'Done') : presentTriageStateWordV1(entry.stateLabel, text)} />
                     </>
                 )}
                 {entry.comments === null || entry.comments === 0 ? null : (
@@ -252,6 +254,8 @@ function LinkedRowPeek(props: Readonly<{
     const { row, sessionId, onRefresh } = props;
     const text = usePluginTranslation();
     const host = usePluginHostApi();
+    // The Machine reads the status. While it can't answer, the pane says so and a Refresh would only fail again.
+    const canRead = usePluginHostReadiness().ready !== false;
     const title = rowTitle(row, text);
     const { phase, unlink: unlinkRelationship } = useTriageUnlinkLinkedEntry(onRefresh);
     const [opening, setOpening] = React.useState(false);
@@ -286,7 +290,7 @@ function LinkedRowPeek(props: Readonly<{
             ...(linked === null ? [] : [{ label: text('plugins.triage.sessionLinks.fact.linked', 'Linked'), value: linked }]),
         ]
         : [
-            { label: text('plugins.triage.sessionLinks.fact.state', 'State'), value: entry.stateLabel === '' ? text('plugins.triage.sessionLinks.fact.unknown', 'Unknown') : entry.stateLabel },
+            { label: text('plugins.triage.sessionLinks.fact.state', 'State'), value: entry.stateLabel === '' ? text('plugins.triage.sessionLinks.fact.unknown', 'Unknown') : presentTriageStateWordV1(entry.stateLabel, text) },
             ...(entry.author === null ? [] : [{ label: text('plugins.triage.sessionLinks.fact.author', 'Author'), value: entry.author.name }]),
             ...(entry.review === null ? [] : [{
                 label: text('plugins.triage.sessionLinks.fact.review', 'Review'),
@@ -315,7 +319,7 @@ function LinkedRowPeek(props: Readonly<{
             {hasDetails && status !== null ? <PullRequestStatusFacts status={status} /> : <Metadata entries={facts} />}
             {props.statusRead.phase === 'reading' ? <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.reading', 'Reading PR status…')} />
                 : props.statusRead.phase === 'unavailable' ? <FreshnessLine tone="warning" reason={text('plugins.triage.sessionLinks.status.unavailable', 'PR status is unavailable.')}
-                    action={{ label: text('plugins.triage.surface.refresh', 'Refresh'), onPress: onRefresh }} />
+                    {...(canRead ? { action: { label: text('plugins.triage.surface.refresh', 'Refresh'), onPress: onRefresh } } : {})} />
                     : partial ? <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.partial', 'Some status details could not be read.')} /> : null}
             {/* A narrow pane wraps the actions to a second line; a label never breaks inside a word ("Op/en"). */}
             <Row gap="small" align="center" wrap>
@@ -380,7 +384,7 @@ function LinkedEntryRow(props: Readonly<{
             title={title}
             titleNumberOfLines={1}
             accessibilityLabel={title}
-            {...(entry === null ? {} : { accessibilityHint: [whereLabel(entry), entry.stateLabel].filter(Boolean).join(', ') })}
+            {...(entry === null ? {} : { accessibilityHint: [whereLabel(entry), presentTriageStateWordV1(entry.stateLabel, text)].filter(Boolean).join(', ') })}
             tone={row.presentation.kind === 'unreadable' ? 'warning' : linked ? 'neutral' : 'muted'}
             busy={row.presentation.kind === 'reading'}
             icon={<Icon name={mark.name} size="small" tone={mark.tone} />}

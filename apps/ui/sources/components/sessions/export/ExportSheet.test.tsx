@@ -283,6 +283,26 @@ describe('ExportSheet', () => {
     expect(inkOf(label!)).not.toBe(inkOf(hint!));
   });
 
+  it.each(['e2ee', 'plain'] as const)('claims encrypted delivery only for an end-to-end encrypted Account (%s)', async (mode) => {
+    const { ExportSheet } = await import('./ExportSheet');
+    const { t } = await import('@/text');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const serverUrl = `https://export-${mode}.test`;
+    const serverId = await homes.addHome({ name: 'Exports', serverUrl, accountId: `export-${mode}`,
+      currentAccount: true, accountEncryptionMode: mode });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    expect(credentials).not.toBeNull();
+    let subtitle: unknown;
+    await renderScreen(<InjectedAuthProvider credentials={credentials}>
+      <ExportSheet onClose={() => {}} initialScope="everything"
+        setChrome={(chrome) => { if (chrome && 'subtitle' in chrome) subtitle = chrome.subtitle; }} />
+    </InjectedAuthProvider>);
+    const encryptedClaim = t('transcriptExport.privacyLine');
+    await vi.waitFor(() => (mode === 'e2ee' ? expect(subtitle).toBe(encryptedClaim) : expect(subtitle).not.toBe(encryptedClaim)),
+      { timeout: 5_000 });
+  });
+
   it('saves the named sessions, then only the one that failed when asked again', async () => {
     const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-sheet.test',
       accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });

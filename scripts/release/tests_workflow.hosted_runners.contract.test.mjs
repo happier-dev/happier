@@ -40,6 +40,8 @@ test('the server DB contract checks schema synchronization before running agains
 });
 test('the server DB contract admits default and explicit selection or a successful Gate request', () => {
   const job = loadWorkflow('tests.yml').jobs['server-db-contract'];
+  const install = job.steps.find(step => step.uses === './.github/actions/install-pnpm-dependencies');
+  const artifact = install.with['prepared-artifact'].replaceAll('needs.gate-prepare', "needs['gate-prepare']");
   const condition = job.if.replaceAll('needs.gate-prepare', "needs['gate-prepare']");
   for (const [selectExplicitly, selectDb, result, gateRequestsDb, expected] of [
     [false, false, 'skipped', false, true],
@@ -52,6 +54,7 @@ test('the server DB contract admits default and explicit selection or a successf
     const inputs = { select_jobs_explicitly: selectExplicitly, run_server_db_contract: selectDb };
     const needs = { 'gate-prepare': { result, outputs: { server_db_contract: String(gateRequestsDb) } } };
     assert.equal(evaluate(condition, inputs, needs), expected, JSON.stringify({ inputs, needs }));
+    if (expected) assert.equal(evaluate(artifact, inputs, needs), result === 'success' ? 'gate-prepared-workspace' : '');
   }
 });
 

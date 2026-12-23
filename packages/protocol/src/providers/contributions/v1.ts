@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CanonicalHttpOriginSchema } from '../../http/canonicalHttpOrigin.js';
+import { PluginClientExecutionReferenceV1Schema } from '../../plugins/contributions/clientExecution.js';
 
 export { ProviderBatchJobV1Schema, ProviderBatchOperationV1Schema, ProviderBatchRequestV1Schema,
   ProviderBatchResultV1Schema, ProviderBatchResultsV1Schema } from '../batchV1.js';
@@ -24,6 +25,7 @@ import { ProviderDetectionDescriptorV1Schema } from '../detection/descriptorV1.j
 import { ProviderLocalIdSchema } from '../ids.js';
 import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
+import { ProviderRequestRoutingDeclarationV1Schema } from '../requestRoutingV1.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
 import { ProviderEndpointPolicyV1Shape, ProviderPublicHeaderNameV1Schema } from '../endpointPolicyV1.js';
@@ -108,6 +110,7 @@ export const ProviderEndpointTemplateV1Schema = lazyZodSchema(() => z.strictObje
   localUrlCandidates: z.optional(z.array(ProviderEndpointUrlSyntaxSchema).check(z.minLength(1), z.maxLength(16))),
   publicHeaders: z.optional(ProviderPublicHeadersV1Schema),
   ...ProviderEndpointPolicyV1Shape,
+  requestRouting: z.optional(ProviderRequestRoutingDeclarationV1Schema),
   capabilities: ProviderCompatibilityCapabilitiesV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if ([Boolean(value.baseUrl), Boolean(value.localUrlCandidates), value.requiresEndpointOverride === true].filter(Boolean).length !== 1) {
@@ -640,6 +643,7 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   inlineCompletion: z.optional(z.array(ProviderInlineCompletionOperationV1Schema)),
   batch: z.optional(z.strictObject({ endpointTemplateId: ProviderLocalIdSchema, credentialTransportId: z.optional(ProviderLocalIdSchema) })),
   usageSources: z.optional(z.array(ProviderUsageSourceV1Schema)),
+  accountParsers: z.optional(PluginClientExecutionReferenceV1Schema),
   /** Provider quota metadata stripped from inference when the share hides quota. */
   quotaTelemetry: z.optional(z.strictObject({
     /** Lowercase header names with at most one wildcard. */

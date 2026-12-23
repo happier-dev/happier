@@ -84,6 +84,32 @@ describe('Text private native-style adapter', () => {
         expect(flattenTestStyle(screen.findByTestId('mono')!.props.style).fontFamily).toBe(FontFamilies.mono.regular);
         expect(flattenTestStyle(screen.findByTestId('logo')!.props.style).fontFamily).toBe(FontFamilies.logo.bold);
     });
+    it('draws text that names no ink in the theme\'s, and leaves a nested run its enclosing text\'s', async () => {
+        native.themes = { light: lightTheme, dark: darkTheme };
+        native.current = 'dark';
+        const screen = await renderScreen(<>
+            <Text testID="plain" variant="label">Automations</Text>
+            <Text testID="quiet" style={{ color: darkTheme.colors.text.secondary }}>Run this prompt <Text testID="nested" emphasis="semiBold">now</Text></Text>
+        </>);
+        const color = (id: string) => flattenTestStyle(screen.findByTestId(id)!.props.style).color;
+        expect(color('plain')).toBe(darkTheme.colors.text.primary);
+        expect(color('quiet')).toBe(darkTheme.colors.text.secondary);
+        expect(color('nested')).toBeUndefined();
+    });
+    it('keeps one text host while its children change from words to a nested run', async () => {
+        let showMatch: () => void = () => {};
+        function FindRanges() {
+            const [matched, setMatched] = React.useState(false);
+            showMatch = () => setMatched(true);
+            return <Text testID="find">plain {matched ? <Text testID="match">words</Text> : 'words'}</Text>;
+        }
+        const screen = await renderScreen(<FindRanges />);
+        const first = screen.findByType('RNText' as never);
+        await act(async () => { showMatch(); });
+        expect(screen.findByTestId('match')).not.toBeNull();
+        expect(screen.findAllByType('RNText' as never)[0]).toBe(first);
+        expect(flattenTestStyle(screen.findByTestId('match')!.props.style).color).toBeUndefined();
+    });
     it('passes core-only native props and style entries to the native text host', async () => {
         const screen = await renderScreen(
             <Text

@@ -1,4 +1,5 @@
-import { ApprovedLaunchProfileV1Schema, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
+import { ApprovedLaunchProfileV1Schema, readNestedSessionStartKindV1, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
+import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -14,8 +15,9 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ActionApprovalSchema, resolveActionApprovalFlow } from '../actions/actionApprovalMetadata.js';
-import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ActionIdSchema, isCrewRowRunActionV1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ApprovalProfileIdV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
+import { readSessionStartOperandV1 } from '../profiles/launchProfileRevisionV1.js';
 import { ActionResolvedSessionTargetsV1Schema, normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
@@ -34,7 +36,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import type { ActionId } from '../actions/actionIds.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ActionCallerSurfaceV1Schema } from '../actions/actionSettings.js';
-import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1 } from '../actions/actionRequestAttributionV1.js';
+import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1, type ActionRequestAttributionV1 } from '../actions/actionRequestAttributionV1.js';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
 import { DiscussionReplyReturnV1Schema } from '../workflows/workflowDiscussionPublicationV1.js';
@@ -71,6 +73,8 @@ import { prepareDocDiscussionMutationV1 } from '../artifacts/artifactCollaborati
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ApprovalReceiptDigestV1Schema, ApprovalReceiptFactsV1Schema } from './approvalReceiptFactsV1.js';
 import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
+import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
+import { SessionRolesV1Schema, StartedCrewRowV1Schema } from '../prompts/roles/sessionRolesSnapshot.js';
 export { ApprovalStaleReasonSchema, ApprovalStaleFailureDetailsSchema, type ApprovalStaleReason } from './approvalStaleReason.js';
 
 const ApprovalRequestedSurfaceSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
@@ -87,6 +91,24 @@ const ApprovalRequestV1HistoricalActionIdSchema = lazyZodSchema(() => z.union([
 ]));
 
 export const APPROVAL_RESULT_LOCAL_ID_PREFIX = 'approval-result:';
+
+/** Whether a Session input is a decided approval's answer, by its reserved key. */
+export function isApprovalResultLocalIdV1(localId: string | null | undefined): boolean {
+  return localId?.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX) === true;
+}
+
+/**
+ * Whether a Session input is the Home's own approval-result publication, the only sender `session.message.send`
+ * admits under the reserved key. A caller is `host` here only when the host stamped it.
+ */
+export function isHostApprovalResultInputV1(input: Readonly<{
+  authority?: string;
+  actionCaller?: Readonly<{ kind: string }>;
+  localId?: string | null;
+}>): boolean {
+  return input.authority === 'account_automation' && input.actionCaller?.kind === 'host'
+    && isApprovalResultLocalIdV1(input.localId);
+}
 
 export const ApprovalRequestOriginV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('transcript_tool_call'),
@@ -247,6 +269,23 @@ export const ApprovalExecutionOriginCallerV1Schema = lazyZodSchema(() => z.discr
   }),
 ]));
 export type ApprovalExecutionOriginCallerV1 = z.infer<typeof ApprovalExecutionOriginCallerV1Schema>;
+
+/**
+ * A host child of the admitted root (Guard Undo's way back, a Second opinion
+ * step) opens its own Ask under its own derived ID. The installation signature
+ * over the child Action, operands and target binds it; it never carries the
+ * root envelope. Only a host-invoked Account root qualifies; PAT, Session and
+ * Workflow roots keep their own caller-bound identities.
+ */
+export function isExternalActionRootHostChildOriginV1(
+  origin: Readonly<{ caller: Readonly<{ kind: string }>; actionId: string; originalActionEnvelope?: unknown }>,
+  binding: z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>['binding'],
+): boolean {
+  return origin.caller.kind === 'host' && 'authentication' in binding
+    && !binding.sessionActionOrigin && !binding.workflowActionOrigin
+    && binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1
+    && origin.actionId !== binding.actionId && origin.originalActionEnvelope === undefined;
+}
 
 /**
  * Immutable authority and routing facts captured when a durable approval is
@@ -415,15 +454,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
     const retainedWorkflowRoot = value.caller.kind === 'workflowRun'
       && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       && sameStrictJsonValue(value.caller.authorization.externalActionExecutionAuthorization, authorization);
-    // A host child of the admitted root (Guard Undo's way back) opens its own
-    // Ask under its own derived ID. The installation signature over the child
-    // Action, operands and target binds it; it never carries the root envelope.
-    // Only a host-invoked Account root qualifies; PAT, Session and Workflow
-    // roots keep their own caller-bound identities.
-    const hostChildOfRoot = value.caller.kind === 'host' && 'authentication' in binding
-      && !binding.sessionActionOrigin && !binding.workflowActionOrigin
-      && binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1
-      && value.actionId !== binding.actionId && value.originalActionEnvelope === undefined;
+    const hostChildOfRoot = isExternalActionRootHostChildOriginV1(value, binding);
     const admittedTarget = value.target !== undefined
       && isExternalActionResolvedTargetAllowedV1({
         authorizedTarget: binding.target,
@@ -538,6 +569,21 @@ export function buildApprovalRequesterConfirmationV1(params: Readonly<{
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * An input a mediated external sender (a Channel) wrote into this Session has no Happier Account.
+ * Both facts are host-stamped on admission: the causal authority names its external mediator, and
+ * the cause names no requester. The Session that admitted the input, on this Home, is the one asking.
+ */
+export function isExternalSenderRequestV1(params: Readonly<{
+  attribution?: ActionRequestAttributionV1; causalPermissionAuthority?: unknown; sessionId?: string | null; serverId?: string | null;
+}>): boolean {
+  const cause = params.attribution;
+  if (!cause || cause.requester !== null || !params.sessionId || !params.serverId) return false;
+  const authority = SessionInputCausalPermissionAuthorityV1Schema.safeParse(params.causalPermissionAuthority);
+  return authority.success && authority.data.sourceAuthority?.kind === 'mediatedExternal'
+    && cause.persona.sessionId === params.sessionId && cause.persona.serverId === params.serverId;
+}
+
 export const APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 =
   'This action needs confirmation, but the person who requested it could not be identified. Send a new request from your signed-in Happier app.';
 
@@ -587,6 +633,10 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
     }
   }
   if (!params.required) return { ok: true, requesterConfirmation: null };
+  // The Session's own Account decides an Ask caused by an external sender; no Happier requester exists to confirm it.
+  if (params.context && isExternalSenderRequestV1({ attribution: params.context.actionRequestAttributionV1,
+    causalPermissionAuthority: params.context.causalPermissionAuthority, sessionId: params.context.defaultSessionId,
+    serverId: params.context.serverId })) return { ok: true, requesterConfirmation: null };
   const requesterConfirmation = params.context
     ? buildApprovalRequesterConfirmationV1({ ...params, context: params.context }) : null;
   return requesterConfirmation
@@ -642,8 +692,12 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     }
     const checkOnlyExecutionApproved = request.automaticChecks?.humanApprovalRequired === false
       && isApprovalRequestExecutionApproved(request);
-    const decidingAccount = starter?.requester.accountId ?? (accountWorkflowAsk ? origin?.accountId : undefined);
-    const decidingHome = starter?.requester.serverId ?? (accountWorkflowAsk ? origin?.serverIdentityId : undefined);
+    const externalSenderAsk = origin?.accountId !== undefined && isExternalSenderRequestV1({ attribution: origin.actionRequestAttributionV1,
+      causalPermissionAuthority: origin.causalPermissionAuthority, sessionId: origin.sessionId, serverId: origin.serverId });
+    const decidingAccount = starter?.requester.accountId ?? (accountWorkflowAsk ? origin?.accountId : undefined)
+      ?? (externalSenderAsk ? origin?.accountId : undefined);
+    const decidingHome = starter?.requester.serverId ?? (accountWorkflowAsk ? origin?.serverIdentityId : undefined)
+      ?? (externalSenderAsk ? origin?.serverIdentityId ?? origin?.serverId : undefined);
     if (decidingAccount && (!checkOnlyExecutionApproved && context.authority !== 'present_user'
       || context.runtimeAccountId !== decidingAccount
       || (context.serverIdentityId ?? context.serverId) !== decidingHome)) {
@@ -654,7 +708,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     // attribution-absent history and settled observation retain their custody.
     if (context.requesterApprovalDecision
       || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
-        && origin?.actionRequestAttributionV1
+        && origin?.actionRequestAttributionV1 && !externalSenderAsk
         && (!origin.accountId || isSharedRequesterActionV1({
           actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId,
         }))) {
@@ -697,7 +751,7 @@ export function isUnansweredSessionSecretTargetFailureV1(value: Readonly<Record<
 }
 
 function validateApprovalRequestLifecycle(
-  value: Readonly<Record<string, unknown>>,
+  value: Readonly<Record<string, unknown> & { actionId: string }>,
   ctx: z.core.$RefinementCtx,
 ): void {
   const status = value.status as z.infer<typeof ApprovalRequestV2StatusSchema>;
@@ -748,6 +802,19 @@ function validateApprovalRequestLifecycle(
     ctx.addIssue({ code: "custom", path: ['execution', 'details'], message: 'successful approval execution cannot include failure details' });
   }
 
+  if (value.admittedPresetSecretBindingsV1 !== undefined && value.actionId !== 'session.spawn_new'
+    && !(value.v === 2 && value.launchProfile)) {
+    ctx.addIssue({ code: "custom", path: ['admittedPresetSecretBindingsV1'], message: 'Admitted Preset bindings require a Session start.' });
+  }
+  if (value.v === 2 && value.admittedSessionRolesV1 !== undefined && !readSessionStartOperandV1(value.actionId, value.actionArgs)) {
+    ctx.addIssue({ code: 'custom', path: ['admittedSessionRolesV1'], message: 'Admitted Session roles require a Session start.' });
+  }
+  if (value.v === 2 && value.startedCrewRunRow !== undefined && !isCrewRowRunActionV1(value.actionId)) {
+    ctx.addIssue({ code: 'custom', path: ['startedCrewRunRow'], message: 'An admitted Crew row requires a Run start.' });
+  }
+  if (value.v === 2 && value.startedCrewRunRole !== undefined && value.startedCrewRunRow === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['startedCrewRunRole'], message: 'An admitted Crew role requires an admitted row.' });
+  }
   if (value.sessionCreationDirectoryApproval !== undefined && value.actionId !== 'session.spawn_new') {
     ctx.addIssue({ code: "custom", path: ['sessionCreationDirectoryApproval'], message: 'Directory creation approval evidence belongs only to session.spawn_new.' });
   }
@@ -814,6 +881,7 @@ export const ApprovalRequestV1Schema = lazyZodSchema(() => z.looseObject({
    * Action family.
    */
   sessionCreationDirectoryApproval: zMini.optional(SessionCreationDirectoryApprovalV1Schema),
+  admittedPresetSecretBindingsV1: zMini.optional(AdmittedPresetSecretBindingsV1Schema),
   /** Host-stamped workspace destination evidence; never Action input. */
   handoffTargetReplacementApproval: zMini.optional(HandoffTargetReplacementApprovalV1Schema),
   decision: z.optional(ApprovalDecisionV1Schema),
@@ -842,6 +910,10 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   approval: z.ZodMiniOptional<typeof ActionApprovalSchema>;
   sessionCreationDirectoryApproval: z.ZodMiniOptional<typeof SessionCreationDirectoryApprovalV1Schema>;
   launchProfile: z.ZodMiniOptional<typeof ApprovedLaunchProfileV1Schema>;
+  admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
+  admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
+  startedCrewRunRow: z.ZodMiniOptional<typeof StartedCrewRowV1Schema>;
+  startedCrewRunRole: z.ZodMiniOptional<typeof ResolvedRoleV1Schema>;
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
@@ -891,6 +963,10 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   summary: z.string().check(z.minLength(1)),
   preview: z.optional(z.unknown()),
   sessionCreationDirectoryApproval: zMini.optional(SessionCreationDirectoryApprovalV1Schema),
+  admittedPresetSecretBindingsV1: zMini.optional(AdmittedPresetSecretBindingsV1Schema),
+  admittedSessionRolesV1: zMini.optional(SessionRolesV1Schema),
+  startedCrewRunRow: zMini.optional(StartedCrewRowV1Schema),
+  startedCrewRunRole: zMini.optional(ResolvedRoleV1Schema),
   handoffTargetReplacementApproval: zMini.optional(HandoffTargetReplacementApprovalV1Schema),
   decision: z.optional(ApprovalDecisionV2Schema),
   automaticChecks: z.optional(ApprovalAutomaticChecksV1Schema),
@@ -906,8 +982,14 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   if (!terminal && value.settledReceiptV1) {
     ctx.addIssue({ code: 'custom', path: ['settledReceiptV1'], message: 'Receipt facts require a terminal approval' });
   }
-  if (value.launchProfile && value.launchProfile.profileId !== readStartLaunchProfileIdV1(value.actionId, value.actionArgs)) {
+  // The settled receipt retains the admitted version even when the Action withholds its operands.
+  if (value.launchProfile && !(terminal && value.actionArgs === null)
+    && value.launchProfile.profileId !== readStartLaunchProfileIdV1(value.actionId, value.actionArgs)) {
     ctx.addIssue({ code: 'custom', path: ['launchProfile'], message: 'The recorded launch Profile must be the one this start names' });
+  }
+  const nestedStart = value.launchProfile?.nested;
+  if (nestedStart && nestedStart.kind !== readNestedSessionStartKindV1(value.actionId)) {
+    ctx.addIssue({ code: 'custom', path: ['launchProfile', 'nested'], message: 'The admitted selection must belong to this launch Profile and Action' });
   }
   if (value.discussionDraftReview && value.actionId !== 'discussion.post' && value.actionId !== 'discussion.reply') {
     ctx.addIssue({ code: 'custom', path: ['discussionDraftReview'], message: 'Draft review describes a Discussion publication' });

@@ -34,6 +34,7 @@ import type {
     NormalizedLocalServiceInventorySnapshot,
 } from './scanner';
 import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
+import type { SessionHeldAgentProcesses } from '../sessionHeldAgents';
 
 export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
 
@@ -69,6 +70,8 @@ export type ProjectSessionBackgroundProgramsInput = Readonly<{
     processBirthClock?: Readonly<{ platform: NodeJS.Platform; bootTimeMs?: number }>;
     processRoleCatalog?: ProcessRoleCatalog;
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
+    /** Each tracked Session's holder and held Agent, from its record: they, and the holder's own MCP relay, are the Session, not programs it started. */
+    sessionHeldAgents?: readonly SessionHeldAgentProcesses[];
     now?: number;
 }>;
 
@@ -404,6 +407,17 @@ export function projectSessionBackgroundPrograms(
     const sessionRootPids = new Set(input.processRoots?.flatMap(root =>
         root.live && root.owner.kind === 'session' ? [root.pid] : [],
     ));
+    const sessionHostedPids = new Set(input.sessionHeldAgents?.flatMap(held => [held.holderPid, held.agentPid]));
+    // The Agent's MCP relay is its Session holder's own binary run as the Agent's child. The scan reads
+    // argv only for seeded Session roots, so the holder's recorded process identifies the binary.
+    const holderNameByAgentPid = new Map(input.sessionHeldAgents?.flatMap(held => {
+        const name = input.processes.get(held.holderPid)?.censusRow?.name;
+        return name ? [[held.agentPid, name] as const] : [];
+    }));
+    const isSessionMcpRelay = (proc: LocalServiceProcessFact) => {
+        const parentPid = proc.ppid ?? proc.censusRow?.ppid;
+        return parentPid != null && proc.censusRow?.name !== undefined && holderNameByAgentPid.get(parentPid) === proc.censusRow.name;
+    };
     const programs: SessionBackgroundProgramV1[] = [];
 
     for (const row of ownership) {
@@ -414,6 +428,7 @@ export function projectSessionBackgroundPrograms(
         if (!proc || proc.pid <= 1) continue;
         if (owner.kind === 'session') {
             if (sessionRootPids.has(row.pid)) continue;
+            if (sessionHostedPids.has(row.pid) || isSessionMcpRelay(proc)) continue;
             const { role } = classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog });
             if (role === 'agent' || role === 'mcp_server') continue;
         }

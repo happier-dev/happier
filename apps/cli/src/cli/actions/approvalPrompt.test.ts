@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // test-policy-boundary: the controlling terminal is an OS device; a CLI child with
 // stdin from /dev/null and no /dev/tty is the non-interactive shape under test.
@@ -14,12 +14,15 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
+// Load presentation before the tests replace process terminal streams.
+import './approvalPrompt';
 import { createCliActionApprovalPresenter } from './createCliActionApprovalPresenter';
 
 const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
 const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
 const stdout = Object.getOwnPropertyDescriptor(process, 'stdout');
+const stderr = Object.getOwnPropertyDescriptor(process, 'stderr');
 
 function installInteractiveTerminal(input: PassThrough, output: PassThrough): void {
   Object.defineProperties(process, {
@@ -38,12 +41,65 @@ afterEach(() => {
   else Reflect.deleteProperty(process, 'stdin');
   if (stdout) Object.defineProperty(process, 'stdout', stdout);
   else Reflect.deleteProperty(process, 'stdout');
+  if (stderr) Object.defineProperty(process, 'stderr', stderr);
 });
 
 describe('CLI Action approval presenter', () => {
-  beforeAll(async () => {
-    // Load the presentation code before replacing the process terminal streams.
-    await import('./approvalPrompt');
+  const workflowReview = {
+    actionId: 'workflow.run.start' as const,
+    input: { runId: 'the-reviewed-run' },
+    context: {},
+    preview: {
+      requesterCredentialDisclosure: {
+        machineId: 'selected-machine', custodian: { accountId: 'other-account', displayName: 'Machine operator' },
+        fullSignIn: true,
+      },
+    },
+  };
+
+  it('uses --yes only for a prepared Workflow Start with its exact disclosure', async () => {
+    const output = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const present = createCliActionApprovalPresenter({
+      actionId: workflowReview.actionId, json: false, envelopeKind: 'actions_invoke', approve: true,
+    }).presentPreparedWorkflowStart;
+    expect(present, 'prepared Workflow confirmation').toBeTypeOf('function');
+    await expect(present?.(workflowReview)).resolves.toBe(true);
+    expect(output).toHaveBeenCalledWith(expect.stringMatching(/the-reviewed-run.*selected-machine.*Machine operator/));
+    expect(output).toHaveBeenLastCalledWith(expect.stringContaining('your full sign-in'));
+    const { requesterCredentialDisclosure } = workflowReview.preview;
+    await expect(present?.({ ...workflowReview, preview: {
+      requesterCredentialDisclosure: { ...requesterCredentialDisclosure, fullSignIn: false } } })).resolves.toBe(true);
+    expect(output).toHaveBeenLastCalledWith(expect.stringContaining('a sign-in limited to this Run'));
+    await expect(present?.({ ...workflowReview, preview: undefined }))
+      .rejects.toMatchObject({ errorCode: 'approval_context_unavailable' });
+  });
+
+  it('asks before confirming the prepared Workflow Start and accepts an ordinary terminal y', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    installInteractiveTerminal(input, output);
+    Object.defineProperty(process, 'stderr', { configurable: true, value: output });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const controller = new AbortController();
+    try {
+      const present = createCliActionApprovalPresenter({
+        actionId: workflowReview.actionId, json: false, envelopeKind: 'actions_invoke',
+      }).presentPreparedWorkflowStart;
+      expect(present, 'prepared Workflow confirmation').toBeTypeOf('function');
+      let written = '';
+      const prompted = new Promise<'prompt'>(resolve => output.on('data', chunk => {
+        written += chunk.toString();
+        if (stripVTControlCharacters(written).includes('[y/N]')) resolve('prompt');
+      }));
+      const pending = present?.({ ...workflowReview, context: { signal: controller.signal } });
+      expect(await Promise.race([prompted, Promise.resolve(pending).then(() => 'settled')])).toBe('prompt');
+      input.write('y\r');
+      await expect(pending).resolves.toBe(true);
+    } finally {
+      controller.abort();
+      input.destroy();
+      output.destroy();
+    }
   });
 
   it.each([
@@ -152,6 +208,22 @@ describe('CLI Action approval presenter', () => {
       envelopeKind: 'actions_invoke', approve: true });
     await expect(present('erasure', new AbortController().signal, decide, async () => ({
       accountErasure: { sharedEnvironments: [{ environmentId: 'staging', name: 'Shared staging', memberCount: 1 }] },
+    }))).resolves.toMatchObject({ ok: true });
+    expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
+  });
+
+  it('prints the encrypted Team items that lock before a CLI approval disables their keyholder', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(message => { logs.push(String(message)); });
+    const decide = vi.fn(async () => {
+      expect(logs).toContain('After this, nobody who manages Studio can open 1 encrypted item. It opens again when the person who holds the key is back.');
+      expect(logs).toContain('  item artifact-1');
+      return { ok: true as const, result: {} };
+    });
+    const present = createCliActionApprovalPresenter({ actionId: 'home.accounts.disable', json: false,
+      envelopeKind: 'actions_invoke', approve: true });
+    await expect(present('disable', new AbortController().signal, decide, async () => ({ teamArtifactCustody: {
+      status: 'known', items: [{ artifactId: 'artifact-1', teamId: 'team-1', kind: null }], teamNames: { 'team-1': 'Studio' } },
     }))).resolves.toMatchObject({ ok: true });
     expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
   });

@@ -45,6 +45,8 @@ import {
 } from '@/sync/domains/models/favoriteModelSelections';
 import { favoriteModelPickerKey, projectFavoriteModelEntries } from '@/components/sessions/modelPicker/favoriteModelEntries';
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { rememberFavoriteModelPresentation, useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
 import { t } from '@/text';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 
@@ -87,6 +89,8 @@ export type NewSessionModelSelectionContentProps = Readonly<{
     providerProjectionFailures?: readonly DaemonProviderModelProjectionRefreshFailureV1[];
     retryProviderProjection?: (() => Promise<void> | void) | null;
     providerProjectionApproval?: ProviderPendingApproval | null;
+    combinedProjection?: React.ComponentProps<typeof SessionModelPicker>['combinedProjection'];
+    combinedProjectionRequested?: React.ComponentProps<typeof SessionModelPicker>['combinedProjectionRequested'];
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     hiddenNativeModelKeys?: ReadonlySet<string>;
     experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
@@ -115,6 +119,8 @@ function selectedModelRef(props: NewSessionModelSelectionContentProps): SessionM
 
 export function NewSessionModelSelectionContent(props: NewSessionModelSelectionContentProps) {
     const router = useRouter();
+    const settingsScope = useAccountSettingsScope();
+    const favoritePresentations = useFavoriteModelPresentations(settingsScope);
     const [popoverOpen, setPopoverOpen] = React.useState(false);
     const { onOpenChange } = props;
     const pickerOpen = props.presentation !== 'compact' || popoverOpen;
@@ -139,9 +145,13 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
 
     const favoriteEntries = React.useMemo(() => (
         props.selectedBackendEntry
-            ? projectFavoriteModelEntries(props.favoriteModelSelections ?? [], buildFavoriteBackendIdentity(props.selectedBackendEntry))
+            ? projectFavoriteModelEntries(
+                props.favoriteModelSelections ?? [],
+                buildFavoriteBackendIdentity(props.selectedBackendEntry),
+                favoritePresentations,
+            )
             : []
-    ), [props.favoriteModelSelections, props.selectedBackendEntry]);
+    ), [favoritePresentations, props.favoriteModelSelections, props.selectedBackendEntry]);
     const favoriteKeys = React.useMemo(
         () => new Set(favoriteEntries.map((entry) => entry.key)),
         [favoriteEntries],
@@ -223,22 +233,32 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
         const storedFavorite = favoriteEntries.find((entry) => (
             entry.key === key
         ));
-        props.onFavoriteModelSelectionsChange(toggleFavoriteModelSelection({
-            favorites: props.favoriteModelSelections ?? [],
-            backend: buildFavoriteBackendIdentity(props.selectedBackendEntry),
-            modelRef: ref,
-            modelLabel: savedModelLabel || providerRow?.descriptor.name
-                || props.modelOptions.find((option) => option.value === ref.modelId)?.label
-                || storedFavorite?.label
-                || ref.modelId,
+        const modelLabel = savedModelLabel || providerRow?.descriptor.name
+            || props.modelOptions.find((option) => option.value === ref.modelId)?.label
+            || storedFavorite?.label
+            || ref.modelId;
+        const addedAtMs = Date.now();
+        const backend = buildFavoriteBackendIdentity(props.selectedBackendEntry);
+        rememberFavoriteModelPresentation(settingsScope, {
+            ref,
+            catalogAgentId: backend.catalogAgentId,
+            builtInAgentId: backend.builtInAgentId,
+            configuredBackendId: backend.configuredBackendId,
+            modelLabel,
             backendLabel: props.selectedBackendEntry.title,
-            providerDisplaySnapshot: providerGroup ? {
+            ...(providerGroup ? { providerDisplaySnapshot: {
                 providerName: providerGroup.providerName,
                 connectionName: providerGroup.connectionName,
                 connectionRole: providerGroup.connectionRole,
                 connectionDisplayNameMode: providerGroup.connectionDisplayNameMode,
-            } : null,
-            addedAtMs: Date.now(),
+            } } : {}),
+            addedAtMs,
+        });
+        props.onFavoriteModelSelectionsChange(toggleFavoriteModelSelection({
+            favorites: props.favoriteModelSelections ?? [],
+            backend,
+            modelRef: ref,
+            addedAtMs,
         }));
     }, [
         favoriteEntries,
@@ -247,6 +267,7 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
         props.onFavoriteModelSelectionsChange,
         props.selectedBackendEntry,
         providerGroups,
+        settingsScope,
     ]);
 
     const picker = (options: Readonly<{
@@ -277,6 +298,8 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             projectionFailures={props.providerProjectionFailures}
             retryProjection={props.retryProviderProjection}
             projectionApproval={props.providerProjectionApproval}
+            combinedProjection={props.combinedProjection}
+            combinedProjectionRequested={props.combinedProjectionRequested}
             currentSelectionRecovery={props.currentSelectionRecovery}
             hiddenNativeModelKeys={props.hiddenNativeModelKeys}
             selected={selected}

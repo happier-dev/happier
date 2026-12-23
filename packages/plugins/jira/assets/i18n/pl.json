@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Komentarz",
   "plugins.triage.sourceWrite.comment.placeholder": "Odpowiedz w {source}…",
   "plugins.triage.sourceWrite.comment.publish": "Opublikuj w {source}",
-  "plugins.triage.sourceWrite.comment.published": "Komentarz opublikowany"
+  "plugins.triage.sourceWrite.comment.published": "Komentarz opublikowany",
+  "plugins.jira.actions.issues.list-subjects": "Wyświetl tytuły zgłoszeń Jiry",
+  "plugins.jira.actions.issues.create": "Utwórz zgłoszenie w Jirze",
+  "plugins.jira.actions.issues.edit": "Edytuj zgłoszenie w Jirze",
+  "plugins.jira.actions.issues.transition": "Zmień status zgłoszenia w Jirze",
+  "plugins.jira.actions.issues.comment": "Skomentuj zgłoszenie w Jirze"
 }

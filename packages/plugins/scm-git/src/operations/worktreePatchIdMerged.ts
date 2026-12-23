@@ -156,6 +156,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     headRef?: string;
     /** Already read by the caller's ancestry check. */
     mergeBase?: string;
+    /** Git facts already read for this exact head and base, with filenames represented as bytes. */
+    branchEvidence?: Readonly<{ changedPaths: readonly string[]; hasMergeCommit: boolean }>;
     timeoutMs?: number;
     signal?: AbortSignal;
 }>): Promise<PatchIdMergedDetectionResult> {
@@ -196,13 +198,10 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
             .map((line) => line.trim())
             .filter(Boolean);
         if (cherryLines.length > 0 && cherryLines.every((line) => line.startsWith('- '))) {
-            const mergesResult = await command(['rev-list', '--merges', '--max-count=1', `${input.baseRef}..${headRef}`]);
-            if (
-                mergesResult.success
-                && !mergesResult.timedOut
-                && !mergesResult.outputLimitExceeded
-                && mergesResult.stdout.trim().length === 0
-            ) {
+            const hasMergeCommit = input.branchEvidence?.hasMergeCommit ?? await command([
+                'rev-list', '--merges', '--max-count=1', `${input.baseRef}..${headRef}`,
+            ]).then(result => !commandSucceeded(result) || result.stdout.trim().length > 0);
+            if (!hasMergeCommit) {
                 const matches = await matchesRebasedCommits(readNames, readPatchIds, branchRange, baseRange,
                     new Set(cherryLines.map(line => line.slice(2))));
                 if (matches) return MERGED_BY_PATCH_ID;
@@ -213,9 +212,11 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
 
     // Squashes must change the same literal paths, even when patch-id would
     // ignore whitespace in their names. Read patch text only after that check.
-    const branchFiles = new Set<string>();
-    const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));
-    if (!commandSucceeded(names)) return UNMERGED_INCOMPLETE;
+    const branchFiles = new Set(input.branchEvidence?.changedPaths);
+    if (!input.branchEvidence) {
+        const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));
+        if (!commandSucceeded(names)) return UNMERGED_INCOMPLETE;
+    }
     if (branchFiles.size === 0) return unmerged;
 
     const anchor = [...branchFiles].map(literalAnchor).find(path => path !== undefined);

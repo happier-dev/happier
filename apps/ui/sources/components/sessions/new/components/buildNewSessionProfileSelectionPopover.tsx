@@ -1,8 +1,12 @@
 import * as React from 'react';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 
 import { buildNewSessionProfilesListProps } from '@/components/sessions/new/components/buildNewSessionProfilesListProps';
 import { AgentInput } from '@/components/sessions/agentInput';
-import { NewSessionProfilePopoverBrowserContent } from '@/components/sessions/new/components/NewSessionProfilePopoverBrowserContent';
+import { NewSessionStartAsContent } from '@/components/sessions/new/startAs/NewSessionStartAsContent';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { t } from '@/text';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 
 import type { NewSessionWizardProfilesProps } from './NewSessionWizard';
@@ -50,46 +54,35 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
         popoverBoundaryRef: params.popoverBoundaryRef,
     });
 
-    const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = params.useProfiles
+    const roleSelection = params.profilesProps.roleSelection;
+    const crewSelection = params.profilesProps.crewSelection;
+    const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = params.useProfiles || roleSelection
         ? {
+            scrollEnabled: false,
+            ...(crewSelection?.value ? { selectionIcon: crewSelection.selectedCrew?.icon
+                ? resolvePluginUiIconName(crewSelection.selectedCrew.icon) : 'users' as const }
+                // The chip itself says the Project's default can't start, before Send refuses it.
+                : crewSelection?.project?.unlistedPreset?.unavailable
+                    && params.profilesProps.selectedProfileId === crewSelection.project.presetId
+                    ? { selectionIcon: 'warning-circle' as const, selectionUnavailable: true,
+                        selectionAccessibilityLabel: `${t('newSession.wizardSection.startAs')}: ${t('newSession.wizardSection.profile')}, ${crewSelection.project.unlistedPreset.label}` }
+                    : { selectionIcon: roleSelection?.value ? START_AS_ICONS.role
+                        : !params.profilesProps.selectedProfileId || params.profilesProps.selectedProfileId === DEFAULT_SESSION_PRESET_ID
+                            ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset }),
+            ...(roleSelection ? { header: { title: t('newSession.wizardSection.startAs'), placement: 'label' as const } } : {}),
+            onRequestOpen: params.profilesProps.openStartAs,
+            onRequestClose: params.profilesProps.closeStartAs,
             maxHeightCap: 560,
-            maxWidthCap: 600,
-            renderContent: ({ maxHeight, requestClose }) => (
-                <NewSessionProfilePopoverBrowserContent
+            maxWidthCap: 780,
+            renderContent: ({ maxHeight, presentation, requestClose }) => (
+                <NewSessionStartAsContent
                     maxHeight={maxHeight}
-                    profilesListProps={{
-                        ...sharedProfilesListProps,
-                        popoverBoundaryRef: params.popoverBoundaryRef,
-                        onPressDefaultEnvironment: () => {
-                            requestClose();
-                            params.profilesProps.onPressDefaultEnvironment();
-                        },
-                        onPressProfile: (profile) => {
-                            requestClose();
-                            return params.profilesProps.onPressProfile(profile);
-                        },
-                        onAddProfilePress: () => {
-                            requestClose();
-                            params.profilesProps.handleAddProfile();
-                        },
-                        onEditProfile: (profile) => {
-                            requestClose();
-                            params.profilesProps.openProfileEdit({ profileId: profile.id });
-                        },
-                        onDuplicateProfile: (profile) => {
-                            requestClose();
-                            params.profilesProps.handleDuplicateProfile(profile);
-                        },
-                        onDeleteProfile: (profile) => {
-                            requestClose();
-                            params.profilesProps.handleDeleteProfile(profile);
-                        },
-                        onSecretBadgePress: (profile) => {
-                            requestClose();
-                            handleProfileSecretBadgePress(profile);
-                        },
-                    }}
-                    machineId={params.profilesProps.selectedMachineId}
+                    presentation={presentation}
+                    requestClose={requestClose}
+                    profilesListProps={sharedProfilesListProps}
+                    crewSelection={crewSelection}
+                    roleSelection={roleSelection}
+                    useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
                     serverId={params.serverId}
                     machineName={params.machineName}
                 />

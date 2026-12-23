@@ -16,21 +16,63 @@ import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/autom
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import { readServiceCheckRouteParams } from './deploymentNavigation';
+import { readServiceCheckRouteParams, type ServiceCheckAddress } from './deploymentNavigation';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
+import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
+import { SharedServiceCheckState } from './SharedServiceCheckState';
+import { serviceCheckRowForCheck, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
 import { serviceCheckListFacts } from './serviceCheckPresentation';
 
 const CHECK_KINDS = ['configuredCheck'] as const;
 const NO_OPEN = () => {};
 
 /**
+ * A Check's own page. A link that names an Environment opens a colleague's check through it; when that Environment lists
+ * no such check for this person, it is their own, which the Account's inventory holds.
+ */
+export function ServiceCheckPage() {
+  const address = readServiceCheckRouteParams(useLocalSearchParams<Record<string, string | string[] | undefined>>());
+  return address?.environmentId === undefined ? <SavedServiceCheckPage address={address} />
+    : <SharedServiceCheckPage address={address} environmentId={address.environmentId} />;
+}
+
+function SharedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress; environmentId: string }>) {
+  const { address, environmentId } = props;
+  const lifetime = useActiveServerAccountScopeLifetime();
+  const presented = useLayoutPresentationActive();
+  const shared = useSharedServiceChecks(lifetime, environmentId, presented);
+  const source = shared.rows.find((row) => row.automationId === address.automationId && row.triggerId === address.triggerId);
+  const row = source && address.checkId !== undefined ? serviceCheckRowForCheck(source, address.checkId) : source ?? null;
+  const reading = !lifetime || shared.pending;
+  if (!row && !reading && shared.issues.length === 0) return <SavedServiceCheckPage address={address} />;
+  return (
+    <ItemList testID="services.check.page">
+      {row ? <SharedServiceCheckPageBody key={row.key} row={row} /> : (
+        <MainScreenHeader testID="services.check.page.header" title={t('projects.deployments.services.checkPageTitle')} alwaysShowTitle />
+      )}
+      {row ? null : <SharedServiceCheckState testID="services.check.page.shared" checks={shared} rows={reading ? 4 : 0} />}
+    </ItemList>
+  );
+}
+
+/** A colleague's check as its page shows it: the saved Check page's header, without actions, over the same body. */
+export function SharedServiceCheckPageBody(props: Readonly<{ row: SharedServiceCheckRow }>) {
+  const meta = sharedServiceCheckMeta(props.row);
+  return (
+    <>
+      <MainScreenHeader testID="services.check.page.header" title={serviceCheckListFacts(props.row).title} alwaysShowTitle
+        leading={<PageHeaderMarkIcon name="pulse" />} {...(meta ? { description: meta } : {})} />
+      <SharedServiceCheckDetail row={props.row} />
+    </>
+  );
+}
+
+/**
  * One saved Check as its own Services page (pfc-redesign rdDet-chk / chkp): the same detail body the details pane
  * shows, under the Check's name, found in the Account's managed inventory (the Checks list's own read).
  */
-export function ServiceCheckPage() {
-  const params =
-    useLocalSearchParams<Record<string, string | string[] | undefined>>();
-  const address = readServiceCheckRouteParams(params);
+function SavedServiceCheckPage(props: Readonly<{ address: ServiceCheckAddress | null }>) {
+  const { address } = props;
   const lifetime = useActiveServerAccountScopeLifetime();
   const presented = useLayoutPresentationActive();
   const scope = lifetime?.scope ?? null;

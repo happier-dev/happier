@@ -31,18 +31,19 @@ describe('buildOpenCodePromptParts', () => {
     ]);
   });
 
-  it('rejects malformed or unsafe structured image input instead of dropping it', async () => {
+  it('rejects a structured image reference the host cannot verify', async () => {
     await expect(Promise.resolve().then(() => buildOpenCodePromptParts({
       text: '',
+      inputFiles: { readVerifiedImage: async () => null },
       structuredInput: {
         v: 1,
         imageInputs: [{
           id: 'image-1',
           kind: 'image',
-          url: 'javascript:alert(1)',
+          url: 'https://images.example.test/unverified.png',
         }],
       },
-    }))).rejects.toThrow('OpenCode server mode does not accept remote image references');
+    }))).rejects.toMatchObject({ code: 'browser_media_unavailable' });
   });
 
   it('maps a host-verified upload to the exact OpenCode file-part contract', async () => {

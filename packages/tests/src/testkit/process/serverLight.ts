@@ -13,7 +13,7 @@ import {
 
 import { areRequestedPrismaOutputsCurrent, type BuildDbProvider } from '../../../../../apps/server/scripts/generateClients';
 import { repoRootDir } from '../paths';
-import { shouldSkipServerSharedDepsBuild } from './providerSourcePreparation.mjs';
+import { shouldSkipServerSharedDepsBuild, shouldUseServerSourceEntrypoint } from './providerSourcePreparation.mjs';
 import type { EnvOverrides } from '../env';
 import { runLoggedCommand, spawnLoggedProcess, type SpawnedProcess } from './spawnProcess';
 import { terminateProcessTreeByPid } from './processTree';
@@ -409,19 +409,6 @@ function resolveServerSourceEntrypoint(params: { rootDir: string; provider: Test
   return resolve(resolveServerWorkspaceDir(params.rootDir), 'sources', fileName);
 }
 
-export function shouldUseServerSourceEntrypoint(env: NodeJS.ProcessEnv): boolean {
-  const raw = (
-    env.HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT ??
-    env.HAPPY_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT ??
-    ''
-  )
-    .toString()
-    .trim()
-    .toLowerCase();
-
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'y';
-}
-
 export function resolveServerStartLaunchSpec(params: {
   provider: TestDbProvider;
   env: NodeJS.ProcessEnv;
@@ -460,7 +447,7 @@ export function resolveSharedDepsBuildArgs(): string[] {
   return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'build:shared', '--first-required-failure'];
 }
 
-export { shouldSkipServerSharedDepsBuild };
+export { shouldSkipServerSharedDepsBuild, shouldUseServerSourceEntrypoint };
 export function resolveMigrateCommandArgs(provider: TestDbProvider): string[] {
   if (provider === 'sqlite') {
     return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'migrate:sqlite:deploy'];

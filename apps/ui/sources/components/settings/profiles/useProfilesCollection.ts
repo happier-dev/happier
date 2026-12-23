@@ -7,6 +7,8 @@ import * as React from 'react';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { isBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/read';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { Settings } from '@/sync/domains/settings/settings';
 
 import { resolveProfileMigrationStatus } from '@/components/profiles/migration/status';
@@ -26,9 +28,11 @@ import {
     readProfileEnabledById,
 } from '@/sync/domains/profiles/profileUtils';
 import {
+    useActiveServerAccountScope,
     useCurrentSecretBindingsByProfileIdMutable,
     useSetting,
     useSettingMutable,
+    useStorage,
 } from '@/sync/domains/state/storage';
 import { requireUpdatedProfileOperation, useAccountSettingsScope, useDeleteAiLaunchProfile, useProfileActionExecute, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
@@ -75,6 +79,12 @@ export type ProfilesCollection = {
 const readInitialLoading = (snapshot: ProfileCatalogSnapshot | null) => !snapshot
     || (snapshot.catalog.status === 'loading' && snapshot.data === null);
 const readFailed = (snapshot: ProfileCatalogSnapshot | null) => snapshot?.catalog.status === 'unavailable' && snapshot.data === null;
+
+export function useSavedPresetOffline(scope: ServerAccountScope | null): boolean {
+    const activeScope = useActiveServerAccountScope(scope?.serverId ?? null, scope !== null);
+    const offline = useStorage(state => state.endpointStatus === 'offline');
+    return offline && areServerAccountScopesEqual(scope, activeScope);
+}
 
 export function useProfilesCollection(): ProfilesCollection {
     const [useProfiles, setUseProfiles] = useSettingMutable('useProfiles');

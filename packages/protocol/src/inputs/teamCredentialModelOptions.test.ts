@@ -7,6 +7,8 @@ import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '../actions/actionSpecs.js';
 import { resolveMachineAgentTeamCredentialDemandV1 } from '../teams/credentials/teamCredentialModelCatalogV1.js';
 import { openPrivateLabelV1 } from '../crypto/privateLabelV1.js';
 import { NO_TEAM_CAPABILITIES_V1 } from '../teams/capabilities.js';
+import { createProviderErrorV1 } from '../providers/errors.js';
+import { TeamCredentialResourceDiscoverInputV1Schema } from '../teams/credentials/resourceV1.js';
 
 const TEAM = { id: 'team-1', name: 'Team', description: null, logo: null,
   archivedAt: null, recovery: null, viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1,
@@ -228,5 +230,138 @@ describe('teams.credential_models.available', () => {
       .toEqual([['teams.credentials.entitled.list', { teamIds: ['team-1'], application: APPLICATION, executionMachineId: 'm1' }]]);
     expect(providerActionExecute.mock.calls[0]?.[0]).toMatchObject({ actionId: 'providers.models.projection',
       input: { machineId: 'm1', agentTargetKey: CODEX } });
+  });
+
+  it.each([
+    { owner: 'Team directory', errorCode: 'team_authentication_required' },
+    { owner: 'Team credential discovery', errorCode: 'team_authentication_required' },
+    { owner: 'Machine model projection', errorCode: 'provider_endpoint_unreachable' },
+  ])('preserves $owner refusal in explicit Team model options', async ({ owner, errorCode }) => {
+    const shared = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
+    const executor = createActionExecutor({
+      machinePluginProjectionRead: async () => projection,
+      homeDomainAction: async ({ actionId }) => {
+        if (actionId === 'teams.list') {
+          return owner === 'Team directory' ? { ok: false, errorCode, error: errorCode } : { items: [TEAM], nextCursor: null };
+        }
+        return owner === 'Team credential discovery'
+          ? { resources: [], nextCursor: null, failures: [{ teamId: TEAM.id, error: errorCode }] }
+          : { resources: [shared], nextCursor: null, failures: [] };
+      },
+      providerActionExecute: async () => ({ ok: true, result: {
+        status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
+      } }),
+    });
+    expect(await executor.execute('action.options.resolve', {
+      optionsSourceId: 'teams.credential_models.available',
+      draftInput: { machineId: 'm1', backendTargetKey: CODEX },
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home' })).toMatchObject({ ok: false, errorCode });
+  });
+
+  const readExplicitOptions = (executor: ReturnType<typeof createActionExecutor>) => executor.execute('action.options.resolve', {
+    optionsSourceId: 'teams.credential_models.available',
+    draftInput: { machineId: 'm1', backendTargetKey: CODEX },
+  }, { surface: 'ui', authority: 'present_user', serverId: 'home' });
+
+  it.each([
+    { home: 'current', supportsBatch: true },
+    { home: 'legacy', supportsBatch: false },
+  ])('reads one Team discovery request per candidate page across the selected applications on a $home Home', async ({ supportsBatch }) => {
+    const agent = projection.agentsById.codex;
+    const machine = { ...projection, agentsById: { codex: { ...agent,
+      providerRequirements: { acceptsProtocols: ['openai-responses', 'openai-chat'] },
+    } } };
+    const chat = { ...APPLICATION, endpointTemplateId: 'chat', protocol: 'openai-chat' };
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const discovery: unknown[] = [];
+    const executor = createActionExecutor({
+      machinePluginProjectionRead: async () => machine,
+      homeDomainAction: async ({ actionId, input }) => {
+        if (actionId === 'teams.list') return { items: [TEAM], nextCursor: null };
+        const { application, applications, cursor, ...selection } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+        expect(selection).toMatchObject({ teamIds: [TEAM.id], executionMachineId: 'm1' });
+        discovery.push({ application, applications, cursor });
+        if (applications && !supportsBatch) {
+          return { ok: false, errorCode: 'invalid_resource_input', error: 'invalid_resource_input' };
+        }
+        const nextCursor = cursor ? null : 'next-candidate-page';
+        const pageFor = (selected: typeof APPLICATION) => {
+          const entry = resource(selected.endpointTemplateId, service);
+          return { nextCursor, resources: cursor ? [] : [{ ...entry, providerModels: entry.providerModels
+            .map(model => ({ ...model, application: selected })) }] };
+        };
+        const failures = cursor ? [{ teamId: TEAM.id, error: 'not_found_or_not_visible' }] : [];
+        return applications
+          ? { nextCursor, failures, resources: [], applicationPages: applications.map(pageFor) }
+          : { ...pageFor(application!), failures };
+      },
+      providerActionExecute: async ({ input }) => ({ ok: true, result: { status: 'success', agentTargetKey: CODEX, groups: [],
+        teamCredentialResources: input && 'teamCredentialResources' in input ? input.teamCredentialResources : [],
+      } }),
+    });
+
+    await expect(readExplicitOptions(executor)).resolves.toMatchObject({ ok: true, result: {
+      options: [{ label: 'responses model' }, { label: 'chat model' }],
+      teamCatalogFailureCause: { errorCode: 'not_found_or_not_visible' },
+    } });
+    expect(discovery).toMatchObject(supportsBatch ? [
+      { applications: [APPLICATION, chat], cursor: undefined },
+      { applications: [APPLICATION, chat], cursor: 'next-candidate-page' },
+    ] : [
+      { applications: [APPLICATION, chat], cursor: undefined },
+      { application: APPLICATION, cursor: undefined },
+      { application: APPLICATION, cursor: 'next-candidate-page' },
+      { application: chat, cursor: undefined },
+      { application: chat, cursor: 'next-candidate-page' },
+    ]);
+  });
+
+  it.each([
+    { stage: 'directory', errorCode: 'team_authentication_required', expected: 'qualified' },
+    { stage: 'discovery', errorCode: 'team_authentication_required', expected: 'qualified' },
+    { stage: 'discovery', errorCode: 'cancelled', expected: 'cancelled' },
+  ])('settles an accepted first page when $stage then returns $errorCode', async ({ stage, errorCode, expected }) => {
+    const shared = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
+    const providerActionExecute = vi.fn<NonNullable<ActionExecutorDeps['providerActionExecute']>>(async ({ input }) => {
+      const resources = input && 'teamCredentialResources' in input ? input.teamCredentialResources : undefined;
+      return { ok: true, result: { status: 'success', agentTargetKey: CODEX, groups: [], teamCredentialResources: resources } };
+    });
+    const executor = createActionExecutor({
+      machinePluginProjectionRead: async () => projection,
+      homeDomainAction: async ({ actionId, input }) => {
+        if (input && typeof input === 'object' && 'cursor' in input) return { ok: false, errorCode, error: errorCode };
+        if (actionId === 'teams.list') return { items: [TEAM], nextCursor: stage === 'directory' ? 'directory-next' : null };
+        return { resources: [shared], nextCursor: stage === 'discovery' ? 'discovery-next' : null, failures: [] };
+      },
+      providerActionExecute,
+    });
+    const outcome = await readExplicitOptions(executor);
+    if (expected === 'cancelled') {
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      expect(providerActionExecute).not.toHaveBeenCalled();
+    } else {
+      expect(outcome).toMatchObject({ ok: true, result: { options: [{ label: 'codex model' }] } });
+    }
+  });
+
+  it.each([
+    { stage: 'directory', response: {}, expected: 'invalid_response' },
+    { stage: 'discovery', response: {}, expected: 'invalid_response' },
+    { stage: 'discovery', response: { resources: [], nextCursor: null, failures: [] }, expected: 'empty' },
+    { stage: 'projection', response: { status: 'success', agentTargetKey: CODEX, groups: [] }, expected: 'provider_rpc_response_invalid' },
+    { stage: 'projection', response: { status: 'success', agentTargetKey: CODEX, groups: [], teamCredentialResources: [] }, expected: 'empty' },
+  ])('distinguishes $stage outcome $expected from missing or malformed data', async ({ stage, response, expected }) => {
+    const shared = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
+    const executor = createActionExecutor({
+      machinePluginProjectionRead: async () => projection,
+      homeDomainAction: async ({ actionId }) => {
+        if (actionId === 'teams.list') return stage === 'directory' ? response : { items: [TEAM], nextCursor: null };
+        return stage === 'discovery' ? response : { resources: [shared], nextCursor: null, failures: [] };
+      },
+      providerActionExecute: async () => ({ ok: true, result: response }),
+    });
+    expect(await readExplicitOptions(executor)).toMatchObject(expected === 'empty'
+      ? { ok: true, result: { options: [] } }
+      : { ok: false, errorCode: expected });
   });
 });

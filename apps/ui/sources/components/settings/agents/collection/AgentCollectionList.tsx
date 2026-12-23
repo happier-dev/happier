@@ -31,7 +31,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import type { OpenAgentAddModalParams } from '../add/agentAddModalConfig';
-import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionRow } from './agentCollectionModel';
+import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentCollectionGroups, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionGroupKey, type AgentCollectionRow } from './agentCollectionModel';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { resolveAgentsMachineCandidateAvailability, type AgentAdministrationCatalog } from './useAgentAdministrationCatalog';
@@ -42,7 +42,7 @@ import { CardGridSheet, type CardGridSheetCell } from '@/components/ui/cardGrid/
 import { CARD_GRID_SHEET } from '@/components/ui/cardGrid/cardGridMetrics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useAgentAuthoringEntry } from '../authoring/useAgentAuthoringEntry';
-import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionStatusLine, type CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { HappierCollectionListMark, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
@@ -94,6 +94,19 @@ function resolveRowStatusLabel(row: AgentCollectionRow): string | undefined {
  * Opens a custom ACP agent (or a new draft) in the collection. Beside the rail it replaces the shown
  * detail, like selecting an agent; where the list is the page it pushes the editor.
  */
+/**
+ * The one state line under an Agent in the phone grid: trouble in its tone, "Ready" only for a known ready Agent, a
+ * known state's own word otherwise, and no line at all when the state is unknown (a failed check, or an offline
+ * Machine on a first visit), as the desktop list shows no word for it.
+ */
+export function resolveAgentGridCellState(row: AgentCollectionRow): CardGridSheetCell['state'] {
+    const label = resolveRowStatusLabel(row);
+    const trouble = resolveRowStatus(row, label);
+    if (trouble) return { label: trouble.label, ...(trouble.status === 'signIn' ? { tone: 'attention' as const } : {}) };
+    if (row.status === 'ready' || row.status === 'updateAvailable') return { label: t('settingsAgents.collection.ready') };
+    return label ? { label } : null;
+}
+
 export function openCustomAcpEditor(router: ReturnType<typeof useRouter>, backendId: string | null, replace: boolean) {
     const href = createCustomAcpAgentSettingsRoute(backendId) as never;
     const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
@@ -231,7 +244,7 @@ export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{
 export function useAgentCollection(
     catalog: AgentAdministrationCatalog,
     query: string,
-    options?: Readonly<{ detect?: boolean }>,
+    options?: Readonly<{ detect?: boolean; selectedAgentId?: string | null }>,
 ) {
     const { executionTarget, agentEntries } = catalog;
     const { backends } = useAcpCatalogBackends();
@@ -246,19 +259,25 @@ export function useAgentCollection(
         machineId: executionTarget?.machine.id ?? null,
         load: options?.detect !== false,
     });
+    // Only a surface that starts the Machine's read waits on it; a summary that never asks keeps today's grouping.
+    const waitsOnInventory = executionTarget !== null && options?.detect !== false;
+    const selectedAgentId = options?.selectedAgentId ?? null;
     const allCollection = React.useMemo(() => buildAgentCollection({
         entries: agentEntries,
         agents: inventory.agents,
         definitions,
         query: '',
-    }), [agentEntries, definitions, inventory.agents]);
+        ...(waitsOnInventory ? { inventoryStatus: inventory.status, selectedAgentId } : {}),
+    }), [agentEntries, definitions, inventory.agents, inventory.status, selectedAgentId, waitsOnInventory]);
     const collection = React.useMemo(() => filterAgentCollectionByQuery(allCollection, query), [allCollection, query]);
     return {
         collection,
         allCollection,
         // The Machine's inventory is not known yet (never read, or its first read is under way): no agent can be placed
         // as on the Machine or available, so a surface holds the space of what will arrive.
-        detecting: executionTarget !== null && (inventory.status === 'loading' || inventory.status === 'idle') && inventory.agents.length === 0,
+        // An Agent still waiting for its place is the same fact for any surface that shows what is available.
+        detecting: executionTarget !== null && (allCollection.waiting.length > 0
+            || ((inventory.status === 'loading' || inventory.status === 'idle') && inventory.agents.length === 0)),
         refreshDetection: inventory.refresh,
     } as const;
 }
@@ -303,7 +322,15 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const { backends: customBackends, invalidDefinitions, brandMarks } = useAcpCatalogBackends();
 
     const [query, setQuery] = React.useState('');
-    const { collection: queriedCollection, allCollection } = useAgentCollection(props.catalog, query);
+    const onDetailRoute = pathname.startsWith('/settings/agents/');
+    const customAcpRoute = resolveCustomAcpAgentRoute(pathname);
+    const selectedAgentId = onDetailRoute
+        ? resolveSelectedAgentCollectionId(agentEntries, {
+            agentId: readParam(params.agentId),
+            pluginId: readParam(params.pluginId),
+        })
+        : null;
+    const { collection: queriedCollection, allCollection } = useAgentCollection(props.catalog, query, { selectedAgentId });
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const commandBackends = React.useMemo(() => customBackends.filter(isCommandAgentDefinition), [customBackends]);
     const projectionMachineId = props.catalog.projectionScope?.machineId ?? null;
@@ -340,6 +367,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const collection = React.useMemo(() => ({ ...queriedCollection,
         onMachine: queriedCollection.onMachine.filter((row) => matchesFilter(row.key)),
         available: queriedCollection.available.filter((row) => matchesFilter(row.key)),
+        waiting: queriedCollection.waiting.filter((row) => matchesFilter(row.key)),
     }), [matchesFilter, queriedCollection]);
     const visibleCustomBackends = React.useMemo(() => commandBackends.filter((backend) => matchesFilter(`definition:${backend.id}`)
         && (!normalizedQuery || (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery))), [commandBackends, matchesFilter, normalizedQuery]);
@@ -347,14 +375,6 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         && (!normalizedQuery || (diagnostic.displayName ?? diagnostic.path).toLocaleLowerCase().includes(normalizedQuery))),
     [invalidDefinitions, matchesFilter, normalizedQuery]);
 
-    const onDetailRoute = pathname.startsWith('/settings/agents/');
-    const customAcpRoute = resolveCustomAcpAgentRoute(pathname);
-    const selectedAgentId = onDetailRoute
-        ? resolveSelectedAgentCollectionId(agentEntries, {
-            agentId: readParam(params.agentId),
-            pluginId: readParam(params.pluginId),
-        })
-        : null;
     const openAgent = React.useCallback((entry: ResolvedAgentCatalogEntry) => {
         const href = createAgentSettingsRoute(entry) as never;
         // Beside a detail, switching agents replaces the shown detail instead of stacking history.
@@ -476,27 +496,24 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         />
     );
 
-    // With no machine chosen nothing was detected anywhere, so the list makes no "On <machine>"
-    // claim: it groups by what the Account has enabled, which needs no machine.
-    const groups: ReadonlyArray<Readonly<{ key: string; title: string; rows: readonly AgentCollectionRow[] }>> = machineLabel
-        ? [
-            { key: 'onMachine', title: t('settingsAgents.collection.onMachine', { machine: machineLabel }), rows: collection.onMachine },
-            { key: 'available', title: t('settingsAgents.collection.availableToInstall'), rows: collection.available },
-        ]
-        : [
-            { key: 'enabled', title: t('settingsAgents.collection.enabledGroup'), rows: collection.onMachine.filter((row) => row.status !== 'disabled') },
-            {
-                key: 'more',
-                title: t('settingsAgents.collection.moreAgents'),
-                rows: [...collection.onMachine.filter((row) => row.status === 'disabled'), ...collection.available],
-            },
-        ];
+    // One grouping for the rail list and the phone grid (the model owns membership); this layer names the groups.
+    const groupTitle = (key: AgentCollectionGroupKey) => {
+        switch (key) {
+            case 'onMachine': return t('settingsAgents.collection.onMachine', { machine: machineLabel ?? '' });
+            case 'available': return t('settingsAgents.collection.availableToInstall');
+            case 'enabled': return t('settingsAgents.collection.enabledGroup');
+            case 'more': return t('settingsAgents.collection.moreAgents');
+            case 'waiting': return t('machineAgents.checkingAgents');
+        }
+    };
+    const groups = resolveAgentCollectionGroups(collection, machineLabel).map((group) => ({ ...group, title: groupTitle(group.key) }));
     const firstGroupKey = groups.find((group) => group.rows.length > 0)?.key ?? null;
     const total = collection.total + commandBackends.length + invalidDefinitions.length;
     const searchable = total > SEARCH_THRESHOLD || query.length > 0;
     const noMatches = total > 0
         && collection.onMachine.length === 0
         && collection.available.length === 0
+        && collection.waiting.length === 0
         && visibleCustomBackends.length === 0
         && visibleInvalidDefinitions.length === 0;
     const emptyRow = total === 0 ? (
@@ -522,8 +539,13 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             {emptyRow}
             {groups.map((group) => group.rows.length > 0 ? (
                 <React.Fragment key={group.key}>
-                    <CollectionListGroupLabel title={group.title} count={group.rows.length} first={group.key === firstGroupKey} />
-                    {group.rows.map(renderRow)}
+                    <CollectionListGroupLabel title={group.title} count={group.key === 'waiting' ? undefined : group.rows.length}
+                        first={group.key === firstGroupKey} />
+                    {group.key === 'waiting'
+                        // Rows the Machine's check has not placed yet wait last, unnamed, as the column's one-line rows (its
+                        // pitch and glyph column): most of them land under "Available to install".
+                        ? <CollectionSkeletonRows count={group.rows.length} testID="settings-agents-collection.waiting" />
+                        : group.rows.map(renderRow)}
                 </React.Fragment>
             ) : null)}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (
@@ -561,11 +583,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     // holds the Agents as a grid of marks, names and states. The machine chip and "+" are the page's own controls,
     // so Add's menu never nests in the navigation overflow.
     const gridCellOf = (row: AgentCollectionRow): CardGridSheetCell => {
-        const trouble = resolveRowStatus(row, resolveRowStatusLabel(row));
-        const ready = row.status === 'ready' || row.status === 'updateAvailable';
-        const state = trouble
-            ? { label: trouble.label, ...(trouble.status === 'signIn' ? { tone: 'attention' as const } : {}) }
-            : { label: ready ? t('settingsAgents.collection.ready') : resolveRowStatusLabel(row) ?? t('settingsAgents.collection.ready') };
+        const state = resolveAgentGridCellState(row);
         const dimmed = row.status === 'notInstalled' || row.status === 'installsOnFirstUse';
         const definition = row.definition;
         return definition ? {
@@ -599,7 +617,10 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                         : machineLabel && group.key === 'available' ? t('capabilities.agentsHome.addMoreTitle') : group.title}
                     description={machineLabel && group.key === 'available'
                         ? t('capabilities.agentsHome.addMoreOnMachine', { machine: machineLabel }) : undefined}>
-                    <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />
+                    {group.key === 'waiting'
+                        // Still being checked: held as cells at a cell's size, never listed under Ready.
+                        ? <CardGridSheet testID="settings-agents-collection.grid.waiting" cells={[]} waiting={group.rows.length} />
+                        : <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />}
                 </ItemGroup>
             ) : null)}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (

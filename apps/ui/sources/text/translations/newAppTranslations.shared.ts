@@ -135,6 +135,8 @@ type Copy = Readonly<{
   failedNothing: string;
   retry: string;
   keepsGoing: string;
+  /** A Cancel is on its way: said where "keeps going" was, so the sheet keeps its height. */
+  cancelingNote: string;
   /** Making's two awaited phases: the create Action, then the first message opening. */
   makingCreate: string;
   makingOpen: string;
@@ -188,6 +190,8 @@ type Copy = Readonly<{
     releaseOnJoiner: string;
     liveProviderBuildCaption: (p: Readonly<{ platform: string }>) => string;
     liveNoAddress: (p: Readonly<{ machine: string }>) => string;
+    /** The same before any health check passed: it runs, and nothing says it answers. */
+    liveNoAddressRunning: (p: Readonly<{ machine: string }>) => string;
     liveAddAddress: string;
     liveDnsCnameHint: string;
     liveAnswersSoon: string;
@@ -510,6 +514,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Nothing was created. Change what you need, then try again.',
     retry: 'Try again',
     keepsGoing: 'You can close this; it keeps going',
+    cancelingNote: 'Canceling…',
     makingCreate: "Create the repository and Project",
     makingOpen: "Open the first message",
     stepRepository: 'Create the repository',
@@ -556,6 +561,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'on',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Pushed to ${platform}. ${platform} builds it on its side.`,
       liveNoAddress: ({ machine }: { machine: string }) => `No address yet · it answers on ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `No address yet · running on ${machine}`,
       liveAddAddress: 'Add an address',
       liveDnsCnameHint: 'Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.',
       liveAnswersSoon: 'answers soon',
@@ -854,6 +860,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'No s’ha creat res. Canvia el que calgui i torna-ho a provar.',
     retry: 'Torna-ho a provar',
     keepsGoing: 'Pots tancar-ho; continua igualment',
+    cancelingNote: 'S’està cancel·lant…',
     makingCreate: "Crea el repositori i el projecte",
     makingOpen: "Obre el primer missatge",
     stepRepository: 'Crea el repositori',
@@ -900,6 +907,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'a',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviat a ${platform}. ${platform} ho compila al seu costat.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Encara sense adreça · respon a ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Encara sense adreça · s’executa a ${machine}`,
       liveAddAddress: 'Afegeix una adreça',
       liveDnsCnameHint: 'Afegeix el CNAME al proveïdor de DNS. Normalment funciona en minuts; Happier ho comprova per tu.',
       liveAnswersSoon: 'respondrà aviat',
@@ -1198,6 +1206,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Es wurde nichts erstellt. Ändere, was nötig ist, und versuche es erneut.',
     retry: 'Erneut versuchen',
     keepsGoing: 'Du kannst das schließen; es läuft weiter',
+    cancelingNote: 'Wird abgebrochen…',
     makingCreate: "Repository und Projekt erstellen",
     makingOpen: "Erste Nachricht öffnen",
     stepRepository: 'Repository erstellen',
@@ -1244,6 +1253,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'auf',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `An ${platform} gesendet. ${platform} baut es auf seiner Seite.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Noch keine Adresse · antwortet auf ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Noch keine Adresse · läuft auf ${machine}`,
       liveAddAddress: 'Adresse hinzufügen',
       liveDnsCnameHint: 'Füge den CNAME bei deinem DNS-Anbieter hinzu. Meist klappt es in wenigen Minuten; Happier prüft es für dich.',
       liveAnswersSoon: 'antwortet gleich',
@@ -1542,6 +1552,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'No se creó nada. Cambia lo que necesites y vuelve a intentarlo.',
     retry: 'Reintentar',
     keepsGoing: 'Puedes cerrar esto; sigue en marcha',
+    cancelingNote: 'Cancelando…',
     makingCreate: "Crear el repositorio y el proyecto",
     makingOpen: "Abrir el primer mensaje",
     stepRepository: 'Crear el repositorio',
@@ -1588,6 +1599,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'en',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviado a ${platform}. ${platform} lo compila en su lado.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Aún sin dirección · responde en ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Aún sin dirección · se ejecuta en ${machine}`,
       liveAddAddress: 'Añadir una dirección',
       liveDnsCnameHint: 'Añade el CNAME en tu proveedor de DNS. Suele funcionar en minutos; Happier lo comprueba por ti.',
       liveAnswersSoon: 'responderá pronto',
@@ -1886,6 +1898,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Rien n’a été créé. Modifiez ce qu’il faut, puis réessayez.',
     retry: 'Réessayer',
     keepsGoing: 'Vous pouvez fermer ; cela continue',
+    cancelingNote: 'Annulation…',
     makingCreate: "Créer le dépôt et le projet",
     makingOpen: "Ouvrir le premier message",
     stepRepository: 'Créer le dépôt',
@@ -1932,6 +1945,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'sur',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Envoyé sur ${platform}. ${platform} le compile de son côté.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Pas encore d’adresse · répond sur ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Pas encore d’adresse · s’exécute sur ${machine}`,
       liveAddAddress: 'Ajouter une adresse',
       liveDnsCnameHint: 'Ajoutez le CNAME chez votre hébergeur DNS. Cela fonctionne généralement en quelques minutes ; Happier vérifie pour vous.',
       liveAnswersSoon: 'répondra bientôt',
@@ -2230,6 +2244,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Non è stato creato nulla. Modifica ciò che serve e riprova.',
     retry: 'Riprova',
     keepsGoing: 'Puoi chiudere; continua comunque',
+    cancelingNote: 'Annullamento…',
     makingCreate: "Crea il repository e il progetto",
     makingOpen: "Apri il primo messaggio",
     stepRepository: 'Crea il repository',
@@ -2276,6 +2291,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'su',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Inviato a ${platform}. ${platform} lo compila dal proprio lato.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Nessun indirizzo ancora · risponde su ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Nessun indirizzo ancora · in esecuzione su ${machine}`,
       liveAddAddress: 'Aggiungi un indirizzo',
       liveDnsCnameHint: 'Aggiungi il CNAME presso il tuo provider DNS. Di solito funziona in pochi minuti; Happier lo controlla per te.',
       liveAnswersSoon: 'risponderà presto',
@@ -2574,6 +2590,7 @@ export const newAppTranslations: Readonly<
     failedNothing: '何も作成されていません。必要な点を変更してから、もう一度試してください。',
     retry: 'もう一度試す',
     keepsGoing: '閉じても続行されます',
+    cancelingNote: 'キャンセルしています…',
     makingCreate: "リポジトリとプロジェクトを作成",
     makingOpen: "最初のメッセージを開く",
     stepRepository: 'リポジトリを作成',
@@ -2620,6 +2637,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: '先',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `${platform} へ送信しました。${platform} 側でビルドされます。`,
       liveNoAddress: ({ machine }: { machine: string }) => `アドレス未設定 · ${machine} で応答します`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `アドレス未設定 · ${machine} で実行中`,
       liveAddAddress: 'アドレスを追加',
       liveDnsCnameHint: 'DNS ホストに CNAME を追加してください。通常数分で有効になり、Happier が自動で監視します。',
       liveAnswersSoon: 'まもなく応答します',
@@ -2918,6 +2936,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Nic nie zostało utworzone. Zmień, co trzeba, i spróbuj ponownie.',
     retry: 'Spróbuj ponownie',
     keepsGoing: 'Możesz to zamknąć; działa dalej',
+    cancelingNote: 'Anulowanie…',
     makingCreate: "Utwórz repozytorium i projekt",
     makingOpen: "Otwórz pierwszą wiadomość",
     stepRepository: 'Utwórz repozytorium',
@@ -2964,6 +2983,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'na',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Wysłano do ${platform}. ${platform} buduje to po swojej stronie.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Brak adresu · odpowiada na ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Brak adresu · działa na ${machine}`,
       liveAddAddress: 'Dodaj adres',
       liveDnsCnameHint: 'Dodaj rekord CNAME u swojego dostawcy DNS. Zwykle działa w kilka minut; Happier sprawdzi to za Ciebie.',
       liveAnswersSoon: 'wkrótce odpowie',
@@ -3262,6 +3282,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Nada foi criado. Altere o que precisar e tente de novo.',
     retry: 'Tentar de novo',
     keepsGoing: 'Você pode fechar; continua rodando',
+    cancelingNote: 'Cancelando…',
     makingCreate: "Criar o repositório e o projeto",
     makingOpen: "Abrir a primeira mensagem",
     stepRepository: 'Criar o repositório',
@@ -3308,6 +3329,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'em',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviado para ${platform}. ${platform} compila do seu lado.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Ainda sem endereço · responde em ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Ainda sem endereço · em execução em ${machine}`,
       liveAddAddress: 'Adicionar um endereço',
       liveDnsCnameHint: 'Adicione o CNAME no seu provedor de DNS. Geralmente funciona em minutos; o Happier verifica para você.',
       liveAnswersSoon: 'responde em breve',
@@ -3606,6 +3628,7 @@ export const newAppTranslations: Readonly<
     failedNothing: 'Ничего не создано. Измените нужное и повторите.',
     retry: 'Повторить',
     keepsGoing: 'Можно закрыть — работа продолжится',
+    cancelingNote: 'Отмена…',
     makingCreate: "Создать репозиторий и проект",
     makingOpen: "Открыть первое сообщение",
     stepRepository: 'Создать репозиторий',
@@ -3652,6 +3675,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: 'на',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Отправлено в ${platform}. ${platform} собирает приложение на своей стороне.`,
       liveNoAddress: ({ machine }: { machine: string }) => `Адреса пока нет · отвечает на ${machine}`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `Адреса пока нет · работает на ${machine}`,
       liveAddAddress: 'Добавить адрес',
       liveDnsCnameHint: 'Добавьте CNAME у вашего DNS-провайдера. Обычно это работает через несколько минут; Happier проверит за вас.',
       liveAnswersSoon: 'скоро ответит',
@@ -3948,6 +3972,7 @@ export const newAppTranslations: Readonly<
     failedNothing: '未创建任何内容。修改需要的地方后再试一次。',
     retry: '重试',
     keepsGoing: '可以关闭，它会继续进行',
+    cancelingNote: '正在取消…',
     makingCreate: "创建仓库和项目",
     makingOpen: "打开第一条消息",
     stepRepository: '创建仓库',
@@ -3992,6 +4017,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: '到',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `已推送至 ${platform}。${platform} 正在其端构建。`,
       liveNoAddress: ({ machine }: { machine: string }) => `暂无地址 · 在 ${machine} 上响应`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `暂无地址 · 在 ${machine} 上运行`,
       liveAddAddress: '添加地址',
       liveDnsCnameHint: '请在 DNS 服务商处添加 CNAME。通常几分钟内生效，Happier 会自动检查。',
       liveAnswersSoon: '即将响应',
@@ -4288,6 +4314,7 @@ export const newAppTranslations: Readonly<
     failedNothing: '未建立任何內容。修改需要的地方後再試一次。',
     retry: '重試',
     keepsGoing: '可以關閉，它會繼續進行',
+    cancelingNote: '正在取消…',
     makingCreate: "建立儲存庫和專案",
     makingOpen: "開啟第一則訊息",
     stepRepository: '建立儲存庫',
@@ -4332,6 +4359,7 @@ export const newAppTranslations: Readonly<
       releaseOnJoiner: '到',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `已推送至 ${platform}。${platform} 正在其端建置。`,
       liveNoAddress: ({ machine }: { machine: string }) => `尚無地址 · 在 ${machine} 上回應`,
+      liveNoAddressRunning: ({ machine }: { machine: string }) => `尚無地址 · 在 ${machine} 上執行`,
       liveAddAddress: '新增地址',
       liveDnsCnameHint: '請在 DNS 服務商處新增 CNAME。通常幾分鐘內生效，Happier 會自動檢查。',
       liveAnswersSoon: '即將回應',

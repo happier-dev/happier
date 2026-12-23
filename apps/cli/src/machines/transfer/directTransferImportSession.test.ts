@@ -4,6 +4,7 @@ import { access, copyFile, mkdtemp, mkdir, readdir, readFile, rename, rm, writeF
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
 import { TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
@@ -58,6 +59,14 @@ afterEach(() => {
 
 async function expectPathMissing(path: string): Promise<void> {
   await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+}
+
+async function findStagedUploads(tempParent: string): Promise<string> {
+  const root = getHappierTempRoot(tempParent);
+  const entries = await readdir(root, { withFileTypes: true });
+  const directory = entries.find(entry => entry.isDirectory());
+  if (!directory) throw new Error('The transfer store did not create an upload staging directory');
+  return join(root, directory.name);
 }
 
 describe('direct transfer import session manager', () => {
@@ -511,9 +520,7 @@ describe('direct transfer import session manager', () => {
         getNextImportSessionExpiryAt: () => number | null;
       }>;
       expect(importExpiryOwner.getNextImportSessionExpiryAt()).toBe(second.response.expiresAt);
-      const transferRoots = await readdir(join(workingDirectory, 'happier', 'file-transfers'));
-      expect(transferRoots).toHaveLength(1);
-      const transferTempRoot = join(workingDirectory, 'happier', 'file-transfers', transferRoots[0] ?? '');
+      const transferTempRoot = await findStagedUploads(workingDirectory);
       const firstStagedUploadPath = join(transferTempRoot, `${first.response.uploadId}.upload`);
       const secondStagedUploadPath = join(transferTempRoot, `${second.response.uploadId}.upload`);
 
@@ -662,10 +669,14 @@ describe('direct transfer import session manager', () => {
     }
   });
 
-  it('supports os_temp attachment uploads through the direct import session manager', async () => {
+  it('finalizes and reads an os_temp attachment when the legacy shared temp parent is blocked', async () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-direct-transfer-import-os-temp-'));
+    const tempEnv = createEnvKeyScope(['TEMP', 'TMP', 'TMPDIR']);
+    const legacyParent = join(workingDirectory, 'happier');
 
     try {
+      await writeFile(legacyParent, 'owned by another service');
+      tempEnv.patch({ TEMP: workingDirectory, TMP: workingDirectory, TMPDIR: workingDirectory });
       const manager = createDirectTransferImportSessionManager({
         ttlMs: 10_000,
         attachmentUpload: {
@@ -724,7 +735,9 @@ describe('direct transfer import session manager', () => {
 
       expect(finalized.finalized.path).toMatch(/\/messages\/session-a\/message-2\/[0-9a-f]{8}-note\.txt$/);
       await expect(readFile(finalized.finalized.path, 'utf8')).resolves.toBe('hey');
+      await expect(readFile(legacyParent, 'utf8')).resolves.toBe('owned by another service');
     } finally {
+      tempEnv.restore();
       await rm(workingDirectory, { recursive: true, force: true }).catch(() => undefined);
     }
   });
@@ -945,10 +958,8 @@ describe('direct transfer import session manager', () => {
       }
 
       expect(manager.countActiveImportSessions()).toBe(1);
-      const transferRoots = await readdir(join(workingDirectory, 'happier', 'file-transfers'));
-      expect(transferRoots).toHaveLength(1);
-      const transferTempRoot = join(workingDirectory, 'happier', 'file-transfers', transferRoots[0] ?? '');
-      await expect(access(transferTempRoot)).resolves.toBeUndefined();
+      const transferTempRoot = await findStagedUploads(workingDirectory);
+      await expect(access(join(transferTempRoot, `${open.response.uploadId}.upload`))).resolves.toBeUndefined();
 
       await manager.close();
       await manager.close();

@@ -192,6 +192,8 @@ export type PluginReloadController = Readonly<{
     applyResourceSessionAccessWitness: (params: ResourceSessionAccessWitness) => void;
     /** Releases one requester's host watches across every still-held registry. */
     retireHostResourceWatches: (accountId: string) => Promise<void>;
+    /** Ends every open Resource watch when the daemon begins to stop. */
+    retireResourceWatches: () => void;
     shutdown: (params?: Readonly<{ timeoutMs?: number }>) => Promise<void>;
     getState: () => PluginReloadState;
     /** Notified after daemon-owned initialization or prepared-registry adoption settles. */
@@ -291,7 +293,7 @@ export function createPluginReloadController(params?: Readonly<{
     // Publication (`activeRegistry = registry`) is already the one atomic swap,
     // so the router reads it rather than owning a second retargeting step.
     const currentGlobalExternalSessions = createCurrentGlobalExternalSessionsRouter(
-        () => (shutdownStarted
+        () => (shutdown.signal.aborted
             ? null
             : activeRegistry?.currentGlobalExternalSessionsTarget ?? null),
     );
@@ -311,7 +313,7 @@ export function createPluginReloadController(params?: Readonly<{
     let coldInitializationPromise: Promise<PluginReloadResult> | null = null;
     let shutdownPromise: Promise<void> | null = null;
     let shutdownProjectRetirement: Promise<void> | undefined;
-    let shutdownStarted = false;
+    const shutdown = new AbortController();
     let highestObservedDurableRevision: number | null = null;
     // Commit notification precedes asynchronous adoption custody. Keep that
     // existing durable fact distinct from adoption ordering, so passive readers
@@ -389,7 +391,7 @@ export function createPluginReloadController(params?: Readonly<{
     }
 
     function readServingSlotOccurrence(pluginId: string): PluginRuntimeSlotOccurrence | null {
-        if (shutdownStarted) return null;
+        if (shutdown.signal.aborted) return null;
         return slots.get(pluginId)?.current ?? null;
     }
 
@@ -436,7 +438,7 @@ export function createPluginReloadController(params?: Readonly<{
         try {
             if (currentCount <= 1) {
                 outstandingLeaseCounts.delete(registry);
-                if (pendingDisposal.has(registry) && registry !== activeRegistry && !shutdownStarted) {
+                if (pendingDisposal.has(registry) && registry !== activeRegistry && !shutdown.signal.aborted) {
                     await disposeRegistryWhenSafe(registry);
                 }
             } else {
@@ -461,11 +463,11 @@ export function createPluginReloadController(params?: Readonly<{
             source: 'active',
             durableRevision,
             resolveCurrentPluginMaterializationRef: (pluginId) => {
-                if (shutdownStarted) return null;
+                if (shutdown.signal.aborted) return null;
                 return activeRegistry?.resolveCurrentPluginMaterializationRef?.(pluginId) ?? null;
             },
             resolveCurrentMediatorContributionMaterializationRef: (mediator) => {
-                if (shutdownStarted) return null;
+                if (shutdown.signal.aborted) return null;
                 return activeRegistry?.resolveCurrentMediatorContributionMaterializationRef?.(mediator) ?? null;
             },
             release: async () => {
@@ -473,7 +475,7 @@ export function createPluginReloadController(params?: Readonly<{
                     if (!released) {
                         released = true;
                         await releaseRegistryLease(registry);
-                    } else if (pendingDisposal.has(registry) && !shutdownStarted) {
+                    } else if (pendingDisposal.has(registry) && !shutdown.signal.aborted) {
                         await disposeRegistryWhenSafe(registry);
                     }
                 })().catch((error: unknown) => {
@@ -638,7 +640,7 @@ export function createPluginReloadController(params?: Readonly<{
             throw error;
         }
 
-        if (shutdownStarted) {
+        if (shutdown.signal.aborted) {
             await disposeRegistryForShutdown(registry, shutdownTimeoutMs);
             throw createShutdownError();
         }
@@ -649,7 +651,7 @@ export function createPluginReloadController(params?: Readonly<{
         let published = false;
         const publish = () => {
             if (published) throw new Error('Plugin runtime registry publication callback was invoked more than once');
-            if (shutdownStarted) throw createShutdownError();
+            if (shutdown.signal.aborted) throw createShutdownError();
             if (activeRegistry) throw new ColdInitializationSupersededError();
             retainProjectCustody(registry);
             published = true;
@@ -680,7 +682,7 @@ export function createPluginReloadController(params?: Readonly<{
             await disposeRegistryForShutdown(registry, shutdownTimeoutMs);
             throw new Error('Plugin runtime registry pre-publication owner returned without publishing');
         }
-        if (shutdownStarted) throw createShutdownError();
+        if (shutdown.signal.aborted) throw createShutdownError();
         try {
             registry.startAdoptedBackgroundServices?.();
         } catch (error) {
@@ -724,7 +726,7 @@ export function createPluginReloadController(params?: Readonly<{
             );
         },
         async adoptPreparedRuntimeRegistry(adoption) {
-            if (shutdownStarted) {
+            if (shutdown.signal.aborted) {
                 await adoption.registry.dispose();
                 throw createShutdownError();
             }
@@ -760,7 +762,7 @@ export function createPluginReloadController(params?: Readonly<{
                     // A prepared daemon mutation may recover from failed cold initialization.
                 }
             }
-            if (shutdownStarted) {
+            if (shutdown.signal.aborted) {
                 await adoption.registry.dispose();
                 throw createShutdownError();
             }
@@ -772,7 +774,7 @@ export function createPluginReloadController(params?: Readonly<{
                 if (published) {
                     throw new Error('Plugin runtime registry publication callback was invoked more than once');
                 }
-                if (shutdownStarted) throw createShutdownError();
+                if (shutdown.signal.aborted) throw createShutdownError();
                 if (adoption.isDevelopmentCandidateCurrent && (
                     adoption.isDevelopmentCandidateCurrent() === false
                     || highestObservedDurableRevision !== developmentBaseDurableRevision
@@ -856,7 +858,7 @@ export function createPluginReloadController(params?: Readonly<{
                     } catch (error) {
                         if (
                             published
-                            || shutdownStarted
+                            || shutdown.signal.aborted
                             || adoption.durableRevision === undefined
                             || adoption.durableRevision !== controller.readCurrentDurableRevision()
                         ) throw error;
@@ -901,7 +903,7 @@ export function createPluginReloadController(params?: Readonly<{
                 });
             }
             try {
-                if (shutdownStarted) throw createShutdownError();
+                if (shutdown.signal.aborted) throw createShutdownError();
                 try {
                     adoption.registry.startAdoptedBackgroundServices?.();
                 } catch (error) {
@@ -924,7 +926,7 @@ export function createPluginReloadController(params?: Readonly<{
                     // retirement path. Ownership stays with the one disposal
                     // coordinator; the custody entry only covers the gap.
                     const custodyHeld = shutdownCustodyPredecessors.delete(previousRegistry);
-                    if (custodyHeld && !shutdownStarted) {
+                    if (custodyHeld && !shutdown.signal.aborted) {
                         disposeRegistryWhenSafeInBackground(previousRegistry);
                     }
                 }
@@ -932,14 +934,14 @@ export function createPluginReloadController(params?: Readonly<{
             return lastResult;
         },
         async acquireRuntimeRegistry(leaseParams) {
-            if (shutdownStarted) throw createShutdownError();
+            if (shutdown.signal.aborted) throw createShutdownError();
             if (activeRegistry) return createRuntimeRegistryLease(activeRegistry);
 
             const result = await getOrStartColdInitialization(
                 leaseParams?.resolveRuntimeRegistry,
                 leaseParams?.beforePublish,
             );
-            if (shutdownStarted) throw createShutdownError();
+            if (shutdown.signal.aborted) throw createShutdownError();
             if (!result.ok || !activeRegistry) {
                 throw new Error(result.diagnostics[0]?.message ?? 'Plugin runtime registry unavailable');
             }
@@ -951,33 +953,41 @@ export function createPluginReloadController(params?: Readonly<{
         },
         recoverFailedAccountCensus(signal) {
             signal?.throwIfAborted();
-            if (shutdownStarted) return;
+            if (shutdown.signal.aborted) return;
             const recovery = recoverAccountCensus?.();
             return recovery && signal ? raceWithAbort(recovery, signal) : recovery;
         },
         async acquireExecutableRuntimeRegistry(signal, demand) {
             // Declaration publication may precede development-root restoration.
             // Internal adoption/catalog reads must remain available during it.
-            if (runtimeInitialization && !await raceWithAbort(runtimeInitialization, signal)) return null;
-            signal?.throwIfAborted();
-            if (demand?.recoverAccountCensus) await controller.recoverFailedAccountCensus(signal);
-            return controller.tryAcquireRuntimeRegistry();
+            if (shutdown.signal.aborted) return null;
+            const waitSignal = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+            try {
+                if (runtimeInitialization && !await raceWithAbort(runtimeInitialization, waitSignal)) return null;
+                waitSignal.throwIfAborted();
+                if (demand?.recoverAccountCensus) await controller.recoverFailedAccountCensus(waitSignal);
+                return controller.tryAcquireRuntimeRegistry();
+            } catch (error) {
+                if (error instanceof Error && error.name === 'AbortError'
+                    && shutdown.signal.aborted && waitSignal.reason === shutdown.signal.reason) return null;
+                throw error;
+            }
         },
         tryAcquireRuntimeRegistry() {
             if (
-                shutdownStarted
+                shutdown.signal.aborted
                 || !activeRegistry
             ) return null;
             return createRuntimeRegistryLease(activeRegistry);
         },
         isRuntimeRegistryCurrent(registry) {
             return (
-                !shutdownStarted
+                !shutdown.signal.aborted
                 && activeRegistry === registry
             );
         },
         readPluginSlot(pluginId) {
-            if (shutdownStarted) return null;
+            if (shutdown.signal.aborted) return null;
             return slots.get(pluginId) ?? null;
         },
         readCurrentPluginOccurrenceId(pluginId) {
@@ -993,7 +1003,7 @@ export function createPluginReloadController(params?: Readonly<{
             const occurrencesByPluginId = new Map<string, PluginRuntimeSlotOccurrence>();
             const leases: PluginRuntimeActivationRegistryLease[] = [];
             const unretainedActivePluginIds: string[] = [];
-            if (!shutdownStarted && activeRegistry) {
+            if (!shutdown.signal.aborted && activeRegistry) {
                 const activatedPluginIds = activeRegistry.activatedPluginIds;
                 for (const slot of slots.values()) {
                     if (excludedPluginIds.has(slot.pluginId)) continue;
@@ -1012,13 +1022,16 @@ export function createPluginReloadController(params?: Readonly<{
             });
         },
         invalidateRuntimeProjection() {
-            if (!shutdownStarted && activeRegistry) {
+            if (!shutdown.signal.aborted && activeRegistry) {
                 params?.invalidateCaches?.(generation);
             }
         },
         async retireHostResourceWatches(accountId) {
             await Promise.all([...resourceSessionRegistries()].map(registry =>
                 registry.uiResourceWatches?.retireHostAccount(accountId)));
+        },
+        retireResourceWatches() {
+            for (const registry of resourceSessionRegistries()) registry.uiResourceWatches?.retire();
         },
         applyResourceSessionAccessWitness(input) {
             const nextWitness: ResourceSessionAccessWitness = input.witness === undefined
@@ -1046,7 +1059,7 @@ export function createPluginReloadController(params?: Readonly<{
         async shutdown(shutdownParams) {
             if (shutdownPromise) return await shutdownPromise;
             shutdownPromise = (async () => {
-                if (!shutdownStarted && projectManagedServicesOwner) {
+                if (!shutdown.signal.aborted && projectManagedServicesOwner) {
                     shutdownProjectRetirement = Promise.allSettled([
                         projectManagedServicesOwner.retireProjectServices(),
                         projectManagedServicesOwner.retireSharedProviderServices(),
@@ -1062,7 +1075,7 @@ export function createPluginReloadController(params?: Readonly<{
                         }
                     });
                 }
-                shutdownStarted = true;
+                shutdown.abort();
                 shutdownTimeoutMs = normalizeShutdownTimeoutMs(shutdownParams?.timeoutMs);
                 const projectRetirement = shutdownProjectRetirement;
                 // The same shutdown join below reports failures. Attach its

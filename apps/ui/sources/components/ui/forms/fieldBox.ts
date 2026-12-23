@@ -44,7 +44,7 @@ export type FieldBoxColors = Readonly<{
 export function resolveFieldBoxColors(
     theme: FieldBoxTheme,
     state: FieldBoxState = 'idle',
-    presentation: 'field' | 'document' = 'field',
+    presentation: 'field' | 'document' | 'inline' = 'field',
 ): FieldBoxColors {
     if (presentation === 'document') {
         // Prose edited in place: the input fill as a soft card, no border or raised edge until it is invalid.
@@ -59,10 +59,12 @@ export function resolveFieldBoxColors(
     }
     return {
         borderColor: state === 'invalid' ? theme.colors.state.danger.foreground : theme.colors.border.strong,
-        backgroundColor: theme.colors.edge.fill,
+        // Inside a sentence the box is outlined like the choices beside it: no fill or raised edge of its own.
+        backgroundColor: presentation === 'inline' ? 'transparent' : theme.colors.edge.fill,
         valueColor: theme.colors.text.primary,
         placeholderColor: theme.colors.input.placeholder,
-        edge: resolveThemeControlEdge(theme, 'strong', { invalid: state === 'invalid', focused: state === 'focused' }),
+        edge: presentation === 'inline' ? null
+            : resolveThemeControlEdge(theme, 'strong', { invalid: state === 'invalid', focused: state === 'focused' }),
         focusRing: state === 'focused' ? theme.colors.border.focus : null,
     } as const;
 }

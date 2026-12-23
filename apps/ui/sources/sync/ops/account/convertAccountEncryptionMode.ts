@@ -146,6 +146,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             serverId: target.serverId, credentials,
             ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
             ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
         });
         cancelStagedArtifactUploads = async () => {
             await Promise.allSettled([
@@ -236,7 +237,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 // refusal can distinguish rotation before we ask for a different key.
                 await prepareRetainedRecipient();
                 requireCurrentScope();
-                const entered = await presentAccountRecoveryKeyEntry();
+                const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
                 try {
                     requireCurrentScope();
                     if (!entered || entered.locator) throw error;
@@ -329,40 +330,52 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             if (isTokenOnlyAuthCredentials(credentials)) throw new AccountRecipientKeyUnavailableError('update_required');
             const response = await prepareRetainedRecipient();
             requireCurrentScope();
-            if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
-            // prepareKey compared this locator to the independent Account currentness fingerprint.
-            const ed25519Pk = encodeBase64(decodeBase64(preparedE2eeKey.keyProof.publicKey), 'base64url');
-            const admitted = await verifyAccountPqEnrollmentV1(response.enrollment, { homeId: expectedAudience.serverIdentityId, accountId, ed25519Pk });
-            if (!admitted) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-            if (!targetMaterial?.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
-            const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(targetMaterial.contentRoot), 'base64url');
-            requireCurrentScope();
-            if (recipientPublicKey !== admitted.binding.xWingDraft11Pk) {
-                throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            if (response?.status === 'ready') {
+                // A keyed Plain Account never enrolled: this conversion enrolls it, exactly as for a keyless one.
+                // A Machine that predates enrollment has to update first; the Home refuses to admit it unnamed.
+                if (response.predecessorInstallations.length !== 0) throw new AccountRecipientKeyUnavailableError('update_required');
+                const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                    homeId: expectedAudience.serverIdentityId, accountId,
+                    recoverySecret: preparedE2eeKey.seed, randomBytes: getRandomBytes,
+                });
+                requireCurrentScope();
+                recipientProof = { targetAccountRecipient: enrollment };
+            } else if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
+            else {
+                // prepareKey compared this locator to the independent Account currentness fingerprint.
+                const ed25519Pk = encodeBase64(decodeBase64(preparedE2eeKey.keyProof.publicKey), 'base64url');
+                const admitted = await verifyAccountPqEnrollmentV1(response.enrollment, { homeId: expectedAudience.serverIdentityId, accountId, ed25519Pk });
+                if (!admitted) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                if (!targetMaterial?.contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
+                const recipientPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(targetMaterial.contentRoot), 'base64url');
+                requireCurrentScope();
+                if (recipientPublicKey !== admitted.binding.xWingDraft11Pk) {
+                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                }
+                recipientProof = {
+                    targetAccountRecipient: admitted,
+                    signContinuation: async operation => {
+                        requireCurrentScope();
+                        const response = await homeRequest('/v1/auth/challenge', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
+                            signal: params.signal,
+                        }, { includeAuth: false, retry: 'none' });
+                        if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
+                        const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
+                        requireCurrentScope();
+                        const { signature } = await authChallengeProofV3(preparedE2eeKey.seed, {
+                            proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
+                            challenge, expectedAudience, expectedAccountId: accountId,
+                            continuation: { operation, credentialKind: 'account' },
+                        });
+                        requireCurrentScope();
+                        return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+                            signature: encodeBase64(signature, 'base64') };
+                    },
+                };
             }
-            recipientProof = {
-                targetAccountRecipient: admitted,
-                signContinuation: async operation => {
-                    requireCurrentScope();
-                    const response = await homeRequest('/v1/auth/challenge', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
-                        signal: params.signal,
-                    }, { includeAuth: false, retry: 'none' });
-                    if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
-                    const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
-                    requireCurrentScope();
-                    const { signature } = await authChallengeProofV3(preparedE2eeKey.seed, {
-                        proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
-                        challenge, expectedAudience, expectedAccountId: accountId,
-                        continuation: { operation, credentialKind: 'account' },
-                    });
-                    requireCurrentScope();
-                    return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
-                        signature: encodeBase64(signature, 'base64') };
-                },
-            };
         }
         const sessionModes = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
         const [
@@ -490,19 +503,14 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 sessionDraftScope,
             )
             : [];
-        const authoringMemory = await fetchAccountEncryptionAuthoringMemoryMigrationCandidates({
-            storage: sourceStorage,
-            request: homeRequest,
-        });
-        const sessionFollowRules = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
-            storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
-        });
-        const projectRows = await fetchAccountEncryptionProjectRowsMigrationCandidates({
-            storage: sourceStorage, request: homeRequest,
-        });
-        const workspaceExecutionConfig = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({
-            storage: sourceStorage, request: homeRequest,
-        });
+        const [authoringMemory, sessionFollowRules, projectRows, workspaceExecutionConfig] = await Promise.all([
+            fetchAccountEncryptionAuthoringMemoryMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
+            fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
+                storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
+            }),
+            fetchAccountEncryptionProjectRowsMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
+            fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
+        ]);
         const profileRows = await readProfileCatalog(capturedRequest.scope);
         const promptLibraryProjection = await readPromptLibraryCatalogProjection(capturedRequest.scope);
         requireCurrentScope();

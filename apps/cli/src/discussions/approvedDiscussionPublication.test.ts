@@ -13,6 +13,8 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
+import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { readApprovedDiscussionPublication } from './approvedDiscussionPublication';
 
 it('admits an authenticated Workflow starter for an approved Session Discussion return at its verified Home', async () => {
@@ -148,4 +150,78 @@ it('replays an approved Discussion creation with the current Account recipient k
   await expect(readApprovedDiscussionPublication({ artifactId, request: publication, credentials, sessionId, serverId, serverUrl,
     callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverIdentityId === serverIdentityId,
   })).resolves.toMatchObject({ serverIdentityId, sourceSession: sessionInputSource, toolCallId: 'approved-create' });
+});
+
+it('posts an approved second opinion question only to the reviewer the person approved', async () => {
+  const accountId = 'account', serverId = 'local-profile', serverIdentityId = 'srv_discussion_home', machineId = 'machine';
+  const sessionId = 'cmv3discussionparticipant', reviewerSessionId = 'cmv3addedreviewer', participantSlotId = 'reviewer-slot', artifactId = 'approval';
+  const accountActor = { v: 1 as const, accountId, profile: null };
+  const source = { kind: 'session' as const, message: { kind: 'session' as const, session: { serverId, sessionId }, messageId: 'source-answer' } };
+  const retry = { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' };
+  const created = prepareAnchoredDiscussionCreateV1({ source, title: 'Second look', quote: 'Source answer', ...retry });
+  const question = prepareSecondOpinionQuestionV1({ discussionId: 'discussion', sessionId: reviewerSessionId, question: 'Check this answer',
+    questionLocalId: retry.questionLocalId, quoteMessageId: 'quote' });
+  const placement = { executionTarget: { serverId, machineId }, directory: { kind: 'path' as const, path: '/work' } };
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agents', localId: 'reviewer' } };
+  const readOnly = { ...placement, agentTarget, permissionMode: 'read-only' as const };
+  const latest = { id: 'quote', localId: retry.quoteLocalId, seq: 1, authorAccountId: accountId, accountActor,
+    producerV1: { v: 1, kind: 'agent', sessionId }, createdAt: 1 };
+  const discussion = { id: 'discussion', ownerAccountId: accountId, encryptionMode: 'plain', anchor: created.anchor, access: 'owner',
+    keyReadiness: true, dataEncryptionKey: null, creationLocalId: retry.creationLocalId, titleContent: { t: 'plain', v: { v: 1, title: 'Second look' } },
+    latestMessage: latest, messageSeq: 1, lastReadSeq: 0, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt: null,
+    capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } };
+  let approval: ReturnType<typeof ApprovalRequestV2Schema.parse> | undefined;
+  let stored: Record<string, unknown> = readOnly;
+  const home = createServer((req, res) => {
+    const path = req.url?.split('?')[0] ?? '';
+    res.setHeader('content-type', 'application/json');
+    res.setHeader('connection', 'close');
+    const reply = (value: unknown, status = 200) => { res.statusCode = status; res.end(JSON.stringify(value)); };
+    if (path === '/v1/account/encryption') return reply({ mode: 'plain', updatedAt: 1 });
+    if (path === '/v1/features') return reply({ features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
+      capabilities: { serverIdentity: { serverIdentityId } } });
+    if (path === `/v1/artifacts/${artifactId}` && approval) return reply({ id: artifactId, ownerAccountId: accountId, access: 'owner',
+      encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+      header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approval)),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }) });
+    if (path === '/v1/discussions/discussion') return reply({ discussion });
+    if (path === '/v1/discussions/discussion/messages') return reply({ hasMoreOlder: false, messageSeq: 1,
+      messages: [{ ...latest, discussionId: 'discussion', content: { t: 'plain', v: created.firstMessage.content }, mentionedAccountIds: [] }] });
+    if (path === '/v1/discussions/discussion/participants') return reply({ discussionId: 'discussion', ownerAccountId: accountId, access: 'owner', grants: [],
+      participants: [{ participant: { kind: 'model', participantSlotId }, launch: stored, sessionId: reviewerSessionId, answerPolicy: 'when_addressed', createdAt: 1 }] });
+    return reply({ error: 'not_found' }, 404);
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve())));
+  const address = home.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+  const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', sourceInputId: 'original-input', via: 'action' as const };
+  const request = DiscussionAgentPostRequestV1Schema.parse({ v: 1, sessionId, discussionId: 'discussion', request: { localId: question.localId,
+    content: { t: 'plain', v: question.content }, mentionedAccountIds: [], mentionedSessionIds: [reviewerSessionId], replyTarget: question.replyTarget } });
+  const verify = (launch: Record<string, unknown>) => {
+    stored = launch;
+    return readApprovedDiscussionPublication({ artifactId, request, credentials: { token, encryption: null }, sessionId, serverId,
+      serverUrl: `http://127.0.0.1:${address.port}`, callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: async () => true,
+      executeSourceAction: async () => ({ ok: true, result: { ok: true, sessionId, items: [{ id: 'source-answer', seq: 1, createdAt: 1, role: 'assistant',
+        semanticRole: 'assistant', kind: 'text', text: 'Source answer', truncated: false }], hasMore: false, nextCursor: null,
+        diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } } }) });
+  };
+  for (const [name, selection, launch] of [
+    ['no permission named', { kind: 'model' as const, launch: { ...placement, agentTarget } }, readOnly],
+    ['a Preset', { kind: 'model' as const, launch: { ...placement, agentTarget, profileId: 'reader' } }, { ...readOnly, profileId: 'reader', roleId: 'release-reader' }],
+    ['a saved choice', { kind: 'agent' as const, choice: { kind: 'preset' as const, presetId: 'reader', presetName: 'Reader' }, placement }, { ...readOnly, profileId: 'reader' }],
+  ] as const) {
+    const reviewer = { selection, participantSlotId, sourceAccess: 'quote_only' as const };
+    const confirmedPreview = DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [accountId], sourceContentReady: true,
+      discussionAudienceAccountIds: [accountId], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
+      reviewers: [{ ...reviewer, runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] });
+    approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
+      actionId: 'discussion.second_opinion.start', summary: 'Ask for a second opinion', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      actionArgs: { intent: 'ask', source, title: 'Second look', question: 'Check this answer', reviewers: [reviewer], publisherSessionId: sessionId, retry, confirmedPreview },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId, serverIdentityId, accountId, sessionId, machineId,
+        caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, actionId: 'discussion.second_opinion.start', requestId: 'request', sessionInputSource } });
+    expect(await verify(launch), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
+    expect(await verify({ ...launch, permissionMode: 'yolo' }), `${name}, stored with a wider permission`).toBeNull();
+  }
 });

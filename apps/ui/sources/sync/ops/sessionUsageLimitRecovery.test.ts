@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createSocketIoAckTimeoutError } from '@happier-dev/protocol/rpcErrors';
+import { createSocketIoAckTimeoutError, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 const sessionRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
@@ -25,6 +27,12 @@ vi.mock('@/sync/domains/state/storage', () => ({
         getState: () => storageState.current,
     },
 }));
+
+/** A refresh admits the Home's own presence answer; host-only attribution needs that answer. */
+function refreshedHostMachine() {
+    return createAnsweredMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(),
+        metadata: { ...createMachineFixture().metadata!, host: 'workstation.local' } });
+}
 
 describe('sessionUsageLimitRecovery ops', () => {
     beforeEach(() => {
@@ -201,11 +209,7 @@ describe('sessionUsageLimitRecovery ops', () => {
             storageState.current = {
                 ...storageState.current,
                 machines: {
-                    'machine-1': {
-                        id: 'machine-1',
-                        active: true,
-                        metadata: { host: 'workstation.local' },
-                    },
+                    'machine-1': refreshedHostMachine(),
                 },
             };
         });
@@ -293,11 +297,7 @@ describe('sessionUsageLimitRecovery ops', () => {
             storageState.current = {
                 ...storageState.current,
                 machines: {
-                    'machine-1': {
-                        id: 'machine-1',
-                        active: true,
-                        metadata: { host: 'workstation.local' },
-                    },
+                    'machine-1': refreshedHostMachine(),
                 },
             };
         });
@@ -381,7 +381,7 @@ describe('sessionUsageLimitRecovery ops', () => {
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
-    it('consumes reset credits through the generic usage-limit RPC lane', async () => {
+    it('consumes reset credits through the live Session control', async () => {
         sessionRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'ready', sessionId: 'session-1' });
         const { sessionUsageLimitConsumeResetCredit } = await import('./sessionUsageLimitRecovery');
 
@@ -401,6 +401,75 @@ describe('sessionUsageLimitRecovery ops', () => {
                 issueFingerprint: 'usage-limit:codex:turn-1',
             },
         });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('keeps a lost reset-credit reply uncertain without another attempt (active: %s)', async active => {
+        storageState.current = {
+            sessions: { 'session-1': { active, metadata: { machineId: 'machine-1', path: '/repo' } } },
+            machines: { 'machine-1': { id: 'machine-1', active: true } },
+        };
+        const [issued, other] = active ? [sessionRpcWithServerScopeMock, machineRpcWithServerScopeMock]
+            : [machineRpcWithServerScopeMock, sessionRpcWithServerScopeMock];
+        issued.mockRejectedValueOnce(markRpcRequestDisposition(new Error('reply lost'), 'outcomeUnknown'));
+        const { sessionUsageLimitConsumeResetCredit } = await import('./sessionUsageLimitRecovery');
+
+        await expect(sessionUsageLimitConsumeResetCredit('session-1', { issueFingerprint: 'usage-limit:codex:turn-1' }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown', status: 'outcome_unknown' });
+        expect(issued).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(active
+            ? { method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT }
+            : { operationTimeoutMs: null }));
+        expect(other).not.toHaveBeenCalled();
+    });
+
+    it('can take the stopped Session route after a definite live RPC method refusal', async () => {
+        storageState.current = {
+            sessions: { 'session-1': { active: true, metadata: { machineId: 'machine-1', path: '/repo' } } },
+            machines: { 'machine-1': { id: 'machine-1', active: true } },
+        };
+        sessionRpcWithServerScopeMock.mockRejectedValueOnce(markRpcRequestDisposition(
+            new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND), 'notSent'));
+        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, status: 'ready', sessionId: 'session-1' });
+        const { sessionUsageLimitConsumeResetCredit } = await import('./sessionUsageLimitRecovery');
+
+        await expect(sessionUsageLimitConsumeResetCredit('session-1', { issueFingerprint: 'usage-limit:codex:turn-1' }))
+            .resolves.toMatchObject({ ok: true, status: 'ready' });
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            method: RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, operationTimeoutMs: null,
+        }));
+    });
+
+    it('preserves the typed Machine custody refusal when applying a reset credit', async () => {
+        storageState.current = {
+            sessions: { 'session-1': { active: true, metadata: { machineId: 'machine-1', path: '/repo' } } },
+            machines: { 'machine-1': { id: 'machine-1', active: true } },
+        };
+        sessionRpcWithServerScopeMock.mockRejectedValueOnce(markRpcRequestDisposition(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN, {
+            phase: 'execution_authorization',
+            errorClass: 'RpcError',
+            errorCode: 'custodian_only',
+            httpStatus: null,
+        }), 'notSent'));
+        const { sessionUsageLimitConsumeResetCredit } = await import('./sessionUsageLimitRecovery');
+
+        await expect(sessionUsageLimitConsumeResetCredit('session-1', {
+            provider: 'codex',
+            issueFingerprint: 'usage-limit:codex:turn-1',
+            serverId: 'server-route',
+        })).resolves.toMatchObject({ ok: false, errorCode: 'custodian_only' });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the typed spend outcome from a host that reports unsupported', async () => {
+        storageState.current = {
+            sessions: { 'session-1': { active: true, metadata: { machineId: 'machine-1', path: '/repo' } } },
+            machines: { 'machine-1': { id: 'machine-1', active: true } },
+        };
+        sessionRpcWithServerScopeMock.mockResolvedValueOnce({ ok: false, status: 'unsupported', errorCode: 'outcome_unknown' });
+        const { sessionUsageLimitConsumeResetCredit } = await import('./sessionUsageLimitRecovery');
+
+        await expect(sessionUsageLimitConsumeResetCredit('session-1', { issueFingerprint: 'usage-limit:codex:turn-1' }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown', status: 'outcome_unknown' });
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 

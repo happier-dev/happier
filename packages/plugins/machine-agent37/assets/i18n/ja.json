@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "Agent37 へのアクセスを確認",
+  "plugins.machine.agent37.actions.options": "Agent37 のマシンの選択肢を表示",
+  "plugins.machine.agent37.actions.acquire": "Agent37 のマシンを作成",
+  "plugins.machine.agent37.actions.reconcile": "Agent37 のマシンを復旧",
+  "plugins.machine.agent37.actions.bootstrap": "Agent37 のゲスト環境を準備",
+  "plugins.machine.agent37.actions.inspect": "Agent37 のマシンを確認",
+  "plugins.machine.agent37.actions.power": "Agent37 のマシンを停止または起動",
+  "plugins.machine.agent37.actions.destroy": "Agent37 のマシンを削除",
+  "plugins.machine.agent37.actions.prepare-build": "Agent37 の準備済みテンプレートを作成",
+  "plugins.machine.agent37.actions.prepare-inspect": "Agent37 の準備済みテンプレートを確認",
+  "plugins.machine.agent37.actions.prepare-destroy": "Agent37 の準備済みテンプレートを削除",
+  "plugins.machine.agent37.actions.exec": "Agent37 のゲスト環境でコマンドを実行",
+  "plugins.machine.agent37.actions.put-file": "Agent37 のゲスト環境にファイルを書き込む"
+}

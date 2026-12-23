@@ -1,10 +1,15 @@
 import { resolveDeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
+import {
+  consumeDeploymentProposedServiceEditDraft,
+  deploymentEnvironmentRoute,
+  storeDeploymentProposedServiceEditDraft,
+} from '@/components/projects/deployments/deploymentNavigation';
 import {
   createPluginSurfaceHostApiError,
   type PluginSurfaceHostApiMethodHandler,
@@ -75,24 +80,68 @@ export function createPluginSurfaceOpenDeploymentHandler(
         'deployment_environment_unavailable',
       ]);
     }
+    const proposedEdit = payload.data.proposedServiceEdit;
+    if (proposedEdit !== undefined) {
+      if (
+        proposedEdit.expectedRevision !== undefined &&
+        detail.environment.revision !== proposedEdit.expectedRevision
+      ) {
+        return createPluginSurfaceHostApiError(
+          'deployment_conflict',
+          ['deployment_conflict'],
+          readDeploymentFailureRecoveryV1('deployment_conflict').remedy,
+          {
+            details: {
+              ok: false,
+              error: 'deployment_conflict',
+              expectedRevision: proposedEdit.expectedRevision,
+              currentRevision: detail.environment.revision,
+            },
+            effectAttempted: false,
+          },
+        );
+      }
+    }
+    const pinnedProposedServiceEdit = proposedEdit
+      ? {
+          expectedRevision: proposedEdit.expectedRevision ?? detail.environment.revision,
+          edit: proposedEdit.edit,
+          ...(proposedEdit.redeploy === undefined ? {} : { redeploy: proposedEdit.redeploy }),
+        }
+      : undefined;
+    const proposedServiceEditDraftId = pinnedProposedServiceEdit
+      ? storeDeploymentProposedServiceEditDraft({
+          serverId,
+          environmentId: detail.environment.id,
+          proposedServiceEdit: pinnedProposedServiceEdit,
+        })
+      : undefined;
     const destination = resolveDeploymentEnvironmentDestinationV1({
       tab: payload.data.tab,
       section: payload.data.section,
     });
-    input.navigate(
-      deploymentEnvironmentRoute({
-        serverId,
-        projectSourceId: detail.environment.projectSourceId,
-        environmentId: detail.environment.id,
-        ...(payload.data.receiptId
-          ? { deploymentId: payload.data.receiptId }
-          : {}),
-        ...(destination.tab === 'overview' ? {} : { tab: destination.tab }),
-        ...(destination.section === null
-          ? {}
-          : { section: destination.section }),
-      }),
-    );
+    try {
+      input.navigate(
+        deploymentEnvironmentRoute({
+          serverId,
+          projectSourceId: detail.environment.projectSourceId,
+          environmentId: detail.environment.id,
+          ...(payload.data.receiptId
+            ? { deploymentId: payload.data.receiptId }
+            : {}),
+          ...(destination.tab === 'overview' ? {} : { tab: destination.tab }),
+          ...(destination.section === null
+            ? {}
+            : { section: destination.section }),
+          ...(proposedServiceEditDraftId
+            ? { proposedServiceEditDraftId }
+            : {}),
+        }),
+      );
+    } catch (error) {
+      consumeDeploymentProposedServiceEditDraft(proposedServiceEditDraftId);
+      throw error;
+    }
     return null;
   };
 }

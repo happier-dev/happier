@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from '../../apps/stack/scripts/utils/dev_targets/mutagen_ignore_paths.mjs';
 import { liveBoardArchives, postBoardEntry } from './postBoardEntry.mjs';
+import { watchBoard } from './watchBoard.mjs';
 
 const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
 const run = promisify(execFile);
@@ -66,11 +67,11 @@ test('accepts a directed informational rolling verdict without an action address
 
 test('a rolling verdict key is published only once, including after rotation', async t => {
   const { directory, board, entryFile } = await fixture(t);
-  const entry = (time, kind, digest) => `### 2026-11-02 ${time} UTC — P03-COMMIT-CHECKS → ROLLING-CHECKS-1207 — ${kind} — Worker verdict\n\n- One row.\n\n<!-- rolling-verdict:${digest} -->\n`;
+  const entry = (time, kind, digest, sender = 'P03-COMMIT-CHECKS') => `### 2026-11-02 ${time} UTC — ${sender} → ROLLING-CHECKS-1207 — ${kind} — Worker verdict\n\n- One row.\n\n<!-- rolling-verdict:${digest} -->\n`;
   const repeated = path.join(directory, 'repeated.md');
   const same = 'a'.repeat(64);
   await fs.writeFile(entryFile, entry('12:00', 'HOLD', same));
-  await fs.writeFile(repeated, entry('13:00', 'INFO', same));
+  await fs.writeFile(repeated, entry('13:00', 'ASK', same, 'ROLLING-VERIFIER-1208'));
   await Promise.all([postBoardEntry(board, entryFile), postBoardEntry(board, repeated)]);
   assert.equal((await fs.readFile(board, 'utf8')).split('— Worker verdict').length - 1, 1);
   await fs.writeFile(entryFile, entry('14:00', 'INFO', 'b'.repeat(64)));
@@ -632,6 +633,111 @@ test('action addressees need a recent post or a roster entry and receive live su
 
 const utcHeading = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
 const DAY = 24 * 60 * 60_000;
+
+test('action addressees with ended status are refused with their orchestrator', async t => {
+  const now = Date.now();
+  const heading = (minutesAgo, sender, subject) =>
+    `### ${utcHeading(now - minutesAgo * 60_000)} UTC — ${sender} → Voice ORCH (info) — CLAIM — ${subject}\n\n`;
+  const f = await fixture(t, header
+    + heading(1, 'VOICE-DONE', 'DONE: verified')
+    + heading(2, 'VOICE-RESUMED', 'Back in progress')
+    + heading(10, 'VOICE-DONE', 'Working on it')
+    + heading(5, 'VOICE-RESUMED', 'PARKED: waiting')
+    + heading(3, 'VOICE-PARKED', 'PARKED: handed back')
+    + heading(4, 'Voice ORCH', 'Ready to route'));
+  await seed(f.directory, {
+    '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md':
+      '# Active lanes\n\n## Voice ORCH\n\n- VOICE-DONE\n- VOICE-RESUMED\n- VOICE-REPORT\n',
+    '.project/plans/program/lanes/VOICE-REPORT.md': 'STATUS: PARKED — see Voice ORCH\n',
+  });
+  await refused(f, 'Writer → VOICE-DONE (act) — ASK — refresh', /VOICE-DONE.*DONE.*Voice ORCH \(act\)/u);
+  await refused(f, 'Writer → VOICE-PARKED (act), VOICE-RESUMED (act) — ASK — refresh',
+    /VOICE-PARKED.*PARKED.*Voice ORCH \(act\)/u);
+  await refused(f, 'Writer → VOICE-REPORT (act) — ASK — refresh', /VOICE-REPORT.*PARKED.*Voice ORCH \(act\)/u);
+  await post(f, 'Writer → VOICE-RESUMED (act), VOICE-DONE (info), Voice ORCH (act) — ASK — refresh');
+});
+
+test('rolling generated attribution sends one actionable verdict to a live lane or its fallback', async t => {
+  const stamp = utcHeading(Date.now() - 60_000);
+  const f = await fixture(t, header + ['P03 ORCH', 'SDK-AUTHOR', 'SDK-OLD', 'SDK-OLD (fresh)'].map(sender =>
+    `### ${stamp} UTC — ${sender} → P03 ORCH — CLAIM — ${sender === 'SDK-OLD' ? 'PARKED: handed back' : 'active'}\n\n`).join(''));
+  const subject = 'Rolling generated outputs RED at 751a7174b22';
+  const detail = 'missing export: packages/plugin-sdk/src/actions/dtos/sessionPresetsActionDtos.generated.ts imports { ActionDtoShape_834c0096a5e93cd8 } from ./pluginActionDtoShapes.generated.js';
+  for (const [lane, expected, key] of [
+    ['SDK-AUTHOR', 'SDK-AUTHOR', 'a'],
+    ['SDK-OLD', 'SDK-OLD (fresh)', 'b'],
+    ['ROLLING-CHECKS-1207', 'P03 ORCH', 'c'],
+    ['P03 ORCH', 'P03 ORCH', 'd'],
+  ]) {
+    const heading = `### ${stamp} UTC — P03-COMMIT-CHECKS → ${lane} — URGENT — ${subject}`;
+    await fs.writeFile(f.entryFile, `${heading}\n\n${detail}\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await postBoardEntry(f.board, f.entryFile);
+    await postBoardEntry(f.board, f.entryFile);
+    const board = await fs.readFile(f.board, 'utf8');
+    assert.equal(board.split(key.repeat(64)).length, 2);
+    assert.ok(board.includes(heading.replace(`→ ${lane} —`, `→ ${expected} (act) —`) + '\n\n' + detail), board);
+  }
+  await fs.writeFile(f.entryFile, `### ${stamp} UTC — P03-COMMIT-CHECKS → SDK-AUTHOR — URGENT — Unrelated warning\n\n<!-- rolling-verdict:${'e'.repeat(64)} -->\n`);
+  await postBoardEntry(f.board, f.entryFile);
+  assert.match(await fs.readFile(f.board, 'utf8'), /→ SDK-AUTHOR — URGENT — Unrelated warning/u);
+});
+
+test('rolling type attribution reaches its origin lane or live successor or orchestrator', { timeout: 10_000 }, async t => {
+  const now = Date.now();
+  const boardOwnerPost = `### ${utcHeading(now - 60_000)} UTC — PACKAGES-ORCH → P03 ORCH — CLAIM — coordinating packages\n\n`;
+  const parked = `### ${utcHeading(now - 120_000)} UTC — PACKAGES-PARKED → PACKAGES-ORCH — CLAIM — PARKED: handing back\n\n`;
+  const successor = `### ${utcHeading(now - 180_000)} UTC — PACKAGES-PARKED (fresh) → PACKAGES-ORCH — CLAIM — taking over\n\n`;
+  const f = await fixture(t, header + boardOwnerPost + parked + successor);
+  await seed(f.directory, {
+    '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md':
+      '# Active lanes\n\n## PACKAGES-ORCH\n\n- PACKAGES-DONE\n- PACKAGES-ACTIVE\n- PACKAGES-PARKED\n',
+    '.project/plans/program/lanes/PACKAGES-DONE.md': 'STATUS: DONE — handed back\n',
+  });
+  const routes = [
+    ['PACKAGES-ACTIVE', 'PACKAGES-ACTIVE', 'a'],
+    ['PACKAGES-DONE', 'PACKAGES-ORCH', 'b'],
+    ['PACKAGES-PARKED', 'PACKAGES-PARKED (fresh)', 'c'],
+  ];
+  const expectedDeliveries = [];
+  for (const [lane, expected, key] of routes) {
+    const heading = `### ${utcHeading(now)} UTC — ROLLING-VERIFIER-1208 → ${lane} — ASK — Please fix forward abcdef12345`;
+    const row = 'packages/leaf/src/index.ts(1,14): TS2322 wrong assignment';
+    await fs.writeFile(f.entryFile, `${heading}\n\n- ${lane}: fix forward: the rolling HEAD typecheck attributes an error.\n- ${row}\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+    const latest = (await fs.readFile(f.board, 'utf8')).split('\n### ')[1];
+    expectedDeliveries.unshift(heading.replace(`→ ${lane} —`, `→ ${expected} (act) —`));
+    assert.ok(latest.includes(row));
+    assert.ok(latest.includes(lane), 'the originating lane is kept in the notice');
+  }
+  const delivered = [];
+  const watcher = new AbortController();
+  const names = [...new Set(routes.flatMap(([origin, expected]) => [origin, expected]))];
+  await watchBoard(['--board', f.board, '--seen', path.join(f.directory, 'attribution-seen.jsonl'),
+    '--wake-on-backlog', '--action-only', ...names.flatMap(name => ['--name', name])], {
+    signal: AbortSignal.any([watcher.signal, t.signal]),
+    onActions: headings => { delivered.push(...headings); watcher.abort(); },
+  });
+  assert.deepEqual(delivered, expectedDeliveries);
+  await refused(f, 'Writer → PACKAGES-DONE — ASK — ordinary manual request', /PACKAGES-DONE.*ended/s);
+
+  // The other type-check notices take the same route. A lane that never named its orchestrator is
+  // routed by the lanes that report in the same folder.
+  await seed(f.directory, {
+    '.project/plans/program/lanes/PACKAGES-SILENT.md': 'STATUS: DONE — handed back\n',
+    '.project/plans/program/lanes/PACKAGES-ACTIVE.md': 'IN PROGRESS\n',
+  });
+  for (const [sender, kind, subject, key] of [
+    ['P03-COMMIT-CHECKS', 'URGENT', '2 new type error(s) at abcdef12345', 'd'],
+    ['P03-COMMIT-CHECKS', 'URGENT', 'Your commit calls code that is not on v0.3: spare', 'e'],
+    ['ROLLING-VERIFIER-1208', 'CLAIM', 'Rolling new diagnostics for apps/cli at abcdef12345', 'f'],
+  ]) {
+    await fs.writeFile(f.entryFile, `### ${utcHeading(now)} UTC — ${sender} → PACKAGES-SILENT — ${kind} — ${subject}\n\n- PACKAGES-SILENT: fix forward.\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+    const latest = (await fs.readFile(f.board, 'utf8')).split('\n### ')[1];
+    assert.match(latest, / → PACKAGES-ORCH \(act\) — /u);
+    assert.ok(latest.includes('PACKAGES-SILENT'));
+  }
+});
 
 test('the first post after a UTC day boundary archives posts before the previous UTC day, once', async t => {
   const now = Date.now();

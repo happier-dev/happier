@@ -3,7 +3,14 @@
   "channels.telegram.setup.description": "Wähle den Connected Account des Telegram-Bots aus, der verifiziert werden soll.",
   "channels.telegram.setup.submit": "Bot verifizieren",
   "channels.telegram.setup.credential": "Telegram-Bot-Account",
-  "channels.telegram.setup.credential.description": "Wähle den vorhandenen Connected Account des Telegram-Bots aus; Bot-Token werden hier niemals eingegeben.",
+  "channels.telegram.setup.credential.description": "Wähle den vorhandenen Connected Account des Telegram-Bots aus.",
+  "channels.telegram.setup.transport": "Nachrichten empfangen",
+  "channels.telegram.setup.transport.poll": "Telegram abfragen",
+  "channels.telegram.setup.transport.webhooks": "Webhooks empfangen",
+  "channels.telegram.setup.directChat": "ID des privaten Telegram-Chats",
+  "channels.telegram.setup.directChat.description": "Öffne den privaten Chat mit deinem Bot, sende /start und gib dann die numerische ID dieses Chats ein.",
+  "channels.telegram.setup.statusNoticeToken": "Telegram-Bot-Token",
+  "channels.telegram.setup.statusNoticeToken.placeholder": "Token von @BotFather einfügen",
   "channels.telegram.remediation.title": "Telegram-Webhook entfernen",
   "channels.telegram.remediation.description": "Wähle den Telegram-Bot aus, dessen Webhook du entfernen möchtest.",
   "channels.telegram.remediation.submit": "Weiter",
@@ -14,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "Diesen Chat verwenden",
   "channels.telegram.automation.setup.credential": "Telegram-Bot-Account",
   "channels.telegram.automation.setup.chat": "Chat-ID",
-  "channels.telegram.automation.setup.chat.description": "Die numerische ID des Telegram-Chats oder ein @channelusername, den der Bot erreichen kann."
+  "channels.telegram.automation.setup.chat.description": "Die numerische ID des Telegram-Chats oder ein @channelusername, den der Bot erreichen kann.",
+  "plugins.channel.telegram.actions.notifications.setup": "Ziel für Telegram-Benachrichtigungen auswählen",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "Telegram-Kanäle einrichten",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "Telegram-Webhook entfernen",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "Telegram-Kanalverbindung testen",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Telegram-Chat als Ziel ermitteln"
 }

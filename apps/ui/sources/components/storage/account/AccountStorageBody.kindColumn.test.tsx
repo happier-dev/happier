@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageInventoryItemV1, StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -57,7 +58,7 @@ function textOf(node: ReactTestInstance | null): string {
   return node.children.map((child) => (typeof child === 'string' ? child : textOf(child))).join('|');
 }
 
-async function renderTable(filter: AccountStorageItemFilter, header: AccountStorageArtifactHeader = null) {
+async function renderTable(filter: AccountStorageItemFilter, header: AccountStorageArtifactHeader = null, width = 1200) {
   const projected = projectAccountStorageItems(PAGE, new Map([[UNNAMED, header]]));
   const items = filter === 'all' ? projected : projected.filter((item) => item.kind === filter);
   const screen = await renderScreen(
@@ -69,7 +70,7 @@ async function renderTable(filter: AccountStorageItemFilter, header: AccountStor
   await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
   await act(async () => {
     invokeTestInstanceHandler(screen.findHostByTestId('storage:collection:stage'), 'onLayout',
-      { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 800 } } });
+      { nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } });
   });
   return screen;
 }
@@ -90,6 +91,34 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
       expect(row.indexOf(UNTITLED)).toBeLessThan(row.indexOf(ARTIFACT_KIND));
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('names an Artifact the browser does not list (an Account notice) by its title and fills Kind', async () => {
+    // Every new Account holds Account notices: readable headers with a title and no Artifact browser row.
+    const notice = { ...VIEW_ONLY_HEADER, title: 'Welcome to Happier', rawHeader: { kind: 'account_notice.v1' } };
+    const screen = await renderTable('all', notice);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
+      const row = textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|');
+      expect(row).toContain('Welcome to Happier');
+      expect(row.filter((text) => text === ARTIFACT_KIND)).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('names that Account notice the same way on a phone, with its kind on the line (J56)', async () => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    const notice = { ...VIEW_ONLY_HEADER, title: 'Welcome to Happier', rawHeader: { kind: 'account_notice.v1' } };
+    const screen = await renderTable('all', notice, 358);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}:line`)).not.toBeNull());
+      expect(textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|')).toContain('Welcome to Happier');
+      expect(textOf(screen.findHostByTestId(`storage:item:${UNNAMED}:line`))).toBe(ARTIFACT_KIND);
+    } finally {
+      await screen.unmount();
+      vi.restoreAllMocks();
     }
   });
 

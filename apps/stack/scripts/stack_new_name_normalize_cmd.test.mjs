@@ -1,14 +1,64 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { setupStackNewMonorepoFixture } from './testkit/stack_new_monorepo_testkit.mjs';
 import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
+import { writeLoggedJsonBin, buildStackHarnessEnv } from './testkit/core/fake_bin_harness.mjs';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import { ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { resolveRepoStackIdentity } from './utils/stack/repo_stack_identity.mjs';
 import { writeJsonAtomic } from './utils/fs/json.mjs';
 import { parseEnvToObject } from './utils/env/dotenv.mjs';
 import { resolveControlledRuntimePlacement, resolveControlledQaBrowserTarget } from './utils/dev_targets/service_placement.mjs';
+
+test('stack start refuses a strict server pin before creating local runtime infrastructure', async t => {
+  const fixture = await setupStackNewMonorepoFixture({ importMetaUrl: import.meta.url, t });
+  const repoDir = await fixture.createMonorepoCheckout('main', { includeServerPrisma: true });
+  const stackName = 'pinned-server';
+  const stackDir = join(fixture.storageDir, stackName);
+  await mkdir(stackDir, { recursive: true });
+  await writeFile(join(stackDir, 'env'), [
+    'HAPPIER_STACK_SERVER_COMPONENT=happier-server',
+    'HAPPIER_STACK_MANAGED_INFRA=1',
+    'HAPPIER_STACK_NO_DEV_TARGETS=1',
+    'HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK=producer',
+    'HAPPIER_STACK_RUNTIME_MODE=source',
+    `HAPPIER_STACK_REPO_DIR=${repoDir}`,
+  ].join('\n') + '\n');
+  await writeJsonAtomic(join(stackDir, 'dev-targets.json'), {
+    version: 3,
+    targets: [{ name: 'nl2', platform: 'posix', ssh: 'u7-placement-fixture.invalid', repoDir: '/mirror', cliHomeDir: '/state' }],
+    runtimePlacement: { server: { mode: 'prefer-target', target: 'nl2', fallback: 'error' } },
+  });
+  const log = join(fixture.tmp, 'docker.jsonl');
+  const docker = writeLoggedJsonBin({ root: fixture.tmp, name: 'docker', logEnvVar: 'DOCKER_LOG', body: 'process.exitCode = 1;' });
+  const script = join(fixture.rootDir, 'scripts', 'stack.mjs');
+  const args = ['--restart', '--no-browser', '--no-ui', '--no-daemon'];
+  const env = buildStackHarnessEnv({
+    baseEnv: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.tmp, repoDir }),
+    binDirs: [docker.binDir],
+    extraEnv: {
+      DOCKER_LOG: log,
+      HAPPIER_DEV_TARGET_EXECUTION: '0',
+      HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
+      HAPPIER_STACK_DOCKER_AUTOSTART: '0',
+      HAPPIER_STACK_PRISMA_MIGRATE: '0',
+    },
+  });
+  const before = (await readdir(stackDir)).sort();
+  for (const { runtimeArgs, refusal } of [
+    { runtimeArgs: ['--', '--runtime=source'], refusal: 'HAPPIER_STACK_NO_DEV_TARGETS' },
+    { runtimeArgs: ['--source'], refusal: 'local source runtime' },
+    { runtimeArgs: ['--runtime=source', '--no-dev-targets'], refusal: '--no-dev-targets' },
+  ]) {
+    const result = await runNodeCapture([script, 'start', stackName, ...runtimeArgs, ...args], { env });
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, new RegExp(`${refusal}.*persisted remote server placement.*nl2`));
+    assert.deepEqual((await readdir(stackDir)).sort(), before);
+    await assert.rejects(readFile(log), { code: 'ENOENT' });
+  }
+});
 
 test('hstack stack new normalizes stack names across valid and punctuation-heavy inputs', async (t) => {
   const fixture = await setupStackNewMonorepoFixture({

@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Entorns aïllats al núvol sota demanda",
   "machineModal.presentation.ready": "Compte connectat",
   "machineModal.presentation.unavailable": "Compte no disponible",
-  "machineModal.presentation.customSize": "Mida personalitzada"
+  "machineModal.presentation.customSize": "Mida personalitzada",
+  "plugins.machine.modal.actions.check": "Comprova la disponibilitat de Modal",
+  "plugins.machine.modal.actions.options": "Consulta les opcions de Modal",
+  "plugins.machine.modal.actions.acquire": "Aprovisiona un Modal Sandbox de durada limitada",
+  "plugins.machine.modal.actions.reconcile": "Recupera el Modal Sandbox conservat",
+  "plugins.machine.modal.actions.bootstrap": "Resol el transport privat d'arrencada de Modal",
+  "plugins.machine.modal.actions.inspect": "Inspecciona el Modal Sandbox conservat",
+  "plugins.machine.modal.actions.destroy": "Finalitza el Modal Sandbox concret",
+  "plugins.machine.modal.actions.prepare-build": "Prepara una imatge de Modal",
+  "plugins.machine.modal.actions.prepare-inspect": "Inspecciona la imatge preparada de Modal",
+  "plugins.machine.modal.actions.prepare-destroy": "Suprimeix la imatge preparada de Modal",
+  "plugins.machine.modal.actions.exec": "Executa l'E/S privada d'arrencada de Modal",
+  "plugins.machine.modal.actions.put-file": "Escriu el fitxer privat d'arrencada de Modal"
 }

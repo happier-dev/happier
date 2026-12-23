@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { compareDatabaseStatsCountersV1 } from '../statsComparisons.js';
 import {
     DatabaseOperationInputV1Schema,
     type DatabaseRelationStructureV1,
@@ -6,7 +7,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import {
     compileMysqlEdit, compileMysqlFilter, compileMysqlRowsRead, decodeMysqlResult, decodeMysqlRowsRead,
-    mysqlParameter, quoteMysqlIdentifier, type MysqlCompiledStatement, type MysqlNativeField,
+    executeMysqlOperation, mysqlParameter, quoteMysqlIdentifier, type MysqlCompiledStatement, type MysqlNativeField,
 } from './operations.js';
 
 const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 's' } as const;
@@ -22,6 +23,44 @@ const metadata: DatabaseRelationStructureV1 = {
 const field = (name: string, columnType: number, characterSet = 45): MysqlNativeField => ({ name, columnType, characterSet });
 
 describe('MySQL pure execution semantics', () => {
+    it('compares samples of the same native MySQL digest generation and refuses a recreated digest', async () => {
+        const key = 'app:digest';
+        const source = { database: 'app', intervalBasis: { bindingKey: 'fixture', databaseIdentity: 'app', selectionKey: 'statements' } };
+        let observedAtMs = 1000;
+        const sample = async (calls: string, generation: string) => {
+            // Return the native driver's digest row, with the generation only when requested in SQL.
+            const result = await executeMysqlOperation({ operation: 'stats.read', target,
+                request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } },
+            }, async ({ text }) => {
+                const names = ['key', 'database', 'calls', 'total_time_ps', 'rows', 'instrumentation_enabled'];
+                const row = [key, 'app', calls, '1000000000', calls, 1];
+                if (text.includes('AS stats_started_at')) {
+                    names.push('stats_started_at');
+                    row.push(generation);
+                }
+                return { fields: names.map(name => field(name, 253)), rows: [row] };
+            }, { dialect: 'mysql', stats: source });
+            if (!result.ok || result.operation !== 'stats.read' || result.observation.status !== 'available' || result.observation.group !== 'statements') {
+                throw new Error('Expected native MySQL statement counters');
+            }
+            const { coverage, intervalBasis, data } = result.observation;
+            expect(coverage.status).toBe('complete');
+            expect(intervalBasis.rowResetMarkers?.[key]).toBe(generation);
+            return { engineId: 'mysql', observedAtMs: observedAtMs++, coverage, intervalBasis, rows: data.map(row => ({
+                key: row.key, calls: row.calls!, totalTimeMs: row.totalTimeMs!, rows: row.rows!,
+            })) };
+        };
+        const before = await sample('7', '1797614931.200001');
+        const after = await sample('8', '1797614931.200001');
+        const reset = await sample('8', '1797614931.200002');
+        const same = compareDatabaseStatsCountersV1(before, after);
+        expect(same.status).toBe('available');
+        if (same.status !== 'available') throw new Error('Expected one extra call');
+        expect(same.rows[0]?.calls).toBe('1');
+        const recreated = compareDatabaseStatsCountersV1(after, reset);
+        expect(recreated.status).toBe('unavailable');
+    });
+
     it('retains duplicate labels, empty-result fields, exact numbers, raw JSON, temporal strings, NULL and binary', () => {
         const fields = [field('x', 8), field('x', 253), field('empty', 253), field('json', 245), field('decimal', 246),
             field('bytes', 252, 63), field('time', 12), field('bit', 16, 63), field('tiny', 1)];

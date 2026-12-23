@@ -378,7 +378,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             add('group:agents', () => <CollectionListGroupLabel title={t('connectedServicesCollection.agentSignInGroup')} first />);
             for (const service of visibleAgentServices) addService(service, service.sheet.accounts.length > 0, false);
             addDraftOnlyService('agents');
-        } else if (!narrowed) {
+        } else if (!narrowed && accountCount === 0) {
             add('empty', () => <Text style={styles.quiet}>{t('connectedServicesCollection.railEmpty')}</Text>);
         }
         // A multi-provider pool spans services, so a condition on one service's accounts leaves it out.
@@ -563,7 +563,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         }
         return rows;
     }, [
-        draftAccountServiceKey, draftPoolServiceKey, draftTitles, expandedAccountServiceKey, filterActive,
+        accountCount, draftAccountServiceKey, draftPoolServiceKey, draftTitles, expandedAccountServiceKey, filterActive,
         gatewayDraft, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
         model, narrowed, needle, npmProfilesVisible, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
         multiProviderPoolDraft, multiProviderPools, onOpenIndex, onOpenMultiProviderPool, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,

@@ -7,23 +7,23 @@ describe('Summary model catalog projection', () => {
         const models = [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }, { id: 'third', name: 'Third' }];
         const keyWork = vi.spyOn(targets, 'buildBackendTargetKeyV2');
         try {
-            const first = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'codex' }, models });
+            const first = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'codex' }, models });
             expect.soft(keyWork.mock.calls.length).toBe(1);
             keyWork.mockClear();
-            const changed = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'claude' }, models });
+            const changed = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'claude' }, models });
             expect.soft(keyWork.mock.calls.length).toBe(1);
             expect(new Set(first.map(profile => profile.modelSelector?.backendTargetKey))).toEqual(new Set(['agent:happier.agent.codex/codex']));
             expect(new Set(changed.map(profile => profile.modelSelector?.backendTargetKey))).toEqual(new Set(['agent:happier.agent.claude/claude']));
         } finally { keyWork.mockRestore(); }
     });
     it('does not invent a supported runtime default when only an exact named model is offered', () => {
-        const profiles = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'codex' },
+        const profiles = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'codex' },
             models: [{ id: 'offered', name: 'Offered' }], agentFormats: ['json'] });
         expect(profiles.map(profile => profile.modelSelector?.modelId)).toEqual(['offered']);
         expect(profiles[0]?.structuredOutput).toBe('supported');
     });
     it('keeps explicit unsupported truth, including actual offered default descriptors', () => {
-        const profiles = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'codex' },
+        const profiles = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'codex' },
             models: [{ id: 'default', name: 'Actual default', capabilities: { structuredOutput: 'unsupported' } }],
             agentFormats: ['json'] });
         expect(profiles[0]).toMatchObject({ structuredOutput: 'unsupported' });

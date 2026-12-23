@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  resolveConfiguredSessionMediaTransferTarget,
+  createSessionMediaTransferTargetResolver,
   normalizeSessionMediaWorkspaceRelativeDir,
-  resolveSessionMediaTransferTarget,
 } from './resolveSessionMediaTransferTarget';
 
 describe('resolveSessionMediaTransferTarget', () => {
@@ -21,32 +20,32 @@ describe('resolveSessionMediaTransferTarget', () => {
       vcsIgnoreWritesEnabled: true,
     } as const;
 
-    expect(resolveSessionMediaTransferTarget({ config, tempUploadRoot: '/tmp/uploads', category: 'generated' })).toEqual({
+    const resolveMediaTarget = createSessionMediaTransferTargetResolver();
+    expect(resolveMediaTarget({ config, workingDirectory: '/repo', category: 'generated' })).toMatchObject({ success: true, target: {
       uploadBasePath: '.happier/uploads/generated',
       additionalAllowedReadDirs: [],
       additionalAllowedWriteDirs: [],
-    });
-    expect(resolveSessionMediaTransferTarget({ config, tempUploadRoot: '/tmp/uploads', category: 'artifacts' })).toEqual({
+    } });
+    expect(resolveMediaTarget({ config, workingDirectory: '/repo', category: 'artifacts' })).toMatchObject({ success: true, target: {
       uploadBasePath: '.happier/uploads/artifacts',
       additionalAllowedReadDirs: [],
       additionalAllowedWriteDirs: [],
-    });
-    expect(resolveSessionMediaTransferTarget({ config, tempUploadRoot: '/tmp/uploads', category: 'messages' })).toEqual({
+    } });
+    expect(resolveMediaTarget({ config, workingDirectory: '/repo', category: 'messages' })).toMatchObject({ success: true, target: {
       uploadBasePath: '.happier/uploads/messages',
       additionalAllowedReadDirs: [],
       additionalAllowedWriteDirs: [],
-    });
+    } });
   });
 
   it('rejects durable generated media outside workspace storage', () => {
-    const result = resolveConfiguredSessionMediaTransferTarget({
+    const result = createSessionMediaTransferTargetResolver()({
       config: {
         uploadLocation: 'os_temp',
         workspaceRelativeDir: '.happier/uploads',
         vcsIgnoreStrategy: 'none',
         vcsIgnoreWritesEnabled: false,
       },
-      tempUploadRoot: '/tmp/happier/uploads/session-1',
       workingDirectory: '/repo',
       category: 'generated',
     });

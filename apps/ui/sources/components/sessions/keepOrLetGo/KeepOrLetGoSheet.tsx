@@ -495,7 +495,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     }, [navigateToSession, onClose, view]);
 
     const handleDone = React.useCallback(() => {
-        if (view && !preview) dismissLeavingNotice(view.serverId, { through: view.newestLeavesAt });
+        if (view && !preview) dismissLeavingNotice(view.serverId, { through: view.newestLeavesAt, batchId: view.batchId });
         onClose();
     }, [onClose, preview, view]);
 

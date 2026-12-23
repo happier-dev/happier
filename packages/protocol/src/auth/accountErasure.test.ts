@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema } from './accountErasure.js';
+import { ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS } from '../actions/accountLifecycleActionFamily.js';
+import { ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from './accountErasure.js';
 describe('AccountErasureRequestV1Schema', () => {
   it('accepts only exact confirmation and no Account selector', () => {
     expect(AccountErasureRequestV1Schema.parse({ confirmation: 'DELETE' })).toEqual({ confirmation: 'DELETE' });
@@ -22,5 +23,18 @@ describe('store cancellation review', () => {
       storeCancellations: [{ store: 'play_store', url: 'https://play.google.com/store/account/subscriptions' }],
     })).toMatchObject({ error: 'account_erasure_store_cancellation_review_required',
       storeCancellations: [{ store: 'play_store' }] });
+  });
+});
+
+describe('Account erasure completion', () => {
+  it('distinguishes confirmed physical deletion from unfinished outside cleanup', () => {
+    const deleted = { status: 'deleted', unconfirmedExternalSteps: ['billing', 'private_repair'] };
+    expect(AccountErasureResponseV1Schema.parse(deleted)).toEqual(deleted);
+    const localCleanupPending = { ...deleted, status: 'deleted_cleanup_pending', manualRevokeNotice: 'Review connected providers' };
+    expect(ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS['account.delete'].parse(localCleanupPending)).toEqual(localCleanupPending);
+    expect(AccountErasureResponseV1Schema.safeParse({ status: 'deleted' }).success).toBe(false);
+    expect(AccountErasureResponseV1Schema.safeParse({
+      status: 'deleted', unconfirmedExternalSteps: ['arbitrary provider error'],
+    }).success).toBe(false);
   });
 });

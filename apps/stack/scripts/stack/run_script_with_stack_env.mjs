@@ -65,7 +65,7 @@ import { beginPendingSourceStart, SOURCE_START_SUPERSEDED_MARKER, supersededErro
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
-import { restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
+import { recordSourceSelectionRollback, restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv, resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
 import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
@@ -145,15 +145,13 @@ export function shouldAttachToLiveBackgroundRuntime({
 
 function shouldAwaitRequestedDaemonForBackgroundStart({
   stackName,
-  scriptPath,
-  args = [],
+  daemonRequested,
   env = {},
   internalServerUrl = '',
   runtimeState = null,
   serverReadiness = null,
 } = {}) {
-  if (scriptPath !== 'run.mjs' && scriptPath !== 'dev.mjs') return false;
-  if (!resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') })) return false;
+  if (!daemonRequested) return false;
   // A separate native host must publish its connection before login can use
   // it. Its sign-in requirement settles readiness without a running daemon.
   if (resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon').target) return true;
@@ -221,18 +219,22 @@ export async function waitForBackgroundStackReadiness({
       defaultPublicUrl: readinessServerUrl,
     } })
     : { startServer: true };
-  let serverPublished = !expectedRuntimeState || !serverConnection.startServer;
+  const daemonRequested = (scriptPath === 'dev.mjs' || scriptPath === 'run.mjs')
+    && resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') });
+  const externalServer = !serverConnection.startServer;
+  // An external Home can already answer before the runner has admitted the
+  // launch and published the daemon's placement with its server connection.
+  let serverPublished = !expectedRuntimeState || (externalServer && !daemonRequested);
   let serverReadiness;
-  let awaitDaemon = false;
   if (serverPublished) {
     serverReadiness = await waitForServerReadyImpl(readinessServerUrl, {
       timeoutMs: readyTimeoutMs, intervalMs: 300, env, cliHomeDir,
     });
-    awaitDaemon = shouldAwaitRequestedDaemonForBackgroundStart({
-      stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl,
+    if (!shouldAwaitRequestedDaemonForBackgroundStart({
+      stackName, daemonRequested, env, internalServerUrl: readinessServerUrl,
+      runtimeState: daemonRequested ? await readStackRuntimeStateFile(runtimeStatePath) : null,
       serverReadiness,
-    });
-    if (!awaitDaemon) return withoutDaemon(serverReadiness);
+    })) return withoutDaemon(serverReadiness);
   }
 
   // Build admission owns preparation's lifetime. Only begin the daemon
@@ -267,7 +269,8 @@ export async function waitForBackgroundStackReadiness({
   let lastObservation = null;
   while (true) {
     if (typeof isRunnerAlive === 'function' && !isRunnerAlive()) {
-      throw new Error(`[stack] ${stackName}: runner exited before ${serverPublished ? 'requested daemon readiness' : 'server ownership'} was published.`);
+      const awaiting = serverPublished ? 'requested daemon readiness' : externalServer ? 'runtime placement' : 'server ownership';
+      throw new Error(`[stack] ${stackName}: runner exited before ${awaiting} was published.`);
     }
 
     const now = Date.now();
@@ -280,14 +283,14 @@ export async function waitForBackgroundStackReadiness({
     if (!serverPublished) {
       // The native supervisor owns remote authentication and loaded identity.
       // Consume that publication instead of probing with the controller's home.
-      const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState);
+      const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState, 'server', { externalServer });
       if (publication.status === 'failed') throw publication.error;
       if (publication.status === 'pending') {
         const remainingMs = observesSourcePreparation
           && resolveRuntimeRemoteServiceObservation(runtimeState, 'server').status === 'starting'
           ? readyTimeoutMs : serverReadyDeadline - Date.now();
         if (remainingMs <= 0) throw createStackReadinessPendingError(
-          `[stack] ${stackName}: owned-server readiness publication is still pending.`,
+          `[stack] ${stackName}: ${externalServer ? 'runtime placement' : 'owned-server readiness'} publication is still pending.`,
         );
         await delay(Math.min(250, remainingMs));
         continue;
@@ -296,11 +299,10 @@ export async function waitForBackgroundStackReadiness({
       if (!publication.remote) serverReadiness = await waitForServerReadyImpl(readinessServerUrl, {
         timeoutMs: Math.max(1, serverReadyDeadline - Date.now()), intervalMs: 300, env, cliHomeDir,
       });
-      awaitDaemon = shouldAwaitRequestedDaemonForBackgroundStart({
-        stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl, runtimeState,
+      if (!shouldAwaitRequestedDaemonForBackgroundStart({
+        stackName, daemonRequested, env, internalServerUrl: readinessServerUrl, runtimeState,
         serverReadiness,
-      });
-      if (!awaitDaemon) return withoutDaemon(serverReadiness);
+      })) return withoutDaemon(serverReadiness);
       daemonReadyStartedAt = Date.now();
     }
     const remoteDaemon = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
@@ -508,6 +510,7 @@ export function createOuterStackRuntimeStartPublication({
     ephemeral: Boolean(ephemeral),
     ownerPid,
     ports,
+    serverConnection: null,
     ...(portAllocations ? { portAllocations } : {}),
     runtimeSnapshotId,
     serveUi: resolveRequestedStackServeUi({ args, env }),
@@ -705,6 +708,7 @@ export async function cleanupFailedRestartAttempt({
 // Hold the producer's publication lease through retirement so admitting a
 // build cannot race the restart. Release it before the replacement starts.
 async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env, signal }, stop) {
+  if (isCommittedSourceMode(env)) return await stop();
   const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
     createRepoIdentityIfMissing: false });
   if (authority.producerStackName !== stackName) return await stop();
@@ -844,8 +848,7 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
       // Source preparation may have finished hours ago. Probe the same current
       // placement/sync owner as run.mjs, even for an already-prepared reload.
       const placement = await resolveControlledRuntimePlacement({ stackName, stackBaseDir: baseDir, sourceDir, env,
-        runtimeMode: runtimeMode?.mode,
-        daemonLaunchRequested: resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') }) },
+        serverRequested: isDevServerRequested(parseArgs(args)) },
         { runCaptureResult: capture });
       if (runtimeMode?.mode === 'source-snapshot') {
         // The replacement's supervisor flushes these targets before it can
@@ -908,13 +911,19 @@ export async function runStackScriptWithStackEnv(input, dependencies = {}) {
         stoppedDaemonForRollback: error.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED,
         extraEnv: { ...input.extraEnv, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1', HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1' } },
       dependencies);
+      if (restored?.readiness === 'pending') {
+        throw createStackReadinessPendingError(`The incumbent runner (pid=${restored.runnerPid}) is still waiting for readiness.`);
+      }
+      if (restored?.readiness !== 'ready') {
+        throw new Error('The incumbent restart returned without a readiness result.');
+      }
     } catch (rollbackError) {
-      throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent revision did not restart: ${
+      throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent revision did not reach readiness: ${
         rollbackError instanceof Error ? rollbackError.message.split('\n')[0] : String(rollbackError)}`, { cause: error }),
       { code: 'ESOURCERELOADROLLBACKFAILED', reason: rollbackError?.code ?? null,
         ...(error.daemonRestart ? { daemonRestart: error.daemonRestart } : {}) });
     }
-    if (error.daemonRestart && (restored?.daemonRestart || restored?.readiness === 'pending')) {
+    if (error.daemonRestart && restored.daemonRestart) {
       throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent daemon has not restarted: ${reason}`,
         { cause: error }), { code: 'ESOURCERELOADROLLEDBACK', reason: error?.code ?? null, daemonRestart: error.daemonRestart });
     }
@@ -1026,11 +1035,13 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       // an execution host the controller's restart owner decides both: a host
       // keeps its record (released by its next reload) for that restart.
       let retiredForSourceReload = false;
-      let restartDeferredBrowserCleanup = false;
+      let retiredBrowserOwnerStartedAt;
       const ownsSourceReloadRollback = env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
       const settleSourceReload = async readyOwnerPid => {
-        if (scriptPath !== 'run.mjs' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1'
-          || startOutcome.readiness !== 'ready') return;
+        const sourceRun = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
+        const sourceDev = scriptPath === 'dev.mjs' && isCommittedSourceMode(env)
+          && (retiredForSourceReload || env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1');
+        if ((!sourceRun && !sourceDev) || startOutcome.readiness !== 'ready') return;
         try {
           const repoDir = getRepoDir(rootDir, env);
           if (ownsSourceReloadRollback) await settleSourceSelectionRollback({ stackBaseDir: baseDir, repoDir });
@@ -1130,7 +1141,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             // Keep the incumbent serving through dependency, source and target preparation.
             await waitForStackRuntimeDependencies(runtimeStatePath, { env });
             let preparedLocalDev;
-            const ownsDevRestart = scriptPath === 'dev.mjs' && isRepoStackIdentityName(stackName)
+            const ownsDevRestart = scriptPath === 'dev.mjs' && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1'
+              && isRepoStackIdentityName(stackName)
               && resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
                 createRepoIdentityIfMissing: false }).producerStackName === stackName;
             const committed = isCommittedSourceMode(env);
@@ -1140,8 +1152,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               // Committed mode: a restart serves the followed ref's newest commit. Move the
               // clean serving worktree before anything builds or syncs; the successor
               // consumes that revision and does not move it again.
-              const { prepareCommittedStackWorktree } = committed
+              const { prepareCommittedStackWorktree, resolveCommittedServingRevision } = committed
                 ? await import('../runtime/launch/committed_head_follower.mjs') : {};
+              const servingRevision = committed && (local.server || local.daemon)
+                ? await resolveCommittedServingRevision({ repoDir, stackName }) : null;
               if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, stackName, advance: true, env });
               if (!Object.values(local).some(Boolean)) return;
               pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
@@ -1150,7 +1164,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               const { ensureDepsInstalled } = await import('../utils/proc/pm.mjs');
               await ensureDepsInstalled(repoDir, 'development stack', { env: preparationEnv, signal,
                 prepareComponentOutputs: false });
-              const components = {};
+              let components = {};
               let server;
               const { buildSourceRuntimeBundle, admitSourceRuntimeReload, activatePreparedSourceRuntimeSelection } =
                 await import('../build/build_source_runtime.mjs');
@@ -1161,16 +1175,25 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               // Dependency and Expo preparation write into the checkout. Refuse a serving
               // worktree they dirtied now, while the incumbent still serves.
               if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, env });
-              if (local.daemon) {
+              const serverComponentName = getServerComponentName({ kv, env });
+              if (committed && (local.server || local.daemon)) {
+                const { applyServerHostDatabaseProviderEnv } = await import('../utils/server/apply_runtime_server_database_env.mjs');
+                const { prepareCommittedSourceRuntimeComponents } = await import('../build/source_revision_tree.mjs');
+                components = await prepareCommittedSourceRuntimeComponents({ repoDir, stackBaseDir: baseDir, env: preparationEnv,
+                  signal, ...(servingRevision ? { sourceRevision: { rev: servingRevision.rev } } : {}), components: [
+                    ...(local.server ? [{ component: 'server', serverComponent: serverComponentName,
+                      dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...preparationEnv } }) }] : []),
+                    ...(local.daemon ? [{ component: 'daemon' }] : []),
+                  ] });
+              } else if (local.daemon) {
                 components.daemon = await buildSourceRuntimeBundle({ repoDir, stackBaseDir: baseDir,
                   component: 'daemon', env: preparationEnv, devStartup: true, pending: pendingDevSource });
               }
               if (local.server) {
-                const serverComponentName = getServerComponentName({ kv, env });
                 const { prepareDevServerRestartSource } = await import('../utils/dev/server.mjs');
                 server = await prepareDevServerRestartSource({ repoDir, stackBaseDir: baseDir,
                   serverComponentName, serverDir: getComponentDir(rootDir, serverComponentName, env),
-                  env: preparationEnv, pending: pendingDevSource });
+                  env: preparationEnv, pending: pendingDevSource, prepared: components.server });
                 components.server = server.built;
               }
               // The scratch health check has no MySQL backend. Its bundle and
@@ -1181,6 +1204,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 components: checkedComponents, pending: pendingDevSource, env: { ...preparationEnv, HAPPIER_STACK_REPO_DIR: repoDir } });
               const serverMigrations = await server?.preflightMigrations();
               preparedLocalDev = { components, expo: local.expo, serverMigrations,
+                sourceTrees: committed && (local.server || local.daemon),
                 activate: checkedComponents === components ? admitted.activate
                   : () => activatePreparedSourceRuntimeSelection({ stackBaseDir: baseDir, components, pending: pendingDevSource }) };
             };
@@ -1218,7 +1242,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               env,
             });
             retiredForSourceReload = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
-            restartDeferredBrowserCleanup = !preparedLocalDev;
             const stopResult = await stopObservedStackForRestart({
               rootDir,
               stackName,
@@ -1229,19 +1252,22 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               preserveDaemon: preserveDaemonForRestart,
               preparationSignal: pendingDevSource?.signal,
               beforeRetirement: preparedLocalDev && (async () => {
+                if (preparedLocalDev.sourceTrees) {
+                  await pendingDevSource.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir: baseDir }));
+                }
                 await preparedLocalDev.activate();
-                restartDeferredBrowserCleanup = true;
                 console.log(`[stack] ${stackName}: selected prepared local development components; retiring incumbent`);
               }),
             });
+            retiredBrowserOwnerStartedAt = stopResult?.browsers?.ownerStartedAt;
             stoppedDaemonForRestart ||= daemonStopConfirmed(stopResult);
             preservedDaemonForRestart = preserveDaemonForRestart
               && stopResult?.stopAuthorization?.authorized === true;
             if (preparedLocalDev) {
               if (stopResult?.stopAuthorization?.authorized !== true) {
-                restartDeferredBrowserCleanup = false;
                 throw supersededError('Dev restart lost its incumbent');
               }
+              if (preparedLocalDev.sourceTrees) retiredForSourceReload = true;
               const { components, expo, serverMigrations } = preparedLocalDev;
               env.HAPPIER_STACK_DEV_PREPARED_RESTART = JSON.stringify({ requestId: pendingDevSource.requestId,
                 serverIdentity: components.server?.identity, serverMigrations,
@@ -1402,7 +1428,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 }
                 if (isTrueRestart && !wantsJson) {
                   // Try one more safe cleanup of stack-owned processes and re-check.
-                  restartDeferredBrowserCleanup = true;
                   const stopResult = await stopObservedStackForRestart({
                     rootDir,
                     stackName,
@@ -1412,6 +1437,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                     scriptPath,
                     preserveDaemon: preserveDaemonForRestart,
                   });
+                  retiredBrowserOwnerStartedAt ??= stopResult?.browsers?.ownerStartedAt;
                   preservedDaemonForRestart = preservedDaemonForRestart || (preserveDaemonForRestart
                     && stopResult?.stopAuthorization?.authorized === true);
                   // eslint-disable-next-line no-await-in-loop
@@ -1589,7 +1615,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 timeoutMs,
                 isRunnerAlive: () => isPidAlive(child.pid),
               });
-              return { kind: 'ready', daemonRestart: readiness?.daemonRestart };
+              return { kind: 'ready', readiness };
             })();
 
             const first = await Promise.race([exitPromise, readyPromise]);
@@ -1608,7 +1634,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                   `[stack] log: ${logPath}`
               );
             }
-            stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+            stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+            if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
             await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
             if (e?.code === STACK_START_RETIRED) throw e;
@@ -1781,7 +1808,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               timeoutMs,
               isRunnerAlive: () => isPidAlive(child.pid),
             });
-            return { kind: 'ready', daemonRestart: readiness?.daemonRestart };
+            return { kind: 'ready', readiness };
           })();
 
           const first = await Promise.race([exitPromise, readyPromise]);
@@ -1798,7 +1825,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 `[stack] log: ${logPath}`
             );
           }
-          stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+          stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+          if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
           await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env });
         } catch (e) {
           if (e?.code === STACK_START_RETIRED) throw e;
@@ -1881,9 +1909,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         throw error;
       } finally {
         await pendingDevSource?.dispose();
-        // Deferred by the restart's stop: never on the reload's critical path.
-        if (restartDeferredBrowserCleanup) {
-          await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env });
+        // The child can run indefinitely. Retire only the owner captured by
+        // the authorized stop, even if a successor admitted browsers since then.
+        if (retiredBrowserOwnerStartedAt) {
+          await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env, ownerStartedAt: retiredBrowserOwnerStartedAt });
         }
       }
     },

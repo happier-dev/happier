@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "Ufaj wynikom SPF, DKIM i DMARC dodawanym przez Twój serwer odbiorczy.",
   "channels.email.setup.domainsDescription": "Do rozmowy mogą dołączyć tylko adresy z tych domen. Oddziel je przecinkami; zostaw puste, aby dopuścić każdą domenę.",
   "channels.email.setup.historyDescription": "Co zachować z cytowanych wcześniejszych wiadomości w odpowiedzi.",
-  "channels.email.setup.bodyFormatDescription": "Jak pisane są odpowiedzi. Markdown, chyba że wybierzesz zwykły tekst."
+  "channels.email.setup.bodyFormatDescription": "Jak pisane są odpowiedzi. Markdown, chyba że wybierzesz zwykły tekst.",
+  "plugins.channel.email.actions.notifications.setup": "Wybierz adres powiadomień e-mail",
+  "plugins.channel.email.actions.channel.setup-v1": "Skonfiguruj kanały poczty elektronicznej",
+  "plugins.channel.email.actions.channel.connection-test-v1": "Sprawdź połączenie z pocztą",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Ustal docelową skrzynkę pocztową",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "Ustal konto powiązane z adresem e-mail"
 }

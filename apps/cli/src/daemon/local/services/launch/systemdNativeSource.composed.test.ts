@@ -28,7 +28,7 @@ describe('systemd native source with production Exec', () => {
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args,bus:process.env.DBUS_SESSION_BUS_ADDRESS,runtime:process.env.XDG_RUNTIME_DIR})+'\\n');
 const user=args.includes('--user');if(!user&&state.denySystem)process.exit(5);
 if(args.includes('list-units')){process.stdout.write(user&&state.userListingPath?fs.readFileSync(state.userListingPath):(user?'worker.service':'system-worker.service')+' '+state.load+' '+state.active+' '+state.sub+' Worker\\n');if(user&&state.denyUserListing)process.exitCode=5;}
-else if(args.includes('show')){const requested=args.find(arg=>arg.startsWith('--property=')).slice('--property='.length).split(',');const properties='LoadState='+state.load+'\\nActiveState='+state.active+'\\nSubState='+state.sub+'\\nMemoryCurrent='+(state.memory??'[not set]')+'\\nExecMainStartTimestamp='+(state.startedAt??'')+'\\nActiveEnterTimestamp='+(state.activeSince??'');process.stdout.write(properties.split('\\n').filter(line=>requested.includes(line.split('=')[0])).join('\\n')+'\\n');}
+else if(args.includes('show')){const requested=args.find(arg=>arg.startsWith('--property=')).slice('--property='.length).split(',');const properties='Id='+(args.includes('*.service')?(user?'worker.service':'system-worker.service'):args.at(-1))+'\\nLoadState='+state.load+'\\nActiveState='+state.active+'\\nSubState='+state.sub+'\\nMemoryCurrent='+(state.memory??'[not set]')+'\\nExecMainStartTimestamp='+(state.startedAt??'')+'\\nActiveEnterTimestamp='+(state.activeSince??'');process.stdout.write(properties.split('\\n').filter(line=>requested.includes(line.split('=')[0])).join('\\n')+'\\n');}
 else if(user&&['start','restart','stop'].some(verb=>args.includes(verb))){if(state.denyControl)process.exit(6);if(!state.ignoreStop){state.active=args.includes('stop')?'inactive':'active';state.sub=args.includes('stop')?'dead':'running';fs.writeFileSync(${JSON.stringify(state)},JSON.stringify(state));}}else process.exitCode=17;`);
         vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/fixture/user-bus');
         vi.stubEnv('XDG_RUNTIME_DIR', '/fixture/runtime');
@@ -66,7 +66,7 @@ else if(user&&['start','restart','stop'].some(verb=>args.includes(verb))){if(sta
                 kind: 'ready', candidates: [{ instance, observation: { phase: 'running', readiness: 'not_reported' } },
                     { instance: { nativeResourceId: 'system/system-worker.service' } }], failures: [],
             });
-            expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(2);
+            expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(4);
             const sourceClocks = { startedAt: 'Mon 2026-11-02 13:00:00 UTC', activeSince: 'Mon 2026-11-02 13:00:02 UTC' };
             const beforeFacts = (await readFile(calls, 'utf8')).trim().split('\n').length;
             for (const memory of [4096, 0]) {
@@ -147,7 +147,7 @@ else if(user&&['start','restart','stop'].some(verb=>args.includes(verb))){if(sta
             expect(retainedIds.has(`user/${safeUnits.at(-1)}`)).toBe(true);
             expect(retainedIds.has('user/do-not-admit.service')).toBe(false);
             expect(retainedIds.has('system/system-worker.service')).toBe(true);
-            expect((await readFile(calls, 'utf8')).trim().split('\n').length - callsBeforeScale).toBe(2);
+            expect((await readFile(calls, 'utf8')).trim().split('\n').length - callsBeforeScale).toBe(4);
             // Truncation cannot turn a failed command's apparent rows into
             // authoritative inventory, even when complete lines were captured.
             await writeFile(state, JSON.stringify({ load: 'loaded', active: 'active', sub: 'running',

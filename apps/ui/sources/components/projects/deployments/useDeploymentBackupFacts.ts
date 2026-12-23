@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { createDeploymentActions } from './deploymentActions';
 
@@ -10,7 +10,7 @@ export type DeploymentBackupRestorePointCount =
 /** History counts attempts; only native inventory can report snapshots still kept in the repository. */
 export type DeploymentBackupFacts =
   | Readonly<{ status: 'loading' }>
-  | Readonly<{ status: 'ready'; history: DeploymentBackupHistoryResultV1 | null; missed: readonly MissedSchedule[];
+  | Readonly<{ status: 'ready'; history: DeploymentBackupHistoryResult | null; missed: readonly MissedSchedule[];
       restorePoints: DeploymentBackupRestorePointCount | null }>
   | Readonly<{ status: 'unavailable' }>;
 const LOADING_FACTS: DeploymentBackupFacts = Object.freeze({ status: 'loading' });

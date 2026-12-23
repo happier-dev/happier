@@ -1468,9 +1468,11 @@ describe('Environment draft Machine Home', () => {
       const away = createMachineFixture({ id: 'away', installationId: 'away-installation', active: false });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [away, createMachineFixture({ id: 'here', installationId: 'here-installation', activeAt: Date.now() })]);
+      const scrollIntoView = vi.fn();
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
-        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />, { createNodeMock: element =>
+        (element.props as { testID?: unknown }).testID === 'project-deployments.draft.refusal.host' ? { scrollIntoView } : null });
       const machine = () => screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine')!;
       expect(machine().props.machineId).toBe('here');
       // Both are offered through New Session's Machine picker, which says each one's presence; the away one stays choosable.
@@ -1483,6 +1485,8 @@ describe('Environment draft Machine Home', () => {
       await waitForTestEvent(homes.subscribe, () => authored, value => value);
       await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.draft.refused'), node => node !== null);
       expect(screen.getTextContent()).toContain(readDeploymentRefusalRecoveryV1('target_unavailable')!.remedy);
+      // A phone's Save is pinned below a long form: the answer to the press comes into view.
+      await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
       // With only an unreachable Machine left, nothing is chosen for the person.
       await publishMachineInventoryForTest(account.accountLifetime.scope, [away]);
       await waitForTestEvent(screen.subscribe, () => machine().props.machineId, selected => selected === null);
@@ -1869,7 +1873,7 @@ describe('Environment draft Machine Home', () => {
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
-    const retryLink = refusal.code === 'railway_options_unavailable' && refusal.effectAttempted === false;
+    const retryLink = (refusal.code === 'railway_options_unavailable' || refusal.code === 'needsGitAccess') && refusal.effectAttempted === false;
     const checkoutNotice = continuation === 'checkoutProviderNotice';
     const destinationOccupied = checkout === 'occupied' || checkoutNotice;
     const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice'
@@ -2545,6 +2549,23 @@ describe('Environment draft Machine Home', () => {
           await screen.press('project-deployments.platform.needsGitAccess-action');
           await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0])).toEqual([grantUrl]));
         }, { code: 'needsGitAccess', details: { phase: 'link', grantUrl } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('checks Git access again with the same Link on the saved Environment', async () => {
+    const grantUrl = 'https://dash.cloudflare.com/fixture/workers-and-pages';
+    const browserOpen = vi.fn();
+    vi.stubGlobal('open', browserOpen);
+    try {
+      await refusePlatformCreateAfterSave('draft-platform-create-git-retry', {
+        phase: 'deployment.provider.link', errorClass: 'Error', errorCode: null, nativeErrorCode: '8000008', httpStatus: 404,
+      }, async screen => {
+        await screen.press('project-deployments.platform.needsGitAccess-action');
+        await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0])).toEqual([grantUrl]));
+        await screen.press('project-deployments.platform.checkAgain');
+      }, { code: 'needsGitAccess', effectAttempted: false, details: { phase: 'link', grantUrl } });
     } finally {
       vi.unstubAllGlobals();
     }

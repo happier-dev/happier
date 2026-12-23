@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -84,7 +85,7 @@ export type HomeConsoleNavigationMode = 'sidebar' | 'menu' | 'index' | 'none';
 export function useHomeConsoleNavigation(): HomeConsoleNavigationMode {
     const shell = React.useContext(HomeConsoleShellContext);
     const phone = useDeviceType() === 'phone';
-    const { width } = useWindowDimensions();
+    const width = useWindowWidth();
     if (!shell) return 'none';
     if (phone) return 'index';
     return width >= HOME_CONSOLE_SIDEBAR_MIN_WINDOW_PX ? 'sidebar' : 'menu';

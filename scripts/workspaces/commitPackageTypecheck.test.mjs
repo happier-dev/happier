@@ -29,7 +29,7 @@ async function extractWorkerTools(repo, target) {
 }
 
 test('a linked checkout reaches the ranked gate and rolling app workers through their distinct resource classes', { skip: process.platform === 'win32' }, async t => {
-  const { workerCommitTypeCoherence, prepareExactTreeSubmission, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
+  const { workerCommitTypeCoherence, prepareExactTreeSubmission, runExactTreeValidation, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, 'primary');
@@ -50,6 +50,8 @@ test('a linked checkout reaches the ranked gate and rolling app workers through 
   await mkdir(dirname(launcher), { recursive: true });
   await writeFile(launcher, `#!/bin/sh
 case "$1" in
+  --execution-workers-with-resource-floors=runtime-build)
+    printf '%s\\000' nl1 fixture-exact /dev/null /tmp /usr/bin 0 0 ;;
   --execution-workers-with-memory-floor=gate-type-coherence)
     printf '%s\\000' nl3 fixture-worker-a /dev/null /tmp /usr/bin 0 nl1 fixture-worker-b /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation)
@@ -58,7 +60,7 @@ case "$1" in
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 nl1 fixture-gate /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation-cli|--execution-workers-with-memory-floor=compilation-server)
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
-  --execution-worker-endpoints=focused-validation)
+  --execution-worker-endpoints=focused-validation|--execution-worker-endpoints=focused-validation-ui|--execution-worker-endpoints=focused-validation-cli)
     [ "$PWD" = "$HAPPIER_GATE_TEST_PRIMARY" ] || exit 1
     case "\${HAPPIER_GATE_TEST_ENDPOINT_FAILURE-}" in
       unknown-option)
@@ -69,7 +71,7 @@ case "$1" in
         exit 64 ;;
       configuration) exit 1 ;;
     esac
-    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl4 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner ;;
+    printf '%s\\000' nl3 fixture-other /dev/null /tmp /usr/bin 0 0 /other/runner nl4 fixture-scoped /dev/null /tmp /usr/bin 0 '' /deployed/runner nl2 fixture-nl2 /dev/null /tmp /usr/bin 0 20000000000 /nl2/runner ;;
   --select-git-worker)
     case "$*" in
       *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
@@ -126,21 +128,106 @@ esac
     });
     assert.equal(existsSync(sshAttempts), false);
   });
+  await t.test('scoped exact refuses an excluded pin and reports the projected alternatives', async t => {
+    const logs = [];
+    t.mock.method(console, 'error', message => logs.push(message));
+    const result = await prepareExactTreeSubmission({
+      ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 fixture-token' },
+    });
+    assert.deepEqual(result, { code: 'worker-unavailable' });
+    const output = logs.join('\n');
+    assert.match(output, /class=focused-validation\b/u);
+    assert.match(output, /requested=linux1/u);
+    assert.match(output, /eligible=nl3,nl4,nl2/u);
+    assert.doesNotMatch(output, /fixture-token|fixture-scoped|\/deployed|\/dev\/null/u);
+    assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('legacy runtime-build exact reports an excluded worker before Git transfer', async t => {
+    const logs = [];
+    // The exported runner captures the current console callback as its log sink.
+    t.mock.method(console, 'error', message => logs.push(message));
+    const result = await runExactTreeValidation({
+      ...input, request: { ...input.request, resourceClass: 'runtime-build' }, env: submissionEnv,
+    });
+    assert.equal(result.code, 'worker-unavailable');
+    const output = logs.join('\n');
+    assert.match(output, /class=runtime-build\b/u);
+    assert.match(output, /requested=nl4\b/u);
+    assert.match(output, /eligible=nl1\b/u);
+    assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('the configured nl2 worker can take a scoped exact-tree submission', async () => {
+    const submission = await prepareExactTreeSubmission({
+      ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' },
+    });
+    assert.deepEqual(submission.selection?.workers.map(worker => worker.name), ['nl2']);
+  });
+  await t.test('a source CLI offer names its worker store only for a committed claim-aware runner', async () => {
+    const { CLI_SOURCE_ONLY_PREPARATION } = await import('../../apps/cli/scripts/vitestPreparation.mjs');
+    const cli = { ...input.request, component: 'apps/cli', resourceClass: 'focused-validation-cli',
+      command: ['pnpm', 'exec', 'vitest', 'run', 'src/unit.test.ts'], literalTests: ['src/unit.test.ts'],
+      focusedWorktree: true, cliTestPreparations: { [tree]: { scope: CLI_SOURCE_ONLY_PREPARATION } } };
+    const submit = async request => (await prepareExactTreeSubmission({ repo: linked, request, toolingRoot: repo,
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'fixture-store') } })).phaseRequests.GREEN;
+    assert.equal((await submit(cli)).focusedSourceRepo, undefined);
+    await mkdir(join(repo, 'scripts/testing'), { recursive: true });
+    const seedRequest = { ...cli, seedFocusedCheckout: true };
+    const seedInput = { repo: linked, request: seedRequest, toolingRoot: repo,
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' } };
+    for (const change of [{ red: tree }, { cliTestPreparations: undefined }, { focusedWorktree: undefined }]) {
+      assert.deepEqual(await prepareExactTreeSubmission({ ...seedInput, request: { ...seedRequest, ...change } }),
+        { code: 'exact-tree-test-not-run' });
+    }
+    await writeFile(join(repo, 'scripts/testing/runExactTree.mjs'), 'delete process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;');
+    git('add', 'scripts/testing/runExactTree.mjs');
+    git('commit', '-qm', 'support waiver only');
+    assert.deepEqual(await prepareExactTreeSubmission(seedInput), { code: 'stale-launcher' });
+    assert.equal(existsSync(sshAttempts), false);
+    await cp(new URL('../testing/runExactTree.mjs', import.meta.url), join(repo, 'scripts/testing/runExactTree.mjs'));
+    git('add', 'scripts/testing/runExactTree.mjs');
+    git('commit', '-qm', 'support claimed checkouts');
+    assert.match((await submit(cli)).focusedSourceRepo, /\/fixture-store\/repo\.git$/u);
+    const seed = await prepareExactTreeSubmission(seedInput);
+    assert.equal(seed.toolingTree, git('rev-parse', 'HEAD^{tree}'));
+    assert.equal(seed.phaseRequests.GREEN.focusedSourceRepo, undefined, 'a seed must acquire the ordinary disk writer');
+    assert.equal(seed.request.seedFocusedCheckout, true);
+    assert.deepEqual(seed.selection.workers.map(worker => worker.name), ['nl2']);
+    assert.equal(cli.seedFocusedCheckout, undefined);
+    assert.equal((await submit({ ...cli, focusedWorktree: undefined })).focusedSourceRepo, undefined);
+    assert.equal((await submit({ ...cli, cliTestPreparations: { [tree]: { scope: 'host-native' } } })).focusedSourceRepo, undefined);
+  });
+  await t.test('a UI pair with the same dependency layout offers each phase to the eligible worker pool', async () => {
+    const submission = await prepareExactTreeSubmission({
+      ...input,
+      request: { ...input.request, component: 'apps/ui', preparationComponent: 'apps/ui', resourceClass: 'focused-validation-ui',
+        red: tree, uiPairLayoutChanged: false },
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 nl4' },
+    });
+    assert.deepEqual(submission?.selection.workers.map(worker => worker.name), ['nl3', 'nl4']);
+    assert.deepEqual(Object.keys(submission.phaseRequests), ['RED', 'GREEN']);
+    assert.equal(existsSync(sshAttempts), false);
+  });
   await t.test('scoped inventory reaches the primary launcher from linked tooling without an installation', async () => {
     // The test process has workspace packages and a source loader. A sparse
     // submitter has neither, including while decoding the worker endpoints.
-    await extractWorkerTools(fileURLToPath(new URL('../../', import.meta.url)), linked);
+    const source = fileURLToPath(new URL('../../', import.meta.url));
+    await extractWorkerTools(source, linked);
+    for (const path of [commandPolicy, 'apps/stack/scripts/utils/proc/admission_memory.mjs']) {
+      await cp(join(source, path), join(linked, path));
+    }
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
       const { prepareExactTreeSubmission } = await import('./scripts/workspaces/commitPackageTypecheck.mjs');
       const submission = await prepareExactTreeSubmission(JSON.parse(process.argv[1]));
       console.log(JSON.stringify(submission.selection));
     `, JSON.stringify(input)], { cwd: linked, encoding: 'utf8', env: { ...submissionEnv, NODE_OPTIONS: '' } });
-    assert.deepEqual(JSON.parse(output), { repo, workers: [{
+    const selection = JSON.parse(output);
+    assert.equal(selection.repo, repo);
+    assert.deepEqual(selection.workers, [{
       name: 'nl4', connection: {
         alias: 'fixture-scoped', config: '/dev/null', cliHomeDir: '/tmp', remotePath: ['/usr/bin'],
-        hostMemoryFloorKiB: 0, executorRepoDir: '/deployed/runner',
+        executorRepoDir: '/deployed/runner',
       },
-    }] });
+    }]);
     assert.equal(existsSync(sshAttempts), false);
   });
   const coherence = { repo: linked, state: join(root, 'state') };
@@ -175,12 +262,53 @@ esac
     assert.doesNotMatch(attempts, /fixture-unranked/u, lane || scope);
     assert.match(attempts, new RegExp(expected), lane || scope);
   }
+  await t.test('CLI replay refuses excluded pins using the effective compiler class', async () => {
+    await writeFile(sshAttempts, '');
+    const logs = [];
+    const readRows = workerTreeRows({ repo: linked, state: join(root, 'state'), scope: 'apps/cli', lane: 'replay',
+      env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 mac3-linux fixture-token' },
+      log: message => logs.push(message),
+    });
+    const rows = await readRows(tree, ['apps/cli'], 'replay');
+    assert.equal(rows.failures.get('apps/cli'), 'worker-unavailable');
+    const output = logs.join('\n');
+    assert.match(output, /class=compilation-cli\b/u);
+    assert.match(output, /requested=linux1,mac3-linux/u);
+    assert.match(output, /eligible=[^\n]*windows2-linux/u);
+    assert.doesNotMatch(output, /fixture-token|fixture-app|\/dev\/null/u);
+    assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  });
   await writeFile(sshAttempts, '');
   const restricted = workerTreeRows({ repo: linked, state: join(root, 'state'), scope: 'apps/cli', lane: 'replay',
     workers: ['mac-host'], log: () => {} });
   const rows = await restricted(tree, ['apps/cli'], 'head');
   assert.equal(rows.get('apps/cli'), undefined);
   assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  await t.test('a primary without a launcher still returns worker-unavailable', async t => {
+    await rm(launcher);
+    const logs = [];
+    t.mock.method(console, 'error', message => logs.push(message));
+    const env = { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: undefined,
+      HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'state') };
+    assert.deepEqual(await prepareExactTreeSubmission({ ...input, env }), { code: 'worker-unavailable' });
+    const legacy = await runExactTreeValidation({
+      ...input, request: { ...input.request, resourceClass: 'runtime-build' }, env,
+    });
+    assert.equal(legacy.code, 'worker-unavailable');
+    assert.equal(logs.filter(line => line.includes('requested=auto eligible=none')).length, 2);
+    assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  });
+  await t.test('legacy exact refuses a checkout without a primary projection', async () => {
+    // Substitute the Git process response for the absent primary.
+    await writeFile(join(bin, 'git'), '#!/bin/sh\n[ "$*" = "worktree list --porcelain -z" ] || exit 97\n', { mode: 0o755 });
+    const result = await runExactTreeValidation({
+      ...input, request: { ...input.request, resourceClass: 'runtime-build' },
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: undefined,
+        HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'state') },
+    });
+    assert.equal(result.code, 'worker-unavailable');
+    assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  });
 });
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
@@ -373,13 +501,13 @@ test('retained admitted app replay reports an incomplete compiler as unavailable
   assert.match(result.stderr, /apps\/cli .*incomplete exit=9/u);
 });
 
-test('simultaneous rolling scopes select distinct warm worktrees before transferring Git objects', async t => {
+test('simultaneous checks of the same rolling scope never share its warm worktree', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.rolling-state');
   await mkdir(state);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
   const workers = ['nl1', 'nl3', 'linux1'];
-  const selected = new Map();
+  const selected = new Set();
   const worker = {
     repo, state, workers, activeWorkers: new Map(), log: () => {},
     env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: workers.join(',') },
@@ -390,17 +518,17 @@ test('simultaneous rolling scopes select distinct warm worktrees before transfer
       push: async () => ({ status: 0 }),
       dispatch: (host, argv) => {
         const scope = argv.find(arg => arg.startsWith('--scope=')).slice('--scope='.length);
-        selected.set(scope, host);
+        selected.add(host);
         return { status: 0, stdout: 'HAPPIER_ROLLING_ROWS ' + JSON.stringify({ [tree]: { [scope]: [] } }) };
       },
     },
   };
-  const scopes = ['apps/ui', 'apps/server', 'apps/cli'];
-  await Promise.all(scopes.map(async scope => {
+  const scope = 'apps/ui';
+  await Promise.all(workers.map(async () => {
     const rows = await workerTreeRows({ ...worker, scope })(tree, [scope], 'head');
     assert.deepEqual(rows.get(scope), []);
   }));
-  assert.deepEqual(scopes.map(scope => selected.get(scope)), workers);
+  assert.deepEqual(selected, new Set(workers));
   assert.equal(worker.activeWorkers.size, 0);
 });
 
@@ -559,7 +687,7 @@ test('the rolling HEAD typecheck coalesces commits, bisects only when red, and a
   assert.deepEqual(red.attributions.map(entry => [entry.commit, entry.rows.map(row => `${row.file}:${row.line}:TS${row.code}`)]),
     [[c2, ['packages/leaf/src/index.ts:3:TS2322']]]);
   assert.equal(posts.length, 1, 'one URGENT for the introducing commit');
-  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → LANE-TRAILER, P03 ORCH — URGENT — /mu);
+  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → LANE-TRAILER — URGENT — /mu);
   assert.match(posts[0], new RegExp(c2.slice(0, 11)));
   assert.match(posts[0], /Rolling typecheck.*packages\/leaf\/src\/index\.ts/u);
   assert.match(posts[0], /TS2322 Type number is not assignable to type string\./u);
@@ -2546,7 +2674,7 @@ done
 [ "$1" = configured-worker ] || exit 90
 export HOME=${JSON.stringify(workerHome)}
 unset HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED
-unset HAPPIER_COMMIT_GATE_ARRIVED_AT
+unset HAPPIER_COMMIT_GATE_ARRIVED_AT HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB
 cd "$HOME" || exit
 exec /bin/bash -c "$2"
 `, 0o755);
@@ -2590,7 +2718,7 @@ case "$1" in
   --select-git-worker) printf '%s\\n' ${worker}; exit 0 ;;
 esac
 if [ "$1" = --heavyweight-admission ]; then
-  [ "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB-}" = 31457280 ] || exit 93
+  [ -z "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB+x}" ] || exit 93
   case "$2" in --class=dependency-install|--class=gate-package-typecheck|--class=compilation|--class=compilation-ui-tsrs|--class=compilation-ui|--class=compilation-cli|--class=compilation-server|--class=focused-validation) ;; *) exit 94;; esac
   export FIXTURE_WORKER_CLASS="\${2#--class=}"
   printf 'admit %s\\n' "$FIXTURE_WORKER_CLASS" >> ${JSON.stringify(admissionLog)}
@@ -2652,6 +2780,8 @@ if (project !== 'tsconfig.json') {
 async function replayWorkerFixture(t) {
   const fixture = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const { write, git, source } = fixture;
+  await write('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters: {'.': {}, 'apps/cli': {}, 'packages/leaf': {}}\n");
+  git('add', '--', 'pnpm-lock.yaml');
   await write('pnpm-workspace.yaml', 'packages:\n  - apps/cli\n  - packages/leaf\n');
   await write('apps/cli/package.json', JSON.stringify({ name: '@fixture/cli', scripts: {
     'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json',
@@ -2659,8 +2789,12 @@ async function replayWorkerFixture(t) {
   await write('apps/cli/src/index.ts', 'export const value = 41;');
   await write('scripts/workspaces/runTypeScriptCli.mjs', 'process.exitCode = 0;');
   await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
-    import { symlinkSync } from 'node:fs';
-    symlinkSync(${JSON.stringify(join(source, 'node_modules'))}, 'node_modules', 'dir');
+    import { copyFileSync, mkdirSync, symlinkSync } from 'node:fs';
+    mkdirSync('node_modules/.pnpm', { recursive: true });
+    copyFileSync('pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml');
+    for (const name of ['yaml', 'typescript', '@typescript', 'tsrs']) {
+      symlinkSync(${JSON.stringify(join(source, 'node_modules'))} + '/' + name, 'node_modules/' + name, 'dir');
+    }
   `);
   git('commit', '-qam', 'prepare app and package compiler fixture');
   await write('packages/leaf/src/index.ts', 'export const value = 42;');
@@ -2916,7 +3050,7 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   assert.match(ledger, new RegExp(`CHANGED-TESTS-RED .*head=${red}.*base=${sha}`, 'u'));
   assert.match(ledger, /changedAssertion\.test\.mjs/u);
   const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
-  assert.match(board, new RegExp(`FIXTURE-OWNER, P03 ORCH — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
+  assert.match(board, new RegExp(`FIXTURE-OWNER — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
   assert.equal(readFileSync(join(repo, implementation), 'utf8'), 'export const value = true;\n');
 
   const secondPath = 'scripts/workspaces/anotherAssertion.test.mjs';
@@ -3010,7 +3144,7 @@ console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
   const posts = readFileSync(join(repo, BOARD_PATH), 'utf8').split(/(?=^### )/mu);
   assert.match(posts.find(post => post.includes('Changed tests RED')) ?? '', /FIXTURE-OWNER[^\n]*RED[\s\S]*realFailure/u);
   const fault = posts.find(post => post.includes('Changed tests INCOMPLETE')) ?? '';
-  assert.match(fault, /ROLLING-CHECKS-1207 — HOLD[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
+  assert.match(fault, /P03 ORCH — HOLD[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
   assert.doesNotMatch(fault, /FIXTURE-OWNER|realFailure/u);
 });
 
@@ -3152,10 +3286,10 @@ process.exitCode = ${status};
   }
   const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
   assert.equal(board.split('— INFO — Changed tests INCOMPLETE').length - 1, 3);
-  assert.equal(board.split('→ ROLLING-CHECKS-1207 — INFO').length - 1, 3);
+  assert.equal(board.split('→ P03 ORCH — INFO').length - 1, 3);
   assert.ok(board.includes(checked));
   assert.match(board, /test-worker[^\n]*not run/u);
-  assert.doesNotMatch(board, /Changed tests RED|→ P03 ORCH/u);
+  assert.doesNotMatch(board, /Changed tests RED|→ P03 ORCH \(act\)/u);
 });
 
 test('an exact-tree worker reads the Git payload even when the source mirror cannot flush', { skip: process.platform === 'win32' }, async t => {
@@ -3463,7 +3597,7 @@ test('rolling runtime loads publish one stall and recovery across newer HEADs', 
   assert.ok(logged.includes(`[rolling-entry-loads] not run ${first}: worker lost its connection`));
   assert.equal(logged.some(line => line.includes(' RED ')), false);
   assert.equal(posted.length, 1);
-  assert.match(posted[0], /ROLLING-CHECKS-1207 — HOLD — Runtime entry-load verdict stalled/u);
+  assert.match(posted[0], /P03 ORCH — HOLD — Runtime entry-load verdict stalled/u);
   assert.ok(posted[0].includes(first));
   assert.match(posted[0], /Backlog at onset: 2 commits/u);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, anchor);
@@ -3548,7 +3682,7 @@ test('rolling runtime loads confirm the introducing commit, notify its lane once
   assert.ok(logged.includes(`[rolling-entry-loads] RED ${next}: cli: unknown route`));
   assert.ok(logged.includes(`[rolling-entry-loads] RED ${next} introduced by ${red}: cli: unknown route`));
   assert.deepEqual(checked.slice(1), [[green, next], [red, red], [green, green]]);
-  assert.match(posted[0], /Fixture Lane, P03 ORCH — URGENT/u);
+  assert.match(posted[0], /Fixture Lane — URGENT/u);
   assert.ok(posted[0].includes(red));
   assert.deepEqual(readRollingRuntimeEntryVerdict({ repo, env }), { revision: next, base: green, status: 'RED', culprit: red });
   assert.equal(await run(next), 10);
@@ -3574,7 +3708,7 @@ test('the first rolling probe attributes an inherited runtime failure to its act
   const status = await rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: entry => posted.push(entry) });
   assert.equal(status, 10);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, red);
-  assert.match(posted[0], /Registration Lane, P03 ORCH — URGENT/u);
+  assert.match(posted[0], /Registration Lane — URGENT/u);
   assert.equal(posted[0].includes(parent), false);
 });
 
@@ -4335,6 +4469,183 @@ test('kick leaves a busy HEAD follower in charge and wakes it again after releas
 });
 
 
+test('rolling types reports a landed type error to its lane and never passes an unfinished comparison', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_GATE_ARRIVED_AT: '1' };
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const checkpoint = join(state, 'rolling-head-types');
+  await writeFile(checkpoint, base);
+  const file = 'packages/protocol/src/index.ts';
+  const importer = 'packages/sdk/src/index.ts';
+  const broken = await commit(file, 'export const value: string = 1;', 'fix: break protocol\n\nLane: LANE-A');
+  const head = await commit('packages/leaf/src/index.ts', 'export const value = 2;', 'fix: unrelated\n\nLane: LANE-B');
+  const posts = [];
+  const requests = [];
+  const run = compare => rollingTypesPass({ repo, env, head, post: entry => posts.push(entry), log: () => {},
+    compare: async request => { requests.push(request); return compare(); } });
+  const verdicts = () => readFile(join(state, 'verdicts.log'), 'utf8');
+  const row = path => ({ file: path, line: 1, column: 14, code: 2322, text: 'Type number is not assignable to type string.' });
+
+  assert.equal(await run(() => { throw new Error('worker unavailable'); }), 75);
+  assert.equal(await run(() => ({ fresh: [{ ...row('<global>'), line: 0 }], unowned: [], roots: 1 })), 75);
+  assert.equal(await readFile(checkpoint, 'utf8'), base, 'an unfinished comparison keeps its range');
+  assert.doesNotMatch(await verdicts(), /status=(?:GREEN|RED)/u);
+  assert.equal(posts.length, 0);
+
+  assert.equal(await run(() => ({ fresh: [row(file), row(importer)], unowned: [], roots: 2 })), 10);
+  assert.deepEqual([requests.at(-1).base, requests.at(-1).tree], [base, head]);
+  assert.notEqual(requests.at(-1).env.HAPPIER_COMMIT_GATE_ARRIVED_AT, '1');
+  assert.equal(requests.at(-1).queueFirst, true);
+  assert.match(await verdicts(), new RegExp(`ROLLING-TYPES status=RED base=${base} head=${head} new=2 `, 'u'));
+  assert.equal(posts.length, 2);
+  const [owned, inherited] = posts;
+  assert.match(owned, / → LANE-A — URGENT — /u);
+  assert.ok(owned.includes(head) && owned.includes(broken.slice(0, 11)) && owned.includes(`${file}:1:14 TS2322`), owned);
+  assert.match(inherited, / → P03 ORCH — URGENT — /u);
+  assert.ok(inherited.includes(`${importer}:1:14 TS2322`) && inherited.includes('No commit in that range changed these files'), inherited);
+  assert.equal(await readFile(checkpoint, 'utf8'), head);
+
+  const tooling = await commit('scripts/tool.d.mts', 'export const value: string;');
+  assert.equal(await rollingTypesPass({ repo, env, head: tooling, post: entry => posts.push(entry), log: () => {},
+    compare: async request => { requests.push(request); return { fresh: [], unowned: [], roots: 1 }; } }), 0);
+  assert.equal(requests.at(-1).queueFirst, false, 'a tooling comparison runs on this host without worker priority');
+  assert.equal(posts.length, 2);
+});
+
+test('rolling types gives an error in an unchanged file to the lane that changed its import', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const importer = 'packages/leaf/src/consumer.ts';
+  await commit(importer, "import { shape } from './shape/index.js';\nexport const value = shape;", 'chore: importer\n\nLane: LANE-OLD');
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  await commit('packages/leaf/src/shape/index.ts', 'export const shape = 2;', 'fix: shape\n\nLane: LANE-SHAPE');
+  const head = await commit('packages/protocol/src/index.ts', 'export const value = 9;', 'fix: other\n\nLane: LANE-OTHER');
+  const posts = [];
+  assert.equal(await rollingTypesPass({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, head, log: () => {},
+    post: entry => posts.push(entry),
+    compare: async () => ({ fresh: [{ file: importer, line: 2, column: 1, code: 2322, text: 'wrong' }], unowned: [], roots: 1 }) }), 10);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], / → LANE-SHAPE — URGENT — /u);
+});
+
+test('rolling types posts the other errors when one post fails, and keeps its range open', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  const files = ['packages/protocol/src/index.ts', 'packages/leaf/src/index.ts'];
+  await commit(files[0], 'export const value = 5;', 'fix: one\n\nLane: LANE-ENDED');
+  const head = await commit(files[1], 'export const value = 6;', 'fix: two\n\nLane: LANE-B');
+  const posts = [];
+  const run = post => rollingTypesPass({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, head, log: () => {}, post,
+    compare: async () => ({ fresh: files.map(file => ({ file, line: 1, column: 1, code: 2322, text: 'wrong' })), unowned: [], roots: 2 }) });
+  assert.equal(await run(entry => {
+    if (entry.includes(' → LANE-ENDED — ')) throw new Error('Refusing a post whose addressees have all ended');
+    posts.push(entry);
+  }), 75);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], / → LANE-B — URGENT — /u);
+  assert.notEqual(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
+});
+
+test('rolling types names the uncommitted file a landed caller depends on', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const owner = 'packages/protocol/src/index.ts';
+  const caller = 'packages/sdk/src/index.ts';
+  await commit(owner, 'export const known = 1;\nexport const value = 1;', 'chore: owner');
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  const head = await commit(caller, 'export const value = 2;', 'fix: call the option\n\nLane: LANE-A');
+  await writeFile(join(repo, owner), 'export const known = 1; // known\nexport const value = 1;\nexport const spare = 2;\n');
+  const posts = [];
+  const row = (name, line) => ({ file: caller, line, column: 1, code: 2353,
+    text: `Object literal may only specify known properties, and '${name}' does not exist in type 'Options'.` });
+  assert.equal(await rollingTypesPass({ repo, env, head, post: entry => posts.push(entry), log: () => {},
+    compare: async () => ({ fresh: [row('spare', 4), row('known', 5), row('absent', 6)], unowned: [], roots: 1 }) }), 10);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], / → LANE-A — URGENT — .*spare/u);
+  assert.ok(posts[0].includes(`\`${caller}:4\``) && posts[0].includes(`uncommitted change in \`${owner}\``), posts[0]);
+  assert.equal(posts[0].match(/uncommitted change in/gu).length, 1, 'a name already on v0.3, or found nowhere, is an ordinary error');
+});
+
+test('the rolling types command records a verdict line for its exact HEAD', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  const head = await commit('packages/leaf/src/index.ts', 'export const value: string = 1;');
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const run = childProcess.spawnSync(process.execPath, [entry, '--rolling-types'], { cwd: repo, encoding: 'utf8',
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state } });
+  // The fixture has no board, so the error cannot be delivered and its range must stay open. A host
+  // without compiler capacity reports an unfinished comparison. Neither may pass.
+  assert.equal(run.status, 75, run.stderr);
+  assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-TYPES status=(?:RED|INCOMPLETE) .*head=${head} `, 'u'));
+  assert.notEqual(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
+});
+
+test('rolling types starts a new process for commits that landed during its comparison', async t => {
+  const { rollingTypes } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const started = [];
+  const spawned = t.mock.method(childProcess, 'spawn', (_program, args) => {
+    started.push(args.at(-1));
+    return { unref() {} };
+  });
+  syncBuiltinESMExports();
+  try {
+    const checked = [];
+    const pass = async ({ head }) => { checked.push(head); return 0; };
+    await rollingTypes(repo, { env, pass });
+    assert.deepEqual(started, []);
+    let head;
+    await rollingTypes(repo, { env, pass: async request => {
+      kickRollingHeadTypecheck({ repo, env });
+      assert.ok(!started.includes('--rolling-types'), 'one comparison runs at a time');
+      started.length = 0;
+      head = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+      return pass(request);
+    } });
+    assert.deepEqual(started, ['--rolling-types']);
+    await rollingTypes(repo, { env, pass });
+    assert.equal(checked.at(-1), head);
+  } finally {
+    spawned.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a rolling follower with outdated tooling stops between batches', { timeout: 60_000 }, async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  let outdated = false;
+  const batches = [];
+  await runRollingHeadBatches({ repo, env, follow: true, post: () => {}, toolingChanged: () => outdated,
+    remoteForScope: () => async (_tree, dirs) => {
+      if (!outdated) {
+        outdated = true;
+        await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+      }
+      return new Map(dirs.map(dir => [dir, []]));
+    },
+    log: entry => { if (entry.includes('batch starting')) batches.push(entry); } });
+  assert.equal(batches.length, 1);
+  assert.ok(batches[0].includes(`head=${head}`));
+});
+
 test('kick recognizes a live rolling follower after its other scopes finish', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');
@@ -4509,8 +4820,8 @@ test('rolling HEAD publishes CLI and Server results while UI is still running', 
   const timeout = setTimeout(releaseUi, 1000);
   try {
     const status = await runRollingHeadBatches({
-      repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, log: () => {},
-      post: text => {
+      repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, post: () => {},
+      log: text => {
         posts.push(text);
         if (/Rolling (?:apps\/cli|apps\/server) CLEAN/u.test(text) && ++roundsFinished === 2) releaseUi();
       },
@@ -4555,8 +4866,10 @@ test('a free rolling scope names a new diagnostic before an older sibling finish
   const cliRows = new Map();
   const cliChecks = [];
   const running = run({
-    post: entry => {
+    log: entry => {
       if (entry.includes('Rolling apps/cli CLEAN') && entry.includes(older)) olderCliComplete.resolve();
+    },
+    post: entry => {
       if (!entry.includes('Rolling new diagnostics for apps/cli')) return;
       if (entry.includes(file + ':1:14 TS2322')) firstReport.resolve(entry);
       if (entry.includes(file + ':1:14 TS2345')) nextReport.resolve(entry);
@@ -4607,7 +4920,9 @@ test('a free rolling scope names a new diagnostic before an older sibling finish
     newest = await commit(file, [...inserted.map(() => 'acceptNumber("wrong");'), 'export const value: number = "wrong";'].join('\n'));
     cliRows.set(treeOf(newest), [{ ...inherited, line: inserted.length + 1 }, ...inserted]);
     const report = await reportWhileHeld(nextReport, newest);
-    assert.deepEqual([...report.matchAll(/:(\d+):14 TS(\d+)/gu)].map(match => [Number(match[1]), Number(match[2])]),
+    assert.match(report, /\*\*6\*\* in 1 file/u);
+    const list = await readFile(join(repo, `.project/tmp/rolling-types/apps-cli-${newest.slice(0, 11)}.md`), 'utf8');
+    assert.deepEqual([...list.matchAll(/:(\d+):14 TS(\d+)/gu)].map(match => [Number(match[1]), Number(match[2])]),
       inserted.map(row => [row.line, row.code]), 'name every new location and omit the unchanged error moved by the insertion');
   } finally {
     releaseOlderPackages.resolve();
@@ -4644,7 +4959,7 @@ test('rolling CLI publishes the newest current diagnostics while its historical 
   let timer;
   const running = runRollingHeadBatches({
     ...options,
-    post: entry => {
+    log: entry => {
       if (latest && entry.includes('Rolling apps/cli RED') && entry.includes(latest)) latestReceipt.resolve(entry);
     },
     remoteForScope: scope => async (requested, dirs, side) => {
@@ -4715,12 +5030,14 @@ test('rolling follower reports a diagnostic again after its scope reverts to the
     },
     post: entry => {
       if (entry.includes('Rolling new diagnostics for apps/cli')) reports.push(entry);
-      if (!unrelated && entry.includes('Rolling HEAD RED') && entry.includes(first)) {
+    },
+    log: entry => {
+      if (!unrelated && entry.includes('ROLLING-HEAD status=RED') && entry.includes(first)) {
         fs.writeFileSync(join(repo, leaf), 'export const value = 2;');
         git('commit', '--quiet', '-m', 'unrelated package change', '--', leaf);
         unrelated = git('rev-parse', 'HEAD');
       }
-      if (!again && entry.includes('Rolling HEAD GREEN') && entry.includes(fixed)) {
+      if (!again && entry.includes('ROLLING-HEAD status=GREEN') && entry.includes(fixed)) {
         fs.writeFileSync(join(repo, file), broken);
         git('commit', '--quiet', '-m', 'reintroduce error', '--', file);
         again = git('rev-parse', 'HEAD');
@@ -4773,9 +5090,7 @@ for (const reverted of [true, false]) {
       ...options,
       log: line => {
         if (!reverted && pending && line.includes('batch starting') && line.includes(pending)) observed.resolve();
-      },
-      post: entry => {
-        if (reverted && pending && entry.includes('Rolling HEAD GREEN') && entry.includes(pending)) observed.resolve();
+        if (reverted && pending && line.includes('ROLLING-HEAD status=GREEN') && line.includes(pending)) observed.resolve();
       },
       remoteForScope: scope => async (requested, dirs) => {
         if (scope === 'apps/cli' && requested === tree(older)) {
@@ -4849,9 +5164,7 @@ test('rolling HEAD publishes the newest CLI result while packages still block th
     ...options,
     log: line => {
       if (pending && line.includes('batch starting') && line.includes(pending)) waiting.resolve();
-    },
-    post: entry => {
-      if (latest && entry.includes('Rolling apps/cli CLEAN') && entry.includes(latest)) published.resolve();
+      if (latest && line.includes('Rolling apps/cli CLEAN') && line.includes(latest)) published.resolve();
     },
     remoteForScope: scope => async (requested, dirs) => {
       starts.get(scope).resolve();
@@ -4923,9 +5236,7 @@ test('rolling HEAD completes exact cuts while commits keep arriving between pack
     ...options,
     log: line => {
       if (pending && line.includes('batch starting') && line.includes(pending)) waiting.resolve();
-    },
-    post: entry => {
-      if (entry.includes('Rolling HEAD GREEN')) green.push(git('rev-parse', 'refs/happier/verified/v0.3'));
+      if (line.includes('ROLLING-HEAD status=GREEN')) green.push(git('rev-parse', 'refs/happier/verified/v0.3'));
     },
     remoteForScope: scope => async (requested, dirs) => {
       if (scope === 'apps/cli' && requested === tree(older)) {
@@ -5006,6 +5317,7 @@ for (const missing of ['head', 'base']) {
     assert.deepEqual([...ledger.matchAll(/ROLLING-HEAD status=INCOMPLETE .*?head=(\w+)/gu)].map(match => match[1]), [first, second]);
     assert.deepEqual(reports.map(entry => [...entry.matchAll(/(packages\/\S+:\d+:\d+ TS\d+)/gu)].map(match => match[1])),
       [[file + ':1:14 TS2322'], [file + ':2:14 TS2345']]);
+    for (const entry of reports) assert.match(entry, /→ P03 ORCH — CLAIM — Rolling new diagnostics for packages/u);
   });
 }
 
@@ -5103,7 +5415,76 @@ test('rolling HEAD refuses to publish a verdict citing a file absent from the ba
 
   // The rejection is retryable on the same SHA.
   assert.equal(await run(() => async (_tree, dirs) => new Map(dirs.map(dir => [dir, []]))), 0);
-  assert.ok(posts.some(post => post.includes('Rolling HEAD GREEN') && post.includes(head)));
+  assert.ok(logs.some(log => log.includes('ROLLING-HEAD status=GREEN') && log.includes(head)));
+});
+
+test('a restarted rolling follower posts only the causes added since its last completed check', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const file = 'apps/cli/src/index.ts';
+  const old = { file, line: 1, column: 1, code: 2322, text: 'an error reported before' };
+  const uses = Array.from({ length: 40 }, (_, index) => ({ file, line: 1, column: index + 2, code: 2353,
+    text: `Object literal may only specify known properties, and 'spare' does not exist in type 'Options${index}'.` }));
+  const others = Array.from({ length: 20 }, (_, index) => ({ file, line: 1, column: index + 50, code: 2339,
+    text: `Property 'missing${index}' does not exist on type 'Owner'.` }));
+  let posts = [];
+  const pass = rows => runRollingHeadBatches({ repo, env, log: () => {}, post: entry => {
+    posts.push(entry);
+  }, remoteForScope: () => async (_tree, dirs) => new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? rows : []])) });
+  const reports = () => posts.filter(entry => entry.includes('Rolling new diagnostics for apps/cli'));
+  await pass([]);
+  await commit(file, 'export const value = 2;', 'fix: first\n\nLane: LANE-A');
+  await pass([old]);
+  assert.match(reports()[0], / → LANE-A — CLAIM — /u);
+
+  posts = [];
+  const other = 'apps/cli/src/other.ts';
+  await commit(other, 'export const other = 1;', 'fix: other\n\nLane: LANE-C');
+  const head = await commit(file, 'export const value = 3;', 'fix: second\n\nLane: LANE-B');
+  await pass([old, ...uses, ...others, { ...uses[0], file: other, text: "Cannot find name 'gone'." }, { ...uses[0], file: other, line: 2, text: "Cannot find name 'gone'." }]);
+  assert.equal(reports().length, 2, 'one post for each lane');
+  const report = reports().find(entry => entry.includes('→ LANE-B —'));
+  const second = reports().find(entry => entry.includes('→ LANE-C —'));
+  assert.ok(second.includes("'gone'") && !second.includes("'spare'"), second);
+  const keys = reports().map(entry => /rolling-verdict:(\w+)/u.exec(entry)[1]);
+  assert.notEqual(keys[0], keys[1], 'the board must not drop one as a repeat of the other');
+  assert.ok(report.trimEnd().split('\n').length <= 15, report);
+  assert.match(report, /62 new error\(s\) from 22 cause\(s\)/u);
+  assert.match(report, /\*\*40\*\* in 1 file\(s\): unknown name 'spare'/u);
+  assert.doesNotMatch(report, /an error reported before/u);
+  const list = await readFile(join(repo, `.project/tmp/rolling-types/apps-cli-${head.slice(0, 11)}.md`), 'utf8');
+  assert.equal(list.match(/^- /gmu).length, 62);
+});
+
+test('the first finished rolling check of a package is a starting point, not a list of new errors', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('update-ref', 'refs/happier/verified/v0.3', 'HEAD');
+  const file = 'apps/cli/src/index.ts';
+  const row = text => ({ file, line: 1, column: 1, code: 2322, text });
+  const posts = [];
+  const pass = rows => runRollingHeadBatches({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') },
+    log: () => {}, post: entry => posts.push(entry),
+    remoteForScope: () => async (_tree, dirs, side) => new Map(dirs.map(dir => [dir, dir === 'apps/cli' && side !== 'base' ? rows : []])) });
+  const dated = async (source, subject, date) => {
+    process.env.GIT_COMMITTER_DATE = date;
+    try { return await commit(file, source, subject); } finally { delete process.env.GIT_COMMITTER_DATE; }
+  };
+  const later = Math.floor(Date.now() / 1000) + 86400;
+  await dated('export const value = 2;', 'fix: first\n\nLane: LANE-A', `${later} +0000`);
+  await pass([row('old one'), row('old two')]);
+  const cli = () => posts.filter(entry => entry.includes('apps/cli') && / — CLAIM — /u.test(entry));
+  assert.equal(cli().length, 1, posts.join('\n'));
+  assert.match(cli()[0], / → P03 ORCH \(info\) — CLAIM — First finished apps\/cli check at .*2 error\(s\) as the starting point/u);
+  assert.doesNotMatch(cli()[0], /LANE-A/u);
+
+  const head = await dated('export const value = 3;', 'fix: second\n\nLane: LANE-B', `${later + 60} +0000`);
+  await pass([row('old one'), row('old two'), row('added')]);
+  assert.equal(cli().length, 2);
+  assert.match(cli()[1], / → LANE-B — CLAIM — Rolling new diagnostics for apps\/cli/u);
+  assert.ok(cli()[1].includes(head) && cli()[1].includes('1 new error(s)'), cli()[1]);
 });
 
 test('rolling HEAD counts installed diagnostics only for the selected lockfile', async t => {
@@ -5131,7 +5512,7 @@ test('rolling HEAD counts installed diagnostics only for the selected lockfile',
 
   const matched = await run(lockfile);
   assert.equal(matched.status, 10);
-  assert.match(matched.posts, new RegExp(`installed dependency.*${lockfile}`, 'u'));
+  assert.match(matched.ledger, new RegExp(`installed dependency.*${lockfile}`, 'u'));
   assert.ok(matched.posts.includes(file));
   assert.match(matched.ledger, new RegExp(`ROLLING-HEAD status=RED .*head=${head}`, 'u'));
 
@@ -5170,7 +5551,7 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   assert.deepEqual(calls, [{ tree: treeOf(head), compiler: undefined }]);
   assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=RED base=${baseline} head=${head}`, 'u'));
-  assert.ok(!posts.some(text => text.includes('LEAF-OWNER')));
+  assert.ok(posts.some(text => text.includes('→ LEAF-OWNER — CLAIM')), 'the lane that last changed the file hears of it before attribution');
 
   // An incomplete probe cannot be cached to make progress on the next turn.
   const unavailable = await attributeRollingRange({ repo, env, post, log, oneProbe: true,
@@ -5183,7 +5564,7 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   await attributeRollingRange({ repo, env, post, log, remote });
   assert.deepEqual(new Set(calls.slice(1).map(call => call.tree)), new Set([baseline, first, culprit, head].map(treeOf)));
   assert.ok(calls.slice(1).every(call => call.compiler === 'microsoft'));
-  assert.match(posts.find(text => text.includes('LEAF-OWNER')) ?? '', /LEAF-OWNER .* — ASK — .*fix forward/iu);
+  assert.ok(posts.some(text => /→ LEAF-OWNER — ASK — .*fix forward/iu.test(text)));
 });
 
 test('rolling attribution names a commit only for diagnostics confirmed by Microsoft', async t => {
@@ -5206,7 +5587,7 @@ test('rolling attribution names a commit only for diagnostics confirmed by Micro
     post: entry => post.push(entry), pending: { base, head, packages: ['packages/leaf'], batch: true } });
   assert.equal(result.fresh, 1);
   assert.deepEqual(result.attributions, [{ commit: head, rows: [{ ...confirmed, package: 'packages/leaf' }] }]);
-  assert.match(post.join('\n'), /LEAF-OWNER/u);
+  assert.match(post.join('\n'), /ROLLING-VERIFIER-1208 → LEAF-OWNER — ASK/u);
   assert.doesNotMatch(post.join('\n'), /Rust-only row/u);
 });
 
@@ -5369,6 +5750,111 @@ for (const retirement of ['busy', 'failed']) test(`replay returns completed rows
   }
   assert.deepEqual(JSON.parse(output.slice('HAPPIER_ROLLING_ROWS '.length)), rows);
 });
+
+async function exerciseRollingPublishedInstall(t, { withdraw = false, packageDir = 'packages/protocol', useOwnInstall = false } = {}) {
+  const { prepareRevisionInstall } = await import('../../apps/stack/scripts/build/source_revision_install.mjs');
+  const { basisTreesRoot, INSTALL_MARKER } = await import('../../apps/stack/scripts/build/source_revision_install_disk.mjs');
+  const { readWorkspacePackages } = await import('../../packages/cli-common/sourceRuntimeEntries.mjs');
+  const scratch = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const { repo, write, commit } = await workspace(t);
+  const workerEnv = {
+    HOME: scratch, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+    HAPPIER_STACK_STORAGE_DIR: join(scratch, 'stack-state'),
+  };
+  await write('package.json', JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  const prepareDependencies = withdraw || useOwnInstall;
+  const lockfile = 'lockfileVersion: "9.0"\nimporters: {}\n';
+  const typeScriptApi = 'exports.getParsedCommandLineOfConfigFile = () => ({ options: { noEmit: true } });';
+  const yamlDir = dirname(createRequire(import.meta.url).resolve('yaml/package.json'));
+  await write('pnpm-lock.yaml', lockfile);
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', prepareDependencies ? `
+    import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+    mkdirSync('node_modules/.pnpm', { recursive: true });
+    mkdirSync('node_modules/typescript');
+    symlinkSync(${JSON.stringify(yamlDir)}, 'node_modules/yaml', 'dir');
+    writeFileSync('node_modules/.pnpm/lock.yaml', ${JSON.stringify(lockfile)});
+    writeFileSync('node_modules/typescript/index.js', ${JSON.stringify(typeScriptApi)});
+    writeFileSync('node_modules/compile-witness.txt', 'compiled from prepared bytes');
+  ` : 'process.exitCode = 89;');
+  await write('scripts/workspaces/runTypeScriptCli.mjs', `
+    import { readFileSync } from 'node:fs';
+    const witness = readFileSync('../../node_modules/compile-witness.txt', 'utf8');
+    console.log('src/index.ts(1,1): error TS2322: ' + witness);
+    process.exitCode = 2;
+  `);
+  await write(packageDir + '/package.json', JSON.stringify({ name: '@x/' + packageDir.slice('packages/'.length) }));
+  await write(packageDir + '/tsconfig.json', '{}');
+  const revision = await commit(packageDir + '/src/index.ts', 'export const value = 2;\n');
+  const slugState = join(scratch, '.happier-stack/cache/commit-typecheck-worker/fixture');
+  const bare = join(slugState, 'repo.git');
+  await mkdir(slugState, { recursive: true });
+  execFileSync('git', ['clone', '--quiet', '--bare', repo, bare]);
+  const tree = execFileSync('git', ['-C', bare, 'rev-parse', revision + '^{tree}'], { encoding: 'utf8' }).trim();
+  await write('node_modules/compile-witness.txt', 'compiled from published bytes');
+  await write('node_modules/typescript/index.js', typeScriptApi);
+  await write('node_modules/.pnpm/lock.yaml', lockfile);
+  await symlink(yamlDir, join(repo, 'node_modules/yaml'), 'dir');
+  const publicationEnv = { ...process.env, ...workerEnv, HAPPIER_DEV_TARGET_EXECUTION: '0' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: repo, env: publicationEnv });
+  await publishDependencyRefreshMarker({ installDir: repo, identity: installIdentity });
+  const workspaceDirs = [...(await readWorkspacePackages(repo)).values()].map(({ root }) => root.slice(repo.length + 1));
+  const publication = await prepareRevisionInstall({
+    repoDir: repo, baseDir: repo, treesRoot: basisTreesRoot(publicationEnv), workspaceDirs,
+    env: publicationEnv, snapshotOnly: true,
+  });
+  assert.equal(publication.identity, installIdentity);
+  const grantLog = join(scratch, 'grants.log');
+  const broker = join(scratch, 'fixture-broker.mjs');
+  await writeFile(broker, `
+    import childProcess from 'node:child_process';
+    import { appendFileSync, existsSync, renameSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const originalSpawn = childProcess.spawn;
+    childProcess.spawn = (launcher, args, options) => {
+      if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
+      const log = ${JSON.stringify(grantLog)};
+      if (${withdraw} && !existsSync(log)) {
+        // Retire this publication after the offer, before the child can pin it.
+        renameSync(${JSON.stringify(join(publication.dir, INSTALL_MARKER))}, ${JSON.stringify(join(scratch, 'withdrawn-install.json'))});
+      }
+      appendFileSync(log, args.find(arg => arg.startsWith('--class=')) + '\\n');
+      const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
+      return originalSpawn(executable, argv, options);
+    };
+    syncBuiltinESMExports();
+  `);
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, ['--import', broker, entry, '--worker-rows', '--slug=fixture', '--lane=attribution',
+    '--packages=' + packageDir, '--tree=' + tree, '--side=reader', '--ref=HEAD', '--verify-installed-lockfile'],
+  { env: { ...process.env, ...workerEnv }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const expectedGrants = withdraw ? ['--class=compilation', '--class=dependency-install', '--class=compilation']
+    : useOwnInstall ? ['--class=dependency-install', '--class=compilation'] : ['--class=compilation'];
+  assert.deepEqual((await readFile(grantLog, 'utf8')).trim().split('\n'), expectedGrants);
+  const witness = prepareDependencies ? 'compiled from prepared bytes' : 'compiled from published bytes';
+  const rows = JSON.parse(result.stdout.trim().slice('HAPPIER_ROLLING_ROWS '.length));
+  assert.deepEqual(rows[tree][packageDir], [
+    { file: packageDir + '/src/index.ts', line: 1, column: 1, code: 2322, text: witness },
+  ]);
+  assert.equal(existsSync(join(slugState, 'lane-attribution/worktree/node_modules')), prepareDependencies);
+  assert.equal(await readFile(join(publication.dir, 'node_modules/compile-witness.txt'), 'utf8'), 'compiled from published bytes');
+}
+
+test('a cold rolling worker compiles using the matching published install without install admission', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, t => exerciseRollingPublishedInstall(t));
+
+test('a rolling worker uses normal installation if its published dependency offer disappears before admission', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, t => exerciseRollingPublishedInstall(t, { withdraw: true }));
+
+test('a rolling package test consumer retains ordinary dependency preparation despite a published install', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, t => exerciseRollingPublishedInstall(t, { packageDir: 'packages/tests', useOwnInstall: true }));
 
 test('a queued replay compiler repairs a different lockfile under its original grant', {
   skip: process.platform === 'win32', timeout: 15_000,

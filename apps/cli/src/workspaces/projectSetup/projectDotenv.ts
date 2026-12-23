@@ -12,7 +12,10 @@ export type ProjectDotenvResult = Readonly<{ kind: 'ready'; environment: Readonl
     originalEnvironment: ProcessEnvInput; sources: readonly Readonly<{ name: string; file: string }>[]; filesRead: readonly string[] }>
     | Readonly<{ kind: 'refused'; code: 'project_environment_binding_unavailable'; diagnostics: readonly ProjectDotenvDiagnostic[] }>;
 export type ProjectDotenvEnvironmentResult = ProjectDotenvResult;
+type ProjectDotenvDiscovery = Readonly<{ kind: 'checked'; missingFiles: string[] }>
+    | Readonly<{ kind: 'skipped'; reason: 'no_declared_config' | 'workspace_missing' }>;
 type ProjectDotenvAvailable = Omit<Extract<ProjectDotenvResult, { kind: 'ready' }>, 'kind'> & Readonly<{
+    discovery?: ProjectDotenvDiscovery;
     refusal?: Extract<ProjectDotenvResult, { kind: 'refused' }>;
 }>;
 
@@ -72,7 +75,7 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
             actualRoot = await ws.realpath(root);
         } catch (error) {
             if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-                return { values, files, diagnostics, filesRead };
+                return { values, files, diagnostics, filesRead, discovery: { kind: 'skipped', reason: 'workspace_missing' } as const };
             }
             for (const file of runtimeFiles) diagnostics.push({ file, code: 'unreadable_definition' });
             return { values, files, diagnostics, filesRead };
@@ -93,25 +96,31 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
             if (entry.kind !== 'ok') return Promise.resolve(entry);
             return readProjectDefinitionFile(root, file, { actualRoot, actualPath: entry.actualPath });
         }));
+        const missingFiles: string[] = [];
         for (let i = 0; i < runtimeFiles.length; i += 1) {
             const file = runtimeFiles[i]!;
             const read = reads[i]!;
-            if (read.kind === 'absent') continue;
+            if (read.kind === 'absent') {
+                missingFiles.push(file);
+                continue;
+            }
             if (read.kind === 'refused') { diagnostics.push({ file, code: read.code }); continue; }
             filesRead.push(file);
             const parsed = parseProjectDotenv(read.content);
             if (parsed.diagnostics.length) diagnostics.push({ file, code: 'malformed_dotenv' });
             for (const [name, value] of Object.entries(parsed.values)) { values[name] = value; files[name] = file; }
         }
-        return { values, files, diagnostics, filesRead };
+        return { values, files, diagnostics, filesRead, discovery: { kind: 'checked', missingFiles } as const };
     };
     const readAvailable = async (declaredNames: readonly string[], originalEnvironment: ProcessEnvInput = capturedUpstreamEnvironment): Promise<ProjectDotenvAvailable> => {
         const original = Object.freeze({ ...originalEnvironment });
-        if (declaredNames.length === 0) return { environment: {}, originalEnvironment: original, sources: [], filesRead: [] };
+        if (declaredNames.length === 0) return { environment: {}, originalEnvironment: original, sources: [], filesRead: [],
+            discovery: { kind: 'skipped', reason: 'no_declared_config' } };
         const selected = await (snapshot ??= withWorkspaceSource ? withWorkspaceSource(readSnapshot)
             : runWithWorkspaceSource(source, readSnapshot));
         // An unreadable or malformed file leaves precedence unproven for the whole dotenv family.
         if (selected.diagnostics.length) return { environment: {}, originalEnvironment: original, sources: [], filesRead: selected.filesRead,
+            discovery: selected.discovery,
             refusal: { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics: selected.diagnostics } };
         const resolveValue = (name: string, visiting: ReadonlySet<string>): string | undefined => {
             if (!Object.hasOwn(selected.values, name) || visiting.has(name)) return undefined;
@@ -138,11 +147,12 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
             sources.push({ name, file: selected.files[name]! });
         }
         return { environment: Object.freeze(environment), originalEnvironment: original, sources, filesRead: selected.filesRead,
+            discovery: selected.discovery,
             ...(diagnostics.length ? { refusal: { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics } } : {}) };
     };
     return Object.freeze({ readAvailable,
         async read(declaredNames: readonly string[], originalEnvironment?: ProcessEnvInput): Promise<ProjectDotenvResult> {
-            const { refusal, ...available } = await readAvailable(declaredNames, originalEnvironment);
+            const { refusal, discovery: _discovery, ...available } = await readAvailable(declaredNames, originalEnvironment);
             return refusal ?? { kind: 'ready', ...available };
         },
     });

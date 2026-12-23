@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import type { RegistryKindV1 } from '@happier-dev/protocol/registries';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { useRegistryItems } from '@/registries/useRegistryItems';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { StoreDemand, StoreListInput } from './storeKinds';
 
 const nativeAppCatalogIds = new Set(BUILT_IN_REGISTRY_SOURCES_V1
@@ -24,8 +26,12 @@ function appChoiceIdentity(item: RegistryCatalogItemSummary): string {
     return JSON.stringify(['catalog', item.sourceId, item.itemId]);
 }
 
+export function useStoreRegistryItems(kind: RegistryKindV1, input: StoreListInput, demand: StoreDemand, scope?: ServerAccountScope) {
+    return useRegistryItems({ kind, query: input.query, sourceIds: input.sourceIds }, demand.presented, scope, input.interactiveSearch);
+}
+
 export function useAppList(input: StoreListInput, demand: StoreDemand) {
-    const read = useRegistryItems({ kind: 'app', query: input.query, sourceIds: input.sourceIds }, demand.presented, input.scope);
+    const read = useStoreRegistryItems('app', input, demand, input.scope);
     const items = useMemo(() => {
         const choices = new Map<string, { item: RegistryCatalogItemSummary; available: boolean }>();
         for (const page of read.pages) {
@@ -42,7 +48,7 @@ export function useAppList(input: StoreListInput, demand: StoreDemand) {
 }
 
 export function useStarterList(input: StoreListInput, demand: StoreDemand) {
-    return useRegistryItems({ kind: 'starter', query: input.query, sourceIds: input.sourceIds }, demand.presented, input.scope);
+    return useStoreRegistryItems('starter', input, demand, input.scope);
 }
 
 export function useDeploymentStarterList(input: StoreListInput, demand: StoreDemand, hasOnlineMachine: boolean) {

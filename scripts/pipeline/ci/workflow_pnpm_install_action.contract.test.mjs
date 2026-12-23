@@ -64,9 +64,9 @@ test('Gate unit shell invokes one selected project suite and fails closed on nat
   assert.equal(ui.status, 0, ui.stderr);
   assert.match(fs.readFileSync(calls, 'utf8').trim().split('\n').at(-1), /^2\|--filter @happier-dev\/app run test:unit\b/);
   fs.unlinkSync(calls);
-  const stack = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'stack server' });
+  const stack = runShellStep(step, workspace, runnerTemp, { ...env, GATE_PACKAGES: 'stack packages/sdk server' });
   assert.equal(stack.status, 0, stack.stderr);
-  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['1|--dir apps/stack run test:unit', '2|run test:gate-unit server']);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['1|--dir apps/stack run test:unit', '1|--dir packages/sdk run test', '2|run test:gate-unit server']);
 });
 
 test('Gate integration shell derives selected scripts from manifests and preserves failures across packages', (t) => {
@@ -330,7 +330,7 @@ test('prepared restore refuses a missing artifact and preparation requires canon
   assert.equal(fs.existsSync(path.join(runnerTemp, 'gate-prepared-workspace.tar')), false);
 });
 
-test('a workspace package build failure fails the compiler and artifact gates while unit gates still run', (t) => {
+test('a failed workspace build still publishes source inputs for unit gates', (t) => {
   const { root, workspace, runnerTemp } = fixture(t);
   const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
   const action = yaml.load(fs.readFileSync(installActionPath, 'utf8'));
@@ -367,21 +367,11 @@ test('a workspace package build failure fails the compiler and artifact gates wh
   const buildIndex = steps.findIndex((step) => /\bprepare:typecheck:workspaces\b/.test(step.run ?? ''));
   const build = steps[buildIndex];
   assert.equal(build['continue-on-error'], true);
-  assert.equal(prepare.outputs.workspace_build, `\${{ steps.${build.id}.outcome }}`);
+  const upload = steps.find(step => step.with?.name === 'gate-prepared-workspace');
+  assert.equal(prepare.outputs.source_artifact, `\${{ steps.${upload.id}.outputs.artifact-id }}`);
   assert.ok(steps.slice(0, buildIndex).some((step) => /generate-embedded-feature-policies\.mjs/.test(step.run ?? '')));
   for (const step of steps.slice(buildIndex + 1).filter((entry) => /build:shared|verify:native/.test(entry.run ?? ''))) {
     assert.equal(step.if, `\${{ steps.${build.id}.outcome == 'success' }}`, `${step.name} consumes package outputs`);
-  }
-
-  // Unit consumers restore whatever was prepared; dist consumers fail closed.
-  assert.doesNotMatch(JSON.stringify(workflow.jobs['gate-unit'].if ?? ''), /workspace_build/);
-  for (const id of ['gate-compiler', 'gate-build-artifacts']) {
-    const [guard] = workflow.jobs[id].steps;
-    assert.equal(guard.env?.WORKSPACE_BUILD, '${{ needs.gate-prepare.outputs.workspace_build }}', `${id} must check the build first`);
-    assert.equal(runShellStep(guard, workspace, runnerTemp, { WORKSPACE_BUILD: 'success' }).status, 0);
-    const refused = runShellStep(guard, workspace, runnerTemp, { WORKSPACE_BUILD: 'failure' });
-    assert.notEqual(refused.status, 0);
-    assert.match(refused.stdout, /::error::/);
   }
 
   // A failed build still publishes the unit preparation without the readiness
@@ -405,7 +395,7 @@ test('a workspace package build failure fails the compiler and artifact gates wh
   assert.equal(fs.readFileSync(path.join(consumer, 'packages/iroh-native/native/iroh.node'), 'utf8'), 'native-output');
 });
 
-test('the Gate reuses package outputs only inside one build epoch and saves them on a push key miss', (t) => {
+test('the Gate reuses package outputs only inside one build epoch and saves them on a branch key miss', (t) => {
   const { root, workspace, runnerTemp } = fixture(t);
   const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
   const steps = workflow.jobs['gate-prepare'].steps;
@@ -431,7 +421,7 @@ test('the Gate reuses package outputs only inside one build epoch and saves them
   assert.equal(restore.with.key, `${output('prefix')}${output('packages')}`);
   assert.equal(restore.with['restore-keys'], output('prefix'));
   assert.equal(save.with.key, '${{ steps.workspace-build-cache.outputs.cache-primary-key }}');
-  assert.equal(save.if, "${{ github.event_name == 'push' && steps.workspace-build-cache.outputs.cache-hit != 'true' }}");
+  assert.equal(save.if, "${{ github.event_name != 'pull_request' && steps.workspace-build-cache.outputs.cache-hit != 'true' }}");
 
   // The epoch partitions cached trees by install policy and the build owner's
   // global source inputs. Individual builds fingerprint their resolved dependencies.

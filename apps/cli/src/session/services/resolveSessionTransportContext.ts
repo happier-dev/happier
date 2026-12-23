@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
@@ -26,6 +27,7 @@ import type {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
     openSessionEncryptionContextFromCredentials,
+    readEncryptedSessionSharedMetadata,
     resolveSessionTransportContextFromMaterial,
     resolveSessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -130,7 +132,7 @@ type SessionTransportContextRequest = Readonly<{
     /** The daemon already owns this exact effect target; never search for a substitute. */
     exact?: true;
     /** A hosting Session can lend its own content material without lending Account custody. */
-    exactSessionMaterial?: Readonly<{ sessionId: string; material: SessionTransportEncryptionMaterial }>;
+    exactSessionMaterial?: Readonly<{ sessionId: string; material: SessionTransportEncryptionMaterial; proof?: 'stored_metadata' }>;
     /** Host-only exact routing fact retained from Action admission, never authored input. */
     expectedSessionAddress?: ActionSessionAddressV1;
     resolveAuthorizationHeaders?: (request: Readonly<{
@@ -177,7 +179,7 @@ export async function resolveSessionTransportContext(
         return { ok: false, code: 'encryption_material_unavailable' };
     }
     const currentnessAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
-        method: 'GET', path: '/v1/account/encryption/currentness',
+        method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     });
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
         throw createExternalActionHeaderRefusalError();
@@ -336,6 +338,16 @@ export async function resolveSessionTransportContext(
         }
         const material = resolveSessionTransportContextFromMaterial({ rawSession, material: exactMaterial.material });
         phase('encryption_material');
+        if (exactMaterial.proof === 'stored_metadata') {
+            const metadata = material.ok && material.mode === 'e2ee' ? readEncryptedSessionSharedMetadata({
+                rawSession, ctx: material.ctx,
+            }).metadata : null;
+            if (!(metadata && material.ok && material.mode === 'e2ee')) {
+                if (material.ok && material.mode === 'e2ee') material.ctx.encryptionKey.fill(0);
+                assertAccountContentKeysAvailable(params.credentials);
+                return { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
+            }
+        }
         return material.ok
             ? { ...material, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness }
             : { ...material, sessionId: resolved.sessionId };

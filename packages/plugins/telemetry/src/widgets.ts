@@ -156,6 +156,11 @@ const metricInputSchema = {
   },
 } satisfies PluginJsonSchema;
 
+export const TELEMETRY_SLOWEST_ROUTES_SIZES = {
+  sizes: ['medium', 'wide', 'tall'],
+  defaultSize: 'medium',
+} satisfies Extract<UiView, { container: 'widget' }>['sizeDeclaration'];
+
 export const TELEMETRY_WIDGET_VIEWS: readonly UiView[] = [
   {
     id: 'app-vitals',
@@ -210,10 +215,7 @@ export const TELEMETRY_WIDGET_VIEWS: readonly UiView[] = [
       fallback: 'The slowest routes and their error rates',
     },
     home: { default: 'available' },
-    sizeDeclaration: {
-      sizes: ['medium', 'wide', 'tall'],
-      defaultSize: 'medium',
-    },
+    sizeDeclaration: TELEMETRY_SLOWEST_ROUTES_SIZES,
     inputs: environmentInputs,
     inputSchema: environmentInputSchema,
   },

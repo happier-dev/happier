@@ -9,7 +9,8 @@ import type {
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowProgressEnvelopeV1, WorkflowStep, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
+import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
+import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -35,9 +36,8 @@ import {
   type WorkflowConversationWorkspace,
   type WorkflowCoordinatorInvocation,
   type WorkflowCoordinatorStore,
+  type WorkflowWorkspaceResolver,
 } from './coordinator';
-import type { WorkflowProducerBinding } from './workflowScopeBinding';
-import type { WorkflowConversationBinding } from './workflowConversation';
 import { walkWorkflowBlocks } from './workflowDefinitionTraversal';
 
 export type WorkflowWorkspaceDescriptor = WorkflowWorkspaceDescriptorV1;
@@ -418,6 +418,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   /** A Workflow frame's selected project and lazy default are separate correspondence slots. */
   creationSlot?: 'frame_project';
   originalCommittedRevision?: string;
+  expectedHeadSha?: string;
   /** Resolved stable workflow default when a step forks from `workflow`. */
   workflowWorkspace?: WorkflowWorkspaceSource;
   /** Exact inherited correspondence, including a session-bound cwd or lazy default. */
@@ -497,17 +498,38 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     return { ok: true, workspace: sourceWorkspace };
   }
 
+  // The approved PR head pins forks of the project checkout. A fork of an
+  // earlier step's or Workflow's worktree keeps that producer's commits; the
+  // producer was itself pinned to the approved head.
+  const expectedHeadSha = selection.source.kind === 'step'
+    || (selection.source.kind === 'workflow' && input.workflowWorkspace)
+    ? undefined : input.expectedHeadSha;
   const intent = input.recorded?.creationIntent ?? (() => null)();
   let creationIntent = intent;
   if (!creationIntent) {
-    const baseRef = selection.baseRef ?? (selection.source.kind === 'original'
+    const baseRef = expectedHeadSha ?? selection.baseRef ?? (selection.source.kind === 'original'
       ? input.originalCommittedRevision ?? null
       : await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(sourceWorkspace.checkoutRootPath));
     if (!baseRef) return { ok: false, code: 'committed_revision_unavailable' };
     creationIntent = { kind: 'git_worktree', sourceDirectory: sourceWorkspace.directory, baseRef, displayName: selection.displayName ?? creationDisplayName(input.runId, input.logicalInvocationRecordId, input.creationSlot), branchMode: 'new' };
     await input.deps.persistCreationIntent?.(creationIntent);
   }
-  const realized = await (input.deps.realizeWorktree ?? realizeWorktree)(creationIntent);
+  if (expectedHeadSha && creationIntent.baseRef !== expectedHeadSha) {
+    return { ok: false, code: 'committed_revision_unavailable' };
+  }
+  let realized;
+  try {
+    realized = await (input.deps.realizeWorktree ?? realizeWorktree)(creationIntent);
+  } catch (error) {
+    if (expectedHeadSha && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
+      return { ok: false, code: 'committed_revision_unavailable' };
+    }
+    throw error;
+  }
+  if (expectedHeadSha && (!realized
+    || await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(realized.checkoutRootPath) !== expectedHeadSha)) {
+    return { ok: false, code: 'committed_revision_unavailable' };
+  }
   if (!realized) return { ok: false, code: 'scm_unavailable' };
   const workspace: WorkflowWorkspaceDescriptor = {
     machineId: input.projectWorkspace.machineId,
@@ -522,21 +544,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   return { ok: true, workspace };
 }
 
-type CoordinatorWorkspaceResolveInput = Readonly<{
-  runId: string;
-  definition: WorkflowDefinitionV1;
-  step: Pick<WorkflowStep, 'id' | 'execution'>;
-  invocation: WorkflowCoordinatorInvocation;
-  scope: WorkflowProgressEnvelopeV1['invocationPath']['scope'];
-  producerBinding: WorkflowProducerBinding;
-  defaultWorkspaceOwner?: WorkflowCoordinatorInvocation;
-  conversationBinding?: WorkflowConversationBinding;
-  conversationWorkspace?: WorkflowConversationWorkspace;
-  useConversationWorkspace?: boolean;
-  projectWorkspace?: WorkflowWorkspaceSource;
-  publishProjectWorkspaceWithAdmission?: true;
-  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
-}>;
+type CoordinatorWorkspaceResolveInput = Parameters<WorkflowWorkspaceResolver>[0];
 
 async function statDirFingerprint(source: WorkspaceSource, path: string): Promise<string | null> {
   try {
@@ -584,6 +592,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
   projectWorkspace: WorkflowWorkspaceDescriptor;
   workspaceSource?: WorkspaceSource;
   originalCommittedRevision?: string;
+  expectedHeadSha?: string;
   signal?: AbortSignal;
   scm?: Pick<Dependencies, 'inspectLocation' | 'inspectCommittedRevision' | 'realizeWorktree' | 'verifyRecordedWorkspace'>;
 }>): (params: CoordinatorWorkspaceResolveInput) => Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> {
@@ -645,8 +654,17 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
     return await pending;
   };
   const resolve = async (params: CoordinatorWorkspaceResolveInput): Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> => {
-    const selection: WorkflowWorkspaceSelection = params.step.execution?.workspace ?? { kind: 'inherit' };
-    const defaultSelection: WorkflowWorkspaceSelection = params.definition.defaults.workspace ?? { kind: 'project_checkout' };
+    // Review's Triage Actions own their checkout from the occurrence's comparison.
+    const triageOwnsCheckout = params.step.actionId === PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.prepare
+      || params.step.actionId === PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.review;
+    const expectedHeadSha = triageOwnsCheckout ? undefined : input.expectedHeadSha;
+    const pinProjectCheckout = expectedHeadSha !== undefined && params.projectWorkspace?.creationIntent?.baseRef !== expectedHeadSha;
+    const pinnedProject: WorkflowWorkspaceSelection = { kind: 'new_worktree', source: { kind: 'original' } };
+    const authoredSelection = params.step.execution?.workspace ?? { kind: 'inherit' };
+    const authoredDefault = params.definition.defaults.workspace ?? { kind: 'project_checkout' };
+    const selection = pinProjectCheckout && authoredSelection.kind === 'project_checkout' ? pinnedProject : authoredSelection;
+    const defaultSelection = pinProjectCheckout && (authoredDefault.kind === 'project_checkout' || authoredDefault.kind === 'inherit')
+      ? pinnedProject : authoredDefault;
     const frameProject = params.invocation.blockKind === 'workflow';
     const conversationWorkspace = params.conversationWorkspace
       ?? ((params.invocation.execution?.kind === 'session' || params.invocation.execution?.kind === 'session_ready')
@@ -717,6 +735,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       logicalInvocationRecordId: owner.logicalInvocationRecordId ?? owner.recordId,
       ...(selectedProject ? { creationSlot: 'frame_project' as const } : {}),
       ...(input.originalCommittedRevision ? { originalCommittedRevision: input.originalCommittedRevision } : {}),
+      ...(expectedHeadSha ? { expectedHeadSha } : {}),
       recorded: recordedWorkspace(owner, selectedProject),
       deps: { ...dependencies(owner, selectedProject),
         ...(publishWithAdmission ? { persistWorkspace: undefined } : {}) },

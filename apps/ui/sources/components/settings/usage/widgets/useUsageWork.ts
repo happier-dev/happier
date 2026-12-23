@@ -79,7 +79,8 @@ export function useUsageWork(
       value === null ? t(query.metric === 'cost' ? 'usage.board.recap.money_unpriced' : 'usage.board.page.notMeasuredYet') : query.metric === 'cost'
         ? moneyBasis ? usageCostBasisRepeatsSelector(moneyBasis.kind, selectorKind) ? formatUsageCost(value, moneyBasis.currency)
           : `${formatUsageCost(value, moneyBasis.currency)} ${usageCostKindPhrase(moneyBasis.kind)}`
-          : t('usage.board.recap.money_unpriced')
+          // No usage at all is a real zero and has no basis to name; usage without a price arrives as null.
+          : value === 0 ? formatUsageCost(0, summary?.moneyBasis?.currency ?? 'USD') : t('usage.board.recap.money_unpriced')
         : formatTokenCount(value),
     [summary?.moneyBasis, query.metric, selectorKind],
   );

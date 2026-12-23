@@ -2,7 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
-import type { EncryptionGenerationScope, EncryptionScopeInput } from './encryption';
+import type { Encryption, EncryptionGenerationScope, EncryptionScopeInput } from './encryption';
 import { isDataKeyOpeningCancelled } from './dataKeyOpenings';
 
 /**
@@ -43,7 +43,7 @@ type SessionDataKeyRow = Readonly<{
 }>;
 
 export type SessionDataKeyHydrationEncryption = Readonly<{
-    decryptEncryptionKeys: (values: readonly string[], scope?: EncryptionScopeInput) => Promise<Array<Uint8Array | null>>;
+    decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
     getCurrentEncryptionGenerationScope?: (scope?: EncryptionScopeInput) => EncryptionGenerationScope;
     isCurrentEncryptionGenerationScope?: (scope: EncryptionGenerationScope) => boolean;
 }>;

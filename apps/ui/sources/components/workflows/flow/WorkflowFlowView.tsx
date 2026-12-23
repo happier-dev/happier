@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -16,6 +17,7 @@ import { formatHappierWorkMapNodeName, resolveHappierWorkMapNodePosition, type H
 import { useWorkflowFlowLoopScope } from './useWorkflowFlowLoopScope';
 import { useWorkflowFlowNodeSlots, workflowFlowStyles as styles } from './useWorkflowFlowNodeSlots';
 import { WorkMapView } from '@/components/work/map/WorkMapView';
+import { listWorkflowReusedFlowNodeIds } from '../run/workflowInvocationStructure';
 
 import {
     foldWorkflowFlowNotTaken,
@@ -55,6 +57,8 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** A line under a card's name the editor owns (what runs a step); `null` keeps the map's own line. */
     renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** Why a card's block can't run yet, under the card. */
+    renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The card's ⋯ (Open, Rename, Duplicate, Delete), shown on the cards this draft owns. */
     renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
@@ -103,6 +107,7 @@ export function WorkflowFlowView(props: Readonly<{
      */
     onEditStep?: (target: WorkflowFlowEditTarget) => void;
     runStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
+    reusedInvocations?: readonly WorkflowInvocationPathV1[];
     selectedInvocationId?: string | null;
     /** The press event travels so the caller can return focus to this node later. */
     onSelectOccurrence?: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
@@ -127,7 +132,7 @@ export function WorkflowFlowView(props: Readonly<{
     /** The Run succeeded: its map folds the failure-only work it never needed. */
     runSucceeded?: boolean;
     /** The Agent mark of a step's accepted selection, when the caller knows it; else a neutral mark. */
-    agentMarkForNode?: (node: WorkflowFlowNode) => React.ReactNode | null;
+    agentMarkForNode?: (node: WorkflowFlowNode, markSize: number) => React.ReactNode | null;
     /** Canvas authoring; its owner opens the selected step itself, so the map draws no Edit action. */
     canvasEdit?: WorkflowFlowCanvasEdit;
 }>): React.ReactElement {
@@ -154,11 +159,14 @@ export function WorkflowFlowView(props: Readonly<{
         onSelectOccurrence: props.onSelectOccurrence,
     });
     const runStates = loopScope.runStates;
+    const reusedNodes = React.useMemo(() => props.reusedInvocations === undefined ? EMPTY_NODE_IDS
+        : listWorkflowReusedFlowNodeIds(props.reusedInvocations, loopId => loopScope.loops.get(loopId)?.selectedIndex),
+    [loopScope.loops, props.reusedInvocations]);
     // Authoring edits the definition, so an editable Canvas draws every defined path whatever the inspected Run took.
     const foldsRunPath = canvasEdit === undefined;
     const notTaken = React.useMemo(() => foldsRunPath
-        ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true })
-        : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded]);
+        ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true, reusedNodes })
+        : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded, reusedNodes]);
     // A Run's map keeps the "Not taken" caption on the path it did not take and folds its steps (DESIGN-REVIEW-DEPLOY-2).
     const projection = React.useMemo(() => foldWorkflowFlowNotTaken(props.projection, notTaken), [props.projection, notTaken]);
     // Structural a11y strings depend only on the folded projection and locale — never on selection or live status ticks.
@@ -175,6 +183,7 @@ export function WorkflowFlowView(props: Readonly<{
     const canvasBindLeading = canvasEdit?.bindLeading;
     const canvasRenderFact = canvasEdit?.renderFact;
     const canvasRenderSubtitle = canvasEdit?.renderSubtitle;
+    const canvasRenderIssue = canvasEdit?.renderIssue;
     const canvasRenderMenu = canvasEdit?.renderMenu;
 
     const slotInputs = React.useMemo(() => projection.nodes.map(node => {
@@ -187,6 +196,7 @@ export function WorkflowFlowView(props: Readonly<{
                 ? props.selectedInvocationId ?? null : null,
             invocationStatusContext: props.invocationStatusContext,
             hasRunStates: runStates !== undefined,
+            reused: reusedNodes.has(node.nodeId),
             selectsOccurrence,
             onSelectOccurrence: occurrences.length > 1 ? props.onSelectOccurrence : undefined,
             agentMarkForNode: props.agentMarkForNode,
@@ -206,12 +216,14 @@ export function WorkflowFlowView(props: Readonly<{
             bindLeading: canvasBindLeading,
             renderFact: canvasRenderFact,
             renderSubtitle: canvasRenderSubtitle,
+            renderIssue: canvasRenderIssue,
             renderMenu: canvasRenderMenu,
         };
     }), [
         projection,
         structureByNodeId,
         runStates,
+        reusedNodes,
         props.selectedInvocationId,
         props.invocationStatusContext,
         selectsOccurrence,
@@ -231,6 +243,7 @@ export function WorkflowFlowView(props: Readonly<{
         canvasBindLeading,
         canvasRenderFact,
         canvasRenderSubtitle,
+        canvasRenderIssue,
         canvasRenderMenu,
     ]);
     const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);

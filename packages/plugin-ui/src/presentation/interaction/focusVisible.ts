@@ -1,5 +1,6 @@
 import { Platform, type ViewStyle } from 'react-native';
 
+import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import type { HappierPortableLayerStyle } from '../portableTypes.js';
 import { HAPPIER_FOCUS_RING_V1 } from './focusRingMetrics.js';
 
@@ -102,6 +103,11 @@ export function happierFocusRingStyle(input: Readonly<{
   visible: boolean;
   color: string;
   placement?: HappierFocusRingPlacement;
+  /**
+   * The target draws no shape of its own (a quiet text action, a row laid flat on a page or a sheet). The ring follows
+   * a control's radius, so such a target takes the controls-and-rows step instead of reading as a square box.
+   */
+  shapeless?: boolean;
 }>): HappierPortableLayerStyle | null {
   if (!input.visible) return null;
   const ring: ViewStyle = {
@@ -109,6 +115,7 @@ export function happierFocusRingStyle(input: Readonly<{
     outlineWidth: HAPPIER_FOCUS_RING_V1.widthPx,
     outlineColor: input.color,
     outlineOffset: input.placement === 'inset' ? -HAPPIER_FOCUS_RING_V1.widthPx : HAPPIER_FOCUS_RING_V1.gapPx,
+    ...(input.shapeless ? { borderRadius: HAPPIER_RADIUS_V1.md } : null),
   };
   return ring as HappierPortableLayerStyle;
 }

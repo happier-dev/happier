@@ -11,6 +11,7 @@ import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendS
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelOptionsForAgentType, type ModelOption } from '@/sync/domains/models/modelOptions';
+import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 /**
@@ -61,7 +62,7 @@ export function describeRoleEngineChoice(
             ?? options.map((option) => readEffortName(option, engine.effort!)).find(Boolean)
             ?? engine.effort
         : null;
-    return { model: engine.modelId ? model?.label ?? engine.modelId : null, effort };
+    return { model: engine.modelId ? model?.label ?? resolveModelDisplayName({ id: engine.modelId }, []) : null, effort };
 }
 
 export type RoleEnginePresentation = Readonly<{
@@ -110,16 +111,10 @@ export function useRoleEngineCatalog(serverId?: string | null) {
     return { entries, ready, scope, snapshot };
 }
 
-export function useRoleEnginePresentation(serverId?: string | null): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
-    const { entries, ready, scope, snapshot } = useRoleEngineCatalog(serverId);
-    const settled = ready || (serverId !== undefined && scope === null)
-        || snapshot?.catalog.status === 'unavailable' || snapshot?.catalog.status === 'partial';
-    const entriesByTargetKey = React.useMemo(() => new Map<string, ResolvedBackendCatalogEntry>(
-        entries.map((entry) => [entry.backendTargetKey, entry]),
-    ), [entries]);
+/** What a role or row without an engine runs on: the agent a new session would start with, from the same preference owner. */
+export function useDefaultRoleEngineEntry({ entries, ready }: Pick<ReturnType<typeof useRoleEngineCatalog>, 'entries' | 'ready'>): ResolvedBackendCatalogEntry | null {
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
-    // A role without an engine runs on the agent a new session would start with: the same preference owner.
-    const defaultEntry = React.useMemo(() => {
+    return React.useMemo(() => {
         // Without an explicit preference, configured rows may determine the default.
         if (entries.length === 0 || (!ready && lastUsedBackendTarget == null)) return null;
         const target = resolvePreferredBackendTarget({
@@ -127,8 +122,19 @@ export function useRoleEnginePresentation(serverId?: string | null): (engine: Ro
             lastUsedAgent,
             lastUsedBackendTarget,
         });
-        return entriesByTargetKey.get(resolveBackendTargetKeyV2(target)) ?? null;
-    }, [entries, entriesByTargetKey, lastUsedAgent, lastUsedBackendTarget, ready]);
+        const key = resolveBackendTargetKeyV2(target);
+        return entries.find((entry) => entry.backendTargetKey === key) ?? null;
+    }, [entries, lastUsedAgent, lastUsedBackendTarget, ready]);
+}
+
+export function useRoleEnginePresentation(serverId?: string | null): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
+    const { entries, ready, scope, snapshot } = useRoleEngineCatalog(serverId);
+    const settled = ready || (serverId !== undefined && scope === null)
+        || snapshot?.catalog.status === 'unavailable' || snapshot?.catalog.status === 'partial';
+    const entriesByTargetKey = React.useMemo(() => new Map<string, ResolvedBackendCatalogEntry>(
+        entries.map((entry) => [entry.backendTargetKey, entry]),
+    ), [entries]);
+    const defaultEntry = useDefaultRoleEngineEntry({ entries, ready });
 
     return React.useCallback((engine, iconSize = 12) => {
         if (!engine) {

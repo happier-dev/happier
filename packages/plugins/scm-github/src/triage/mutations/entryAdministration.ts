@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from '../invocation.js';
 import type { ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { admitGithubEntryInvocation } from '../admission.js';
 import { readGithubEntryMetadata, projectGithubIssueDeletion } from '../get.js';
@@ -21,7 +21,7 @@ function record(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, input: unknown,
-  context: PluginInvocationContext, operationFor: (request: T) => Operation): Promise<GithubEntryAdministrationResultV1> {
+  context: GithubTriageInvocationContext, operationFor: (request: T) => Operation): Promise<GithubEntryAdministrationResultV1> {
   const parsed = schema.safeParse(input);
   if (!parsed.success) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_mutation_input_invalid' } };
   const operation = operationFor(parsed.data);
@@ -108,20 +108,20 @@ async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, inp
   return settleGithubGraphqlMutation(request, data => project(data[request.name]), dependencies);
 }
 
-export const transferGithubIssueAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const transferGithubIssueAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubIssueTransferInputV1Schema, input, context, request => ({ kind: 'transfer', destinationRepository: request.destinationRepository,
     ...(request.createLabelsIfMissing === undefined ? {} : { createLabelsIfMissing: request.createLabelsIfMissing }) }));
-export const deleteGithubIssueAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const deleteGithubIssueAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubEntryAdministrationInputV1Schema, input, context, () => ({ kind: 'delete' }));
-export const pinGithubIssueAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const pinGithubIssueAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubEntryAdministrationInputV1Schema, input, context, () => ({ kind: 'pin' }));
-export const unpinGithubIssueAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const unpinGithubIssueAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubEntryAdministrationInputV1Schema, input, context, () => ({ kind: 'unpin' }));
-export const subscribeGithubEntryAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const subscribeGithubEntryAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubEntryAdministrationInputV1Schema, input, context, () => ({ kind: 'subscribe' }));
-export const unsubscribeGithubEntryAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const unsubscribeGithubEntryAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubEntryAdministrationInputV1Schema, input, context, () => ({ kind: 'unsubscribe' }));
-export const revertGithubPullRequestAction = (input: unknown, context: PluginInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
+export const revertGithubPullRequestAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubEntryAdministrationResultV1> =>
   invoke(GithubPullRequestRevertInputV1Schema, input, context, request => ({ kind: 'revert',
     ...(request.title === undefined ? {} : { title: request.title }), ...(request.body === undefined ? {} : { body: request.body }),
     ...(request.draft === undefined ? {} : { draft: request.draft }) }));

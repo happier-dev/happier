@@ -1,3 +1,4 @@
+import { resolveEffectiveInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -7,14 +8,16 @@ import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
 import { describe, expect, it, vi } from 'vitest';
 import selectedReview from './agent/reviews/fixtures/selected-review.json';
 import selectedReviewV4 from './agent/reviews/fixtures/selected-review-v4.json';
+import nativePanelNoOutput from './agent/reviews/fixtures/v0.79.0-panel-no-output.json';
 import { activate, PLUGIN_MANIFEST } from './manifest.js';
 
-function completed(stdout = '', exitCode = 0): PluginProcessResult {
-  return { stdout: new TextEncoder().encode(stdout), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+function completed(stdout = '', exitCode = 0, stderr = ''): PluginProcessResult {
+  const encoder = new TextEncoder();
+  return { stdout: encoder.encode(stdout), stderr: encoder.encode(stderr), stdoutTruncated: false, stderrTruncated: false,
     termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
 }
 
-async function runFixture(options: { processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
+async function runFixture(options: { clean?: boolean; processFailure?: PluginDiagnosticData; nativePanelFailure?: boolean; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
   providerBinding?: AgentExecutionRunOpenRequest['providerBinding']; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; nativeAgent?: string; model?: string; panel?: string; providerConnectionId?: string;
   runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
   runnerConnectedAccountPurposes?: AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
@@ -27,6 +30,12 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
   const controller = new AbortController();
   const agent = await factory({ plugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' }, agent: { id: 'roborev' }, signal: controller.signal });
   const record = structuredClone(selectedReview);
+  if (options.clean) {
+    record.structured_output.verdict = 'pass';
+    record.structured_output.findings = [];
+    record.job.verdict = 'P';
+    for (const member of record.panel.members) member.verdict = 'P';
+  }
   if (options.failedMember) record.panel.members[1]!.status = 'failed';
   if (options.unableToReview) record.structured_output.verdict = 'unable_to_review';
   let waitStarted!: () => void;
@@ -38,13 +47,16 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
     };
     if (options.cleanupFailure && args?.[1] === 'stop') return completed('', 1);
     if (args?.[0] === 'review') return completed('Enqueued job 3 (panel: fixture, 2 reviewers) for review\n');
-    if (args?.[1] === 'list') return completed('[{"id":3,"job_type":"synthesis"}]');
+    if (args?.[1] === 'list') return completed(JSON.stringify(
+      options.nativePanelFailure ? nativePanelNoOutput.jobs : [{ id: 3, job_type: 'synthesis' }],
+    ));
     if (args?.[1] === 'wait') {
       waitStarted();
       if (options.cancel) await new Promise<void>(resolve => invocation?.signal?.addEventListener('abort', () => resolve(), { once: true }));
       invocation?.signal?.throwIfAborted();
-      return completed('', 1);
+      return completed('', 1, options.nativePanelFailure ? nativePanelNoOutput.waitStderr : '');
     }
+    if (args?.[1] === 'show' && options.nativePanelFailure) return completed('', 1, JSON.stringify(nativePanelNoOutput.showStderr));
     if (args?.[1] === 'show') return completed(JSON.stringify(options.missingDocument ? { job_id: 3 } : options.jobShow ?? record));
     return completed();
   });
@@ -93,11 +105,34 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
 }
 
 describe('activated roborev reviewer', () => {
+  it('disables the published native panel field when a reviewer has a selected runner', () => {
+    const panelHint = PLUGIN_MANIFEST.contributes.executionRunProfiles?.find(profile => profile.id === 'review')
+      ?.optionsInputHints?.fields.find(field => field.path === 'panel');
+    if (!panelHint || typeof panelHint.title !== 'string') throw new Error('Expected the published native panel hint');
+    const { path, title, widget, disabledWhen } = panelHint;
+    const fieldsFor = (reviewRunnerSelected: boolean) => resolveEffectiveInputFields(
+      { inputHints: { fields: [{ path, title, widget, disabledWhen }] } },
+      { panel: 'repository-panel', reviewRunnerSelected },
+    );
+    expect(fieldsFor(false)).toContainEqual(expect.objectContaining({ path: 'panel', visible: true, disabled: false }));
+    expect(fieldsFor(true)).toContainEqual(expect.objectContaining({ path: 'panel', visible: true, disabled: true }));
+  });
   it('preserves the host process diagnostic when the native review cannot run', async () => {
     const diagnostic = { code: 'agent_isolation_unavailable', severity: 'error' as const,
       message: 'Native execution was unavailable; retry the command' };
     const result = await runFixture({ processFailure: diagnostic });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic });
+  });
+
+  it('carries the native panel no-usable-output cause alongside an independent cleanup failure', async () => {
+    // v0.79.0 enqueued a two-member Codex panel in a checkout with no Agent login.
+    // The pinned CLI only reported the aggregate failure to job wait and job show.
+    const result = await runFixture({ nativePanelFailure: true, cleanupFailure: true });
+    expect(result.events.at(-1)).toMatchObject({
+      kind: 'run-failed', diagnostic: { code: 'roborev_panel_no_usable_output' },
+    });
+    expect(result.run.mock.calls.at(-1)?.[0].args).toEqual(['daemon', 'stop']);
+    expect(result.output).toBeNull();
   });
   it('refuses missing selected-account materialization despite an ambient Machine home', async () => {
     const result = await runFixture({ panel: 'none', model: 'selected-model',
@@ -194,6 +229,13 @@ describe('activated roborev reviewer', () => {
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'roborev_panel_account_unsupported' } });
     expect(result.run).not.toHaveBeenCalled();
   });
+  it('refuses a named panel when the selected runner uses Machine sign-in', async () => {
+    const result = await runFixture({ panel: 'repository-panel',
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'roborev_panel_account_unsupported' } });
+    expect(result.run).not.toHaveBeenCalled();
+  });
   it('preserves the host-materialized Claude subscription without choosing a proxy', async () => {
     const result = await runFixture({ panel: 'none', nativeAgent: 'claude-code', model: 'sonnet',
       launchEnvironment: { values: { CLAUDE_CODE_OAUTH_TOKEN: 'selected-oauth', CLAUDE_CONFIG_DIR: '/host/selected-claude' }, unset: [] },
@@ -229,6 +271,24 @@ describe('activated roborev reviewer', () => {
     expect(result.run.mock.calls[0]?.[0].unsetEnvKeys).toEqual(['SELECTED_OVERLAY']);
     expect(result.writeFile).toHaveBeenCalledWith({ root: 'pluginData', relativePath: 'runs/test/config.toml' },
       new TextEncoder().encode('review_guidelines = "Review this change."\n'), { signal: expect.any(AbortSignal) });
+  });
+  it('retains the native verdict and each panel member in a clean Review', async () => {
+    const result = await runFixture({ clean: true });
+    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    expect(result.output).toMatchObject({
+      reviewOutcome: 'complete',
+      findings: [],
+      extensions: {
+        [PLUGIN_MANIFEST.id]: {
+          verdict: 'pass',
+          members: [
+            { jobId: 1, name: 'first', agent: 'codex', status: 'done', verdict: 'P' },
+            { jobId: 2, name: 'second', agent: 'codex', status: 'done', verdict: 'P' },
+          ],
+        },
+      },
+    });
+    expect(result.output?.overviewMarkdown).toBe(result.output?.summary);
   });
   it('translates captured endpoints without re-resolving the ambient branch', async () => {
     const result = await runFixture({ captured: true, engineId: 'happier.review.roborev/roborev' });

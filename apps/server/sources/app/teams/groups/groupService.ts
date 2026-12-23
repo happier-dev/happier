@@ -26,6 +26,7 @@ import {
 } from "@happier-dev/protocol/teams";
 import { resolveGrantableTeamGroupsForActorInTx } from "./grantableGroups";
 
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
@@ -238,15 +239,13 @@ async function projectGroupInTx(
     tx: Tx,
     input: Readonly<{ context: TeamActorContext; row: TeamGroupRow }>,
 ): Promise<TeamGroupV1> {
-    const [memberCount, bindings] = await Promise.all([
-        tx.teamGroupMembership.count({
-            where: {
-                teamGroupId: input.row.id,
-                ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
-            },
-        }),
-        readTeamGroupBindingsInTx(tx, { teamGroupId: input.row.id }),
-    ]);
+    const memberCount = await tx.teamGroupMembership.count({
+        where: {
+            teamGroupId: input.row.id,
+            ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+        },
+    });
+    const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: input.row.id });
     return projectTeamGroupV1({
         row: input.row,
         recipientAccountId: input.context.actorAccountId,
@@ -393,10 +392,8 @@ async function projectGroupPageInTx(
 ): Promise<TeamGroupV1[]> {
     const groupIds = input.rows.map((row) => row.id);
     if (groupIds.length === 0) return [];
-    const [countByGroup, bindingsByGroup] = await Promise.all([
-        readTeamGroupMemberCountsInTx(tx, groupIds),
-        readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: groupIds }),
-    ]);
+    const countByGroup = await readTeamGroupMemberCountsInTx(tx, groupIds);
+    const bindingsByGroup = await readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: groupIds });
     return input.rows.map((row) => projectTeamGroupV1({
         row,
         recipientAccountId: input.context.actorAccountId,
@@ -992,11 +989,13 @@ export async function listTeamGroupMembersForActorInTx(
     const page = rows.slice(0, limit);
     const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: row.id });
     const last = rows.length > limit ? page[page.length - 1] : undefined;
+    const supporterEnabled = page.some((member) => member.teamMembership.account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
 
     return {
         ok: true,
         value: {
-            items: page.map((member) => projectTeamGroupMemberV1({ row: member, bindings })),
+            items: page.map((member) => projectTeamGroupMemberV1({ row: member, bindings, supporterEnabled })),
             nextCursor: last
                 ? encodeTeamGroupMembersCursorV1({
                     queryKey,
@@ -1038,7 +1037,9 @@ async function projectGroupMemberInTx(
     });
     if (!row) return null;
     const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: input.teamGroupId });
-    return projectTeamGroupMemberV1({ row, bindings });
+    const supporterEnabled = row.teamMembership.account.supporterRing === true
+        && await isServerFeatureEnabledForHome("supporter", { tx });
+    return projectTeamGroupMemberV1({ row, bindings, supporterEnabled });
 }
 
 /**

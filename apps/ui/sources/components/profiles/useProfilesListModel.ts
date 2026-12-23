@@ -86,23 +86,18 @@ export function useProfilesListModel(params: Readonly<{
         });
     }, [enabledAgentIds, lastUsedProfile, profileEnabledById, params.customProfiles, params.favoriteProfileIds, params.includeDisabledProfiles, providerMigration, secretBindingsByProfileId]);
 
-    const describeProfile = React.useCallback((profile: AIBackendProfile) => getProfileSubtitle({
-        profile,
-        enabledAgentIds,
-        backendEntries: resolvedBackendEntries,
-        strings,
-    }), [enabledAgentIds, resolvedBackendEntries, strings]);
+    const describe = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) => {
+        // A Session preset names the Agent it starts, which says more than the Agents it could run on.
+        const preferred = preferredAgentTargetKey ?? ('preferredAgentTargetKey' in profile ? profile.preferredAgentTargetKey : null);
+        return { profile, enabledAgentIds, backendEntries: resolvedBackendEntries, strings,
+            preferredAgentTitle: preferred
+                ? resolvedBackendEntries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === preferred
+                    || entry.backendTargetKey === preferred)?.title ?? null
+                : null };
+    }, [enabledAgentIds, resolvedBackendEntries, strings]);
+    const describeProfile = React.useCallback((profile: AIBackendProfile) => getProfileSubtitle(describe(profile)), [describe]);
+    const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) =>
+        getProfileFacts(describe(profile, preferredAgentTargetKey)), [describe]);
 
-    const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) => getProfileFacts({
-        profile,
-        enabledAgentIds,
-        backendEntries: resolvedBackendEntries,
-        strings,
-        preferredAgentTitle: preferredAgentTargetKey
-            ? resolvedBackendEntries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === preferredAgentTargetKey
-                || entry.backendTargetKey === preferredAgentTargetKey)?.title ?? null
-            : null,
-    }), [enabledAgentIds, resolvedBackendEntries, strings]);
-
-    return { groups, enabledAgentIds, resolvedBackendEntries, strings, profileEnabledById, describeProfile, describeProfileFacts };
+    return { groups, enabledAgentIds, resolvedBackendEntries, strings, profileEnabledById, lastUsedProfile, describeProfile, describeProfileFacts };
 }

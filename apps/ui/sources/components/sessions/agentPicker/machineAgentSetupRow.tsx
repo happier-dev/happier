@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { MachineAgentPickerMarker } from '@/components/machines/agents/MachineAgentPickerMarker';
 import { canPerformMachineAgentAction, resolveMachineAgentPickerPlacement, type MachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
 import { t } from '@/text';
@@ -30,12 +31,7 @@ export function presentMachineAgentSetupRow(row: MachineAgentSetupRow, params: R
     const install = params.installMachineAgent;
     return {
         disabled: false,
-        muted: row.placement.group !== 'onMachine',
-        ...(row.placement.group === 'onMachine' ? {} : {
-            section: row.placement.group === 'notOnMachine'
-                ? { id: 'notOnMachine', label: t('machineAgents.notOnThisMachineYet'), rank: 1 }
-                : { id: 'cantRun', label: t('machineAgents.cantRunOnThisMachine'), rank: 2 },
-        }),
+        ...presentMachineAgentPlacementGroup(row.placement),
         statusMarker: <MachineAgentPickerMarker marker={row.placement.marker} />,
         ...(row.placement.marker === 'download' && row.agent.install.available && install && canPerformMachineAgentAction(row.agent, 'install', params.canManageMachine !== false) ? {
             statusAction: {
@@ -45,6 +41,42 @@ export function presentMachineAgentSetupRow(row: MachineAgentSetupRow, params: R
             },
         } : {}),
     };
+}
+
+/**
+ * Which rail group a row sits in, from the Machine's placement, for every Agent row whether or not it opens setup:
+ * a retained "not installed" row keeps its group through a re-check instead of rejoining the top group. A pending row
+ * waits unnamed after the groups (see `MachineAgentPickerPlacement`).
+ */
+export function presentMachineAgentPlacementGroup(placement: MachineAgentPickerPlacement):
+    Pick<SessionAgentPickerOptionPresentation, 'muted' | 'section' | 'placementPending'> {
+    switch (placement.group) {
+        case 'onMachine':
+            return { muted: false };
+        case 'pending':
+            return { muted: false, placementPending: true };
+        case 'notOnMachine':
+            return { muted: true, section: { id: 'notOnMachine', label: t('machineAgents.notOnThisMachineYet'), rank: 1 } };
+        case 'cantRun':
+            return { muted: true, section: { id: 'cantRun', label: t('machineAgents.cantRunOnThisMachine'), rank: 2 } };
+    }
+}
+
+/**
+ * The rail group of an Agent on the picker's Machine, from the one placement owner, for every picker that groups by
+ * Machine. An Agent that can run in Cloud is pickable whatever the Machine says, so it is never held or grouped as not
+ * here. The chosen Agent is always placed (it shows by name while the others wait), and a picker that has started no
+ * read of the Machine (no status) has nothing to wait on.
+ */
+export function resolveMachineAgentRailGroup(params: Readonly<{
+    agent: MachineAgent | null | undefined;
+    inventoryStatus: MachineAgentsSnapshot['status'] | undefined;
+    selected: boolean;
+    cloudPreferred: boolean;
+}>): ReturnType<typeof presentMachineAgentPlacementGroup> | null {
+    if (params.cloudPreferred) return null;
+    const inventory = params.selected || params.inventoryStatus === undefined ? undefined : { status: params.inventoryStatus };
+    return presentMachineAgentPlacementGroup(resolveMachineAgentPickerPlacement(params.agent ?? null, null, inventory));
 }
 
 /**

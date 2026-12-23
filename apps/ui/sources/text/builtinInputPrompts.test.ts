@@ -1,13 +1,22 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { USAGE_QUERY_INPUT_FIELDS } from '@happier-dev/protocol/inputs/usageQuery';
+import { getActionSpec, listActionSpecs, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
+import { SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
+import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { SESSION_ATTENTION_SET_ACTION_ID } from '@happier-dev/protocol/sessions/organization/attentionActionIdsV1';
 import {
   getPreferredLanguage,
+  hasTranslation,
+  preloadTranslations,
   preloadTranslationsForSettings,
   setPreferredLanguageFromSettings,
   t,
   type TranslationKeyNoParams,
 } from './i18n';
-import { localizeBuiltinInputHints } from './builtinInputPrompts';
+import { localizeBuiltinInputHints, readBuiltinInputFieldTitle } from './builtinInputPrompts';
+import { SUPPORTED_LANGUAGE_CODES } from './_all';
 import { readBuiltinWidgetDescriptorV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 
 const initialLanguage = getPreferredLanguage();
@@ -16,6 +25,51 @@ beforeEach(() => { setPreferredLanguageFromSettings('es'); });
 afterEach(() => { setPreferredLanguageFromSettings(initialLanguage); });
 
 describe('host input declarations read in the viewer’s language', () => {
+  it.each(SUPPORTED_LANGUAGE_CODES)('authors every host form field in %s', async language => {
+    await preloadTranslations(language);
+    const formPlacements = ['command_palette', 'agent_input_chips', 'run_card', 'run_list'] as const;
+    const genericForms = formPlacements.flatMap(placement => listUiActionSpecsForPlacement(placement));
+    const additionalForms = [
+      getActionSpec(WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1), getActionSpec(WORKFLOW_RUN_CANCEL_ACTION_ID_V1),
+      getActionSpec(ARTIFACT_FOLDER_SET_ACTION_ID_V1), getActionSpec(SECRET_REQUEST_ACTION_ID_V1),
+      getActionSpec('artifact.delete'), getActionSpec('scm.hostingRepository.publish'),
+    ];
+    const labels = new Map<string, string>();
+    for (const spec of [...genericForms, ...additionalForms]) {
+      for (const field of spec.inputHints?.fields ?? []) labels.set(field.title, `${spec.id}:${field.path}`);
+    }
+
+    // These Action entry points request only the named operands. Their other inputs are already bound.
+    const partialForms = [
+      [SESSION_ATTENTION_SET_ACTION_ID, (path: string) => path === 'remindAt'],
+      [INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, (path: string) => path === 'remindAt'],
+      [PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1.submit, (path: string) => path.startsWith('batch.')],
+      [PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1.status, (path: string) => path.startsWith('batch.')],
+      ['browser.extensions.install', (path: string) => path === 'machineId' || path === 'profileId'],
+    ] as const;
+    for (const [actionId, isPresented] of partialForms) {
+      for (const field of getActionSpec(actionId).inputHints?.fields ?? []) {
+        if (isPresented(field.path)) labels.set(field.title, `${actionId}:${field.path}`);
+      }
+    }
+    const missing = [...labels].flatMap(([label, at]) => readBuiltinInputFieldTitle(label, language)?.trim()
+      ? [] : [`${label} (${at})`]);
+    expect(missing).toEqual([]);
+    if (language === 'de') {
+      expect(readBuiltinInputFieldTitle('Session', language)).toBe('Session');
+      expect(readBuiltinInputFieldTitle('Run id', language)).toBe('Lauf');
+    }
+  });
+
+  it('names every field title and choice an Action writes as a translation key (VC p380)', () => {
+    // A key that names no copy reads raw on the card: "sharing.expiresOn" stood on the public-link approval.
+    const keyLike = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)+$/;
+    const unresolved = listActionSpecs().flatMap(spec => [...(spec.approvalPresentation?.inputHints?.fields ?? []), ...(spec.inputHints?.fields ?? [])]
+      .flatMap(field => [field.title, ...(field.options ?? []).map(option => option.labelKey)])
+      .filter((key): key is string => typeof key === 'string' && keyLike.test(key) && !hasTranslation(key))
+      .map(key => `${spec.id}: ${key}`));
+    expect(unresolved).toEqual([]);
+  });
   it('localizes the shared chart own inputs without changing their Style identities', () => {
     const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_rhythm' })!;
     const fields = localizeBuiltinInputHints(descriptor.inputs!).fields;

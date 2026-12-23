@@ -20,6 +20,7 @@ export type InstalledDigestWidgetDescriptor = WidgetInputDescriptorV1 & Readonly
 
 export type BoardDigestPreparation =
   | Readonly<{ kind: 'ready'; artifactId: string; notification: NotificationsNotifyMeInputV1 }>
+  | Readonly<{ kind: 'inspected' }>
   | Readonly<{ kind: 'failure'; errorCode: string }>;
 
 export type BoardDigestPreparationRequest = Readonly<{
@@ -29,6 +30,7 @@ export type BoardDigestPreparationRequest = Readonly<{
   message?: ReportsBoardDigestInputV1['message'];
   widgets?: ReportsBoardDigestInputV1['widgets'];
   asOf: string;
+  inspectSourcesOnly?: boolean;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
   readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
   readInstalledWidget?(input: Readonly<{ ref: WidgetInstanceRefV1; surface: PluginContributionIdentityV1 }>):
@@ -44,6 +46,43 @@ function readDefinition(instance: NonNullable<WorkBoardV1['widgets']>[number]['i
   if (instance.definition.kind === 'inline') return Promise.resolve(instance.definition.definition);
   if (instance.definition.kind === 'artifact') return readArtifact(instance.definition.artifactId);
   return Promise.resolve(null);
+}
+
+function installedWidgetReadKey(
+  boardSurface: WidgetInstanceRefV1['surface'],
+  installedSurface: PluginContributionIdentityV1,
+): string {
+  const { owner } = boardSurface;
+  let ownerKey: readonly (string | null)[];
+  switch (owner.kind) {
+    case 'home':
+      ownerKey = [owner.kind];
+      break;
+    case 'sessionBoard':
+    case 'companion':
+      ownerKey = [owner.kind, owner.sessionId];
+      break;
+    case 'workBoard':
+      ownerKey = [owner.kind, owner.boardId];
+      break;
+    case 'project':
+      ownerKey = [owner.kind, owner.projectId, owner.layoutId ?? null];
+      break;
+    case 'pluginArea':
+      ownerKey = [owner.kind, owner.pluginId, owner.pageId, owner.area, owner.layoutId ?? null];
+      break;
+    case 'corePage':
+      ownerKey = [owner.kind, owner.pageId, owner.area, owner.layoutId ?? null];
+      break;
+  }
+  return JSON.stringify([
+    boardSurface.serverId,
+    boardSurface.accountId,
+    boardSurface.artifactId ?? null,
+    ownerKey,
+    installedSurface.pluginId,
+    installedSurface.localId,
+  ]);
 }
 
 /**
@@ -72,12 +111,25 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
     return pending;
   };
 
+  type InstalledWidgetReadResult = Awaited<ReturnType<NonNullable<BoardDigestPreparationRequest['readInstalledWidget']>>>;
+  const installedWidgetsByKey = new Map<string, Promise<InstalledWidgetReadResult | null>>();
+  const readInstalledWidget = (ref: WidgetInstanceRefV1, surface: PluginContributionIdentityV1) => {
+    if (!request.readInstalledWidget) return Promise.resolve(null);
+    const key = installedWidgetReadKey(ref.surface, surface);
+    let pending = installedWidgetsByKey.get(key);
+    if (!pending) {
+      pending = request.readInstalledWidget({ ref, surface });
+      installedWidgetsByKey.set(key, pending);
+    }
+    return pending;
+  };
+
   const widgets: BoardReportSnapshotV1['widgets'] = await Promise.all(
     placements.map(async (placement): Promise<BoardReportSnapshotV1['widgets'][number]> => {
       const definition = await readDefinition(placement.instance, readArtifactDefinition);
       const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
         : definition?.body.kind === 'installed' ? definition.body.surface : null;
-      const installed = installedSurface ? await request.readInstalledWidget?.({ ref: placement.ref, surface: installedSurface }) : null;
+      const installed = installedSurface ? await readInstalledWidget(placement.ref, installedSurface) : null;
       const availableInstalled = installed && !('ok' in installed) ? installed : null;
       const title = placement.instance.displayName ?? definition?.name ?? availableInstalled?.title ?? 'Widget';
       if (installed && 'ok' in installed && installed.ok === false) {
@@ -102,6 +154,7 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
     }),
   );
+  if (request.inspectSourcesOnly) return { kind: 'inspected' };
   const removedRows = removed.map((instanceId): BoardReportSnapshotV1['widgets'][number] => ({ kind: 'failure',
     ref: { surface: placements[0]!.ref.surface, instanceId }, title: 'Widget', errorCode: 'report_widget_unavailable' }));
   const snapshot = BoardReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision },

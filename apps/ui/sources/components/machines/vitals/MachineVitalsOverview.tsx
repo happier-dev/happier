@@ -110,6 +110,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     [daemonState],
   );
   const [range] = useMachineVitalsRange();
+  const [moreOpen, setMoreOpen] = React.useState(false);
   // Off is the person's choice, not a failure: nothing here demands a read while it holds.
   const monitoring = useMachineMonitoringMode({ serverId: props.serverId, machineId });
   const overview = useMachineVitalsOverview({
@@ -118,6 +119,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     daemonStateVersion: vitalsMachine.daemonStateVersion,
     range,
     enabled: props.online === true && monitoring !== 'off',
+    detailsOpen: moreOpen,
   });
   const view = selectMachineVitalsOverviewView({
     online: props.online,
@@ -194,6 +196,11 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   }
 
   const freshness = props.online === null ? { kind: 'none' as const } : resolveVitalsFreshnessChip(view, retry, overview.refreshing);
+  const guardEpisode = published?.guard?.episode;
+  const expectedMemoryReturnBytes = props.online === true &&
+    (guardEpisode?.state === 'acting' || guardEpisode?.state === 'verifying')
+    ? guardEpisode.expectedReturnBytes
+    : undefined;
   return (
     <>
       {offlineBanner}
@@ -218,6 +225,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
             <MemoryTile
               sample={view.sample}
               attention={attention}
+              expectedMemoryReturnBytes={expectedMemoryReturnBytes}
               timeline={timeline}
               nowMs={Date.now()}
               axis={axis}
@@ -258,6 +266,8 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
       {view.kind === 'ready' ? (
         <MachineMoreFrom
           machineName={props.machineName}
+          expanded={moreOpen}
+          onExpandedChange={setMoreOpen}
           extras={selectMachineVitalsExtras(view.sample, overview.samples)}
           attention={attention}
         />

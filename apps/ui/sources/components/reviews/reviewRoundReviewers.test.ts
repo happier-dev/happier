@@ -247,6 +247,25 @@ it('keeps a scored partial distinct from a failed reviewer and names the typed p
   expect(reviewRoundReviewerStateLabel({ outcome: 'failed', reason })).toBe(reason);
 });
 
+it('names a typed provider refusal in the run-failure words, never the producer text with its code inline (J5 N2)', () => {
+  // The reviewer's settled reason as the CLI's Provider refusal presenter composes it: sentence, code, CLI recovery.
+  const reason = reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_endpoint_rate_limited',
+    error: 'The Provider endpoint is rate limited. (provider_endpoint_rate_limited) Reload current Provider state and try again.' });
+  expect(reason).not.toBeNull();
+  expect(reason).not.toContain('provider_endpoint_rate_limited');
+  expect(reason).not.toContain('Reload current Provider state');
+});
+
+it('names the runtime issue a generic run failure carries, never the composed producer text (J5 N2, Session Review)', () => {
+  // A Session Review reviewer settles as execution_run_failed with its Session's runtime issue and the composed text.
+  const reason = reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'execution_run_failed',
+    error: 'The Provider endpoint is rate limited. (provider_endpoint_rate_limited) Reload current Provider state and try again.',
+    runtimeIssue: { source: 'agent_session_error', code: 'provider_endpoint_rate_limited' } });
+  expect(reason).not.toBeNull();
+  expect(reason).not.toContain('provider_endpoint_rate_limited');
+  expect(reason).not.toContain('Reload current Provider state');
+});
+
 it('says a reviewer stopped on its Agent sign-in, from the typed cause its Run settled with', async () => {
   // The real record port in memory: the Review settles the reviewer's own failed Run receipt (live Review ea34df55).
   let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;

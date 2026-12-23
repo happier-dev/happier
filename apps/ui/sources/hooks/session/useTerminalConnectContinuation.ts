@@ -3,6 +3,7 @@ import type { ImperativeRouter } from 'expo-router';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { useAuth } from '@/auth/context/AuthContext';
+import { log } from '@/log';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { TerminalApprovalRefusal, type AuthApproveOutcome } from '@/auth/flows/approve';
@@ -24,6 +25,9 @@ import { t } from '@/text';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { readHomeTransportFailure } from '@/sync/http/client';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { buildTerminalConnectAuthRedirectHref, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 
 type TerminalConnectApprovalDetails =
@@ -68,36 +72,66 @@ export function useTerminalConnectContinuation(options: Readonly<{
 }>) {
     const auth = useAuth();
     const { request, replace, allowLoopbackServerOverride, onCaptured, inputReady = true, allowRetained, initialPresentation } = options;
-    const entry = { refreshAuth: auth.refreshFromActiveServer, isAuthenticated: auth.isAuthenticated, onCaptured };
+    const entry = { request, refreshAuth: auth.refreshFromActiveServer, isAuthenticated: auth.isAuthenticated, onCaptured };
     const entryOptions = React.useRef(entry);
     entryOptions.current = entry;
     const handoffRequest = React.useRef<ParsedTerminalConnectUrl | null>(null);
-    const [attempt, retryPresentation] = React.useReducer((value: number) => value + 1, 0);
+    type CertificateRetry = Readonly<{
+        request: ParsedTerminalConnectUrl;
+        address: string;
+        candidate: HomeCertificateAttempt;
+    }>;
+    const [{ attempt, certificateRetry }, retry] = React.useReducer(
+        (value: { attempt: number; certificateRetry?: CertificateRetry }, next?: CertificateRetry) => ({
+            attempt: value.attempt + 1, certificateRetry: next,
+        }),
+        { attempt: 0 },
+    );
     const flight = React.useRef<{
         request: ParsedTerminalConnectUrl | null; attempt: number; work: Promise<TerminalConnectPresentation>;
+        controller: AbortController; observed: boolean;
     } | null>(null);
     const [read, setRead] = React.useState<{ request: ParsedTerminalConnectUrl | null; attempt: number; presentation: TerminalConnectPresentation } | null>(null);
     React.useEffect(() => {
-        if (!inputReady || (initialPresentation && attempt === 0)) return;
+        if (!inputReady || (initialPresentation?.kind === 'ready' && attempt === 0)) return;
         const entry = entryOptions.current;
-        if (flight.current?.request !== request || flight.current?.attempt !== attempt) {
-            const handoff = attempt === 0 && allowRetained ? takeTerminalConnectRouteHandoff() : null;
+        if (flight.current?.request !== request || flight.current?.attempt !== attempt || flight.current.controller.signal.aborted) {
+            const handoff = attempt === 0 && allowRetained && !initialPresentation ? takeTerminalConnectRouteHandoff() : null;
             if (handoff) handoffRequest.current = handoff.request;
-            const resumed = handoff?.presentation ?? (attempt === 0 && allowRetained && request ? readTerminalConnectPresentation(request) : null);
+            const resumed = attempt === 0
+                ? initialPresentation ?? handoff?.presentation ?? (allowRetained && request ? readTerminalConnectPresentation(request) : null)
+                : null;
             const source = request ?? handoffRequest.current;
+            const selected = certificateRetry?.request === source ? certificateRetry : undefined;
+            const controller = new AbortController();
             const work = resumed ? Promise.resolve(resumed) : resolveTerminalConnectLinkState(source, {
                 ...entry, allowLoopbackServerOverride,
+                certificateAttempt: selected?.candidate, signal: controller.signal,
             });
-            flight.current = { request, attempt, work };
+            const result = certificateRetry ? work.finally(async () => {
+                await cancelHomeClientCertificateAttempt(certificateRetry.address, certificateRetry.candidate).catch(() => {
+                    log.log('[homeClientCertificate] Could not release a terminal certificate trial');
+                });
+            }) : work;
+            flight.current = { request, attempt, work: result, controller, observed: true };
         }
+        const observedFlight = flight.current;
+        observedFlight.observed = true;
         let current = true;
-        void flight.current.work.then(presentation => {
+        void observedFlight.work.then(presentation => {
             if (!current) return;
             if (presentation.kind === 'ready') retainTerminalConnectPresentation(presentation);
             setRead({ request, attempt, presentation });
         });
-        return () => { current = false; };
-    }, [allowLoopbackServerOverride, allowRetained, attempt, initialPresentation, inputReady, request]);
+        return () => {
+            current = false;
+            observedFlight.observed = false;
+            // StrictMode can reattach the same flight on the next effect setup.
+            void Promise.resolve().then(() => {
+                if (!observedFlight.observed) observedFlight.controller.abort();
+            });
+        };
+    }, [allowLoopbackServerOverride, allowRetained, attempt, certificateRetry, initialPresentation, inputReady, request]);
 
     const presentation = attempt === 0 && initialPresentation ? initialPresentation
         : read?.request === request && read.attempt === attempt ? read.presentation : null;
@@ -141,7 +175,9 @@ export function useTerminalConnectContinuation(options: Readonly<{
                 return;
             }
             if (!target.descriptor) throw new Error('Terminal pairing transport unavailable');
-            const resolution = await resolveHomeEnrollmentTransport(target.descriptor, target.transportOptions);
+            const resolution = await resolveHomeEnrollmentTransport(target.descriptor, {
+                ...target.transportOptions, certificate: { signal },
+            });
             if (!resolution.ok) throw new TerminalApprovalRefusal(resolution.reason);
             transport = resolution.transport;
             signal.throwIfAborted();
@@ -235,8 +271,27 @@ export function useTerminalConnectContinuation(options: Readonly<{
         label: t('server.homes.signIn'),
         onPress: () => replace(buildTerminalConnectAuthRedirectHref({ serverUrl: admitted.serverUrl })),
     } : undefined;
+    const repair = presentation?.kind === 'unavailable' ? presentation.certificateRepair : undefined;
+    const repairFlight = read?.presentation === presentation ? flight.current : null;
     return {
-        presentation, approvalDetails, approve, reject, isLoading, signInAction, retryApprovalDetails, retryPresentation,
+        presentation, approvalDetails, approve, reject, isLoading, signInAction, retryApprovalDetails,
+        retryPresentation: () => retry(),
+        certificateRepair: repair && repairFlight ? {
+            ...repair,
+            signal: repairFlight.controller.signal,
+            async retryWithCertificate(candidate: HomeCertificateAttempt) {
+                const origin = resolveHomeClientCertificateOrigin(repair.address);
+                const source = request ?? handoffRequest.current;
+                if (repairFlight.observed && flight.current === repairFlight && entryOptions.current.request === request
+                    && source && origin && readHomeCertificateAttempt(candidate, origin)) {
+                    retry({ request: source, address: repair.address, candidate });
+                    return;
+                }
+                await cancelHomeClientCertificateAttempt(repair.address, candidate).catch(() => {
+                    log.log('[homeClientCertificate] Could not release a superseded terminal certificate trial');
+                });
+            },
+        } : undefined,
         problem: problem?.admitted === admitted ? problem.value : null,
     };
 }

@@ -2,21 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot } from './source_revision_install_disk.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { inspectDependencyInputs, inspectDependencyRefresh, installInputFingerprints, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
+import { dependencyInputsIdentity, inspectDependencyInputs, inspectDependencyRefresh, inspectDependencyTreeInputs, installInputFingerprints, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
+import { isYarnWorkspace } from '../utils/proc/workspace_package_manifests.mjs';
 import { CURRENT_GENERATION_LINK, createDependencyGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../utils/proc/dependency_generations.mjs';
 import { resolveServerGeneratedClients } from './server_generated_clients.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { cloneTree, extractRevision, isInsideDir } from './source_immutable_payload.mjs';
 
-export { cloneTree, extractRevision };
+export { cloneTree, extractRevision, INSTALLS, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot };
 
 /**
  * The one owner of a source revision's dependency installation, for revision
@@ -26,19 +28,7 @@ export { cloneTree, extractRevision };
  * runtime), so a revision never borrows the moving checkout's tools when its
  * own lockfile pins different ones (2c8b5a872a: Prisma 6 schema, checkout Prisma 7, P1012).
  */
-export const INSTALLS = 'installs';
 export const REVISION_DEPENDENCIES_MISMATCH_CODE = 'HAPPIER_SOURCE_REVISION_DEPENDENCIES_MISMATCH';
-/** Shared with the base marker name. */
-const INSTALL_MARKER = '.happier-revision-tree.json';
-
-async function isRevisionInstallComplete(dir, identity) {
-  const marker = await readFile(join(dir, INSTALL_MARKER), 'utf8').then(JSON.parse).catch(error => {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
-    throw error;
-  });
-  return marker?.installIdentity === identity && Array.isArray(marker.binPaths)
-    && existsSync(join(dir, 'node_modules')) && marker.binPaths.every(path => existsSync(join(dir, path)));
-}
 
 async function revisionInstallBinPaths(dir, workspaceDirs) {
   const paths = [];
@@ -50,20 +40,10 @@ async function revisionInstallBinPaths(dir, workspaceDirs) {
   return paths;
 }
 
-/** Host-wide root for revision bases and installations, beside the shared source bundles. */
-export function sourceRevisionTreesRoot(stackBaseDir) {
-  return join(dirname(resolve(stackBaseDir)), 'source-revision-trees');
-}
-
 /** The paths whose bytes form a revision's dependency identity (the refresh owner's inputs). */
 export function isRevisionDependencyInput(path) {
   return path === 'pnpm-lock.yaml' || path === 'pnpm-workspace.yaml' || path === 'package.json' || path.endsWith('/package.json')
     || path.startsWith('patches/');
-}
-
-/** The installation directory of a published identity. */
-export function revisionInstallDir(treesRoot, identity) {
-  return join(resolve(treesRoot), INSTALLS, identity);
 }
 
 /**
@@ -78,10 +58,10 @@ export function revisionInstallDir(treesRoot, identity) {
  * Every call prints one line saying what the preparation cost and why.
  * @returns {Promise<{ dir: string, identity: string, prepared: boolean, preparation: RevisionInstallPreparation }>}
  */
-export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, beforeInstall, snapshotOnly = false }) {
+export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, snapshotOnly = false }) {
   const { installIdentity: identity, inputSnapshot, dependencyIdentity } = await inspectDependencyInputs({ installDir: baseDir });
   const inputs = installInputFingerprints(inputSnapshot);
-  const dir = join(resolve(treesRoot), INSTALLS, identity);
+  const dir = revisionInstallDir(treesRoot, identity);
   await mkdir(dirname(dir), { recursive: true });
   const installation = await withBaseLock(dir, signal, async () => {
     if (await isRevisionInstallComplete(dir, identity)) {
@@ -131,7 +111,6 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
           throw Object.assign(new Error(`[source-revision] no published dependency installation matches ${identity}`),
             { code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: identity });
         }
-        await beforeInstall?.();
         await installRevisionDependencies({ baseDir, ...linkLayout, env, signal });
       }
       if ((await inspectDependencyInputs({ installDir: baseDir })).installIdentity !== identity) {
@@ -266,10 +245,12 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
     // realpath cache must exit before staging is renamed and the base mounts
     // the published installation. Keep its PM descendants in the evaluator's
     // process group so cancellation drains them before returning to this writer.
+    // Whoever started this install already holds its capacity: a second request
+    // here would queue while every run waiting for this installation stands still.
     await run(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
       const [owner, componentDir, installDir] = process.argv.slice(1);
       const { ensureUiPostinstallOutputs } = await import(owner);
-      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true, useContainingProcessGroup: true });
+      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true, useContainingProcessGroup: true, ownsCapacity: true });
     `, '--', new URL('../utils/proc/pm.mjs', import.meta.url).href, join(baseDir, 'apps', 'ui'), staging],
     { cwd: baseDir, env, signal, ownedProcessGroup: true });
   } finally {
@@ -375,13 +356,14 @@ export async function releaseRevisionInstallPins(pins) {
 }
 
 /** Allocated bytes that removal can release, excluding externally hardlinked files. */
-export async function revisionReclaimableBytes(dir, linkedRemovals = []) {
+export async function revisionReclaimableBytes(dir, linkedRemovals = [], { validateEntry } = {}) {
   const inodes = new Map();
   let uniqueBytes = 0;
   const visit = async path => {
     // Yield at each directory read. A thread-pool round trip per file
     // made this walk alone take nearly 18 seconds on the Mac3 worker.
     const info = lstatSync(path);
+    validateEntry?.(path, info);
     const bytes = info.blocks === undefined ? info.size : info.blocks * 512;
     if (info.isDirectory()) {
       uniqueBytes += bytes;
@@ -400,10 +382,18 @@ export async function revisionReclaimableBytes(dir, linkedRemovals = []) {
   return uniqueBytes + [...inodes.values()].reduce((sum, inode) => sum + (inode.count >= inode.links ? inode.bytes : 0), 0);
 }
 
+/** Withdraw the published name before deleting: an interrupted removal must never
+ * leave a marked but incomplete tree. The sweeps already collect staging names. */
+export async function retirePublishedRevision(dir) {
+  const retired = `${dir}.tmp-${randomUUID()}`;
+  await rename(dir, retired);
+  removeOwnedDirectorySync(retired);
+}
+
 /** Installations follow their retained base/bundle mounts, active consumers and
  * the two newest completed installs. Busy builders are skipped, never waited on. */
 export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), dryRun = false, signal,
-  references = [], liveCommands, retiredBundles = [], retiredBases = [] }) {
+  references = [], liveCommands, retiredBundles = [], retiredBases = [], satisfied = () => false }) {
   const result = { roots: [], bytes: 0 };
   const root = join(treesRoot, INSTALLS);
   const entries = (await readdir(root, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)))
@@ -413,6 +403,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   if (liveCommands === undefined) liveCommands = await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return result;
   for (const { name } of entries) {
+    if (satisfied()) return result;
     // An interrupted install can leave its private staging directory behind.
     // The identity's install lock protects staging just as it protects publication.
     const staging = /^([a-f0-9]{64})\.tmp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(name);
@@ -447,7 +438,8 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   for (const { name } of dated.slice(0, 2)) keep.add(name);
   for (const name of await readBundleInstallReferences(treesRoot, retiredBundles)) keep.add(name);
   let processReferences;
-  for (const { name } of dated) {
+  for (const { name } of dated.toReversed()) {
+    if (satisfied()) break;
     const dir = join(root, name);
     if (keep.has(name) || liveCommands.includes(dir + sep) || liveCommands.includes(JSON.stringify(dir))
       || references.some(path => path === dir || path.startsWith(dir + sep))
@@ -463,7 +455,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
       if (!processReferences || isHistoricalTreeReferenced(await realpath(dir), processReferences)) return;
       const bytes = await revisionReclaimableBytes(dir);
       if (!dryRun) {
-        removeOwnedDirectorySync(dir);
+        await retirePublishedRevision(dir);
         await rm(`${dir}.refs`, { recursive: true, force: true });
       }
       result.roots.push(dir);
@@ -534,7 +526,8 @@ export function withSourcePluginUiInputCache(treesRoot, prepare) {
   return withBaseLock(inputCacheDir, undefined, () => prepare(inputCacheDir));
 }
 
-async function writeRevisionDependencyInputs({ descriptor, outputDir }) {
+function revisionDependencyInputs(descriptor) {
+  const inputs = new Map();
   const paths = new Set([...Object.keys(descriptor.tree), ...Object.keys(descriptor.overlay)].filter(isRevisionDependencyInput));
   for (const path of paths) {
     // Declared overlay bytes are the selected manifest; null deletes it.
@@ -542,6 +535,13 @@ async function writeRevisionDependencyInputs({ descriptor, outputDir }) {
     if (bytes === undefined) {
       throw new Error(`[source-revision] descriptor ${descriptor.key} lacks dependency input ${path}; describe the revision with current stack source`);
     }
+    inputs.set(path, bytes);
+  }
+  return inputs;
+}
+
+async function writeRevisionDependencyInputs({ inputs, outputDir }) {
+  for (const [path, bytes] of inputs) {
     await rm(join(outputDir, path), { force: true });
     if (bytes === null) continue;
     await mkdir(dirname(join(outputDir, path)), { recursive: true });
@@ -549,29 +549,51 @@ async function writeRevisionDependencyInputs({ descriptor, outputDir }) {
   }
 }
 
-async function readRevisionDependencyInputs({ descriptor, inputsDir }) {
-  await mkdir(inputsDir, { recursive: true });
-  await writeRevisionDependencyInputs({ descriptor, outputDir: inputsDir });
-  return await inspectDependencyInputs({ installDir: inputsDir });
+// Describe the same dependency-only view the installer writes, using the
+// refresh owner's tree projection and no staging writes before admission.
+async function inspectRevisionDependencyInputs({ inputs, repoDir }) {
+  const manifest = inputs.get('package.json');
+  if (manifest && isYarnWorkspace(JSON.parse(manifest))) return null;
+  const directories = new Map();
+  for (const [path, bytes] of inputs) {
+    if (bytes === null) continue;
+    for (let dir = posix.dirname(path); dir !== '.' && dir !== '/'; dir = posix.dirname(dir)) {
+      const parent = posix.dirname(dir);
+      const child = posix.basename(dir);
+      const children = directories.get(parent) ?? new Set();
+      if (children.has(child)) break;
+      children.add(child);
+      directories.set(parent, children);
+    }
+  }
+  const { inputSnapshot, dependencyIdentity } = await inspectDependencyTreeInputs({
+    installDir: repoDir,
+    workspace: inputs.get('pnpm-workspace.yaml')?.toString('utf8') ?? '',
+    optionalPackages: true,
+    directories: dir => [...(directories.get(dir.split(sep).join('/') || '.') ?? [])],
+    readFiles: paths => paths.map(path => inputs.get(path)),
+  });
+  return { installIdentity: dependencyInputsIdentity(dependencyIdentity, inputSnapshot), dependencyIdentity };
 }
 
-/** The revision's dependency identity and, when already available, its root:
- * the checkout when its published installation has that identity, or the
- * published installation of that identity. `root: null` means it must be installed. */
-async function inspectRevisionDependencies({ repoDir, descriptor, treesRoot, scratch, env }) {
-  const { installIdentity: identity, dependencyIdentity: runtime } = await readRevisionDependencyInputs({
-    descriptor, inputsDir: join(scratch, 'inputs'),
-  });
+async function reuseRevisionDependencyRoot({ repoDir, treesRoot, env, signal, pins, pinPath },
+  { installIdentity: identity, dependencyIdentity: runtime }) {
   // A mirror's checkout installation can move while a finite producer queues.
   // Named revisions there retain their own installation through every phase.
   if (env.HAPPIER_STACK_SOURCE_MIRROR !== '1') {
     // A checkout without a published marker is installed from its current inputs.
     const checkout = (await readBuildInputDependencies({ sourceDir: repoDir, env })).identity
       ?? (await inspectDependencyRefresh({ installDir: resolveDependencyInstallRoot(repoDir), env })).installIdentity;
-    if (checkout === identity) return { identity, root: repoDir, runtime };
+    if (checkout === identity) {
+      console.error(formatRevisionInstallPreparation(identity, { outcome: 'borrowed', runtime }));
+      return repoDir;
+    }
   }
   const dir = revisionInstallDir(treesRoot, identity);
-  return { identity, root: await isRevisionInstallComplete(dir, identity) ? dir : null, runtime };
+  if (!await isRevisionInstallComplete(dir, identity)) return null;
+  if (!await pinExistingRevisionInstall(dir, identity, { pins, pinPath, signal })) return null;
+  console.error(formatRevisionInstallPreparation(identity, { outcome: 'reused', runtime }));
+  return dir;
 }
 
 function revisionScratch(treesRoot) {
@@ -593,32 +615,49 @@ async function hasRevisionObjects(repoDir, revision) {
  * them) and reused by every later revision with that identity.
  * @returns {Promise<string>} the dependency root directory
  */
-export async function resolveRevisionDependencyRoot({ repoDir, descriptor, treesRoot, archivePath, requestBaseArchive, env = process.env, signal, pins, pinPath }) {
+export async function resolveRevisionDependencyRoot({ repoDir, treesRoot, descriptor, env = process.env, signal, ...rest }) {
+  signal?.throwIfAborted();
   repoDir = resolve(repoDir);
+  const inputs = revisionDependencyInputs(descriptor);
+  const projection = await inspectRevisionDependencyInputs({ inputs, repoDir });
+  const options = { ...rest, repoDir, treesRoot, descriptor, inputs, projection, env, signal };
+  if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
+    return await resolveAdmittedRevisionDependencyRoot(options);
+  }
+  if (projection) {
+    const root = await reuseRevisionDependencyRoot(options, projection);
+    if (root) return root;
+  }
+  const { runHostAdmittedTask } = await import('../utils/proc/admission_client.mjs');
+  return await runHostAdmittedTask({ className: 'dependency-install', repoDir, env, signal,
+    ...revisionInstallDiskDemand(treesRoot, env),
+  }, (env, signal) => resolveAdmittedRevisionDependencyRoot({ ...options, env, signal }));
+}
+
+async function resolveAdmittedRevisionDependencyRoot(options) {
+  const { repoDir, descriptor, treesRoot, inputs, requestBaseArchive, env, signal, pins, pinPath } = options;
+  let { archivePath, projection } = options;
   const scratch = revisionScratch(treesRoot);
-  let requestedArchive;
   try {
-    const { identity, root, runtime } = await inspectRevisionDependencies({ repoDir, descriptor, treesRoot, scratch, env });
-    if (root === repoDir) {
-      console.error(formatRevisionInstallPreparation(identity, { outcome: 'borrowed', runtime }));
-      return root;
+    if (!projection) {
+      const outputDir = join(scratch, 'inputs');
+      await mkdir(outputDir, { recursive: true });
+      await writeRevisionDependencyInputs({ inputs, outputDir });
+      projection = await inspectDependencyInputs({ installDir: outputDir });
     }
-    if (root) {
-      const pinned = await pinExistingRevisionInstall(root, identity, { pins, pinPath, signal });
-      if (pinned) {
-        console.error(formatRevisionInstallPreparation(identity, { outcome: 'reused', runtime }));
-        return root;
-      }
-    }
+    // Another writer may have published while this request waited for admission.
+    const root = await reuseRevisionDependencyRoot(options, projection);
+    if (root) return root;
+    const identity = projection.installIdentity;
     if (!archivePath && !await hasRevisionObjects(repoDir, descriptor.revision)) {
-      requestedArchive = await requestRevisionInstallArchive({ repoDir, descriptor, treesRoot, requestBaseArchive, env, signal });
-      archivePath = requestedArchive;
-      if (!archivePath) throw Object.assign(new Error(`[source-revision] ${descriptor.revision} needs its own installation (identity ${identity}), and this host has no Git objects or revision archive for it; prepare it through the controller's reload`), { code: REVISION_DEPENDENCIES_MISMATCH_CODE });
+      if (typeof requestBaseArchive !== 'function') throw Object.assign(new Error(`[source-revision] ${descriptor.revision} needs its own installation (identity ${identity}), and this host has no Git objects or revision archive for it; prepare it through the controller's reload`), { code: REVISION_DEPENDENCIES_MISMATCH_CODE });
+      archivePath = join(scratch, 'revision.tar.gz');
+      await requestBaseArchive({ revision: descriptor.revision, path: archivePath, signal });
     }
     const baseDir = join(scratch, 'tree');
     await mkdir(baseDir, { recursive: true });
     await extractRevision({ repoDir, revision: descriptor.revision, outputDir: baseDir, archivePath });
-    await writeRevisionDependencyInputs({ descriptor, outputDir: baseDir });
+    await writeRevisionDependencyInputs({ inputs, outputDir: baseDir });
     const workspaces = await readWorkspacePackages(baseDir);
     const workspaceDirs = [...workspaces.values()].map(workspace => relative(baseDir, workspace.root)).filter(Boolean);
     const install = await prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath });
@@ -628,28 +667,8 @@ export async function resolveRevisionDependencyRoot({ repoDir, descriptor, trees
     console.error(`[source-revision] revision=${descriptor.revision} uses its own installation identity=${identity}`);
     return install.dir;
   } finally {
-    if (requestedArchive) await rm(requestedArchive, { force: true });
     await rm(scratch, { recursive: true, force: true });
   }
-}
-
-/**
- * A mirror without Git objects asks the controller for the revision archive
- * (the revision trees' `requestBaseArchive` transport) only when the revision
- * needs an installation this host has not published yet.
- * @returns {Promise<string | null>} the archive path for resolveRevisionDependencyRoot, or null
- */
-export async function requestRevisionInstallArchive({ repoDir, descriptor, treesRoot, requestBaseArchive, env = process.env, signal }) {
-  if (typeof requestBaseArchive !== 'function' || await hasRevisionObjects(repoDir, descriptor.revision)) return null;
-  const scratch = revisionScratch(treesRoot);
-  try {
-    if ((await inspectRevisionDependencies({ repoDir: resolve(repoDir), descriptor, treesRoot, scratch, env })).root) return null;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
-  const path = join(resolve(treesRoot), INSTALLS, `.tmp-archive-${randomUUID()}.tar.gz`);
-  await requestBaseArchive({ revision: descriptor.revision, path, signal });
-  return path;
 }
 
 /** The server's own Prisma layout owner. A revision that has it places its default

@@ -1,6 +1,6 @@
 
 import axios from '@/api/client/credentialAxios';
-import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
+import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
   type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -21,6 +21,8 @@ import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedR
 
 // The incumbent Automation HTTP owner budget applies to every definition operation.
 export const AUTOMATION_HTTP_TIMEOUT_MS = 15_000;
+
+const hostedWorkflowSiteQuery = `?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`;
 
 function unresolvedMutationReceipt(cause: unknown): never {
   throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
@@ -125,10 +127,11 @@ export async function readAutomationTriggerEventDeclarations(params: Readonly<{
 export async function listAutomationDefinitionDetails(params: Readonly<Partial<AutomationDefinitionListRequest> & {
   token: string;
   signal?: AbortSignal;
+  hostedWorkflowSite?: true;
 }>): Promise<AutomationDefinitionDetailsResponse> {
-  const { token, signal, ...input } = params;
+  const { token, signal, hostedWorkflowSite, ...input } = params;
   const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
-  const response = await axios.post(`${resolveServerHttpBaseUrl()}/v3/automations/query`, query, {
+  const response = await axios.post(`${resolveServerHttpBaseUrl()}/v3/automations/query${hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, query, {
     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${token}` },
     ...(signal === undefined ? {} : { signal }),
     timeout: AUTOMATION_HTTP_TIMEOUT_MS,
@@ -193,10 +196,11 @@ export async function runAutomationNowReceipt(params: Readonly<{
 /** Account trigger writes use the current Automation owner, never a daemon-private store. */
 async function requestAutomationDefinition(params: Readonly<{
   token: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; automationId?: string; body?: unknown; signal?: AbortSignal;
+  hostedWorkflowSite?: true;
 }>): Promise<unknown | null> {
   const response = await axios.request({
     method: params.method,
-    url: `${resolveServerHttpBaseUrl()}/v3/automations${params.automationId ? `/${encodeURIComponent(params.automationId)}` : ''}`,
+    url: `${resolveServerHttpBaseUrl()}/v3/automations${params.automationId ? `/${encodeURIComponent(params.automationId)}` : ''}${params.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`,
     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}`,
       ...(params.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(params.body === undefined ? {} : { data: params.body }), timeout: AUTOMATION_HTTP_TIMEOUT_MS, validateStatus: () => true,
@@ -213,13 +217,13 @@ async function requestAutomationDefinition(params: Readonly<{
   return response.data;
 }
 
-export async function getAutomationDefinition(params: Readonly<{ token: string; automationId: string; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail | null> {
+export async function getAutomationDefinition(params: Readonly<{ token: string; automationId: string; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail | null> {
   const raw = await requestAutomationDefinition({ ...params, method: 'GET' });
   return raw === null ? null : AutomationDefinitionDetailSchema.parse(raw);
 }
-export async function createAutomationDefinition(params: Readonly<{ token: string; input: AutomationDefinitionCreateRequest; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail> {
+export async function createAutomationDefinition(params: Readonly<{ token: string; input: AutomationDefinitionCreateRequest; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token,
-    method: 'POST', signal: params.signal, body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    method: 'POST', signal: params.signal, hostedWorkflowSite: params.hostedWorkflowSite, body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 export async function updateAutomationDefinition(params: Readonly<{ token: string; automationId: string;
   input: AutomationDefinitionPatchRequest; signal?: AbortSignal;
@@ -228,9 +232,9 @@ export async function updateAutomationDefinition(params: Readonly<{ token: strin
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
     signal: params.signal, method: 'PATCH', body }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
-export async function reconcileAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionReconcileRequest; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail> {
+export async function reconcileAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionReconcileRequest; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
-    signal: params.signal, method: 'PUT', body: AutomationDefinitionReconcileRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    signal: params.signal, hostedWorkflowSite: params.hostedWorkflowSite, method: 'PUT', body: AutomationDefinitionReconcileRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 export async function deleteAutomationDefinition(params: Readonly<{ token: string; automationId: string }>): Promise<AutomationDeleteResponse> {
   return parseMutationReceipt(await requestAutomationDefinition({ ...params, method: 'DELETE' }), raw => AutomationDeleteResponseSchema.parse(raw));

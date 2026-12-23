@@ -4,12 +4,12 @@ import { projectPluginUiDeclarationEntriesV1 } from '@happier-dev/protocol/plugi
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
-import { resolvePluginAppPageRouteAlias } from './pluginPageRouteAliases';
+import { PLUGIN_APP_PAGE_ROUTE_UNDECLARED, readPluginAppPageRouteAlias, resolvePluginAppPageRouteAlias } from './pluginPageRouteAliases';
 import { buildPluginAppPageRoutePath, parsePluginAppPageRoutePath } from './pluginPageRoute';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
-function installAliases() {
+function installAliases(options: Readonly<{ declared?: boolean }> = {}) {
     const pluginId = 'acme.work';
     const entries = projectPluginUiDeclarationEntriesV1({ registry: {
         uiRenderersV2: [{ pluginId, identity: { pluginId, localId: 'native' }, definition: {
@@ -32,7 +32,7 @@ function installAliases() {
     publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://home.example', generation: 1 });
     // Cold declarations are ready before execution-facing plugin availability.
     const dispose = publishCommittedAppShellPluginUiProjection(input => input?.declarationsOnly
-        && input.scope.serverId === scope.serverId && input.scope.accountId === scope.accountId ? projection : null);
+        && input.scope.serverId === scope.serverId && input.scope.accountId === scope.accountId && options.declared !== false ? projection : null);
     return () => {
         dispose();
         storage.setState({ profileScope: previousScope });
@@ -67,5 +67,18 @@ describe('contributed app-page aliases', () => {
             } finally { sorting.mockRestore(); }
         } finally { dispose(); }
         expect(resolvePluginAppPageRouteAlias('/retired', {})).toBeNull();
+    });
+
+    it('settles a retained entrance no page declares as unavailable, and waits while declarations are unknown', () => {
+        expect(readPluginAppPageRouteAlias('/zen', {})).toBeNull();
+        const dispose = installAliases();
+        try {
+            expect(readPluginAppPageRouteAlias('/retired', {})).toBe('/plugins/acme.work/work');
+            expect(readPluginAppPageRouteAlias('/zen', {})).toBe(PLUGIN_APP_PAGE_ROUTE_UNDECLARED);
+        } finally { dispose(); }
+        // A settled Account that publishes no declarations at all declares no page either.
+        const undeclared = installAliases({ declared: false });
+        try { expect(readPluginAppPageRouteAlias('/zen', {})).toBe(PLUGIN_APP_PAGE_ROUTE_UNDECLARED); } finally { undeclared(); }
+        expect(readPluginAppPageRouteAlias('/zen', {})).toBeNull();
     });
 });

@@ -7,7 +7,6 @@ import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/Round
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
@@ -18,6 +17,7 @@ import { formatCronSentence, formatTriggerSummary, weekdayName } from '@/compone
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import {
     buildTriggerDefinition,
+    createDefaultWhen,
     readDeviceTimeZone,
     type SessionTriggerWhenKind,
     type TriggerWhenValue,
@@ -63,7 +63,8 @@ function whenLabel(when: WhenChoice): string {
 function describeNewSessionAutomationWhen(when: NewSessionAutomationWhen, triggerWhen: TriggerWhenValue): string {
     if (when.kind === 'event' || when.repeat === 'hourly') return whenLabel(when);
     if (when.repeat === 'weekly' && triggerWhen.kind === 'schedule') {
-        return formatCronSentence(triggerWhen.expression) ?? whenLabel(when);
+        const sentence = formatCronSentence(triggerWhen.expression);
+        return sentence === null ? whenLabel(when) : lowerTriggerSentenceStart(sentence);
     }
     return t('workflows.triggers.composerSentence.whenAt', { when: whenLabel(when), time: formatClockTime(when) });
 }
@@ -77,7 +78,7 @@ function nextOccurrenceDate(hour: number, minute: number, nowMs: number): string
 
 /** The trigger form's own When, so both targets save through the trigger form's builders. */
 function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs: number): TriggerWhenValue {
-    if (when.kind === 'event') return { kind: when.event };
+    if (when.kind === 'event') return createDefaultWhen(when.event);
     const timezone = readDeviceTimeZone();
     if (when.repeat === 'once') {
         const time = formatClockTimeInput(when);
@@ -136,7 +137,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
     /** A phone sheet names the popover in its header, so the body drops its title. */
     titled: boolean;
     newSession?: NewSessionAutomationControls;
-    onAddThisSession: (entry: SessionInitialTriggerV1) => void;
+    onAddThisSession: (entry: SessionInitialTriggerV1) => void | false | Promise<void | false>;
+    onChooseWorkflow?: (when: TriggerWhenValue) => void;
     /** Added or handed to the editor: the popover's work is done. */
     onDone: () => void;
     onCancel: () => void;
@@ -228,10 +230,10 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 : t('workflows.triggers.composerSentence.summaryNew', { when: whenWords }));
     const withDraft = (rows: readonly NewSessionAutomationTriggerDraft[]) => definition === null ? rows
         : [...rows, { clientId: randomUUID(), definition }];
-    const add = () => {
+    const add = async () => {
         if (here) {
             if (thisSessionEntry === null) return;
-            props.onAddThisSession(thisSessionEntry);
+            if (await props.onAddThisSession(thisSessionEntry) === false) return;
         } else {
             if (controls?.replaceTriggers === undefined || definition === null || promptMissing) return;
             controls.replaceTriggers(withDraft(controls.triggers));
@@ -240,15 +242,21 @@ export function NewSessionAutomationSentence(props: Readonly<{
     };
 
     const atWord = word('at');
+    // The quiet way out to a fuller editor: beside the actions, or under them on a phone's sheet.
+    const elsewhere = here || controls === undefined ? null : <View><TextLinkButton testID={`${testID}-editor`} size="body"
+        label={word('openEditor')} disabled={triggerWhen === null} onPress={() => openEditor(withDraft(controls.triggers))} /></View>;
     return <FloatingOverlay maxHeight={props.maxHeight} scrollEnabled surfaceChrome="theme" arrow={props.arrow ?? false}
-        footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
-            {here || controls === undefined ? null : <TextLinkButton testID={`${testID}-editor`} label={word('openEditor')}
-                disabled={triggerWhen === null} onPress={() => openEditor(withDraft(controls.triggers))} />}
+        footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={props.titled ? styles.foot : [styles.foot, styles.footSheet]}>
+            {props.titled ? elsewhere : null}
+            {here && props.onChooseWorkflow && triggerWhen !== null ? <TextLinkButton testID={`${testID}-workflow`}
+                label={t('workflows.triggers.then.runWorkflow')}
+                onPress={() => props.onChooseWorkflow?.(triggerWhen)} /> : null}
             <View style={styles.footEnd}>
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={props.onCancel} />
                 {here || controls?.replaceTriggers ? <RoundButton size="small" testID={`${testID}-add`}
                     title={word('add')} disabled={!complete} onPress={add} /> : null}
             </View>
+            {props.titled ? null : elsewhere}
         </View></RoundButtonSizeScope>}>
         <View testID={testID} style={styles.body}>
             {props.titled ? <Text variant="label" emphasis="semiBold" accessibilityRole="header">
@@ -268,7 +276,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 {when.kind === 'time' && !hourly ? <WorkflowSentenceUnit {...(atWord ? { word: atWord } : {})}>
                     <FieldTextInput testID={`${testID}-time`} value={clockTime} invalid={parsedTime === null}
                         accessibilityLabel={t('workflows.triggers.popover.at')} autoCapitalize="none" selectTextOnFocus
-                        placeholder="HH:MM" style={styles.time} onChangeText={(text) => {
+                        placeholder="HH:MM" presentation="inline" style={workflowSentenceStyles.timeField} textAlign="center" onChangeText={(text) => {
                             setRefusal(null);
                             setClockTime(text);
                         }} />
@@ -298,7 +306,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s16,
         gap: theme.space.s16,
     },
-    time: { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx },
     field: {
         gap: theme.space.s6,
     },
@@ -321,6 +328,11 @@ const styles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
         padding: theme.space.s16,
+    },
+    footSheet: {
+        flexDirection: 'column',
+        flexWrap: 'nowrap',
+        gap: theme.space.s16,
     },
     footEnd: {
         marginLeft: 'auto',

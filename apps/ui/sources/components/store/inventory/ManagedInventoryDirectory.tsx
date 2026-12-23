@@ -15,6 +15,7 @@ import {
 } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { SkillMark } from '@/components/settings/skills/SkillKindGlyph';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
+import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
 import { skillDisplayName } from '@/components/settings/skills/skillsCollectionModel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -33,6 +34,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useReachMachines, useReachProjects } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { StoreInstalledInput } from '../catalog/storeKinds';
@@ -86,6 +88,8 @@ export type ManagedInventoryDirectoryProps = Readonly<{
   /** Rows per section before All; null shows every held row (the Machine page's own inventory). */
   preview: number | null;
   testIDPrefix: string;
+  /** Retain the directory draft while its owner renders a loading or empty state. */
+  hidden?: boolean;
   /** Inside another section (the Machine page): its sections read one step quieter than the parent title. */
   nested?: boolean;
   /**
@@ -122,11 +126,37 @@ export type ManagedInventoryKindSection = Readonly<{
 export function ManagedInventoryDirectory(
   props: ManagedInventoryDirectoryProps,
 ): React.ReactNode {
+  const { groupBy, input } = props;
+  const key = JSON.stringify([groupBy, input.scope?.serverId, input.scope?.accountId,
+    input.machine?.serverIdentityId, input.machine?.machineId, input.projectKey]);
+  return <ManagedInventoryDirectoryDraft key={key} {...props} />;
+}
+
+function ManagedInventoryDirectoryDraft(props: ManagedInventoryDirectoryProps) {
+  const [expandedSections, setExpandedSections] = React.useState<ReadonlySet<string>>(() => new Set());
+  const setExpanded = (section: string, expanded: boolean) => {
+    setExpandedSections(current => {
+      const next = new Set(current);
+      if (expanded) next.add(section);
+      else next.delete(section);
+      return next;
+    });
+  };
+  if (props.hidden) return null;
+  return <ManagedInventoryDirectoryContent {...props} expandedSections={expandedSections} setExpanded={setExpanded} />;
+}
+
+function ManagedInventoryDirectoryContent(
+  props: ManagedInventoryDirectoryProps & Readonly<{
+    expandedSections: ReadonlySet<string>;
+    setExpanded: (section: string, expanded: boolean) => void;
+  }>,
+): React.ReactNode {
   const { state, input, groupBy } = props;
   const pageWidth = React.useContext(PageFrameWidthsContext)?.column;
   const initialWidthPx = pageWidth === undefined ? undefined
     : pageWidth - 2 * (props.nested ? 0 : resolveItemGroupContentHorizontalInsetPx());
-  const go = useGo();
+  const go = useGo(state.rows.length > 0);
   const names = useMachineNames(input.machine?.machineId);
   const { projects } = useReachProjects(input.scope?.serverId);
   // What ships with Happier (decided once in the row presentation) is its own group, never mixed into what the person added.
@@ -270,6 +300,8 @@ export function ManagedInventoryDirectory(
           nested={props.nested === true}
           columns={props.columns}
           preview={props.preview}
+          expanded={props.expandedSections.has(`section:${section.key}`)}
+          setExpanded={(expanded) => props.setExpanded(`section:${section.key}`, expanded)}
           testID={`${props.testIDPrefix}.section.${section.key}`}
           testIDPrefix={props.testIDPrefix}
           initialWidthPx={initialWidthPx}
@@ -294,6 +326,8 @@ export function ManagedInventoryDirectory(
           columns={props.columns}
           // A few are simply shown; many sit behind the closed line, as on the Plugins page.
           preview={included.length <= PREVIEW_ROWS ? null : 0}
+          expanded={props.expandedSections.has('included')}
+          setExpanded={(expanded) => props.setExpanded('included', expanded)}
           testID={`${props.testIDPrefix}.section.included`}
           testIDPrefix={props.testIDPrefix}
           initialWidthPx={initialWidthPx}
@@ -307,15 +341,18 @@ function Count(props: Readonly<{ value: number }>) {
   return <ManagedSectionCount count={props.value} />;
 }
 
-function useGo() {
+function useGo(focusReturnReady: boolean) {
   const router = useRouter();
+  const navigateWithFocusReturn = useNavigationFocusReturn({ ready: focusReturnReady });
   return React.useCallback(
     (href: Href) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
+      const result = runGuardedNavigation(() =>
+        navigateWithFocusReturn(() => router.pushRetainingCurrent(href as never)),
+      );
       if (result !== true)
         fireAndForget(result, { tag: 'ManagedInventoryDirectory.go' });
     },
-    [router],
+    [router, navigateWithFocusReturn],
   );
 }
 
@@ -424,14 +461,15 @@ function InventorySection(
     nested: boolean;
     columns: 1 | 2;
     preview: number | null;
+    expanded: boolean;
+    setExpanded: (expanded: boolean) => void;
     testID: string;
     testIDPrefix: string;
     initialWidthPx?: number;
   }>,
 ) {
-  const { section, state } = props;
+  const { section, state, expanded, setExpanded } = props;
   const { theme } = useUnistyles();
-  const [expanded, setExpanded] = React.useState(false);
   const family = section.family?.result;
   const coverage = family?.coverage;
   const known = section.families
@@ -683,13 +721,14 @@ function AttentionRow(
       fix = presentCapabilityStatus(status, 'row').fixLabel ?? undefined;
     }
   }
-  const where = inventoryWhereWords(presentation, props.input, props.names);
+  const review = entry.kind === 'notice' ? entry.native.header.reviewAttention : undefined;
+  const byline = review ? reviewAttentionByline(review) : inventoryWhereWords(presentation, props.input, props.names);
   return (
     <CapabilityRow
       testID={props.testID}
       title={title}
-      qualifier={row ? inventoryKindWord(row.kind) : undefined}
-      description={[where, description].filter(Boolean).join(' · ') || null}
+      qualifier={row && !review ? inventoryKindWord(row.kind) : undefined}
+      description={[byline, description].filter(Boolean).join(' · ') || null}
       status={status}
       mark={
         row ? (

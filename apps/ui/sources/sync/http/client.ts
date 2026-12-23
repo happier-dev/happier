@@ -1,9 +1,11 @@
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from './requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { isSameAuthBearerSignIn } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
@@ -23,6 +25,8 @@ import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEn
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
+    assertSameHomeAnswers,
+    holdSignInWhileHomeReconnects,
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
     invalidateServerReachabilitySupervisor,
@@ -41,12 +45,13 @@ import {
     resolveActiveServerRuntimeOrigin,
     resolveSavedHomeRuntimeOrigin,
 } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
-import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
 import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
 import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createBufferedReadLifetimeResponse, createTrackedReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
+import { isAbortError } from '@/sync/http/abortError';
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -146,6 +151,7 @@ type EndpointRequestContext = Readonly<{
      * response.
      */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId: string;
     generation?: number;
     /** Active requests retain switch currentness/abort semantics; explicit requests do not. */
@@ -244,7 +250,7 @@ export class ServerFetchReadTimeoutError extends Error {
 }
 
 export function readHomeTransportFailure(error: unknown) {
-    if (error instanceof ServerScopedTransportUnavailableError) return 'transport_unavailable';
+    if (error instanceof ServerScopedTransportUnavailableError) return error.code;
     if (error instanceof ServerFetchReadTimeoutError) return 'read_timeout';
     return readServerUnreachableFetchCode(error);
 }
@@ -828,6 +834,8 @@ async function requestAtEndpoint<T>(
         options.onIssued?.();
         issued = true;
     };
+    const signsHomeRequest = Boolean(usedToken) && !isCrossOrigin && !homeCarrier;
+    const homeAddress = { serverUrl: context.endpointUrl, runtimeOrigin: context.runtimeOrigin, signal: requestController.signal };
     try {
         // A write cannot be retried after a 401: the server may already have
         // acted on it. Renew a bearer nearing expiry before issuing that write.
@@ -840,11 +848,13 @@ async function requestAtEndpoint<T>(
                 const readSuccessor = captureHomeCredentialReadSuccessor(context.serverId);
                 let renewed: AuthCredentials | null | undefined;
                 try {
+                    if (!homeCarrier) await holdSignInWhileHomeReconnects(homeAddress);
                     renewed = await refreshStoredCredentialsForServer({
                         serverUrl: context.endpointUrl,
                         serverId: context.serverId,
                         credentials: { token: usedToken },
                         runtimeOrigin: context.runtimeOrigin,
+                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
                 } catch (error) {
@@ -862,6 +872,7 @@ async function requestAtEndpoint<T>(
                 }
             }
         }
+        let signInReportScope: ReturnType<typeof peekServerReachabilityScope> = null;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
                 // One applied Account keeps its readiness scope across bearer renewal.
@@ -879,10 +890,11 @@ async function requestAtEndpoint<T>(
                             acceptAuthFailed: true,
                             runtimeOrigin: context.runtimeOrigin,
                             homeCarrier,
+                            certificateEndpoint: context.certificateEndpoint,
                         });
                     } catch (error) {
                         const aborted =
-                            requestController.signal.aborted || (error instanceof Error && error.name === 'AbortError');
+                            requestController.signal.aborted || isAbortError(error);
                         if (aborted) {
                             const reason = (requestController.signal as unknown as { reason?: unknown }).reason;
                             const serverSwitchAbort = context.active
@@ -899,31 +911,36 @@ async function requestAtEndpoint<T>(
                         throw error;
                     }
                 }
+                // A wait ends once this Home is online, at whichever address it is by then.
+                if (signsHomeRequest) await holdSignInWhileHomeReconnects(homeAddress);
 
                 const probeReportScope = isSupervisedOrigin
-                    ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability)
+                    ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability, context.certificateEndpoint)
                     : null;
+                signInReportScope = usedToken && !isCrossOrigin ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability, context.certificateEndpoint) : null;
                 const request = { ...init, headers, signal: requestController.signal };
                 try {
-                    const fetchAtIssue = createHomeTransportFetch(homeCarrier, markIssued, useCurrentBearer || undefined);
+                    const fetchAtIssue = createHomeTransportFetch(homeCarrier, markIssued, useCurrentBearer || undefined,
+                        !isCrossOrigin && context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : undefined);
                     response = await fetchWithCredentialRedirectRefusal(requestUrl, request, fetchAtIssue, HOME_ORIGIN_PRIVATE_HEADERS);
                 } catch (error) {
                     if (issued && probeReportScope && !requestController.signal.aborted
                         && !(error instanceof StaleServerGenerationError)
                         && !(error instanceof CredentialRequestRedirectError)
-                        && !(error instanceof Error && error.name === 'AbortError')) {
+                        && !isAbortError(error)) {
                         const errorMessage = sanitizeEndpointErrorMessage(error) ?? 'Network request failed';
                         reportServerReachabilityProbeResult(context.endpointUrl, {
                             status: 'server_unreachable', errorMessage,
-                        }, probeReportScope, tokenForReachability);
+                        }, probeReportScope, tokenForReachability, context.certificateEndpoint);
                     }
                     throw error;
                 }
+                if (signsHomeRequest && response.status === 401) await assertSameHomeAnswers(homeAddress);
                 if (probeReportScope && retryMode !== 'none') {
                     const probe = classifyEndpointResponse(response, Boolean(usedToken));
                     if (probe && (probe.status !== 'auth_failed' || !followsCredentialBinding
                         || readCurrentCredentials?.()?.token === usedToken)) {
-                        reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability);
+                        reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability, context.certificateEndpoint);
                     }
                 }
             } catch (error) {
@@ -935,7 +952,7 @@ async function requestAtEndpoint<T>(
                     error,
                 });
                 const aborted =
-                    requestController.signal.aborted || (error instanceof Error && error.name === 'AbortError');
+                    requestController.signal.aborted || isAbortError(error);
                 if (aborted) {
                     const reason = (requestController.signal as unknown as { reason?: unknown }).reason;
                     const serverSwitchAbort = context.active
@@ -971,9 +988,16 @@ async function requestAtEndpoint<T>(
                         credentials: { token: usedToken },
                         force: true,
                         runtimeOrigin: context.runtimeOrigin,
+                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
-                } catch {
+                } catch (error) {
+                    // A request on a captured target doesn't report its 401 by itself. Once the Home refuses the renewal
+                    // too, the connection has to know, so an open page can ask the person to sign in again.
+                    if (signInReportScope && isSignInRenewalRefusal(error)) {
+                        reportServerReachabilityProbeResult(context.endpointUrl, { status: 'auth_failed', statusCode: 401 }, signInReportScope,
+                            followsCredentialBinding && context.credentials ? context.credentials.token : usedToken, context.certificateEndpoint);
+                    }
                     // A reachable Home can still have a temporary refresh
                     // failure. Keep the separate credential for the next try.
                     break;
@@ -1199,6 +1223,7 @@ export function createServerFetchAtEndpoint(
         endpointUrl: string;
         runtimeOrigin?: string;
         homeCarrier?: HomeCarrier;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
         credentials?: AuthCredentials | null;
         readCurrentCredentials?: () => AuthCredentials | null;
         inheritedCredentialToken?: string;
@@ -1238,6 +1263,7 @@ export function createServerFetchAtEndpoint(
         ...(params.onRejectedStoredCredentials ? { onRejectedStoredCredentials: params.onRejectedStoredCredentials } : {}),
         useStoredCredentials: params.credentials === undefined,
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         ...(params.credentials !== undefined ? { credentials: params.credentials } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     };
@@ -1248,11 +1274,12 @@ export function createServerFetchAtEndpoint(
         return consumeResponse ? await requestAtEndpoint(context, path, init, options, consumeResponse)
             : await requestAtEndpoint(context, path, init, options);
     }
+    const homeCarrierEndpointId = params.homeCarrier?.endpointId ?? params.certificateEndpoint?.endpoint.leaseId ?? null;
     bindHttpConditionalTransportScope(request, {
         serverId,
         endpointUrl,
         runtimeOrigin,
-        homeCarrierEndpointId: params.homeCarrier?.endpointId ?? null,
+        homeCarrierEndpointId,
     });
     const observation = params.accountEncryptionObservation;
     const matchesObservation = observation && params.credentials && matchesAccountEncryptionObservationCredentials(observation, params.credentials)
@@ -1260,7 +1287,7 @@ export function createServerFetchAtEndpoint(
             || (Boolean(observation.serverId && serverId) && areServerProfileIdentifiersEquivalent(observation.serverId, serverId)))
         && normalizeEndpointBase(observation.endpointUrl) === endpointUrl
         && normalizeEndpointBase(observation.runtimeOrigin) === normalizeEndpointBase(runtimeOrigin)
-        && observation.homeCarrierEndpointId === (params.homeCarrier?.endpointId ?? null);
+        && observation.homeCarrierEndpointId === homeCarrierEndpointId;
     if (!matchesObservation) return request;
     const isCurrent = () => observation.isCurrent() && !params.signal?.aborted && params.isCurrent?.() !== false;
     const assertCurrent = () => {
@@ -1312,7 +1339,8 @@ export function createServerFetchForActiveServer(
         } finally { cancellation?.dispose(); }
     }
     const runtimeOrigin = resolveActiveServerRuntimeOrigin(snapshot);
-    const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId ?? null;
+    const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId
+        ?? getActiveServerCertificateEndpoint()?.endpoint.leaseId ?? null;
     bindHttpConditionalTransportScope(request, {
         serverId: captured.serverId,
         endpointUrl: snapshot.serverUrl,
@@ -1342,6 +1370,10 @@ export function createServerFetchForActiveServer(
     });
 }
 
+export function resolvePublicDiscoveryRuntimeOrigin(snapshot: ActiveServerSnapshot): string {
+    return snapshot.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(snapshot.serverUrl) ?? snapshot.serverUrl;
+}
+
 /**
  * Capture the current Home for its anonymous discovery reads. A saved direct address
  * can answer before sign-in publishes a carrier. A Home with a descriptor still uses
@@ -1356,7 +1388,7 @@ export function createServerFetchForPublicDiscovery(
     const request = admittedRequest ?? (unpublishedProfile && !unpublishedProfile.homeConnectionDescriptor
         ? createServerFetchAtEndpoint({
             endpointUrl: snapshot.serverUrl,
-            runtimeOrigin: resolveSavedHomeRuntimeOrigin(snapshot.serverUrl) ?? undefined,
+            runtimeOrigin: resolvePublicDiscoveryRuntimeOrigin(snapshot),
             serverId,
             credentials: null,
             isCurrent: () => {
@@ -1384,10 +1416,12 @@ export async function serverFetch<T>(
     // Read from the same publication the snapshot was built from, so a carrier
     // and an origin can never describe different transport generations.
     const homeCarrier = getActiveServerHomeCarrier();
+    const certificateEndpoint = getActiveServerCertificateEndpoint();
     const context: EndpointRequestContext = {
         endpointUrl: snapshot.serverUrl,
         runtimeOrigin: resolveActiveServerRuntimeOrigin(snapshot),
         ...(homeCarrier ? { homeCarrier } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
         serverId: snapshot.serverId,
         generation: snapshot.generation,
         active: true,

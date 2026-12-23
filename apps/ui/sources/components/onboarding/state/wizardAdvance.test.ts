@@ -178,7 +178,6 @@ describe('resolveWizardAdvance', () => {
                         locked: false,
                     },
                 },
-                { type: 'persistOnboardingIntent', relayUrl: 'https://saved-relay.example.test' },
             ],
         });
     });
@@ -219,7 +218,6 @@ describe('resolveWizardAdvance', () => {
                         locked: false,
                     },
                 },
-                { type: 'persistOnboardingIntent', relayUrl: 'https://local-relay.example.test' },
             ],
         });
     });

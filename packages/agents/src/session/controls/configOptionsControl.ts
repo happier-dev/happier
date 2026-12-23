@@ -69,7 +69,7 @@ export type SessionConfigOption = Readonly<{
     description?: string;
     category?: string;
     type: string;
-    currentValue: SessionConfigOptionValueId;
+    currentValue: SessionConfigOptionValueId | null;
     options?: readonly SessionConfigOptionSelectOption[];
     groups?: readonly SessionConfigOptionSelectGroup[];
     overridesWhenOn?: SessionConfigOptionOverrideRule;
@@ -79,7 +79,7 @@ export type SessionConfigOptionControl = Readonly<{
     option: SessionConfigOption;
     requestedValue?: SessionConfigOptionValueId;
     /** The user's stored intent. Never coerced by an override — it is what resumes when the override lifts. */
-    effectiveValue: SessionConfigOptionValueId;
+    effectiveValue: SessionConfigOptionValueId | null;
     isPending: boolean;
     /** Set when another effectively-on boolean option overrides this one (e.g. ultracode). */
     disabled?: boolean;
@@ -220,7 +220,7 @@ export function normalizeAcpConfigOptionsArray(raw: unknown): SessionConfigOptio
         if (!id || !name || !type) continue;
 
         const currentValue = normalizeValueId(rec.currentValue);
-        if (currentValue === null) continue;
+        if (currentValue === null && (rec.currentValue !== null || (type !== 'select' && type !== 'enum'))) continue;
 
         const options = Array.isArray(rec.options)
             ? rec.options
@@ -259,6 +259,8 @@ export function normalizeAcpConfigOptionsArray(raw: unknown): SessionConfigOptio
                 return groupOptions.length > 0 ? { id: groupId, name: groupName, options: groupOptions } : null;
             }).filter((group): group is SessionConfigOptionSelectGroup => group !== null)
             : undefined;
+
+        if (currentValue === null && !options?.length && !groups?.length) continue;
 
         const description = typeof rec.description === 'string' ? rec.description : undefined;
         const category = typeof rec.category === 'string' ? rec.category : undefined;
@@ -306,7 +308,7 @@ export function resolveBooleanConfigOptionToggleValues(option: SessionConfigOpti
     };
 }
 
-export function resolveBooleanConfigOptionValue(option: SessionConfigOption, value: SessionConfigOptionValueId): boolean {
+export function resolveBooleanConfigOptionValue(option: SessionConfigOption, value: SessionConfigOptionValueId | null): boolean {
     const { onValue } = resolveBooleanConfigOptionToggleValues(option);
     return value === onValue;
 }
@@ -389,8 +391,7 @@ function buildSessionConfigOptionControls(params: Readonly<{
         }
         if (modelScopedIds.has(id)) continue;
 
-        const currentValue = normalizeValueId(entry.currentValue);
-        if (currentValue === null) continue;
+        const { currentValue } = entry;
 
         const options = entry.options ?? [];
         const groups = entry.groups ?? [];

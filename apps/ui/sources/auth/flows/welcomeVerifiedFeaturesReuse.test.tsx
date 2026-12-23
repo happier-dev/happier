@@ -10,7 +10,7 @@ import { useAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptio
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { cancelHomeArrival } from '@/components/hub/homeArrival';
 import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
-import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { emailPasswordHomeLoginEntryFixture } from '@/dev/testkit/fixtures/authEntryFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -490,6 +490,44 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         expect(authPaths.indexOf('/v1/auth')).toBeGreaterThan(challengeIndex);
         expect(authPaths.indexOf('/v1/account/encryption/currentness')).toBeGreaterThan(authPaths.indexOf('/v1/auth'));
         expect(authPaths.slice(0, challengeIndex)).not.toContain('/v1/features');
+    });
+
+    it('keeps a recovery key typed before the Home first answers, and clears it for another Home', async () => {
+        const home = 'https://first-visit.example.test';
+        const otherHome = 'https://other-visit.example.test';
+        installHomeServer({
+            [home]: { serverIdentityId: 'srv_first_visit', allowRecoveryLogin: true },
+            [otherHome]: { serverIdentityId: 'srv_other_visit', allowRecoveryLogin: true },
+        });
+        const answer = network.getMockImplementation()!;
+        const firstAnswer = createDeferred<void>();
+        network.mockImplementation(async (input, init) => {
+            if (new URL(String(input)).href.startsWith(`${home}/v1/features`)) await firstAnswer.promise;
+            return answer(input, init);
+        });
+        const opened = await upsertAndActivateServer({ serverUrl: home });
+
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await screen.pressByTestIdAsync('welcome-scan-existing-home');
+        await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).toBeTruthy());
+        await screen.pressByTestIdAsync('restore-open-manual');
+        await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).toBeTruthy());
+        const typedKey = () => screen.findByTestId('restore-manual-secret-input')?.props.value;
+        await act(async () => screen.changeTextByTestId('restore-manual-secret-input', 'synthetic-draft'));
+        expect(getActiveServerSnapshot().serverId).toBe(opened.id);
+
+        // The welcome's own features read names the Home, so its profile moves from its address to that identity.
+        await act(async () => { firstAnswer.resolve(); });
+        await vi.waitFor(() => expect(
+            screen.find(candidate => candidate.props.verifiedServerFeatures != null), 'the key form received the answer',
+        ).toBeTruthy());
+        await flushHookEffects();
+        expect(getActiveServerSnapshot().serverId).toBe('srv_first_visit');
+        expect(opened.id).not.toBe('srv_first_visit');
+        expect(typedKey()).toBe('synthetic-draft');
+
+        await act(async () => { await upsertAndActivateServer({ serverUrl: otherHome }); });
+        await vi.waitFor(() => expect(typedKey()).toBe(''));
     });
 
     it('reuses Welcome verified /v1/features for a descriptor-backed enrollment transport on the same Home', async () => {

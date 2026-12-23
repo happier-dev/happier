@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ACCOUNT_DELETE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -132,7 +132,7 @@ export function createCliAccountLifecycleAction(params: Readonly<{
     try {
       await params.retireLocalSignIn(context.signal);
     } catch {
-      return { ok: true, result: { ...(erasure.data.status === 'deleted' ? { status: 'deleted_cleanup_pending' as const } : erasure.data),
+      return { ok: true, result: { ...(erasure.data.status === 'deleted' ? { ...erasure.data, status: 'deleted_cleanup_pending' as const } : erasure.data),
         ...(manualRevokeRequired ? { manualRevokeNotice: MANUAL_REVOKE_NOTICE } : {}) } };
     }
     return { ok: true, result: { ...erasure.data, ...(manualRevokeRequired ? { manualRevokeNotice: MANUAL_REVOKE_NOTICE } : {}) } };

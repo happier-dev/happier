@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { ApprovalPostThreads } from './ApprovalPostThreads';
-import { View, type TextStyle } from 'react-native';
+import { View, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     HappierApprovalFieldEntries,
     HappierApprovalFields,
+    HappierApprovalFirstFactContext,
     HappierDisclosureToggle,
     type HappierApprovalFieldEntry,
     type HappierApprovalFieldResolve,
@@ -13,6 +14,10 @@ import {
     type HappierApprovalFieldsTextRender,
 } from '@happier-dev/plugin-ui/presentation';
 import { resolvePartialMachineReferenceReviewReaderV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
+
+import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
@@ -34,6 +39,8 @@ import {
     readDatabaseStatementWriteApprovalTarget,
     readTriggerUpdateApprovalAutomationId,
     presentTriggerUpdateAutomationName,
+    isPermissionFieldPath,
+    isPermissionModeFieldPath,
     type ApprovalActionFieldsPresentation,
 } from './approvalFieldValues';
 import { presentPluginInstallApprovalRows } from './pluginInstallApprovalFacts';
@@ -45,6 +52,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { navigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -66,7 +74,8 @@ import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
-    & Readonly<{ createdBy?: Readonly<{ sessionId?: string | null }>; executionOriginV1?: Readonly<{ sessionId?: string | null }> }>;
+    & Readonly<{ createdBy?: Readonly<{ sessionId?: string | null }>;
+        executionOriginV1?: Readonly<{ sessionId?: string | null; serverId?: string | null; serverIdentityId?: string | null }> }>;
 
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so
@@ -86,8 +95,9 @@ export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentati
  * said by the page that asks ("Delete this account?" on this Home), so those rows read as filler ("Invoking Home · This
  * Home", "Your Account · Your account") and keep their exact ids in Technical details (R16-D9). A Home or Account the
  * Action acts on (its operand, e.g. `homeServerId`) always stays visible, even when it is this Home or this Account.
+ * A new Session placed on the approval's own Home (`executionTarget.serverId`) says the same filler (p301).
  */
-const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId']);
+const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId', 'executionTarget.serverId']);
 export function demoteSelfReferences(presentation: ApprovalFieldsPresentation, approvalServerId: string | null | undefined,
     viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
     if (!approvalServerId) return presentation;
@@ -117,6 +127,33 @@ function isOpaqueValueRow(row: ApprovalFieldRow): boolean {
 export function demoteOpaqueValues(presentation: ApprovalFieldsPresentation): ApprovalFieldsPresentation {
     if (!presentation.rows.some(isOpaqueValueRow)) return presentation;
     return { ...presentation, rows: presentation.rows.map(row => isOpaqueValueRow(row) ? { ...row, technical: true as const } : row) };
+}
+
+/** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
+/** What a folded card never folds away: the permission it asks for, and the App it will run in. */
+function isStandingRow(row: ApprovalFieldRow): boolean {
+    return row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || isPermissionRow(row);
+}
+function isPermissionRow(row: ApprovalFieldRow): boolean {
+    return row.kind === 'value' && (isPermissionFieldPath(row.path)
+        || row.entries?.some(entry => entry.reference?.kind === 'approvalProfile') === true);
+}
+
+function isPermissionModeRow(row: ApprovalFieldRow): boolean {
+    return row.kind === 'value' && isPermissionModeFieldPath(row.path);
+}
+
+/**
+ * A Run request stored before every start recorded its permission: the person deciding it reads that the fact is
+ * missing, never a choice nobody made. A settled request keeps what it was decided on.
+ */
+function sayMissingRunPermission(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    const start = request?.status === 'open' ? readAgentStartActionV1(request.actionId) : undefined;
+    // A Review starts Runs too; a new Session's request may leave its permission to the saved default.
+    if (!request || !start || start.kind === 'spawn_new' || presentation.rows.some(isPermissionModeRow)
+        || !findActionSpec(request.actionId)?.inputHints?.fields?.some(field => field.path === 'permissionMode')) return presentation;
+    return { ...presentation, rows: [...presentation.rows, { kind: 'value', path: 'permissionMode',
+        title: t('agentInput.permissionMode.title'), value: t('approvals.permissionNotSpecified') }] };
 }
 
 function readAskingSessionId(request: ApprovalFieldsRequest | undefined): string | null {
@@ -161,6 +198,9 @@ type ApprovalReference = NonNullable<ApprovalValueRow['reference']>;
 type ApprovalStructuredEntries = NonNullable<ApprovalValueRow['entries']>;
 /** What core reads to name a value: the reference, the approval's Home, and whether the page settles it by one exact read. */
 type ApprovalValueSource = Readonly<{ reference: ApprovalReference; serverId: string | null; exactRead: boolean;
+    plainUnavailable?: boolean;
+    /** The whole ID of a person an irreversible Action acts on, shown when that person can't be read here. */
+    accountIdentity?: string;
     referenceText?: (name: string) => string }>;
 
 /**
@@ -214,8 +254,9 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     const [detailsOpen, setDetailsOpen] = React.useState(props.collapsed !== true);
     const askingSessionId = readAskingSessionId(props.request);
     const viewer = useAccountSettingsScope();
-    const presentation = React.useMemo(() => demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(props.presentation,
-        askingSessionId), props.serverId, viewer)), [askingSessionId, props.presentation, props.serverId, viewer]);
+    const presentation = React.useMemo(() => demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
+        sayMissingRunPermission(props.presentation, props.request), askingSessionId), props.serverId, viewer)),
+    [askingSessionId, props.presentation, props.request, props.serverId, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
     if ((props.anatomy === 'page' || detailsOpen) && props.request) {
         const target = readDatabaseStatementWriteApprovalTarget(props.request);
@@ -319,7 +360,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                 ...(props.failureCode ? [{ key: 'failure-code', label: t('common.error'), value: props.failureCode }] : []),
             ]),
             ...(props.outputText ? [{ key: 'tool-output', label: t('toolView.output'), value: props.outputText }] : []),
-            ...(props.homeIdentity && !diagnosticsOnly ? [{ key: 'home-identity', label: t('common.home'), value: props.homeIdentity }] : [])],
+            ...(props.homeIdentity && !diagnosticsOnly ? [{ key: 'home-identity', label: t('common.homeProductName'), value: props.homeIdentity }] : [])],
         [allRows, diagnosticsOnly, props.failureCode, props.failureTechnicalDetails, props.failureMessage, props.homeIdentity, props.outputText, props.request],
     );
     const serverId = props.serverId ?? null;
@@ -327,16 +368,28 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const actionId = props.request?.actionId;
     const language = usePreferredLanguage();
     const { homeSettingsRegistry } = props;
-    const fieldRows = React.useMemo(() => rows.map(row => toSharedFieldRow(row, serverId, exactRead, actionId, homeSettingsRegistry)),
-        [actionId, exactRead, homeSettingsRegistry, language, rows, serverId]);
+    const origin = props.request?.executionOriginV1;
+    // The stored Action carries the daemon alias and verified Home identity together. Use that
+    // pairing only on the matching Home. The original operands still supply Technical details.
+    const homeAlias = areServerProfileIdentifiersEquivalent(origin?.serverIdentityId, serverId) ? origin?.serverId : null;
+    const fieldRows = React.useMemo(() => rows.map(row => toSharedFieldRow(row, serverId, exactRead, actionId, homeSettingsRegistry, homeAlias)),
+        [actionId, exactRead, homeAlias, homeSettingsRegistry, language, rows, serverId]);
     const cardRows = React.useMemo(() => fieldRows.map((row, index) => foldApprovalFieldExtras(row, rows[index]!)), [fieldRows, rows]);
     // A phone reads each label over its value; anything wider sets the labels in one column beside the values.
     const columns = useViewportClass() !== 'compact';
     // The thing the sentence is about reads by the same name it has there; only the folded card compares the two.
-    const summary = props.collapsed ? props.summary?.trim() || null : null;
+    // A plugin's sentence is fixed text about its Action, never about this request, so it names none of its values.
+    const summary = props.collapsed && actionId !== 'action.invoke' ? props.summary?.trim() || null : null;
     const subject = summary && props.request ? readActionApprovalSubject(props.request) : undefined;
     const subjectReading = useApprovalReferenceReading(subject, '', serverId, exactRead ? EXACT_READ : undefined);
-    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => !isNamedBySummary(summary, row, rows[index]!,
+    // The permission always stands on its own line: a sentence that happens to hold its word does not say its limit.
+    const standingKeys = React.useMemo(() => new Set(props.collapsed
+        ? cardRows.filter((_, index) => isStandingRow(rows[index]!)).map(row => row.key) : []), [cardRows, props.collapsed, rows]);
+    // A value the card cannot show turns Approve off; its notice says why, so it never folds away either.
+    const noticeKeys = React.useMemo(() => new Set(props.collapsed
+        ? cardRows.filter((_, index) => rows[index]!.kind === 'unrepresentable').map(row => row.key) : []), [cardRows, props.collapsed, rows]);
+    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isStandingRow(rows[index]!)
+        || rows[index]!.kind === 'unrepresentable' || !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
     if (rows.length === 0 && technical.length === 0 && !threads) return null;
@@ -383,35 +436,41 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
 
     if (props.collapsed) {
         // Inside the prompt card the first fact (the deciding value) always reads, at every width, so a person sees
-        // what they approve before Approve is in reach; the remaining facts wait behind one quiet "Details" line.
-        const [firstRow, ...remainingRows] = foldedRows;
+        // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
+        // the remaining facts wait behind one quiet "Details" line.
+        // A card that cannot be approved leads with only the reason why, so Deny stays in a phone tray's reach (VC p347).
+        const isLead = (row: typeof foldedRows[number], index: number) => noticeKeys.size > 0
+            ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key);
+        const leadRows = foldedRows.filter(isLead);
+        const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
         return (
-            <View style={styles.foldedFacts}>
-                {threads}
-                {firstRow ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={[firstRow]} /> : null}
-                {/* "Details" names facts: with none left after the first, the codes fold behind Technical details itself. */}
-                {remainingRows.length === 0 ? technicalDetails : <ExpandableItem
+            <FoldedApprovalFacts keepInView={standingKeys.size > 0} before={threads}
+                lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}
+                // "Details" names facts: with none left after the lead, the codes fold behind Technical details itself.
+                after={remainingRows.length === 0 ? technicalDetails : null}
+                details={remainingRows.length === 0 ? null : onDetailsLineLayout => <ExpandableItem
                     testID="approvals.details-disclosure"
                     expanded={detailsOpen}
                     onExpandedChange={setDetailsOpen}
                     showDivider={false}
                     header={({ headerProps, expanded }) => (
                         // The card's one toggle look: the shared in-place disclosure, labelled "Details" (these are facts).
-                        <HappierDisclosureToggle
-                            label={t('approvals.details')}
-                            open={expanded}
-                            onPress={headerProps.onPress}
-                            caret={disclosure.renderCaret(expanded)}
-                            renderLabel={disclosure.renderLabel}
-                            focusColor={disclosure.focusColor}
-                        />
+                        <View testID="approvals.folded-details-line" onLayout={onDetailsLineLayout}>
+                            <HappierDisclosureToggle
+                                label={t('approvals.details')}
+                                open={expanded}
+                                onPress={headerProps.onPress}
+                                caret={disclosure.renderCaret(expanded)}
+                                renderLabel={disclosure.renderLabel}
+                                focusColor={disclosure.focusColor}
+                            />
+                        </View>
                     )}
                 >
                     <View style={styles.disclosureBody}>
                         <HappierApprovalFields {...look} anatomy="stack" rows={remainingRows} footer={technicalDetails} />
                     </View>
-                </ExpandableItem>}
-            </View>
+                </ExpandableItem>} />
         );
     }
     // An open card reads its arguments as one inset table, label beside value (lab `b-ask C`): the card
@@ -419,6 +478,45 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const table = <HappierApprovalFields {...look} testID="approvals.fields-table" rows={cardRows} footer={technicalDetails} />;
     return threads ? <View style={styles.foldedFacts}>{threads}{table}</View> : table;
 });
+
+/**
+ * The folded card's facts. `keepInView` (a request that asks for a permission) reports, through the prompt's own
+ * first-fact line, how much of them a keyboard-open tray must keep: the lead and the "Details" line beneath it, clear
+ * of the fade drawn over the bottom edge. Any other folded card reports nothing and keeps the prompt's own minimum.
+ */
+function FoldedApprovalFacts(props: Readonly<{
+    keepInView: boolean;
+    before: React.ReactNode;
+    lead: React.ReactNode;
+    details: ((onLineLayout: ((event: LayoutChangeEvent) => void) | undefined) => React.ReactNode) | null;
+    after: React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    const promptReport = React.useContext(HappierApprovalFirstFactContext);
+    const report = props.keepInView ? promptReport : null;
+    const [top, setTop] = React.useState<number | null>(null);
+    const [leadBottom, setLeadBottom] = React.useState<number | null>(null);
+    const [detailsTop, setDetailsTop] = React.useState<number | null>(null);
+    const [detailsLine, setDetailsLine] = React.useState<number | null>(null);
+    const bottom = !props.details ? leadBottom : detailsTop !== null && detailsLine !== null ? detailsTop + detailsLine : null;
+    const fade = theme.space.s12;
+    React.useEffect(() => {
+        if (report && top !== null && bottom !== null) report(top + bottom + fade);
+    }, [bottom, fade, report, top]);
+    return (
+        <View testID="approvals.folded-facts" style={styles.foldedFacts}
+            onLayout={report ? event => setTop(event.nativeEvent.layout.y) : undefined}>
+            {props.before}
+            {props.lead ? <View testID="approvals.lead-facts"
+                onLayout={report ? event => setLeadBottom(event.nativeEvent.layout.y + event.nativeEvent.layout.height) : undefined}>{props.lead}</View> : null}
+            {props.details ? <View testID="approvals.folded-details"
+                onLayout={report ? event => setDetailsTop(event.nativeEvent.layout.y) : undefined}>
+                {props.details(report ? event => setDetailsLine(event.nativeEvent.layout.height) : undefined)}
+            </View> : null}
+            {props.after}
+        </View>
+    );
+}
 
 /**
  * Whether the folded card's sentence already says this fact's value: its literal value, or the name of the subject
@@ -505,7 +603,7 @@ const ApprovalReferenceResolve: HappierApprovalFieldResolve<ApprovalValueSource>
     const reading = useApprovalReferenceReading(props.source.reference, props.value, props.source.serverId,
         props.source.exactRead ? EXACT_READ : undefined);
     return <>{props.children({ label: reading.label ?? nameApprovalReferenceLabel(props.label, props.source.reference),
-        value: isUnnamedApprovalReference(props.source.reference, reading) ? UNNAMED_REFERENCE_VALUE
+        value: !props.source.plainUnavailable && isUnnamedApprovalReference(props.source.reference, reading) ? props.source.accountIdentity ?? UNNAMED_REFERENCE_VALUE
             : readableApprovalReferenceText(props.source.reference, reading, props.source.referenceText), named: reading.named })}</>;
 };
 
@@ -525,9 +623,20 @@ export function readableApprovalReferenceText(reference: ApprovalReference | und
     return format ? format(name) : name;
 }
 
+function scopeApprovalReferenceToHome(reference: ApprovalReference, serverId: string | null,
+    homeAlias: string | null | undefined): ApprovalReference {
+    if (!serverId || !homeAlias || homeAlias === serverId) return reference;
+    if (reference.kind === 'home' && reference.id === homeAlias) return { ...reference, id: serverId };
+    if (reference.kind === 'machine' && reference.serverId === homeAlias) return { ...reference, serverId };
+    if (reference.kind === 'agentModel' && reference.target?.serverId === homeAlias) {
+        return { ...reference, target: { ...reference.target, serverId } };
+    }
+    return reference;
+}
+
 /** The protocol's row in the shared fields' words: literal values formatted and localized here, references left to `Resolve`. */
 function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactRead: boolean, actionId?: string,
-    homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>): HappierApprovalFieldRow<ApprovalValueSource> {
+    homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>, homeAlias?: string | null): HappierApprovalFieldRow<ApprovalValueSource> {
     if (row.kind === 'unrepresentable') {
         return { kind: 'notice', key: row.path, label: row.title, title: t('approvals.unsafeDetailsTitle'),
             body: t('approvals.unsafeDetailsBody'), testID: 'approvals.unrepresentable-details' };
@@ -540,7 +649,7 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
         || isSessionAccessActionId(actionId) || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1);
     if (row.entries) {
         // Structured entries read their references without the page's exact read, as Protocol lays them out.
-        return { kind: 'entries', key: row.path, label: row.title, entries: readableApprovalEntries(row.entries).map((entry): HappierApprovalFieldEntry<ApprovalValueSource> => {
+        return { kind: 'entries', key: row.path, label: readApprovalFieldLabel(row.title), entries: readableApprovalEntries(row.entries).map((entry): HappierApprovalFieldEntry<ApprovalValueSource> => {
             const declaration = entry.homeSetting && homeSettingsRegistry?.get(entry.homeSetting.key);
             return {
                 label: declaration ? homeSettingTitle(declaration) : entry.homeSetting ? homeServerSettingTitle(entry.homeSetting.key)
@@ -549,8 +658,10 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
                 value: entry.homeSetting?.cleared ? t('homeSettings.row.notSet')
                     : entry.value === null ? null
                     : governance && isGovernancePrincipal(entry.reference) ? t('common.unavailable')
-                    : literalApprovalValue({ ...entry, value: entry.value }, entry.label),
-                ...(entry.reference ? { source: { reference: entry.reference, serverId, exactRead: false } } : {}),
+                    // Its group label already names what it clears.
+                    : entry.valueFormat === 'clear' ? t('approvals.cleared')
+                    : literalApprovalValue({ ...entry, value: entry.value }, readApprovalFieldLabel(entry.label)),
+                ...(entry.reference ? { source: { reference: scopeApprovalReferenceToHome(entry.reference, serverId, homeAlias), serverId, exactRead: false } } : {}),
             };
         }) };
     }
@@ -559,10 +670,15 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
     const value = row.valueFormat === 'clear' ? literalApprovalValue(row, label)
         : governance && isGovernancePrincipal(row.reference)
         ? t('common.unavailable') : readGovernanceChoice(row, actionId) ?? literalApprovalValue(row);
+    const plainUnavailable = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && (row.reference?.kind === 'home' || row.reference?.kind === 'agentModel');
     return { kind: 'value', key: row.path, label, value,
         // An exact literal with no name reads in the code face, as the page's value does.
         ...(row.valueFormat === 'code' ? { format: 'code' as const } : {}),
-        ...(row.reference ? { source: { reference: row.reference, serverId, exactRead, referenceText: row.referenceText } } : {}) };
+        ...(row.reference ? { source: { reference: scopeApprovalReferenceToHome(row.reference, serverId, homeAlias), serverId,
+            exactRead, referenceText: row.referenceText, ...(plainUnavailable ? { plainUnavailable } : {}),
+            ...(row.reference.kind === 'homeAccount' && actionId && findActionSpec(actionId)?.irreversible
+                ? { accountIdentity: row.reference.id } : {}) } } : {}) };
 }
 
 function isGovernancePrincipal(reference: ApprovalReference | undefined): boolean {
@@ -640,10 +756,10 @@ function readTeamPolicyChoice(row: ApprovalValueRow): string | undefined {
     }
 }
 
-/** A card has no chips or second line: its value reads as the names, then the note on the next line. */
+/** A card has no chips: its value reads as the names, with the note on its own quieter line beneath. */
 function foldApprovalFieldExtras(row: HappierApprovalFieldRow<ApprovalValueSource>, extras: ApprovalFieldExtras): HappierApprovalFieldRow<ApprovalValueSource> {
     if (row.kind !== 'value' || (!extras.names?.length && !extras.note)) return row;
-    return { ...row, value: [extras.names?.length ? extras.names.join(', ') : row.value, extras.note].filter(Boolean).join('\n') };
+    return { ...row, ...(extras.names?.length ? { value: extras.names.join(', ') } : {}), ...(extras.note ? { note: extras.note } : {}) };
 }
 
 /**
@@ -683,16 +799,17 @@ function ApprovalValueItem(props: Readonly<{
         row.value, source?.serverId ?? null, source?.exactRead ? EXACT_READ : undefined);
     const reading = admittedName === undefined ? sharedReading ?? resolved : { text: admittedName, named: true, session: undefined };
     const label = nameApprovalReferenceLabel(row.label, source?.reference);
-    const unnamed = isUnnamedApprovalReference(source?.reference, reading);
+    const unnamed = !source?.plainUnavailable && isUnnamedApprovalReference(source?.reference, reading);
     const note = unnamed ? [t('approvals.referenceNameUnavailable'), extras.note].filter(Boolean).join('\n') : extras.note;
     const title = (
         <FieldLayout label={label} columns={columns}>
-            <FieldValue value={unnamed ? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}
+            <FieldValue value={unnamed ? source?.accountIdentity ?? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}
                 names={extras.names} note={note} singleLine={extras.singleLine}
                 code={!reading.named && extras.kind === 'value' && extras.valueFormat === 'code'} />
         </FieldLayout>
     );
     if (reading.session) return <ApprovalSessionLinkItem title={title} session={reading.session} />;
+    if (reading.document) return <ApprovalDocumentLinkItem title={title} artifactId={reading.document.artifactId} serverId={source?.serverId ?? null} />;
     return <Item title={title} mode="info" showChevron={false} testID={props.testID} />;
 }
 
@@ -714,6 +831,19 @@ function ApprovalSessionLinkItem(props: Readonly<{ title: React.ReactNode;
     );
 }
 
+/**
+ * A document the page could read is a way to it: its row opens the document. The document route opens on the Home
+ * that is open, so a request from another Home names its document without opening one there.
+ */
+function ApprovalDocumentLinkItem(props: Readonly<{ title: React.ReactNode; artifactId: string; serverId: string | null }>) {
+    const router = useDestinationRouter();
+    const viewer = useAccountSettingsScope();
+    if (!props.serverId || !areServerProfileIdentifiersEquivalent(viewer?.serverId, props.serverId)) {
+        return <Item title={props.title} mode="info" showChevron={false} />;
+    }
+    return <Item testID="approvals.document-link" title={props.title} onPress={() => router.push(artifactViewRoute(props.artifactId))} />;
+}
+
 /** A Protocol moment (epoch milliseconds) as the app says its other times; an unreadable value stays as sent. */
 function formatApprovalTimestamp(value: string): string {
     const at = Number(value);
@@ -731,7 +861,10 @@ function nameApprovalReferenceLabel(label: string, reference: ApprovalReference 
     if (!reference || reference.kind === 'setting' || !handle.test(label)) return label;
     const stem = label.replace(handle, '');
     if (!stem) return label;
-    return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.home') : stem;
+    // The Account a person's page is about reads in the App's own word for it, not the Action's English title.
+    if ((reference.kind === 'homeAccount' || reference.kind === 'account') && /^account$/i.test(stem)) return t('homeGovernance.accountSection');
+    // A Home is the product word, never the start-page word ("Start dieses Home", VC p384).
+    return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.homeProductName') : stem;
 }
 
 function readApprovalFieldLabel(label: string): string {
@@ -761,7 +894,8 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
             if (entry.value === null) { trail.push(readApprovalFieldLabel(entry.label)); return; }
             // Versions and empty values do not identify the effect. Exact ids behind resolved
             // names do, so the disclosure retains only those references.
-            if (entry.reference || entry.technical && entry.label !== 'V'
+            // A member the request leaves out has no value to show.
+            if (entry.reference && entry.value !== '' || entry.technical && entry.label !== 'V'
                 && !['', '{}', '[]', 'null'].includes(entry.value)) {
                 lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(entry.label)].join(' › '), value: entry.value });
             }

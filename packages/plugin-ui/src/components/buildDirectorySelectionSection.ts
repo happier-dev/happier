@@ -5,9 +5,11 @@ import type { ShareDirectorySectionModel } from './shareGrantModels.js';
 export function buildDirectorySelectionSection<TRow>(input: Readonly<{
     /** Absent when another row (the directory's Browse row) already says it is loading. */
     loadingLabel?: string;
+    incompleteLabel?: string;
     source: Omit<ShareDirectorySectionModel, 'candidates' | 'resolveCandidates'> & Readonly<{
         candidates: readonly TRow[];
-        resolveCandidates?: (query: string, signal: AbortSignal) => Promise<readonly TRow[]>;
+        resolveCandidates?: (...args: Parameters<NonNullable<ShareDirectorySectionModel['resolveCandidates']>>) =>
+            Promise<readonly TRow[]>;
     }>;
     id: string;
     title: string;
@@ -27,8 +29,18 @@ export function buildDirectorySelectionSection<TRow>(input: Readonly<{
         resultFiltering: 'provider', resultTransition: 'none',
         showSkeletonsOnFirstLoad: input.showSkeletonsOnFirstLoad, loadingSkeletonRows: 1,
         // SelectionList owns debounce, cancellation and stale result rejection.
-        resolve: async (query, signal) => ({ options: input.options(
-            source.resolveCandidates ? await source.resolveCandidates(query, signal) : source.candidates, query,
-        ) }),
+        resolve: async (query, signal) => {
+            let incomplete = false;
+            const reportIncomplete = () => { incomplete = true; };
+            const rows = source.resolveCandidates
+                ? await source.resolveCandidates(query, signal, reportIncomplete)
+                : source.candidates;
+            const options = input.options(rows, query);
+            return {
+                options,
+                ...(incomplete && options.length === 0 && query.trim() && input.incompleteLabel
+                    ? { emptyHint: input.incompleteLabel } : {}),
+            };
+        },
     };
 }

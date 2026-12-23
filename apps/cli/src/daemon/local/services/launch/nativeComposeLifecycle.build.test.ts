@@ -573,4 +573,20 @@ describe('phase-correct native platform image production', () => {
             expect(requests.some(request => request.args.includes('pull') || request.args.includes('load') || request.args.includes('bake'))).toBe(false);
         }, { prebuiltIndex: true, preapprovalIndex: true, preapprovalArmOnly, effectivePlatforms: preapprovalArmOnly });
     });
+
+    it('preserves the typed nativeRefusal reason in failureCause.errorCode on direct pre-receipt refusals', async () => {
+        await withBuilder(async ({ project }) => {
+            await project.dispose();
+            const error: unknown = await project.prepareImages({ planOnly: true }).catch(failure => failure);
+            const failure = projectDeploymentFailure('native_failed', error);
+            expect(failure).toMatchObject({
+                ok: false,
+                errorCode: 'native_failed',
+                failureCause: {
+                    phase: 'deployment.native.deployment_source_unavailable',
+                    errorCode: 'deployment_source_unavailable',
+                },
+            });
+        });
+    });
 });

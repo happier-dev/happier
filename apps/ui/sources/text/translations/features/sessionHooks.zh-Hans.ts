@@ -17,6 +17,14 @@ export const sessionHooks: SessionHooksCopy = {
     confirmOn: ({ hook }) => `要开启 ${hook} 吗？`,
     confirmOff: ({ hook }) => `要关闭 ${hook} 吗？`,
     confirmBody: "这会更改代理自身的钩子设置，因此使用这些设置的其他会话也可能随之改变。",
+    allHooksSetting: "所有钩子",
+    readOnlyReason: {
+        policy: "已被管理员锁定",
+        unreadable: "无法读取此文件",
+        allHooksSetting: "已被所有钩子设置覆盖",
+        editInFile: "请在其文件中更改",
+        legacyFile: "旧版文件。请直接编辑",
+    },
     scope: {
         session: "此会话",
         workspace: "此项目",

@@ -218,10 +218,7 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
 export type SeoSiteKeywordsProps = Readonly<{
   rows: readonly SeoSiteKeywordRow[];
   lists: readonly string[];
-  /** Positions read from Search Console and Bing; a source that is not connected is a dash, never 0. */
-  positions: Readonly<
-    Record<string, Readonly<{ google: string; bing: string }>>
-  >;
+  positions: ReadonlyMap<string, Readonly<{ google?: string; bing?: string }>>;
   /** Terms whose impressions split across several of this site's pages, with how many pages compete. */
   cannibalized: ReadonlyMap<string, number>;
   onAttach: () => void;
@@ -265,7 +262,7 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
         description={`Assign one primary page per keyword cluster so your pages don't compete.${unassigned ? ` ${unassigned} unassigned.` : ''}`}
       >
         {props.rows.map((row) => {
-          const position = props.positions[row.term.id];
+          const position = props.positions.get(row.term.keyword);
           return (
             <Item
               key={`${row.list}:${row.term.id}`}
@@ -274,10 +271,10 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
                 row.target.kind === 'page' ? row.target.path : 'Unassigned'
               }
               detail={`Google ${position?.google ?? '—'} · Bing ${position?.bing ?? '—'}`}
-              {...(props.cannibalized.get(row.term.id)
+              {...(props.cannibalized.get(row.term.keyword)
                 ? {
                     accessory: (
-                      <Badge tone="warning">{`${props.cannibalized.get(row.term.id)} pages compete`}</Badge>
+                      <Badge tone="warning">{`${props.cannibalized.get(row.term.keyword)} pages compete`}</Badge>
                     ),
                   }
                 : {})}

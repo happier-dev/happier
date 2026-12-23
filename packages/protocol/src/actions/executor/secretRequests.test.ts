@@ -4,6 +4,7 @@ import { createActionExecutor } from '../actionExecutor.js';
 import { getActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS } from '../actionSpecs.js';
 import { resolveActionCatalogSurfaceProjection } from '../actionCatalog.js';
 import { SECRET_REQUEST_ACTION_ID_V1 as actionId } from '../actionIds.js';
+import { projectActionObservationInput } from './approvalResults.js';
 import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 
 const request = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
@@ -59,9 +60,10 @@ describe('Session command secret requests', () => {
     expect(result, JSON.stringify(result)).toMatchObject({
       ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' },
     });
-    expect(requests).toMatchObject([{ actionArgs: request, status: 'open' }]);
+    expect(requests).toMatchObject([{ actionArgs: request, status: 'open', approval: { flow: 'deferred' } }]);
 
     const withValue = { ...request, value: 'public-input-canary' };
+    expect(projectActionObservationInput(actionId, withValue)).toEqual(request);
     expect(schema.safeParse(withValue).success).toBe(false);
     expect(await executor.execute(actionId, withValue, context)).toMatchObject({ ok: false, errorCode: 'confidential_choice_required' });
     expect(requests).toHaveLength(1);

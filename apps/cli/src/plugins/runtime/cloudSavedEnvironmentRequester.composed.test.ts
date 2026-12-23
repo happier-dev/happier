@@ -177,7 +177,7 @@ it('lists a guest’s Cloud environments through their admitted credential and r
                 } });
                 const purpose = { kind: 'external_action' } as const;
                 const sealed = sealExternalActionRequesterAccountContextV1({
-                    authorization: root, purpose, credentials: encodeRequesterCredentials(credentials),
+                    authorization: root, purpose, credentials: await encodeRequesterCredentials(credentials),
                     installationPublicKey: installationKeys.publicKey, randomBytes: nacl.randomBytes,
                 });
                 const admitted = await prepareRequesterAccountActionContext({

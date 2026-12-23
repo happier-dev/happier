@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { RoleArtifactV1Schema, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ROLE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { RoleOverrideRecordV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -15,6 +16,7 @@ import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { createDeferred, createMachineFixture, renderHook, renderScreen, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
 import { List } from '@happier-dev/plugin-ui/components';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -40,7 +42,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 }));
 
 const pluginRoleId = 'plugin:example/scout';
-const ownRole = RoleArtifactV1Schema.parse({ name: 'UI builder', instructions: 'Build interfaces and their copy.',
+const ownRole = RoleArtifactV1Schema.parse({ name: 'UI builder', instructions: roleInstructionsFromTextV1('Build interfaces and their copy.'),
     runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true });
 const pluginProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {},
     installedPackagesById: { example: { id: 'example', displayName: 'Roles plugin', version: '1.0.0', enabled: true,
@@ -216,7 +218,7 @@ describe('Settings › Roles detail', () => {
         const store = screen.findByType(List).props.selection.multiple.store;
         await act(async () => { store.selectAllVisible(); });
         const row = home.artifacts.read(second)!;
-        expect(await roleActions.update(second, { ...storedRole(second), instructions: 'Changed elsewhere' }, {
+        expect(await roleActions.update(second, { ...storedRole(second), instructions: roleInstructionsFromTextV1('Changed elsewhere') }, {
             headerVersion: row.headerVersion, bodyVersion: row.bodyVersion!,
         })).toMatchObject({ ok: true });
         vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
@@ -273,6 +275,33 @@ describe('Settings › Roles detail', () => {
         expect(home.artifacts.list().some(row => row.approvalStatus === 'open')).toBe(false);
     });
 
+    it.each(['user', 'built_in'] as const)('saves an Automation through the %s Role writer', async source => {
+        const id = source === 'built_in' ? 'orchestrator' : roleId;
+        const openAutomation = 'settings.roles.detail.automations.open';
+        const prompt = 'Summarize what changed';
+        const screen = await renderRole(id);
+        await screen.pressByTestIdAsync(openAutomation);
+        await act(async () => { screen.tree.changeTextByTestId('new-session-automation-then', prompt); });
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        const saved = await vi.waitFor(() => {
+            const role = source === 'built_in' ? overrides().orchestrator : storedRole();
+            expect(role?.automations).toMatchObject([{
+                trigger: { kind: 'sessionLifecycle', enabled: true },
+                target: { kind: 'inline' },
+            }]);
+            const entry = role?.automations?.[0];
+            if (!entry) throw new Error('Expected the saved Role Automation');
+            return entry;
+        });
+        await screen.unmount();
+
+        const reopened = await renderRole(id);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(formatTriggerSetSummary([saved.trigger])));
+        await reopened.pressByTestIdAsync(openAutomation);
+        await reopened.pressByTestIdAsync('new-session-trigger-draft:0');
+        expect(reopened.tree.findByTestId('new-session-trigger-popover-prompt')?.props.value).toBe(prompt);
+    });
+
     it('persists delegation in the role Artifact or the reader override', async () => {
         const own = await renderRole();
         expect(toggle(own, 'canDelegateToOtherRoles').props.value).toBe(false);
@@ -311,10 +340,10 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.orchestrator')).toBeTruthy());
         await openPreview(screen);
         const settled = commits;
-        await act(async () => { await saveRole({ instructions: 'Unconsumed instructions' }); });
+        await act(async () => { await saveRole({ instructions: roleInstructionsFromTextV1('Unconsumed instructions') }); });
         // A peer catalog observer proves that the real refresh has published before counting.
         await vi.waitFor(() => expect(observer.getCurrent().entries.find(entry => entry.roleId === roleId)?.role.instructions)
-            .toBe('Unconsumed instructions'));
+            .toEqual(roleInstructionsFromTextV1('Unconsumed instructions')));
         expect(commits).toBe(settled);
         await act(async () => { await saveRole({ name: 'Renamed builder' }); });
         await vi.waitFor(() => expect(previewText(screen)).toContain('Renamed builder'));
@@ -338,10 +367,10 @@ describe('Settings › Roles detail', () => {
         const settled = commits;
         await act(async () => { invalidateRoleCatalog(); });
         expect(commits).toBe(settled);
-        await act(async () => { await saveRole({ instructions: 'Unrelated edit' }, another); });
-        await vi.waitFor(() => expect(observer.getCurrent().entries.find(entry => entry.roleId === another)?.role.instructions).toBe('Unrelated edit'));
+        await act(async () => { await saveRole({ instructions: roleInstructionsFromTextV1('Unrelated edit') }, another); });
+        await vi.waitFor(() => expect(observer.getCurrent().entries.find(entry => entry.roleId === another)?.role.instructions).toEqual(roleInstructionsFromTextV1('Unrelated edit')));
         expect(commits).toBe(settled);
-        await act(async () => { await saveRole({ instructions: 'Updated selected instructions' }); });
+        await act(async () => { await saveRole({ instructions: roleInstructionsFromTextV1('Updated selected instructions') }); });
         await vi.waitFor(() => expect(previewText(screen)).toContain('Updated selected instructions'));
         expect(commits).toBeGreaterThan(settled);
     });
@@ -386,8 +415,8 @@ describe('Settings › Roles detail', () => {
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
         await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onChangeText('Reader instructions'); });
         await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onBlur(); });
-        await vi.waitFor(() => expect(access === 'view' ? overrides()[id]?.instructionsOverride : storedRole(id).instructions).toBe('Reader instructions'));
-        if (access === 'view') expect(storedRole(id).instructions).toBe(ownRole.instructions);
+        await vi.waitFor(() => expect(access === 'view' ? overrides()[id]?.instructionsOverride : storedRole(id).instructions).toEqual(roleInstructionsFromTextV1('Reader instructions')));
+        if (access === 'view') expect(storedRole(id).instructions).toEqual(ownRole.instructions);
         else expect(storedRole(id).secondOpinion).toBe('encouraged');
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');
         await vi.waitFor(() => expect(overrides()[id]).toBeUndefined());
@@ -402,7 +431,7 @@ describe('Settings › Roles detail', () => {
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
         await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onChangeText('Reader instructions'); });
         await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onBlur(); });
-        await vi.waitFor(() => expect(overrides()[pluginRoleId]).toMatchObject({ instructionsOverride: 'Reader instructions', secondOpinion: 'encouraged' }));
+        await vi.waitFor(() => expect(overrides()[pluginRoleId]).toMatchObject({ instructionsOverride: roleInstructionsFromTextV1('Reader instructions'), secondOpinion: 'encouraged' }));
         expect(menuActions(screen).map(action => action.id)).toEqual(['duplicate']);
         expect(shareButton(screen)).toBeUndefined();
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');

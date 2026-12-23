@@ -4,7 +4,7 @@ import { Platform, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { StepRowWayButton } from '@/components/onboarding/unauthShell/stepBack';
+import { StepWayWells, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -61,6 +61,7 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
      */
     escape?: boolean;
     disabled?: boolean;
+    expanded?: boolean;
     /** The work this action started is still running on its owner (a Home's retry), after the press itself returned. */
     busy?: boolean;
     /** Observe the same press lifecycle as the card's tactile response. */
@@ -131,6 +132,7 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
             accessibilityLabel={title}
             accessibilityHint={subtitle}
             describedById={subtitleId}
+            expanded={props.expanded}
             disabled={props.disabled || props.busy === true || (!escape && admission.pendingActionId !== null)}
             busy={pending}
             // The admission holds the run. A control waiting for it too would refuse the press that tries again.
@@ -239,35 +241,99 @@ function WelcomeActionGround(props: Readonly<{ fill: string; radius: number }>) 
         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: props.radius - CARD_BORDER, pointerEvents: 'none' }} />;
 }
 
-/**
- * One way in on the ways row (direction A, owner 2026-11-19): a round mark without a caption; its title is the
- * tooltip on hover and focus and its accessible name, its subtitle the hint. Admitted like every welcome action.
- */
-export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Readonly<{
+type AdmittedWelcomeWay = Readonly<{
     testID: string;
     actionId?: string;
     title: string;
     subtitle?: string;
     iconName?: IconName;
     disabled?: boolean;
+    expanded?: boolean;
     onPress: () => Promise<void> | void;
-}>) {
+}>;
+
+/** A welcome way as a step way, admitted like every welcome action, whether it is drawn as a well or a row of More. */
+function admittedWelcomeWay(way: AdmittedWelcomeWay, admission: React.ContextType<typeof WelcomeActionAdmissionContext>): StepWay {
+    const actionId = way.actionId ?? way.testID;
+    return {
+        testID: way.testID,
+        nativeID: Platform.OS === 'web' ? undefined : way.testID,
+        title: way.title,
+        subtitle: way.subtitle,
+        iconName: way.iconName ?? 'arrow-right',
+        expanded: way.expanded,
+        disabled: way.disabled || admission.pendingActionId !== null,
+        busy: admission.pendingActionId === actionId,
+        onPress: () => admission.run(actionId, way.onPress),
+    };
+}
+
+/** One way in under the doors: a round mark in a row, or a named pill when it stands alone. */
+export type WelcomeSecondaryAction = Readonly<{
+    testID: string;
+    title: string;
+    onPress: () => Promise<void> | void;
+}>;
+
+export type WelcomeWay = Readonly<{
+    testID: string;
+    actionId?: string;
+    title: string;
+    pendingTitle?: string;
+    subtitle?: string;
+    iconName?: IconName;
+    accentColor?: string | null;
+    disabled?: boolean;
+    onPress: () => Promise<void> | void;
+    secondary?: WelcomeSecondaryAction;
+}>;
+
+/**
+ * The ways in under the doors (owner 2026-11-19): round marks without captions, in one centred row (spread across the
+ * column on a phone). A lone way is named instead, as a pill with its glyph and title: a captionless mark alone reads
+ * as a riddle. `leading` marks come first in the row and keep it a row.
+ */
+export function WelcomeWays(props: Readonly<{
+    ways: readonly WelcomeWay[];
+    /** The step's own ways, first in the row (Back, the recovery key, a pairing link). */
+    leading?: readonly StepWay[];
+    /** The row's group name for assistive technology. */
+    label?: string;
+    compact?: boolean;
+    onPressedChange?: (pressed: boolean) => void;
+}>): React.ReactElement {
     const admission = React.useContext(WelcomeActionAdmissionContext);
-    const actionId = props.actionId ?? props.testID;
+    const [opened, setOpened] = React.useState<string | null>(null);
+    const wayId = (way: WelcomeWay) => way.actionId ?? way.testID;
+    const selected = props.ways.find((way) => wayId(way) === opened && way.secondary);
+    const expanded = (way: WelcomeWay) => way.secondary ? way === selected : undefined;
+    const choose = (way: WelcomeWay) => way.secondary
+        ? () => setOpened((current) => current === wayId(way) ? null : wayId(way))
+        : way.onPress;
+    const detail = selected?.secondary ? (
+        <View>
+            <WelcomeActionCard {...selected} testID={`${selected.testID}-selected`} primary />
+            <WelcomeActionCard {...selected.secondary} presentation="link" disabled={selected.disabled} />
+        </View>
+    ) : null;
+    const lone = !props.leading?.length && props.ways.length === 1 ? props.ways[0]! : null;
+    if (lone) {
+        return <>
+            <WelcomeActionCard {...lone} presentation="pill" primary={false} expanded={expanded(lone)} onPress={choose(lone)} onPressedChange={props.onPressedChange} />
+            {detail}
+        </>;
+    }
+    const ways = [
+        ...(props.leading ?? []),
+        ...props.ways.map((way) => admittedWelcomeWay({ ...way, expanded: expanded(way), onPress: choose(way) }, admission)),
+    ];
     return (
-        <StepRowWayButton
-            testID={props.testID}
-            nativeID={Platform.OS === 'web' ? undefined : props.testID}
-            accessibilityLabel={props.title}
-            accessibilityHint={props.subtitle}
-            tooltip={props.title}
-            iconName={props.iconName ?? 'arrow-right'}
-            disabled={props.disabled || admission.pendingActionId !== null}
-            busy={admission.pendingActionId === actionId}
-            onPress={() => admission.run(actionId, props.onPress)}
-        />
+        <>
+            <StepWayWells ways={ways} label={props.label} spread={props.compact} />
+            {detail}
+        </>
     );
-});
+}
 
 /**
  * The Home door: the chosen Home's address (or "Run your own Home") as a pill that opens the Home choice. It names the

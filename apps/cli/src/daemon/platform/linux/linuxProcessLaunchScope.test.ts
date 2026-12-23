@@ -20,7 +20,17 @@ vi.mock('node:fs', async (importOriginal) => {
 
 const mocks = vi.hoisted(() => ({
   execFileWithDeadline: vi.fn(async (_command: string, _args: readonly string[]) => ({ stdout: '', stderr: '' })),
+  selfCgroup: '0::/user.slice/user-501.slice/session-3.scope\n',
 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) =>
+      args[0] === '/proc/self/cgroup' ? Promise.resolve(mocks.selfCgroup) : actual.readFile(...args),
+  };
+});
 
 vi.mock('@happier-dev/cli-common/process', async (importOriginal) => ({
   ...await importOriginal<typeof import('@happier-dev/cli-common/process')>(),
@@ -83,7 +93,8 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
           stderr: '',
         }),
       })).rejects.toMatchObject({
-        errorCode: 'SPAWN_FAILED',
+        code: 'session_scope_exit_helper_unavailable',
+        errorCode: 'session_scope_exit_helper_unavailable',
         effectAttempted: false,
         failureCause: {
           phase: 'session_spawn.scope_readiness', errorClass: 'Error',
@@ -111,6 +122,14 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
       .resolves.toBeNull();
   });
 
+  it.runIf(process.platform === 'linux')('refuses direct Session fallback from a jobs cgroup', async () => {
+    mocks.selfCgroup = '0::/user.slice/user-501.slice/user@501.service/happier.slice/happier-jobs.slice/dev-job.scope\n';
+    await expect(buildSystemdScopedHappyCliLaunchSpec({
+      launchSpec: { runtime: 'node', filePath: '/unused-target', args: [] },
+      systemdUserResourceGovernorExecFile: async () => { throw new Error('No user manager'); },
+    })).rejects.toMatchObject({ code: 'SPAWN_VALIDATION_FAILED' });
+  });
+
   afterEach(async () => {
     if (!sandboxDir) return;
     await rm(sandboxDir, { recursive: true, force: true });
@@ -120,6 +139,7 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
   afterEach(() => {
     mocks.execFileWithDeadline.mockReset();
     mocks.execFileWithDeadline.mockResolvedValue({ stdout: '', stderr: '' });
+    mocks.selfCgroup = '0::/user.slice/user-501.slice/session-3.scope\n';
   });
 
   it('wraps the admitted immutable runner decision without recomputing the child entrypoint', async () => {
@@ -157,7 +177,7 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
     });
   });
 
-  it('uses the provisioned lower-weight jobs slice instead of the daemon control-plane slice', async () => {
+  it('keeps Agent Sessions outside the finite jobs slice', async () => {
     sandboxDir = await mkdtemp(join(tmpdir(), 'happier-systemd-launch-spec-'));
     const systemdRunPath = join(sandboxDir, 'systemd-run');
     await writeFile(systemdRunPath, '#!/bin/sh\n', { mode: 0o755 });
@@ -187,7 +207,7 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
       expect(result?.args).toEqual(expect.arrayContaining([
         '--user',
         '--scope',
-        '--slice=happier-jobs.slice',
+        '--slice=happier-critical.slice',
         '--nice=19',
         '--',
         'codex',

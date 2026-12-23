@@ -1,6 +1,6 @@
 import fastifyRateLimit from "@fastify/rate-limit";
-import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import Fastify, { type FastifyRequest } from "fastify";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod/mini";
 
@@ -14,7 +14,25 @@ import {
     createHomeCredentialDestinationDigestV1,
 } from "@happier-dev/protocol";
 
-import { registerAccountDirectoryRoutes, registerHomeLoginRoute } from "./accountDirectoryRoutes";
+import { registerAccountDirectoryLinkRoutes, registerAccountDirectoryRoutes, registerHomeLoginRoute } from "./accountDirectoryRoutes";
+
+const linkRows = vi.hoisted(() => ({
+    owner: "home-owner",
+    issuer: "srv_linked_directory",
+    subject: "directory-owner",
+}));
+vi.mock("@/storage/db", () => ({
+    // Keep the real route, credential-kind gate, error projection and query owner.
+    // Substitute the database boundary so this HTTP contract needs no migration.
+    db: { accountDirectoryLink: { findUnique: async ({ where }: {
+        where: { accountId_issuerServerIdentityId: { accountId: string; issuerServerIdentityId: string } };
+    }) => {
+        const { accountId, issuerServerIdentityId } = where.accountId_issuerServerIdentityId;
+        return accountId === linkRows.owner && issuerServerIdentityId === linkRows.issuer
+            ? { issuerSubjectId: linkRows.subject }
+            : null;
+    } } },
+}));
 
 const envSnapshot = snapshotEnv();
 
@@ -42,7 +60,7 @@ const ASSERTION = {
 
 async function createTestApp(
     registerRoutes: (app: AppFastify) => void,
-    authenticate: (() => Promise<void>) | null = async () => {},
+    authenticate: ((request: FastifyRequest) => Promise<void>) | null = async () => {},
 ): Promise<AppFastify> {
     const app = Fastify({ logger: false });
     await app.register(fastifyRateLimit, resolveApiRateLimitPluginOptions(process.env));
@@ -70,6 +88,35 @@ describe("Account Directory route error contract", () => {
             expect(AccountDirectoryRouteErrorResponseV1Schema.parse(response.json())).toEqual({
                 error: "invalid_token",
             });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("projects only the authenticated Home link for the requested issuer", async () => {
+        applyEnvValues({ HAPPIER_API_RATE_LIMITS_ENABLED: "0", HAPPIER_DB_PROVIDER: "postgres" });
+        const app = await createTestApp(registerAccountDirectoryLinkRoutes, async request => {
+            // Supply independently verified principal facts at the authentication boundary.
+            const requester = request.headers.authorization;
+            request.userId = requester === "Bearer owner" ? linkRows.owner : "home-other";
+            request.authTokenKind = requester === "Bearer directory" ? "account_directory" : "account";
+        });
+        const read = (token: string, issuer = linkRows.issuer) => app.inject({
+            method: "GET", url: `/v1/account/directory-links/${issuer}`, headers: { authorization: `Bearer ${token}` },
+        });
+        try {
+            const same = await read("owner");
+            expect(same.statusCode).toBe(200);
+            expect(same.json()).toEqual({ v: 1, issuerSubjectId: linkRows.subject });
+
+            for (const [token, issuer] of [["other", linkRows.issuer], ["owner", "srv_other_directory"]] as const) {
+                const different = await read(token, issuer);
+                expect(different.statusCode).toBe(404);
+                expect(different.json()).toEqual({ error: "directory_link_not_found" });
+            }
+            const scoped = await read("directory");
+            expect(scoped.statusCode).toBe(403);
+            expect(scoped.json()).toEqual({ error: "present_user_required" });
         } finally {
             await app.close();
         }

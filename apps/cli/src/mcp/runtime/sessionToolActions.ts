@@ -12,6 +12,15 @@ import type { SessionMcpCustomToolsBridge } from './sessionMcpToolsBridge';
 
 type Execute = ReturnType<typeof createActionToolExecutorBridge>['executeActionByToolName'];
 
+/** Project an MCP invocation through the same tools.call result contract in every host. */
+export async function projectSessionMcpToolCallResult(invoke: () => ReturnType<SessionMcpCustomToolsBridge['call']>) {
+  const outcome = await invoke();
+  if (outcome.ok) return { ok: true as const, result: outcome.result ?? null };
+  return { ok: false as const, errorCode: outcome.errorCode,
+    ...('failureCause' in outcome && outcome.failureCause ? { refusalCause: outcome.failureCause } : {}),
+  };
+}
+
 export function bindSessionToolActions(params: Readonly<{
   bridge: SessionMcpCustomToolsBridge;
   sessionId: string;
@@ -87,13 +96,12 @@ export function bindSessionToolActions(params: Readonly<{
     async sessionToolsCall(input, ctx) {
       const { source, tool, args = {} } = input;
       if (source === 'happier' && isSessionToolsBootstrapAction(tool)) return { ok: false, errorCode: 'unknown_tool' };
-      const outcome = source === 'happier'
-        ? await params.execute('action_execute', { actionId: tool, input: args }, params.sessionId, {
-          signal: ctx.signal, approvalOrigin: ctx.approvalOrigin,
-        })
-        : await params.bridge.call({ source, toolName: tool, args,
-          ...(ctx.approvalOrigin?.kind === 'transcript_tool_call' ? { toolCallId: ctx.approvalOrigin.toolCallId } : {}),
-        }, ctx.signal);
+      if (source !== 'happier') return await projectSessionMcpToolCallResult(() => params.bridge.call({ source, toolName: tool, args,
+        ...(ctx.approvalOrigin?.kind === 'transcript_tool_call' ? { toolCallId: ctx.approvalOrigin.toolCallId } : {}),
+      }, ctx.signal));
+      const outcome = await params.execute('action_execute', { actionId: tool, input: args }, params.sessionId, {
+        signal: ctx.signal, approvalOrigin: ctx.approvalOrigin,
+      });
       if (outcome.ok) return { ok: true, result: outcome.result ?? null };
       return { ok: false, errorCode: outcome.errorCode,
         ...('failureCause' in outcome && outcome.failureCause ? { refusalCause: outcome.failureCause } : {}),

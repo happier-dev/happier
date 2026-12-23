@@ -1,7 +1,7 @@
 import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import type { UsageMessageCounts } from "./loadUsageMessageStatsForQuery";
-import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
+import { usageContributionEventCount, type ScopedUsageContribution } from "./resolveScopedUsageContributions";
 import { createUsageFixedBucketResolver, resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
@@ -25,6 +25,7 @@ type UsageEventRow = Pick<
     | "tokens"
     | "cost"
     | "contributingEventIds"
+    | "repeatsCountedUsage"
 >;
 
 type UsageInsights = NonNullable<UsageAnalyticsQueryResponse["insights"]>;
@@ -81,12 +82,12 @@ export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, 
 }
 
 export function buildUsageActivity(
-    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds'>[],
+    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage'>[],
     resolution: UsageAnalyticsQueryRequest["activityResolution"],
     timeZoneOffsetMinutes = 0,
 ): UsageActivity | undefined {
     return projectUsageRecordedActivity(rows.map(row => ({ observedAtMs: row.observedAt.getTime(),
-        eventCount: row.contributingEventIds.length })), resolution, timeZoneOffsetMinutes);
+        eventCount: usageContributionEventCount(row) })), resolution, timeZoneOffsetMinutes);
 }
 
 function buildTopKeyedLabel(values: Map<string, number | null>): { key: string; label: string } | undefined {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionMessageAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
+import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
+import { StoredDiscussionMessageAddressingSchema } from '@/app/discussions/discussionMessageAddressingStorage';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -25,7 +26,6 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { SessionFollowDiscussionOccurrenceRoutesRequestV1, SessionFollowDiscussionOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 
 const STORED_FOLLOW_POLICY_SCHEMA = createStoredReadSchema(FollowPolicyV1Schema);
-const STORED_DISCUSSION_ADDRESSING_SCHEMA = createStoredReadSchema(DiscussionMessageAddressingV1Schema);
 const STORED_DISCUSSION_PRODUCER_SCHEMA = createStoredReadSchema(DiscussionProducerV1Schema);
 
 export type DiscussionFollowOccurrenceUnavailableCode = 'discussion_follow_unavailable' | 'discussion_unavailable'
@@ -167,7 +167,7 @@ function extractDiscussionFollowCandidates(
     destinationSessionId: string,
 ) {
     return rows.flatMap(row => {
-        const snapshot = STORED_DISCUSSION_ADDRESSING_SCHEMA.safeParse(row.addressingV1);
+        const snapshot = StoredDiscussionMessageAddressingSchema.safeParse(row.addressingV1);
         if (!snapshot.success || snapshot.data.throughSeq !== row.seq
             || !snapshot.data.participantSessionIds.includes(destinationSessionId)) return [];
         const producer = row.producerV1 === null ? null : STORED_DISCUSSION_PRODUCER_SCHEMA.safeParse(row.producerV1);
@@ -180,8 +180,7 @@ function extractDiscussionFollowCandidates(
             addressing,
             localId: deriveDiscussionFollowInputLocalIdV1(addressing),
             event,
-            row,
-            original: { id: row.id, discussionId: row.discussionId, seq: row.seq, addressingV1: snapshot.data },
+            original: { ...row, addressingV1: snapshot.data },
             sourceSession: producer?.success && producer.data.kind === 'agent' ? producer.data.sourceSession : undefined,
             senderSessionId: producer?.success && producer.data.kind === 'agent' ? producer.data.sessionId : undefined,
         }];
@@ -320,7 +319,7 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
                 const reply = createPreparedDiscussionInputReplyProgress(preparedSmall, {
                     reply: { mode: 'return', discussion: candidate.addressing,
                         ...(candidate.sourceSession ? { sourceSession: candidate.sourceSession } : {}) },
-                    question: candidate.row,
+                    question: candidate.original,
                 });
                 if (!reply) continue;
                 // Confirmed mute still needs final Pending admission to retain
@@ -352,7 +351,7 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
                     const reply = createPreparedDiscussionInputReplyProgress(prepared, {
                         reply: { mode: 'return', discussion: candidate.addressing,
                             ...(candidate.sourceSession ? { sourceSession: candidate.sourceSession } : {}) },
-                        question: candidate.row,
+                        question: candidate.original,
                     });
                     if (!reply) continue;
                     if (await readDeliveryMuted({ source: { kind: 'discussion', discussionId },

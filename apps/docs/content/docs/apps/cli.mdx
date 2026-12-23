@@ -218,6 +218,23 @@ present-user credential and an explicit confirmation. An authenticated API Token
 may run `auth security get`, which returns only the safe projection, but it cannot
 perform these mutations.
 
+### Manage your Account certificate (0.3 development)
+
+On a Home configured for certificate sign-in, use a terminal already signed in
+to your Account. Connect and replace verify your certificate through the Home's
+HTTPS gateway.
+
+```bash
+hdev auth security connect-certificate
+hdev auth security replace-certificate
+hdev auth security disconnect-certificate
+```
+
+The default confirmation for connect and replace shows the verified certificate
+holder when the gateway supplies a name. Cancelling keeps your current sign-in
+methods. Add another sign-in method before disconnecting your only usable one.
+Your saved certificate files for gateway access stay configured.
+
 ## API Tokens (Developer Preview)
 
 API Token authentication for automation is available in the current Developer
@@ -1017,6 +1034,61 @@ hdev server set --server-id company --server-url https://api.company.example --l
 
 Use the ID shown by `server list`. This preserves that profile's credentials and
 Machine mapping. A URL-only write may create a separate profile instead.
+
+### Try a client certificate for a Home (0.3 development)
+
+Use the HTTPS API address that your administrator specified, including its
+port and path prefix. Supply the certificate chain and its private key as
+separate PEM files.
+
+```sh
+happier server add --name work --server-url https://home.example.com:8443/happier --client-certificate ./machine-chain.pem --client-key ./machine-key.pem
+```
+
+The development CLI checks Home discovery and health before it saves the
+profile. The certificate is scoped to the HTTPS origin used by the API, which
+includes the host and port. The files stay on this computer. The CLI saves
+absolute paths locally so an unattended service can use files provisioned for
+its own operating-system account. Give that account read access to the files
+and restrict access to the private key.
+
+Run `happier auth login` from an interactive terminal and choose the
+certificate option offered by the Home. The CLI saves the terminal sign-in
+and registers the computer as a Machine. If the certificate creates a new
+encrypted Account, save the recovery key shown in the terminal.
+
+To replace or remove the file association on a saved profile, use its ID from
+`server list`.
+
+```sh
+happier server set --server-id work --client-certificate ./replacement-chain.pem --client-key ./replacement-key.pem
+happier server set --server-id work --remove-client-certificate
+```
+
+After sign-in, the `machines.homeClientCertificate.set` Action lets the
+Machine's custodian bind or remove the files on that Machine. Paths are local
+to the receiving daemon. The Action asks for approval by default and follows
+the custodian's Action approval settings.
+
+A failed replacement leaves the current association in place. Removing the
+association leaves the files on disk. Set up an alternate way to reach a
+certificate-required Home before removing its association.
+
+Restart a running daemon after changing or removing the saved association.
+When updating the contents of the same files, the daemon checks them again
+on reconnect and credential renewal. Keep the chain and matching private key
+available to the daemon's operating-system account.
+
+For protected HTTPS, configure an HTTP or HTTPS CONNECT proxy through the
+service user's proxy environment. The Home certificate goes to the gateway.
+An unsupported proxy URL stops the connection. A matching `NO_PROXY` entry
+explicitly allows a direct connection. Protected WebSockets through CONNECT
+require Bun 1.4.4 or newer when running the CLI with Bun.
+
+Installed Linux, macOS, and Windows development services have reconnected
+after certificate rotation in testing. Verify the service account's file access and
+proxy route before deployment. For interactive OS-held identities and the
+remaining platform checks, see [Organization policy](/self-hosting/organization-policy#managed-certificate-policy-03-development).
 
 ### Target a server for one command
 

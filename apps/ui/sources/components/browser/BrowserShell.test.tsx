@@ -1147,6 +1147,9 @@ describe('BrowserShell', () => {
     await vi.waitFor(() =>
       expect(stopped.getTextContent()).toContain('localServices.actions.failure.serviceNotRunning'));
     expect(stopped.findByTestId('private-service-preview')).toBeNull();
+    // The person opened a page; they didn't run an action.
+    expect(stopped.getTextContent()).toContain('localServices.actions.failure.previewUnavailableTitle');
+    expect(stopped.getTextContent()).not.toContain('localServices.actions.failure.title');
     expect(admit).toHaveBeenCalledTimes(2);
     await stopped.pressByTestIdAsync('private-service-preview-unavailable-details-toggle');
     expect(previewRefusalRequestId).toBeDefined();

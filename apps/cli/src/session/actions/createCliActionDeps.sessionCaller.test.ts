@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
 import { readFile } from 'node:fs/promises';
@@ -5,11 +6,13 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, createActionExecutor, createRoleSourceReaderV1, readLegacyRolesV1, encodeV2SessionListCursorV2, buildBackendTargetKeyV2, snapshotSessionRolesAtSpawnV1,
   SessionListQueryV1Schema,
-  type ActionExecutorContext, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+  type ActionExecutorContext, type ActionExecutorDeps, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { createSessionNotificationContextFixture, createSessionRecordFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ACCOUNT_SECURITY_PATH_V1 } from '@happier-dev/protocol/auth/accountSecurity';
@@ -53,7 +56,7 @@ import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { admitActionAgentStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import tweetnacl from 'tweetnacl';
@@ -531,6 +534,110 @@ describe('daemon Account Action Session caller context', () => {
       })).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
       expect(writes).toHaveLength(1);
     } finally { mint.mockRestore(); tokens.mockRestore(); fixture.cleanup(); }
+  });
+
+  it.each([
+    ['crews.update', 'its own', 'ui'], ['crews.update', 'its own', 'cli'], ['crews.update', 'another', 'ui'],
+    ['session.notes.set', 'its own', 'ui'], ['crews.update', 'another', 'waived'], ['crews.update', 'another', 'unreadable'],
+    ['crews.update', 'another', 'another Home'], ['session.notes.set', 'its own', 'delivered twice'], ['session.notes.set', 'its own', 'asked only by the daemon'],
+  ] as const)('runs an Agent’s approved %s for %s Session once, without a second Ask (%s)', async (actionId, address, scenario) => {
+    const askingSession = createSessionRecordFixture({ id: 'c222222222222222222222222', active: true, encryptionMode: 'plain',
+      metadata: JSON.stringify({ path: '/caller/repo', machineId: 'caller-machine', flavor: 'codex',
+        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } }) });
+    const fixture = callerSessionFixture('/caller/repo', 0, true, {}, false, [askingSession]);
+    const accountId = 'crew-owner';
+    // The daemon knows the Home by its identity; the Session host stamps only its own profile id and Account.
+    const identity = { serverId: 'daemon-profile', serverIdentityId: 'srv_crew_home', runtimeAccountId: accountId };
+    const sessionHost = { serverId: 'session-profile', runtimeAccountId: accountId };
+    // One Account's Settings reach both hosts.
+    const accountSettings = { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+      ...(scenario === 'waived' ? { approvalWaivedSurfaces: { 'crews.update': ['agent'] } } : {}),
+      actions: { 'session.notes.set': { approvalRequiredSurfaces: ['agent'] } } }) };
+    const agentSessionId = address === 'another' ? askingSession.id : fixture.sessionId;
+    const crewId = '0571a7c7-b278-4bd5-9f3d-4173d5e706cd';
+    const input = actionId === 'crews.update' ? { crewId, expectedRevision: { headerVersion: 1, bodyVersion: 3 },
+      crew: { name: 'Release crew', members: [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Prepare the release' }] },
+      sessionId: fixture.sessionId, editedRowIds: ['builder'] } : { sessionId: fixture.sessionId, notes: 'Check the release notes' };
+    const askId = randomUUID();
+    const stored = new Map<string, ApprovalRequestV2>();
+    const approvals = {
+      approvalsCreate: async ({ request, prepareNewRequest }: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]) => {
+        const artifactId = stored.size === 0 ? askId : randomUUID();
+        const saved = ApprovalRequestV2Schema.parse(await prepareNewRequest?.(artifactId) ?? request);
+        stored.set(artifactId, saved);
+        return { artifactId, request: saved };
+      },
+      approvalsGet: async ({ artifactId }: { artifactId: string }) => stored.get(artifactId) ?? null,
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]) => {
+        const transition = decideApprovalRequestTransition(stored.get(artifactId)!, request, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored.set(artifactId, ApprovalRequestV2Schema.parse(request));
+        return { ok: true as const };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    };
+    const start = resolveCliAgentStartContextV1({ sessionId: agentSessionId, metadata: fixture.metadata,
+      machineId: fixture.metadata.machineId, directory: fixture.metadata.path, backendTarget: fixture.metadata.backendTarget,
+      appliedChildSelection: { status: 'applied', backendTarget: fixture.metadata.backendTarget, modelId: null, connectedServices: null },
+      starterDepth: 0, turnDepth: 0, callerPermissionMode: 'default', settings: fixture.settings,
+      roleSourceInventory: await createRoleSourceReaderV1({})(), accountRoleOverrides: { status: 'ready', overrides: {} } });
+    if ('ok' in start) throw new Error('Missing caller start baseline');
+    // The fixture runs no Agent, so its applied engine is given; the start itself is resolved by its owner.
+    const callerStart = { resolveAgentStartContext: async () => start };
+    const writes: unknown[] = [];
+    // The Account's approval and Artifact stores and the Session's journal are the boundaries; admission on both sides stays real.
+    const session = createActionExecutor({ ...createCliActionDeps({ ...fixture.params, sessionId: fixture.sessionId,
+      serverId: sessionHost.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      readServerIdentityId: () => scenario === 'another Home' ? 'srv_other_home' : identity.serverIdentityId,
+      getCurrentSessionMetadata: () => fixture.metadata, stageSessionStateMutation: async mutation => { writes.push(mutation); } }), ...approvals, ...callerStart,
+      ...(scenario === 'unreadable' || scenario === 'asked only by the daemon' ? { approvalsGet: async () => { throw new Error('No key for this Account'); } } : {}),
+      artifactAction: async write => { writes.push(write.actionId);
+        return { artifactId: crewId, revision: { headerVersion: 2, bodyVersion: 4 } }; },
+      prepareCrewUpdateAcknowledgement: () => ({ ok: true, acknowledge: async () => {} }) });
+    const deliveries: unknown[] = [];
+    const host = createActionExecutor({ ...createCliActionDeps({ ...fixture.params,
+      serverId: identity.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      sessionActionRpcTransport: async request => {
+        deliveries.push(request.origin);
+        const receive = () => session.execute(actionId, request.input, { ...buildActionExecutorContextForRpc({
+          callerAuthority: 'account_automation', sessionActionOrigin: request.origin,
+          rpcSessionAuthorization: { kind: 'session.write', sessionId: request.sessionId, authority: 'sessionOwner' },
+        }), ...sessionHost, ...(scenario === 'asked only by the daemon' ? {} : accountSettings) });
+        const received = await receive();
+        if (scenario === 'delivered twice') {
+          expect(await receive()).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
+        }
+        return unwrapActionResultForRpc(actionId, received);
+      } }), ...approvals, ...callerStart });
+    try {
+      const asked = await host.execute(actionId, input, { ...identity, ...accountSettings, surface: 'agent', authority: 'account_automation',
+        defaultSessionId: agentSessionId, defaultSessionMachineId: 'caller-machine', actionRequestId: 'agent-request',
+        callerPermissionMode: 'default', actionCaller: { kind: 'session', sessionId: agentSessionId, starterDepth: 0, turnDepth: 0 },
+        sessionInputSource: { sourceSessionId: agentSessionId, sourceTurnId: 'source-turn', via: 'action' } });
+      if (scenario === 'waived') {
+        expect({ asked, writes: writes.length, asks: stored.size }, JSON.stringify(asked)).toMatchObject({ asked: { ok: true }, writes: 1, asks: 0 });
+        return;
+      }
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: askId } });
+      expect(writes).toEqual([]);
+      // The App or terminal records the decision; the daemon that holds the origin replays it.
+      const person = createActionExecutor({ ...createCliActionDeps(fixture.params), ...approvals,
+        approvalRequestApprovedReplay: async ({ artifactId, request, onReplayDispatched }) => {
+          onReplayDispatched?.();
+          if (request.status === 'open') return await host.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { ...identity, surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'person-decision' });
+          return await host.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user',
+            currentAccount: { accountId, serverId: identity.serverId, serverIdentityId: identity.serverIdentityId } });
+        } });
+      const decided = await person.execute('approval.request.decide', { artifactId: askId, decision: 'approve' }, { ...identity,
+        surface: scenario === 'cli' ? 'cli' : 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'person-decision' });
+      const outcome = { writes: writes.length, asks: stored.size, status: stored.get(askId)?.status, execution: stored.get(askId)?.execution };
+      const refused = scenario === 'unreadable' ? 'approval_context_unavailable' : scenario === 'another Home' ? 'approval_stale' : null;
+      expect(outcome, JSON.stringify({ decided, deliveries })).toMatchObject(refused
+        ? { writes: 0, asks: 1, status: 'failed', execution: { ok: false, errorCode: refused } }
+        : { writes: 1, asks: 1, status: 'executed', execution: { ok: true } });
+      expect(deliveries).toEqual([expect.objectContaining({ approvalArtifactId: askId, requestId: 'agent-request' })]);
+    } finally { fixture.cleanup(); }
   });
 
   it.each(['builtin', 'artifact', 'plugin', 'inherited', 'none'] as const)('reads only selected Role bodies for an Action caller ceiling (%s) and forwards fresh policy', async kind => {
@@ -1572,6 +1679,102 @@ describe('daemon Account Action Session caller context', () => {
       expect(readActiveAccountRoleOverrides({ scopeKey, lifetimeToken })).toMatchObject({ status: 'ready',
         overrides: { builder: { workspaceWrites: 'deny' } } });
     } finally { get.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
+
+  const failedParentModelProof = {
+    phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null,
+  } as const;
+  const unavailableParentProof = { status: 'unavailable', failureCause: failedParentModelProof } as const;
+  it.each([
+    { name: 'an explicit provider-bound reviewer Role over a different outer Role', connection: 'role-connection', parent: unavailableParentProof, outerRoleId: 'foreign-reviewer', inventoryRefusal: true },
+    { name: 'an outer provider-bound Role and no reviewer Role', connection: 'role-connection', parent: unavailableParentProof, outerRoleOnly: true, inventoryRefusal: true },
+    { name: 'a Role that inherits provider custody', parent: unavailableParentProof, inventoryRefusal: false },
+    { name: 'a Role that inherits its engine', inheritEngine: true, parent: unavailableParentProof, inventoryRefusal: false },
+    { name: 'a parent with direct custody', connection: 'role-connection', parent: { status: 'unavailable', reason: 'direct_custody' } as const, inventoryRefusal: false },
+    { name: 'a foreign Role available only to the installed Account', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'foreign-reviewer', inventoryRefusal: false },
+    { name: 'a Role foreign to the installed Account without a Session Role context', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'requester-only-reviewer', noSessionRoleContext: true, inventoryRefusal: false },
+    { name: 'an incomplete Role source', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'missing-reviewer', incompleteRoleSource: true, inventoryRefusal: false },
+    { name: 'a missing Role', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'missing-reviewer', inventoryRefusal: false },
+    { name: 'a disabled Role', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'disabled-reviewer', inventoryRefusal: false },
+  ])('adopts the saved reviewer selection only for an independent launch with $name', async ({
+    connection, inheritEngine, parent, inventoryRefusal, outerRoleId, outerRoleOnly, unavailableRoleId, noSessionRoleContext, incompleteRoleSource,
+  }) => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const roleId = 'saved-reviewer';
+    const requestedRoleId = unavailableRoleId ?? roleId;
+    const targetKey = 'agent:happier.agent.opencode/opencode';
+    const role = { name: 'Reviewer', instructions: 'Check the changes.', enabled: true,
+      runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off',
+      ...(inheritEngine ? {} : { engine: { agentTargetKey: targetKey, modelId: 'role-model', ...(connection ? { providerConnectionId: connection } : {}) } }),
+    };
+    const requesterAccountId = 'requester-account';
+    const installedAccountId = 'installed-account';
+    const roleArtifact = (artifactId: string, ownerAccountId: string, enabled = true) => ({
+      artifactId, ownerAccountId, access: 'owner' as const,
+      header: { kind: 'role.v1' }, body: JSON.stringify({ ...role, enabled }), revision: { headerVersion: 1, bodyVersion: 1 },
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    const artifacts = [roleArtifact(roleId, requesterAccountId), roleArtifact('disabled-reviewer', requesterAccountId, false),
+      roleArtifact('foreign-reviewer', installedAccountId), roleArtifact('requester-only-reviewer', requesterAccountId)];
+    const rolesFor = (accountId: string) => createRoleSourceReaderV1({ accountId,
+      ...(incompleteRoleSource && accountId === requesterAccountId ? {
+        readRawAccountSettings: async () => { throw new Error('Role settings storage unavailable'); },
+      } : {}),
+      artifactStore: {
+      read: async id => artifacts.find(artifact => artifact.artifactId === id && artifact.ownerAccountId === accountId) ?? null,
+      list: async () => { throw new Error('Review should read only its selected Role'); },
+    } });
+    const roleContext = createSessionRoleContext({
+      readMetadata: () => metadata, readOrganization: async () => ({}), readRoleSources: rolesFor(requesterAccountId),
+      readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }), readAppliedChildSelection: () => parent,
+    });
+    try {
+      const inventory = AgentsBackendsListOutputSchema.parse({ items: [{
+        targetKey, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+        agentId: 'opencode', label: 'OpenCode', enabled: true,
+      }] });
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        getCurrentSessionBackendTarget: () => metadata.backendTarget,
+        ...(noSessionRoleContext ? { getCurrentAppliedChildSelection: () => parent }
+          : { getSessionRoleContext: () => roleContext }),
+        readRoleSources: rolesFor(installedAccountId),
+        rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+      }, () => ({ agentsBackendsList: async () => inventory }));
+      const executor = createActionExecutor({
+        ...deps,
+        agentsBackendsList: async () => inventory,
+        // The native Machine probe refuses. Requester, Role and selection admission stay real.
+        reviewEnginesList: async ({ engineIds }, context) => {
+          expect(engineIds).toEqual([targetKey]);
+          expect(context?.reviewReviewerLaunchInputs?.[0]).toMatchObject({
+            roleId, modelSelection: { agentTargetKey: targetKey, providerConnectionId: connection, modelId: 'role-model' },
+          });
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'provider_auth_required', error: 'provider_auth_required' });
+        },
+      });
+      const start = executor.execute(REVIEW_START_ACTION_ID_V1, {
+        scope: 'repository', instructions: 'Review.', roleId: outerRoleId ?? roleId,
+        reviewers: [{ kind: 'engine', engineId: targetKey, ...(outerRoleOnly ? {} : { roleId: requestedRoleId }) }],
+      }, { surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+        callerPermissionMode: 'default', workspaceWrites: 'allow',
+        actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 0 },
+        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'review-turn' },
+      });
+      if (inventoryRefusal) {
+        await expect(start).rejects.toMatchObject({ ok: false, errorCode: 'provider_auth_required' });
+      } else if (incompleteRoleSource) {
+        await expect(start).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+          details: { reason: 'role_source_incomplete' } });
+      } else if (unavailableRoleId) {
+        await expect(start).resolves.toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+          details: { code: 'role_target_unavailable', roleId: unavailableRoleId } });
+      } else {
+        const refusal = await start;
+        expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+        expect(refusal && typeof refusal === 'object' && 'failureCause' in refusal ? refusal.failureCause : undefined)
+          .toEqual('failureCause' in parent ? parent.failureCause : undefined);
+      }
+    } finally { cleanup(); }
   });
 
   it('refuses a fresh child snapshot when the effective host has no Agent inventory', async () => {

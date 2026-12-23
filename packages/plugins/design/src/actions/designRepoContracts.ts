@@ -2,6 +2,7 @@ import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk'
 import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
     isExternalActionResultWithinResponseEnvelopeLimitV1,
+    measureExternalActionResultResponseEnvelopeUtf8BytesV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import { isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
@@ -12,7 +13,8 @@ import { designId } from '../artifacts/designMarkup.js';
 import { DesignPackageFontFacesV1Schema, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { DesignRepoManifestSchema } from '../artifacts/designRepoFormat.js';
 import { DesignBreakpointProjectionSchema, DesignTokenModesV1Schema } from '../artifacts/designSystemV1.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignLayerEditV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
 
 export const DESIGN_REPO_DIRECTORY = '.happier/designs';
 export const DESIGN_REPO_MANIFEST = 'work.json';
@@ -63,11 +65,15 @@ const DesignRepoDeferredAssetSchema = z.strictObject({
 export const DesignRepoActionMediaSchema = z.strictObject({
     assets: z.array(z.union([DesignRepoInlineAssetSchema, DesignRepoDeferredAssetSchema])),
     fontFaces: DesignPackageFontFacesV1Schema.optional(),
+    transfer: z.strictObject({ id: z.string(), paths: z.record(designId, z.string()) }).optional(),
 });
 export type DesignRepoActionMedia = z.infer<typeof DesignRepoActionMediaSchema>;
 
 export const DesignRepoAssetChunkRequestSchema = z.strictObject({
     assetId: designId,
+    transferId: z.string(),
+    path: z.string(),
+    mime: z.string(),
     offset: z.number().int().nonnegative(),
     length: z.number().int().positive(),
     expectedHash: sha256,
@@ -103,42 +109,47 @@ export function encodeDesignRepoActionMedia(media: Readonly<{
  */
 export function encodeDesignRepoActionMediaForEnvelope(
     envelopeWithoutMedia: Readonly<Record<string, JsonValue>>,
-    media: Readonly<{ assets: Iterable<DesignPackageAssetV1 & { sha256?: string }>; fontFaces?: readonly DesignPackageFontFaceV1[] }>,
+    media: Readonly<{ assets: Iterable<DesignPackageAssetV1 & { sha256?: string }>; fontFaces?: readonly DesignPackageFontFaceV1[];
+        transfer?: DesignRepoActionMedia['transfer'] }>,
     deferred: readonly z.infer<typeof DesignRepoDeferredAssetSchema>[] = [],
 ): DesignRepoActionMedia {
     const assets: DesignRepoActionMedia['assets'] = [...deferred];
     const fontFaces = media.fontFaces === undefined ? undefined : [...media.fontFaces];
+    const packed = { assets, ...(fontFaces === undefined ? {} : { fontFaces }), ...(media.transfer ? { transfer: media.transfer } : {}) };
+    const emptyArrayEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1([]);
+    const appendBytes = (entry: DesignRepoActionMedia['assets'][number]) =>
+        measureExternalActionResultResponseEnvelopeUtf8BytesV1([entry]) - emptyArrayEnvelopeBytes + (assets.length ? 1 : 0);
+    let envelopeBytes: number | undefined;
     for (const { assetId, mime, bytes, sha256 } of media.assets) {
-        const estimatedBase64Bytes = Math.ceil(bytes.length / 3) * 4;
-        const inlineEntry = estimatedBase64Bytes < EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
-            ? { assetId, mime, base64: encodeBase64(bytes) }
-            : undefined;
-        if (inlineEntry) {
-            const candidateAssets = [...assets, inlineEntry];
-            const candidateEnvelope: Record<string, JsonValue> = {
-                ...envelopeWithoutMedia,
-                media: {
-                    assets: candidateAssets,
-                    ...(fontFaces === undefined ? {} : { fontFaces }),
-                },
-            };
-            if (isExternalActionResultWithinResponseEnvelopeLimitV1(candidateEnvelope)) {
-                assets.push(inlineEntry);
+        const base64Bytes = Math.ceil(bytes.length / 3) * 4;
+        if (base64Bytes < EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) {
+            if (envelopeBytes === undefined) {
+                try { envelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1({ ...envelopeWithoutMedia, media: packed }); }
+                catch { envelopeBytes = Infinity; } // A result refused by the strict JSON owner cannot carry inline bytes.
+            }
+            const inlineEntry = { assetId, mime, base64: '' };
+            // Padded Base64 is unescaped ASCII inside the already measured JSON string.
+            const nextBytes = envelopeBytes + appendBytes(inlineEntry) + base64Bytes;
+            if (nextBytes <= EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) {
+                assets.push({ ...inlineEntry, base64: encodeBase64(bytes) });
+                envelopeBytes = nextBytes;
                 continue;
             }
         }
-        assets.push({
+        const deferredEntry = {
             assetId,
             mime,
             transfer: {
-                kind: 'repo_asset_chunks',
+                kind: 'repo_asset_chunks' as const,
                 sizeBytes: bytes.length,
                 sha256: sha256 ?? computeSha256HexDigest(bytes),
                 chunkBytes: DESIGN_REPO_MEDIA_CHUNK_BYTES,
             },
-        });
+        };
+        if (envelopeBytes !== undefined) envelopeBytes += appendBytes(deferredEntry);
+        assets.push(deferredEntry);
     }
-    return { assets, ...(fontFaces === undefined ? {} : { fontFaces }) };
+    return packed;
 }
 
 export function fitDesignRepoActionMediaForEnvelope(envelope: Readonly<Record<string, JsonValue>>, media: DesignRepoActionMedia) {
@@ -147,6 +158,7 @@ export function fitDesignRepoActionMediaForEnvelope(envelope: Readonly<Record<st
         assets: media.assets.flatMap(entry => 'base64' in entry
             ? [{ assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) }] : []),
         fontFaces: media.fontFaces,
+        transfer: media.transfer,
     }, media.assets.filter(entry => 'transfer' in entry));
 }
 
@@ -168,40 +180,52 @@ export function decodeDesignRepoActionMedia(media: DesignRepoActionMedia) {
 export async function resolveDesignRepoActionMedia(
     media: DesignRepoActionMedia,
     readChunk: (request: DesignRepoAssetChunkRequest) => Promise<DesignRepoAssetChunkResult>,
+    closeTransfer: (id: string) => Promise<void>,
 ): Promise<{ assets: Map<string, DesignPackageAssetV1>; fontFaces: DesignPackageFontFaceV1[] }> {
     const assets = new Map<string, DesignPackageAssetV1>();
-    for (const entry of media.assets) {
-        if ('base64' in entry) {
-            assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) });
-            continue;
-        }
-        const { sizeBytes, sha256: expectedHash, chunkBytes } = entry.transfer;
-        let assembled: Uint8Array | undefined;
-        let offset = 0;
-        while (offset < sizeBytes) {
-            const length = Math.min(chunkBytes, DESIGN_REPO_MEDIA_CHUNK_BYTES, sizeBytes - offset);
-            const chunk = await readChunk({ assetId: entry.assetId, offset, length, expectedHash });
-            const decoded = decodeBase64(chunk.base64);
-            if (chunk.assetId !== entry.assetId || chunk.mime !== entry.mime || chunk.offset !== offset
-                || chunk.sizeBytes !== sizeBytes || chunk.sha256 !== expectedHash || decoded.length !== length) {
+    try {
+        for (const entry of media.assets) {
+            if ('base64' in entry) {
+                assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) });
+                continue;
+            }
+            const { sizeBytes, sha256: expectedHash, chunkBytes } = entry.transfer;
+            const transferId = media.transfer?.id;
+            const path = media.transfer?.paths[entry.assetId];
+            if (!transferId || !path) throw new PluginError({ code: 'source_unavailable', message: 'Reopen this Design with a matching Machine build.' });
+            let assembled: Uint8Array | undefined;
+            let offset = 0;
+            while (offset < sizeBytes) {
+                const length = Math.min(chunkBytes, DESIGN_REPO_MEDIA_CHUNK_BYTES, sizeBytes - offset);
+                const chunk = await readChunk({ assetId: entry.assetId, transferId, path, mime: entry.mime, offset, length, expectedHash });
+                const decoded = decodeBase64(chunk.base64);
+                if (chunk.assetId !== entry.assetId || chunk.mime !== entry.mime || chunk.offset !== offset
+                    || chunk.sizeBytes !== sizeBytes || chunk.sha256 !== expectedHash || decoded.length !== length) {
+                    throw new PluginError({
+                        code: 'design_content_unavailable',
+                        message: 'The repository media transfer returned an unexpected chunk.',
+                    });
+                }
+                (assembled ??= new Uint8Array(sizeBytes)).set(decoded, offset);
+                offset += decoded.length;
+            }
+            const bytes = assembled ?? new Uint8Array(0);
+            if (computeSha256HexDigest(bytes) !== expectedHash) {
                 throw new PluginError({
-                    code: 'design_content_unavailable',
-                    message: 'The repository media transfer returned an unexpected chunk.',
+                    code: 'version_mismatch',
+                    message: 'The repository media asset changed during transfer. Refresh to open the current version.',
                 });
             }
-            (assembled ??= new Uint8Array(sizeBytes)).set(decoded, offset);
-            offset += decoded.length;
+            assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes });
         }
-        const bytes = assembled ?? new Uint8Array(0);
-        if (computeSha256HexDigest(bytes) !== expectedHash) {
-            throw new PluginError({
-                code: 'version_mismatch',
-                message: 'The repository media asset changed during transfer. Refresh to open the current version.',
-            });
+        return { assets, fontFaces: media.fontFaces ?? [] };
+    } finally {
+        // A failed release cannot hide the transfer's typed failure or completed media.
+        if (media.transfer) {
+            try { await closeTransfer(media.transfer.id); }
+            catch { console.warn('Repository media transfer cleanup failed'); }
         }
-        assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes });
     }
-    return { assets, fontFaces: media.fontFaces ?? [] };
 }
 
 const repoWorkSummary = { ref: DesignRepoRefSchema, title: z.string() };
@@ -226,5 +250,29 @@ export const DesignRepoSaveResultSchema = z.strictObject({
     workspaceFileWrite: z.strictObject({ workspaceId: designId, path: checkoutPath, hash: sha256 }).optional(),
 });
 export type DesignRepoSaveResult = z.output<typeof DesignRepoSaveResultSchema>;
+
+export const DesignRepoAddImageInputSchema = z.strictObject({
+    ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, image: DesignRepoActionMediaSchema,
+});
+
+export const DesignRepoAddImageResultSchema = DesignRepoSaveResultSchema.extend({
+    assetIds: z.array(designId),
+});
+
+const { frameRevision } = DesignFrameV1Schema.shape;
+export const DesignRepoFrameEditInputSchema = z.strictObject({
+    ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema,
+    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
+    edit: z.strictObject({ frameId: designId, expectedFrameRevision: frameRevision,
+        operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional() }),
+});
+
+export const DesignRepoFrameEditResultSchema = DesignRepoSaveResultSchema.extend({
+    frameRevision, result: z.strictObject({ inverse: z.array(DesignLayerEditV1Schema) }),
+    designCheck: z.strictObject({ action: z.literal(DESIGN_ACTION_IDS.lint), input: z.strictObject({
+        ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, frameId: designId,
+        frameRevision, viewportId: designId, modeId: designId,
+    }) }).optional(),
+});
 
 export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.strictObject(repoWorkSummary)) });

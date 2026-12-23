@@ -52,8 +52,8 @@ Native Review runtimes read per-invocation options through
 development source. Profile admission uses the same Review input owner. The
 selected reviewer's `options` take precedence; retained engine maps use that
 reviewer's exact engine id. Direct Runs without a single engine reviewer retain
-their explicit engine-map key, and the existing legacy decoder handles pre-roster
-`engineIds` inputs.
+their explicit engine-map key. Live Review starts use `reviewers`. The legacy
+decoder reads 0.2 `engineIds` in stored launcher choices and imported Action drafts.
 
 For unnamed Voice Session creation in 0.3 development source, the inventory's
 `defaultTargetKey` comes from the shared backend preference owner using the
@@ -1670,12 +1670,13 @@ reads the existing scoped Account settings service, inventories native and mater
 profile/group homes through their existing owners, and publishes hook results in machine
 state. Startup, reconnect, Account changes and completed materialization refresh the same
 controller; requester-bound materialization consumes the requester’s scoped settings service.
-The nullable policy leaves existing files unmanaged until explicitly selected. Applying a
-policy changes only user-level `cleanupPeriodDays` through the existing physical-file
-settings guard, preserving unrelated values and reporting malformed/unwritable files.
-Reports identify configured file values and their daemon source; they are not proof of
-running-process, project or organization policy. Local managed declarations are warnings,
-and offline reports remain last confirmed facts.
+The Account period is a minimum. The existing physical-file settings guard extends
+shorter user-level `cleanupPeriodDays` values and preserves longer ones. An absent value
+and the legacy `providerDefault` variant leave native settings in place. Local managed
+retention declarations take precedence, and unreadable managed settings block Account
+writes. The counted Machine Action can shorten an unmanaged period down to the Account
+minimum. Reports identify observed setting values and their daemon source. Offline reports
+remain the last confirmed observations.
 
 An isolated Agent-member home receives the host-captured Account choice immediately
 before the member launches its provider, through the existing plugin editor. The private
@@ -1684,8 +1685,8 @@ admits the selected bundled plugin from its executing CLI, checks plugin/Agent i
 plugin/CLI versions, and activates only that plugin. Missing or mismatched bundled code,
 and external callbacks without this same-build authority, produce a sanitized warning and
 skip this optional application without borrowing ambient Account settings. Persisted member
-settings survive transient credential cleanup; stopping management leaves them in place,
-and provider default removes only the retention key. The daemon's live report covers its
+settings survive transient credential cleanup. Clearing the Account minimum leaves those
+files in place. The daemon's live report covers its
 host-owned native/profile homes, not an unobserved member launch or member-home success.
 
 Claude launch settings share one merger for raw `--settings`, required permissions and the
@@ -3419,11 +3420,17 @@ selected checkout supplies it and returns the vendor's continuation for another
 page. A refused or unreachable list returns its diagnostic so the picker can
 offer ID entry.
 
-The runtime's per-run SSE uses the runner PluginServices HTTP bridge. The daemon owns the credential
-and the stream, and the runner draws one chunk at a time for the active turn.
-Explicit Stop uses the run ID from the accepted turn's Cursor receipt, and the
-run stream reports the cancellation outcome. Cursor steering can queue a later
-run, so Happier keeps in-turn steering unavailable for Cursor Cloud.
+The runtime's per-run SSE uses PluginServices HTTP with the selected host's
+credential and stream custody. A paired Machine supplies its daemon HTTP
+bridge. With a plaintext Home and a saved vendor environment, Cursor, Devin
+and Droid can use the Home publisher and the same portable Session lifecycle.
+The selected connected credential needs a Home use grant for that Cloud
+Session. See [Home-hosted Cloud Sessions](runtime-core.md#home-hosted-cloud-sessions)
+for admission, transcript writes and reopen.
+
+Explicit Cursor Stop uses the run ID from the accepted turn's receipt.
+The run stream reports the cancellation outcome. Cursor steering can queue
+a later run, so Happier keeps in-turn steering unavailable for Cursor Cloud.
 
 Codex Cloud's environment options use the same Action and the selected ChatGPT
 Connected Account. The Codex plugin reads the vendor's personal and workspace
@@ -3697,6 +3704,30 @@ Root `AGENTS.md` "Agent and Provider architecture" points here.
 - Provider definitions, connections, grants, selections, catalogs, and migrations belong in `packages/protocol/src/providers/**`.
 - Provider-agnostic CLI resolution/probing/materialization belongs in `apps/cli/src/providers/**`; Provider UI composition belongs in `apps/ui/sources/providers/**`.
 - Internal packages may use `src/providers/<providerId>` only when “provider” is that package’s genuine bounded-domain term, not an alias for executable Agents.
+
+### Native Session hook settings (0.3 development)
+
+The `session.hooks.manage` Action reaches file-backed Agent hook settings
+through the Session's ACP runtime contribution. CodeBuddy supplies its
+project and user `.codebuddy` settings and their native `disableAllHooks`
+flag. Droid supplies `.factory` hook files and settings with their native
+`hooksDisabled` flag, in order from the launch directory through the Git root
+and then the user configuration. Outside Git, it uses the launch directory
+and user configuration. It reads legacy `hooks/hooks.json` only if the same
+scope lacks `hooks.json`, and exposes the legacy file as read-only. Each row
+reflects the effective member setting. Droid reloads its hook settings live.
+Configured hooks in commented files remain read-only. Unreadable files are reported without a
+known hook state. An unreadable file or hook directory reports an unavailable
+state while other locations remain visible. Copilot lists repository
+`.github/hooks` files and read-only user files under `$COPILOT_HOME/hooks`
+even in Sessions outside a Git worktree. These files reflect the effective
+`disableAllHooks` setting in local, repository, then user settings precedence.
+[GitHub hooks reference, revision 08c20a4](https://github.com/github/docs/blob/08c20a4f4a5023044da53e042196030af1b8b62e/content/copilot/reference/hooks-reference.md#hooks-locations).
+The [GitHub configuration reference, revision 08c20a4](https://github.com/github/docs/blob/08c20a4f4a5023044da53e042196030af1b8b62e/content/copilot/reference/copilot-cli-reference/cli-config-dir-reference.md#configuration-file-settings)
+documents these keys and their merge order. Kimi lists personal and
+organization-managed TOML rules and the organization's hook policy as
+read-only. A disabled event is Off for both rule sources. Managed-only
+policy also disables personal rules.
 
 ## Agent and Provider architecture
 

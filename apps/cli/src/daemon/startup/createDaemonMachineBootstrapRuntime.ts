@@ -10,7 +10,7 @@ import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quot
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { logger } from '@/ui/logger';
-import type { AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
+import type { AutomationRunCredentials, AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
 import { createDeferredInferenceWorker, type DeferredInferenceWorker } from '../inference/createDeferredInferenceWorker';
@@ -190,6 +190,7 @@ export function createDaemonMachineBootstrapRuntime(
   params: Readonly<{
     api: ApiClient;
     controlPort: number;
+    predecessorDaemonPid?: number;
     organizationPolicySummaryV1?: BootstrapRuntime['organizationPolicySummaryV1'];
     onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
     credentials: StoredCredentials;
@@ -289,6 +290,7 @@ export function createDaemonMachineBootstrapRuntime(
     isPublicationQuiescing?: () => boolean;
     readSpawnFailureLimits?: ApiMachineClientLifecycleDependencies['readSpawnFailureLimits'];
     readMachineEffectiveCores?: ApiMachineClientLifecycleDependencies['readMachineEffectiveCores'];
+    readKnownProjectRoots?: ApiMachineClientLifecycleDependencies['readKnownProjectRoots'];
     readMachineSecurityAgentUse?: ApiMachineClientLifecycleDependencies['readMachineSecurityAgentUse'];
     readMachineSecurityPrivateRoutes?: ApiMachineClientLifecycleDependencies['readMachineSecurityPrivateRoutes'];
     ownerRemainder?: ApiMachineClientLifecycleDependencies['ownerRemainder'];
@@ -345,7 +347,7 @@ export function createDaemonMachineBootstrapRuntime(
       teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: WorkflowSessionStartup;
-      requesterCredentials?: StoredCredentials;
+      runCredentials?: AutomationRunCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
@@ -357,6 +359,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineId: string;
       requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+      serverIdentityId?: string;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
     }>) => WorkflowRecovery | Promise<WorkflowRecovery>;
@@ -586,6 +589,7 @@ export function createDaemonMachineBootstrapRuntime(
             ...(params.projectOpenReceiptPersistence !== undefined
               ? { projectOpenReceiptPersistence: params.projectOpenReceiptPersistence } : {}),
             controlPort: params.controlPort,
+            predecessorDaemonPid: params.predecessorDaemonPid,
             acquireServiceExportForward: params.acquireServiceExportForward,
             onMachineControlReadinessChange: params.onMachineControlReadinessChange,
             ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),
@@ -593,6 +597,7 @@ export function createDaemonMachineBootstrapRuntime(
             isDaemonQuiescing: params.isPublicationQuiescing ?? params.isShuttingDown,
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             readMachineEffectiveCores: params.readMachineEffectiveCores,
+            ...(params.readKnownProjectRoots ? { readKnownProjectRoots: params.readKnownProjectRoots } : {}),
             readMachineSecurityAgentUse: params.readMachineSecurityAgentUse,
             readMachineSecurityPrivateRoutes: params.readMachineSecurityPrivateRoutes,
             ...(params.readRequesterNativeOfferedModel
@@ -704,14 +709,17 @@ export function createDaemonMachineBootstrapRuntime(
             const recover = await (recoverWorkflowRuns ??= (async () => {
               // Startup recovery reads this installed Account's storage. Carry
               // that same held identity into the host-private native reader.
+              const serverIdentityId = await params.resolveCurrentServerIdentityId?.() ?? null;
               const requesterWorkAttributionV1 = projectDaemonRequesterWorkAttribution(
                 automationAccountId && automationInstallationId ? { serverId: automationHomeId,
                   custodianAccountId: automationAccountId, machineId: registeredMachine.id,
                   installationId: automationInstallationId } : null,
-                await params.resolveCurrentServerIdentityId?.() ?? null,
+                serverIdentityId,
               );
               return createWorkflowRecovery({
                 machineId: registeredMachine.id,
+                ...(serverIdentityId ? { serverIdentityId } : {}),
+                ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
                 machineAdmissionTransport: async (request, options) =>
                   await apiMachine.enqueueSessionPendingByMachine(request, options),
                 machineActionDirectTargetTransport: {
@@ -860,7 +868,14 @@ export function createDaemonMachineBootstrapRuntime(
               machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
-                invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options),
+                invoke: (method, request, options) => {
+                  const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
+                  return automationApiMachine.invokeLocalMachineAction(method, request, {
+                    ...options,
+                    rpcContext: options?.rpcContext ?? { machineAdmission: restrictedAdmission, callerAuthority: 'account_automation' as const, verifyMachineAdmissionCurrent: async () => await canStart() },
+                    admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
+                  });
+                },
               },
             });
             return await coordinate(claim);
@@ -878,12 +893,12 @@ export function createDaemonMachineBootstrapRuntime(
         ? Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
           machineId: runtimeMachineId, installationId: automationInstallationId }) : undefined;
       const coordinateWorkflowRun = automationApiMachine && params.createWorkflowRunCoordinatorForMachine
-        ? async (...[claim, requester]: Parameters<NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>>) => {
+        ? async (...[claim, runCredentials]: Parameters<NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>>) => {
           // Each claim owns its requester lifetime, including parallel leaves.
           // Ordinary local controls remain unprivileged; only this captured
           // Workflow transport carries the admitted Run's captured Account custody.
-          const selectedCredentials = requester?.credentials ?? params.credentials;
-          const selectedAttribution = requester?.attribution ?? requesterWorkAttributionV1;
+          const selectedCredentials = runCredentials.credentials;
+          const selectedAttribution = runCredentials.kind === 'requester' ? runCredentials.attribution : requesterWorkAttributionV1;
           const isCurrent = async () => Boolean(selectedAttribution
             && selectedAttribution.installationId === automationInstallationId
             && connectedApiMachine === automationApiMachine && !params.isShuttingDown()
@@ -898,6 +913,7 @@ export function createDaemonMachineBootstrapRuntime(
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
             ...(claim.signal ? { signal: claim.signal } : {}),
             transport: { machineId: runtimeMachineId,
+              prepareRequesterCredentials: automationApiMachine.prepareRequesterCredentials,
               machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
               machineReboot: request => automationApiMachine.executeMachineRebootAction(request),
               invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
@@ -935,7 +951,7 @@ export function createDaemonMachineBootstrapRuntime(
                 try { automationApiMachine.settleCombinedSetupRun(run); }
                 catch { logger.warnLocalFile('[Workflow] Could not save the committed Setup receipt', { runId: run.id }); }
               },
-              requesterCredentials: selectedCredentials,
+              runCredentials,
               savedSecretOperationContext,
               ...(selectedAttribution ? { requesterWorkAttributionV1: selectedAttribution } : {}),
               machineAdmissionTransport: async (request, options) =>
@@ -1022,6 +1038,7 @@ export function createDaemonMachineBootstrapRuntime(
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
             signal,
             transport: { machineId: runtimeMachineId,
+              prepareRequesterCredentials: automationApiMachine.prepareRequesterCredentials,
               machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
               machineReboot: request => automationApiMachine.executeMachineRebootAction(request),
               invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
@@ -1029,6 +1046,7 @@ export function createDaemonMachineBootstrapRuntime(
           try {
             const recover = await params.createWorkflowRecoveryForMachine({ machineId: runtimeMachineId,
               requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
+              ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: transport.transport });
             await recover('control', signal

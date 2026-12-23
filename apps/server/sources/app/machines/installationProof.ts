@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import tweetnacl from "tweetnacl";
 import { ContentPublicKeyFingerprintSchema, computeContentPublicKeyFingerprint as computeProtocolContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, verifyMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -63,7 +63,7 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
     /** Account-signed binding of exactly these keys, verified by the registration route. */
-    installationBinding?: MachineInstallationBindingV1 | null;
+    installationBinding?: MachineInstallationBindingV1 | MachineInstallationBindingV2 | null;
     installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
 }>;
 
@@ -95,6 +95,25 @@ export function readStoredMachineInstallationBinding(value: unknown): Readonly<{
     return parsed?.success ? { installationBinding: parsed.data } : {};
 }
 
+/** Project only the public recipient of the installation the caller already admitted. */
+export function projectMachineInstallationRecipient(row: Readonly<{
+    installationXWingPublicKey?: Uint8Array | null;
+    installationBinding?: unknown;
+}>) {
+    if (!row.installationXWingPublicKey) return undefined;
+    return {
+        installationXWingPublicKey: encodeBase64(row.installationXWingPublicKey, 'base64url'),
+        ...readStoredMachineInstallationBinding(row.installationBinding),
+    };
+}
+
+/** Project the stored opaque proof after the caller has authorized the own Account read. */
+export function projectOwnMachineInstallationKeySelfBinding(
+    bytes: Uint8Array | null | undefined,
+): Readonly<{ installationKeySelfBindingV1?: string }> {
+    return bytes ? { installationKeySelfBindingV1: encodeBase64(bytes) } : {};
+}
+
 /**
  * A pairing-signed binding is admitted only for exactly the installation keys
  * this registration proved, under the Account's current ML-DSA-65 key.
@@ -107,11 +126,13 @@ export async function verifyMachineInstallationBindingForRegistration(input: Rea
     accountId: string;
     machineId: string;
     accountSigningPublicKey: Uint8Array | null;
-}>): Promise<MachineInstallationBindingV1 | null> {
+    delegated?: RestrictedArmingDelegationContextV1;
+}>): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
     const { identity } = input;
     if (!identity?.installationXWingPublicKey || !input.accountSigningPublicKey) return null;
     return await verifyMachineInstallationBindingV1({
         binding: input.binding,
+        delegated: input.delegated,
         expected: {
             v: 1,
             homeId: input.homeId,

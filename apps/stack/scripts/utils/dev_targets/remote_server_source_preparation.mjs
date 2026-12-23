@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveWorkspaceBundlePublicationMode } from '../../../../../scripts/workspaces/workspaceBundlePublication.mjs';
 import { resolveDependencyRefreshLockPath, waitForDependencyRefresh, withDependencyConsumption } from '../proc/dependency_refresh.mjs';
+import { readPackageJsonScripts } from '../proc/package_scripts.mjs';
 import { exitWithCommandResult } from '../proc/proc.mjs';
 import { runWorkspaceBuildAdmission } from '../proc/workspace_build_admission.mjs';
 
@@ -30,8 +32,20 @@ async function prepareRenderer(renderer) {
 export async function prepareServerSourceAssets({
   repoDir, executionPlacement = 'remote', focusedTest = false, protocolArgv = null, env = process.env, signal,
 }) {
-  const rendererPath = join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs');
-  const renderer = existsSync(rendererPath) ? rendererPath : null;
+  const serverDir = join(repoDir, 'apps/server');
+  const rendererScript = './scripts/preparePublicRendererAssets.mjs';
+  let renderer = join(serverDir, rendererScript);
+  try {
+    await access(renderer);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    // Older checkouts can lack this producer. A declared renderer must be
+    // present in the worker checkout before moving on to test admission.
+    const scripts = await readPackageJsonScripts(serverDir);
+    const preparation = scripts?.['test:prepare'];
+    if (typeof preparation === 'string' && preparation.includes(rendererScript)) throw error;
+    renderer = null;
+  }
   const generator = executionPlacement === 'remote' && protocolArgv !== null ? resolveProtocolExportsPreparation(repoDir) : null;
   if (!renderer && !generator) return;
   if (focusedTest && executionPlacement === 'local') {

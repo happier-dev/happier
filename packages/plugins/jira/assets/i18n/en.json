@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Comment",
   "plugins.triage.sourceWrite.comment.placeholder": "Reply on {source}…",
   "plugins.triage.sourceWrite.comment.publish": "Post to {source}",
-  "plugins.triage.sourceWrite.comment.published": "Comment published"
+  "plugins.triage.sourceWrite.comment.published": "Comment published",
+  "plugins.jira.actions.issues.list-subjects": "List Jira issue subjects",
+  "plugins.jira.actions.issues.create": "Create a Jira issue",
+  "plugins.jira.actions.issues.edit": "Edit a Jira issue",
+  "plugins.jira.actions.issues.transition": "Transition a Jira issue",
+  "plugins.jira.actions.issues.comment": "Comment on a Jira issue"
 }

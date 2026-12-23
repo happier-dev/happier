@@ -41,6 +41,8 @@ import { AutomationEventFilterFields, useEventComposerPickerDisclosure } from '.
 type Props = Readonly<{
     model: PluginEventAutomationComposerModel;
     watcherOnly?: boolean;
+    /** The Workflow draft already names the Folder Watch Event on its trigger. */
+    folderSetup?: boolean;
 }>;
 
 function watcherKey(origin: PluginMachineExecutionOriginV1): string {
@@ -151,6 +153,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
         watcherMachineNames[getPluginMachineExecutionOriginRef(origin).machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
     // Where it is watched from is a Machine to the person; a webhook is received on one.
     const observationPlacementTitle = props.watcherOnly ? t('projects.deployments.services.checkFrom')
+        : props.folderSetup ? t('newSession.wizardSection.machine')
         : props.model.observationTransport === 'durablePush'
         ? t('automations.form.trigger.receiveOn')
         : t('automations.form.trigger.watchFrom');
@@ -280,7 +283,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
         ? props.model.sourceDisplayLabel ?? t('automations.form.trigger.sourceConfigured')
         : props.model.sourceStatus === 'settingUp'
             ? t('common.loading')
-            : t('automations.form.trigger.configureSource');
+            : props.folderSetup ? t('session.composerBanners.promptLink.chooseFolder') : t('automations.form.trigger.configureSource');
     const sourceUnavailable = props.model.eventCatalogStatus !== 'loading'
         && (props.model.sourceStatus === 'unavailable' || sourceCurrentnessUnavailable);
     const sourceFailureDetails = sourceUnavailable && props.model.sourceFailure ? (
@@ -441,7 +444,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                 />
                             </View>
                         </View>
-                    ) : (
+                    ) : props.folderSetup ? null : (
                         <>
                             <Text style={styles.fieldLabel}>{t('automations.form.trigger.eventSource')}</Text>
                             <HappierPressable
@@ -526,10 +529,11 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         </>
                                     ) : null}
 
-                                    <Text style={styles.fieldLabel}>{t('automations.form.trigger.source')}</Text>
+                                    <Text style={styles.fieldLabel}>{t(props.folderSetup ? 'workflows.events.folder' : 'automations.form.trigger.source')}</Text>
                                     <HappierPressable
                                         testID="automation-event-configure-source"
                                         accessibilityRole="button"
+                                        accessibilityLabel={props.folderSetup ? t('workflows.events.folder') : undefined}
                                         accessibilityHint={sourceSetupHint}
                                         busy={props.model.sourceStatus === 'settingUp'}
                                         disabled={sourceSetupDisabled}
@@ -541,7 +545,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         ]}
                                     >
                                         <HappierFieldBoxTrigger colors={fieldColors} span="row"
-                                            trailing={<Icon name="gear" size={14} color={theme.colors.text.secondary} />}>
+                                            trailing={<Icon name={props.folderSetup ? 'folder-open' : 'gear'} size={14} color={theme.colors.text.secondary} />}>
                                             <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: sourceDisplayText,
                                                 placeholder: sourceDisplayText, colors: fieldColors }).style, styles.fieldValueText]}>
                                                 {sourceDisplayText}

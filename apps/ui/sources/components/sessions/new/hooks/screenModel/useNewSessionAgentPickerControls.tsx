@@ -41,6 +41,8 @@ import type { useNewSessionAgentPickerEngineSelectionState } from './useNewSessi
 import type { SessionModelPickerExperimentalConfirmationController } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionEngineOptionDetailProps } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { rememberFavoriteModelPresentation } from '@/sync/domains/state/favoriteModelPresentationUiState';
 
 // The picker row is the form here: pressing the install glyph also opens the row.
 const openNoForm = () => {};
@@ -108,6 +110,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     handleAgentClick: () => void;
 }> {
     const canManage = useServerScopedMachine(params.capabilityServerId, params.selectedMachineId, canManageMachine);
+    const settingsScope = useAccountSettingsScope();
     // Focus memory seeds the next opening; it never steers the mounted picker.
     const [rememberedAgentPickerView, setRememberedAgentPickerView] = React.useState(
         () => params.initialAgentPickerView ?? null,
@@ -153,23 +156,33 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         model: FavoriteModelTogglePayload,
     ) => {
         if (!params.setFavoriteModelSelections) return;
-        params.setFavoriteModelSelections(toggleFavoriteModelSelection({
-            favorites: params.favoriteModelSelections ?? [],
-            backend: buildFavoriteBackendIdentity(entry),
-            modelRef: model.modelSelection?.ref ?? {
-                agentTargetKey: entry.backendTargetKey,
-                providerConnectionId: null,
-                modelId: model.modelId,
-            },
+        const modelRef = model.modelSelection?.ref ?? {
+            agentTargetKey: entry.backendTargetKey,
+            providerConnectionId: null,
+            modelId: model.modelId,
+        };
+        const addedAtMs = Date.now();
+        rememberFavoriteModelPresentation(settingsScope, {
+            ref: modelRef,
+            catalogAgentId: entry.catalogAgentId,
+            builtInAgentId: entry.builtInAgentId,
+            configuredBackendId: entry.kind === 'configuredBackend' ? entry.backendId : null,
             modelLabel: model.modelLabel,
             backendLabel: entry.title,
             providerDisplaySnapshot: model.providerDisplaySnapshot,
+            addedAtMs,
+        });
+        params.setFavoriteModelSelections(toggleFavoriteModelSelection({
+            favorites: params.favoriteModelSelections ?? [],
+            backend: buildFavoriteBackendIdentity(entry),
+            modelRef,
             reasoningEffort: model.reasoningEffort,
-            addedAtMs: Date.now(),
+            addedAtMs,
         }));
     }, [
         params.favoriteModelSelections,
         params.setFavoriteModelSelections,
+        settingsScope,
     ]);
 
     const handleSelectFavoriteModel = React.useCallback((

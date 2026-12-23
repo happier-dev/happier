@@ -328,23 +328,55 @@ describe('public hetzner machine provisioner', () => {
     expect(await destroy({ nativeOperation: first.nativeOperationRef.value })).toEqual({ kind: 'unknown', code: 'native_action_failed' });
     expect(runtime.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname)).toEqual(['/v1/servers/41']);
   });
-  it('retains a typed paid-IP cleanup failure and lets an explicit Delete retry finish', async () => {
+  it('uses exact Delete absence to avoid a second server request and lets an explicit paid-IP cleanup retry finish', async () => {
+    let serverState: 'present' | 'forbidden' | 'absent' = 'present';
     let ipPresent = true;
     let refuseIp = true;
+    const server = { id: 41, status: 'running', labels: { 'happier-managed': 'row-1' },
+      public_net: { ipv4: { id: 9, ip: '192.0.2.1' }, ipv6: null } };
     const runtime = await activated(undefined, 200, undefined, (url, method) => {
-      if (url.endsWith('/servers/41')) return { status: 404, body: { error: { code: 'not_found' } } };
+      if (url.endsWith('/servers') && method === 'POST') return { status: 201, body: { server } };
+      if (url.endsWith('/servers/41')) {
+        if (serverState === 'forbidden') return { status: 403, body: { error: { code: 'forbidden' } } };
+        if (serverState === 'absent') return { status: 404, body: { error: { code: 'not_found' } } };
+        return { status: 200, body: method === 'DELETE' ? { action: { id: 10, status: 'success' } } : { server } };
+      }
+      expect(url).toBe('https://api.hetzner.cloud/v1/primary_ips/9');
       if (method === 'DELETE' && refuseIp) return { status: 422, body: { error: { code: 'must_be_unassigned', message: 'private vendor text' } } };
       if (method === 'DELETE') ipPresent = false;
       return { status: ipPresent ? 200 : 404, body: ipPresent ? { primary_ip: { id: 9 } } : { error: { code: 'not_found' } } };
     });
-    const input = { resource: { ...resource, owned: { volumeIds: [], primaryIpIds: [9] } } };
-    const destroy = async () => MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!(input, runtime.context));
+    const takeRequests = () => runtime.requests.splice(0).map(request => `${request.method} ${new URL(request.url).pathname}`);
+    const acquired = exports.ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('acquire')!({
+      managedId: 'row-1', launch, bootstrapPublicKey: 'ssh-ed25519 AQIDBA==',
+    }, runtime.context));
+    if (acquired.kind !== 'bound') throw new Error('Expected the retained paid resource');
+    const input = { resource: acquired.resource.value };
+    const destroy = async (value: unknown = input) =>
+      MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!(value, runtime.context));
+    expect(takeRequests()).toEqual(['POST /v1/servers']);
+
+    const accepted = await destroy();
+    if (accepted.kind !== 'accepted') throw new Error('Expected cleanup to wait for server absence');
+    expect(takeRequests()).toEqual(['DELETE /v1/servers/41', 'GET /v1/servers/41']);
+    expect(await destroy({ nativeOperation: accepted.nativeOperationRef.value })).toMatchObject({ kind: 'accepted' });
+    expect(takeRequests()).toEqual(['GET /v1/servers/41']);
+
+    serverState = 'forbidden';
+    expect(await destroy()).toEqual({ kind: 'unknown', code: 'native_authorization_failed',
+      nativeCause: { httpStatusClass: '4xx', code: 'forbidden' } });
+    expect(takeRequests()).toEqual(['DELETE /v1/servers/41']);
+
+    serverState = 'absent';
     const failed = await destroy();
     expect(failed).toEqual({ kind: 'unknown', code: 'native_request_failed', nativeCause: { httpStatusClass: '4xx' } });
     expect(JSON.stringify(failed)).not.toContain('private vendor text');
+    expect(takeRequests()).toEqual(['DELETE /v1/servers/41', 'DELETE /v1/primary_ips/9']);
     expect(await runtime.handlers.get('inspect')!(input, runtime.context)).toMatchObject({ availability: 'unavailable', reason: 'native_cleanup_incomplete' });
+    takeRequests();
     refuseIp = false;
     expect(await destroy()).toEqual({ kind: 'confirmed' });
+    expect(takeRequests()).toEqual(['DELETE /v1/servers/41', 'DELETE /v1/primary_ips/9']);
     expect(await runtime.handlers.get('inspect')!(input, runtime.context)).toMatchObject({ availability: 'absent' });
   });
   it.each(['volume', 'primary-ip'] as const)('keeps pending owned %s cleanup observable without masking native failures', async kind => {

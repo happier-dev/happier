@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import {
   PluginContributionIdentityV1Schema,
   type PluginContributionIdentityV1,
@@ -33,4 +34,9 @@ export function parseQualifiedPluginActionId(value: unknown): PluginContribution
   });
   if (!parsed.success || formatQualifiedPluginActionId(parsed.data) !== value) return null;
   return parsed.data;
+}
+
+/** Both public invocation spellings retain the contributed Action's signed root. */
+export function isContributedActionRoot(actionId: string): boolean {
+  return actionId === ACTION_INVOKE_ACTION_ID_V1 || parseQualifiedPluginActionId(actionId) !== null;
 }

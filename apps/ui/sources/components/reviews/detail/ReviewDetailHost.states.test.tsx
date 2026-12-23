@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionActorV1';
@@ -30,7 +31,7 @@ afterEach(async () => {
 async function renderReview(
   params: Readonly<{
     reviewId: string;
-    state: 'completed' | 'partial';
+    state: 'completed' | 'partial' | 'failed';
     comments: readonly ReviewCommentV1[];
     requestedBy?: ActionActorV1;
     onPrincipalResolve?: (body: unknown) => void;
@@ -129,6 +130,14 @@ it('omits the requester byline on the viewer\'s own Review instead of "Requested
   } finally { await screen.unmount(); }
 });
 
+it('says a single round once, in the header facts, not again as the round section title (J5 D4)', async () => {
+  const screen = await renderReview({ reviewId: 'single-round', state: 'completed', comments: [] });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('review-detail:round')).not.toBeNull());
+    expect(screen.getTextContent().split(t('reviewWalkthrough.detail.round', { round: 1 })).length - 1).toBe(1);
+  } finally { await screen.unmount(); }
+});
+
 it.each([
   { requestedBy: undefined },
   { requestedBy: { actorKind: 'agent', sessionId: 'agent-session' } },
@@ -194,6 +203,20 @@ it('shows zero scored coverage for a partial round and one line when it found no
     );
     // A partial round keeps its coverage line even when no reviewer scored.
     expect(screen.findHostByTestId('review-detail:quality')).not.toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('lets a failed round\'s verdict own its outcome, with no "no findings" line beneath it (J5 P3)', async () => {
+  const screen = await renderReview({ reviewId: 'failed-nothing-found', state: 'failed', comments: [] });
+  const { t } = await import('@/text');
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed')));
+    // Once the round's findings have loaded (empty), the failed verdict stays the only word on the outcome.
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:loading')).toBeNull());
+    expect(screen.findHostByTestId('review-detail:findings-empty')).toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingsEmpty'));
   } finally {
     await screen.unmount();
   }

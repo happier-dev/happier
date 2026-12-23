@@ -284,6 +284,30 @@ describe('installed package brand presentation', () => {
         }
     });
 
+    it('draws the App’s own artwork for a first-party package the Account catalog reports while its Machine is away', () => {
+        // J39 p339: offline, PRs & Issues reads its source packages from the Account catalog (`bundledFirstParty`,
+        // no brand) instead of the Machine (`bundled`); the App already holds these marks, so they stay.
+        const input = readInput({
+            installedPackage: PluginProjectionInstalledPackageV2Schema.parse({
+                id: 'happier.inspector', displayName: 'Inspector', version: '0.0.0', enabled: true,
+                source: { kind: 'bundledFirstParty', locator: '@happier-dev/plugins-inspector' },
+            }),
+        });
+        let presentation: ReturnType<typeof useInstalledPluginBrandPresentation> = null;
+        function Probe() {
+            presentation = useInstalledPluginBrandPresentation(input);
+            return null;
+        }
+        let tree: ReactTestRenderer | undefined;
+        try {
+            act(() => { tree = create(createElement(Probe)); });
+            expect(presentation).toMatchObject({ displayName: 'Inspector', bytes: createValidPluginBrandPngFixture() });
+            expect(rpc.read).not.toHaveBeenCalled();
+        } finally {
+            act(() => tree?.unmount());
+        }
+    });
+
     it('updates every cold consumer when a sibling admits their shared bundled mark', () => {
         const seen: Array<ReturnType<typeof useBundledPluginBrandPresentation>> = [null, null];
         function Probe({ slot }: { slot: number }) {

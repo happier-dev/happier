@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 
-import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainSessionByIdResponseFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainSessionByIdResponseFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import * as serverRuntime from '@/sync/domains/server/serverRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -14,6 +14,7 @@ import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/ret
 import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import { storage } from '@/sync/domains/state/storage';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -169,9 +170,8 @@ describe('KeepOrLetGoSheet', () => {
                 const method = String(init?.method ?? 'GET').toUpperCase();
                 requests.push({ method, url });
                 if (url.includes('/v1/features')) {
-                    return new Response(JSON.stringify(createRootLayoutFeaturesResponse({
-                        features: { plans: { enabled: plansEnabled } },
-                    })), { status: 200, headers: { 'content-type': 'application/json' } });
+                    // A Home lists leaving Sessions only under a deletion policy it also publishes here.
+                    return Response.json(retentionFeatures(RULE.floorAt, RULE.retentionDays, false, plansEnabled));
                 }
                 if (path === '/v2/sessions/leaving') {
                     if (new URL(url).searchParams.get('cursor') === 'next-leaving-page' && leavingContinuation) {

@@ -15,6 +15,7 @@ import {
     type AutomationDefinitionDetailsResponse,
     type AutomationTriggerCreateRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import { readAccountStoredPluginEventTriggerV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createAutomationPluginEventTriggerDefinitionV1, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -29,7 +30,8 @@ export function createWorkflowAutomationTriggerDetailFixture(automationId: strin
             : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: {
                 v: 1, automationId, triggerId: row.triggerId, triggerRevision: revision ?? 0, triggerKind: 'sessionLifecycle',
             }, definition: { kind: trigger.kind, ...(trigger.subject === undefined ? {} : { subject: trigger.subject }),
-                events: trigger.events, policy: trigger.policy } });
+                events: trigger.events, policy: trigger.policy,
+                ...(trigger.filter === undefined ? {} : { filter: trigger.filter }) } });
         const structural = 'triggerDefinitionEnvelope' in trigger ? trigger : projectAutomationSessionLifecycleStructuralTrigger(trigger);
         return AutomationTriggerDetailSchema.parse({ ...structural, enabled: trigger.enabled, id: row.triggerId,
             revision: revision ?? 0, createdAt: 1, updatedAt: 1,
@@ -208,8 +210,10 @@ export function createWorkflowAutomationHttpBoundary(): {
                 const executionRecipe = input.executionRecipe
                     ?? (current.executionRecipe ? { ...current.executionRecipe, templateVersion } : undefined);
                 const detail = AutomationDefinitionDetailSchema.parse({ ...current, name: input.name, description: input.description,
-                    enabled: input.enabled, workflowDefinitionId: input.workflowDefinitionId ?? null,
-                    scopeSessionId: input.scopeSessionId ?? null, templateVersion,
+                    enabled: input.enabled,
+                    workflowDefinitionId: input.workflowDefinitionId === undefined ? current.workflowDefinitionId : input.workflowDefinitionId,
+                    scopeSessionId: input.scopeSessionId === undefined ? current.scopeSessionId : input.scopeSessionId,
+                    templateVersion,
                     ...(current.observationOnly ? { observationOnly: { ...current.observationOnly, templateVersion } } : {}),
                     executionRecipe,
                     ...(input.executionRecipe?.v === 2 && input.executionRecipe.managedTarget !== undefined
@@ -219,9 +223,24 @@ export function createWorkflowAutomationHttpBoundary(): {
                         const saved = current.triggers.find(trigger => trigger.id === row.triggerId);
                         if (row.kind === 'new') return createWorkflowAutomationTriggerDetailFixture(id, row);
                         if (!saved) throw new Error('Automation fixture missing retained trigger');
-                        if (row.trigger?.kind === 'pluginEvent') return createWorkflowAutomationTriggerDetailFixture(id, {
-                            kind: 'new', triggerId: row.triggerId, trigger: { ...row.trigger, enabled: row.enabled ?? saved.enabled },
+                        if (row.trigger?.kind === 'pluginEvent' || row.trigger?.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(id, {
+                            triggerId: row.triggerId, trigger: { ...row.trigger, enabled: row.enabled ?? saved.enabled },
                         }, saved.revision + 1);
+                        if (saved.kind === 'pluginEvent' && row.trigger === undefined
+                            && row.enabled !== undefined && row.enabled !== saved.enabled) {
+                            const revision = saved.revision + 1;
+                            const envelope = row.triggerDefinitionEnvelope ?? (() => {
+                                const { binding, definition } = readAccountStoredPluginEventTriggerV1(current, saved.id, {
+                                    kind: 'available', witness: { mode: 'plain', version: 0, contentKeyFingerprint: null },
+                                });
+                                return sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                                    mode: 'plain', binding: { ...binding, triggerRevision: revision }, definition,
+                                });
+                            })();
+                            return AutomationTriggerDetailSchema.parse({
+                                ...saved, revision, enabled: row.enabled, triggerDefinitionEnvelope: JSON.stringify(envelope),
+                            });
+                        }
                         return AutomationTriggerDetailSchema.parse({ ...saved, ...(row.trigger ?? {}),
                             ...(row.enabled === undefined ? {} : { enabled: row.enabled }),
                             revision: saved.revision + (row.trigger || row.enabled !== undefined ? 1 : 0) });

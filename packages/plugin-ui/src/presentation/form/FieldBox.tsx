@@ -301,9 +301,10 @@ export const HAPPIER_FIELD_TEXT_METRICS = Object.freeze({
 /**
  * How a text field presents. `field`: the bordered box of a row's control. `document`: long prose a
  * person reads and edits in place (a role's instructions, notes) as a soft filled card at reading
- * size, so it reads like the text it is rather than a form control.
+ * size, so it reads like the text it is rather than a form control. `inline`: a short value typed inside a
+ * sentence (a time) as a pill at reading size, the shape of the sentence's choices beside it.
  */
-export type HappierFieldTextPresentation = 'field' | 'document';
+export type HappierFieldTextPresentation = 'field' | 'document' | 'inline';
 
 /**
  * The input's own text box inside the field box: the field's text step with no
@@ -339,6 +340,7 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
       textAlignVertical: 'top',
     };
   }
+  const inline = input.presentation === 'inline' ? resolveHappierTypeScale('reading', Platform.OS) : null;
   const line = HAPPIER_FIELD_BOX_METRICS.lineHeightPx;
   if (input.multiline) {
     return {
@@ -351,8 +353,8 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
     };
   }
   return {
-    fontSize: HAPPIER_FIELD_BOX_METRICS.fontSizePx,
-    lineHeight: line,
+    fontSize: inline?.fontSize ?? HAPPIER_FIELD_BOX_METRICS.fontSizePx,
+    lineHeight: inline?.lineHeight ?? line,
     padding: 0,
     margin: 0,
     minHeight: (input.heightPx ?? HAPPIER_FIELD_BOX_METRICS.minHeightPx) - 2 * HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
@@ -389,6 +391,13 @@ const HAPPIER_FIELD_DOCUMENT_SHAPE: HappierPortableStyle = Object.freeze({
   borderRadius: HAPPIER_RADIUS_V1.xl,
   paddingRight: HAPPIER_FIELD_BOX_METRICS.paddingLeftPx,
   paddingVertical: HAPPIER_PAGE_METRICS.sectionHeaderGapPx,
+});
+
+/** A value typed inside a sentence: the pill its choices are, with the same inset on both sides. */
+const HAPPIER_FIELD_INLINE_SHAPE: HappierPortableStyle = Object.freeze({
+  borderRadius: HAPPIER_FIELD_BOX_METRICS.minHeightPx / 2,
+  paddingLeft: HAPPIER_FIELD_BOX_METRICS.chipPaddingLeftPx,
+  paddingRight: HAPPIER_FIELD_BOX_METRICS.chipPaddingLeftPx,
 });
 
 /**
@@ -432,6 +441,7 @@ export function HappierFieldTextBox(props: HappierFieldTextBoxProps) {
             happierRaisedEdgeStyle(props.colors.edge),
             props.multiline ? { paddingVertical: HAPPIER_FIELD_TEXT_METRICS.multilinePaddingVerticalPx } : null,
             props.presentation === 'document' ? HAPPIER_FIELD_DOCUMENT_SHAPE : null,
+            props.presentation === 'inline' ? HAPPIER_FIELD_INLINE_SHAPE : null,
             surfaceBinding.style,
           ]}
         >

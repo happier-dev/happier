@@ -252,7 +252,9 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 ? readEnvironmentTelemetryActionCarrier(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
                     { action: contributed, input: preparation.input }), preparation.input)
                 : undefined;
-            const issueTransition = contributed && !foreignContribution
+            // The Action's explicit Environment also owns placement when another
+            // plugin presents its control, such as a source write in Triage.
+            const issueTransition = contributed
                 && formatQualifiedPluginActionId(contributed) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
                 ? readDeploymentTelemetryEnvironmentAddressV1(preparation.input) : undefined;
             const issueEnvironment = issueTransition?.success ? issueTransition.data

@@ -93,7 +93,7 @@ const testConnection: NonNullable<ConnectedAccountPortableRuntime['testConnectio
     code: `cursor_test_http_${response.status}`, reason: `Cursor returned HTTP ${response.status} for the connection check.` };
 };
 
-export const cursorPortableAccountRuntime: ConnectedAccountPortableRuntime = { authentication, materialize, testConnection };
+export const cursorPortableAccountRuntime: ConnectedAccountPortableRuntime = { authentication, materialize, testConnection, quota: readCursorQuota };
 
 export function activate(api: PluginAccountApi): void {
   api.connectedAccounts.register('cursor-account', cursorPortableAccountRuntime);

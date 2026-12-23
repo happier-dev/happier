@@ -60,7 +60,7 @@ test('fixture is a public-only packed provider shape', async () => {
   const packageJson = await readJson('package.json');
   const manifest = await readJson('.happier-plugin/plugin.json');
 
-  assert.equal(packageJson.dependencies['@happier-dev/plugin-sdk'], '>=0.0.0 <1.0.0');
+  assert.equal(packageJson.dependencies['@happier-dev/plugin-sdk'], '0.0.0');
   assert.equal(packageJson.dependencies['@happier-dev/channels-protocol'], '>=0.0.0 <1.0.0');
   assert.equal(packageJson.dependencies['@happier-dev/protocol'], undefined);
   assert.equal(packageJson.private, true);
@@ -69,7 +69,6 @@ test('fixture is a public-only packed provider shape', async () => {
   assert.equal(typeof packageJson.scripts['typecheck:public'], 'string');
   assert.equal(typeof packageJson.scripts.build, 'string');
   assert.equal(packageJson.files.includes('assets'), true);
-  assert.equal(packageJson.dependencies['@happier-dev/plugin-sdk'].startsWith('workspace:'), false);
   assert.equal(packageJson.dependencies['@happier-dev/channels-protocol'].startsWith('workspace:'), false);
   for (const retiredFamily of [
     'conversationChannels',

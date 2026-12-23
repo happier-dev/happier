@@ -49,6 +49,11 @@ type AzureProviderBaseContext = Readonly<{
   webOrigin: string;
 }>;
 
+function isAzureServicesHost(host: string): boolean {
+  return AZURE_DEVOPS_REMOTE_HOST_MATCHERS.exactHosts.some((candidate) => candidate === host)
+    || AZURE_DEVOPS_REMOTE_HOST_MATCHERS.suffixHosts.some((suffix) => host.endsWith(suffix));
+}
+
 function readCurrentHttpsProject(host: string, segments: readonly string[]): AzureRemoteProject | null {
   if (host !== 'dev.azure.com' || segments.length !== 4 || segments[2] !== '_git') return null;
   const [organization, project, , repository] = segments;
@@ -110,14 +115,13 @@ function readLegacySshProject(host: string, segments: readonly string[]): AzureR
  * source-owned `.../{collection}/{project}/_git/{repository}` route instead, with any configured
  * virtual-directory segments retained ahead of the collection.
  */
-function readServerHttpsProject(host: string, segments: readonly string[]): AzureRemoteProject | null {
+function readServerHttpsProject(webOrigin: string, segments: readonly string[]): AzureRemoteProject | null {
   if (segments.length < 4 || segments[segments.length - 2] !== '_git') return null;
   const repository = segments[segments.length - 1];
   const project = segments[segments.length - 3];
   const baseSegments = segments.slice(0, -3);
   const organization = baseSegments[baseSegments.length - 1];
   if (!organization || !project || !repository) return null;
-  const webOrigin = `https://${host}`;
   return {
     organization,
     project,
@@ -127,12 +131,21 @@ function readServerHttpsProject(host: string, segments: readonly string[]): Azur
   };
 }
 
-function readAzureRemoteProject(scheme: 'https:' | 'ssh:' | 'scp:', host: string, path: string): AzureRemoteProject | null {
+function readAzureRemoteProject(
+  scheme: 'https:' | 'ssh:' | 'scp:',
+  host: string,
+  path: string,
+  port: number | null,
+): AzureRemoteProject | null {
   const segments = path.split('/').filter(Boolean);
+  if (port !== null) {
+    if (scheme !== 'https:' || isAzureServicesHost(host)) return null;
+    return readServerHttpsProject(`https://${host}:${port}`, segments);
+  }
   if (scheme === 'https:') {
     return readCurrentHttpsProject(host, segments)
       ?? readLegacyHttpsProject(host, segments)
-      ?? readServerHttpsProject(host, segments);
+      ?? readServerHttpsProject(`https://${host}`, segments);
   }
   if (scheme === 'ssh:' || scheme === 'scp:') {
     return readCurrentSshProject(host, segments) ?? readLegacySshProject(host, segments);
@@ -164,9 +177,10 @@ export function readAzureDevopsProviderBaseContext(baseUrl: string): AzureProvid
     return null;
   }
   if (parsed.protocol !== 'https:') return null;
-  if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
 
   const host = parsed.hostname.toLowerCase();
+  if (parsed.port && isAzureServicesHost(host)) return null;
   const segments = parsed.pathname.split('/').filter(Boolean);
   if (host === 'dev.azure.com') {
     if (segments.length !== 1 || !isSafeNameWithOwnerSegment(segments[0])) return null;
@@ -224,11 +238,9 @@ export const azureDevopsHostingProviderAdapter: AzureDevopsScmHostingProviderAda
   detectRemote(input) {
     const parsed = parseScmRemoteUrl(input.remoteUrl);
     if (!parsed) return null;
-    // Every Azure DevOps base this adapter builds is `https://<host>` plus a path; a ported
-    // remote would be silently re-spelled without its port, so it is not this provider's.
-    if (parsed.syntax === 'url' && parsed.port !== null) return null;
     const scheme = parsed.syntax === 'scp' ? ('scp:' as const) : parsed.protocol;
-    const project = readAzureRemoteProject(scheme, parsed.host, parsed.path);
+    const port = parsed.syntax === 'scp' ? null : parsed.port;
+    const project = readAzureRemoteProject(scheme, parsed.host, parsed.path, port);
     if (!project) return null;
     return {
       id: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID,

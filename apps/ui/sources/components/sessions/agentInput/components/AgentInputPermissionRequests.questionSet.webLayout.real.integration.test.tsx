@@ -53,14 +53,16 @@ afterEach(async () => {
 });
 
 /** Two waiting questions in the real tray, the first one answered unless `answer` is false. */
-async function renderAnsweredSet(width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>) {
+async function renderQuestionTray(
+    width: number, roomPx: number, answer = true, answerUserAction?: () => Promise<void>, scene: 'set' | 'recommended' = 'set',
+) {
     // react-native-web reads its window from the document element, which jsdom leaves at zero.
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
     window.dispatchEvent(new Event('resize'));
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
-    await act(async () => { root!.render(<AppPaneProvider><QuestionTraySpecimen scene="set" roomPx={roomPx} answerUserAction={answerUserAction} /></AppPaneProvider>); });
+    await act(async () => { root!.render(<AppPaneProvider><QuestionTraySpecimen scene={scene} roomPx={roomPx} answerUserAction={answerUserAction} /></AppPaneProvider>); });
     // The card shows its question form a moment after it mounts; lay out the tray once its choices are there.
     const firstChoice = '[data-testid="ask-user-question.option:0:0"]';
     await vi.waitFor(async () => {
@@ -71,13 +73,33 @@ async function renderAnsweredSet(width: number, roomPx: number, answer = true, a
     return host;
 }
 
+describe('one waiting question in the composer tray', () => {
+    it('keeps the only Submit below the scroller and uses it to send the answer', async () => {
+        const sendAnswer = vi.fn(async () => {});
+        const container = await renderQuestionTray(390, 160, false, sendAnswer, 'recommended');
+        const submit = container.querySelector<HTMLElement>('[data-testid="ask-user-question.submit"]')!;
+        const foot = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.questionSend"]');
+        expect(container.querySelectorAll('[data-testid="ask-user-question.submit"]')).toHaveLength(1);
+        expect(foot?.contains(submit)).toBe(true);
+        expect(container.querySelector('[data-testid="question-group-progress"]')).toBeNull();
+        expect(submit.getAttribute('aria-disabled')).toBe('true');
+
+        await act(async () => { container.querySelector<HTMLElement>('[data-testid="ask-user-question.option:0:0"]')!.click(); });
+        const layout = await measureWebLayout(container, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });
+        expect(layout.rect('ask-user-question.submit').top).toBeGreaterThanOrEqual(layout.rect('agentInput.permissionRequests.scroll').bottom);
+        expect(layout.rect('ask-user-question.submit').receivesPointer).toBe(true);
+        await act(async () => { submit.click(); });
+        expect(sendAnswer).toHaveBeenCalledOnce();
+    });
+});
+
 describe('two waiting questions in the composer tray, as a browser lays them out', () => {
     it.each([
         { width: 1440, height: 900, roomPx: 520 },
         { width: 390, height: 844, roomPx: 520 },
         { width: 390, height: 844, roomPx: 300 },
     ])('keeps their one Send in view below the scrolled questions at $width wide with $roomPx px of room', async ({ width, height, roomPx }) => {
-        const container = await renderAnsweredSet(width, roomPx);
+        const container = await renderQuestionTray(width, roomPx);
         const layout = await measureWebLayout(container, { viewport: { width, height }, settle: (replay) => act(replay) });
         const questions = layout.rect('agentInput.permissionRequests.scroll');
         const send = layout.rect('question-group-send');
@@ -91,7 +113,7 @@ describe('two waiting questions in the composer tray, as a browser lays them out
     });
 
     it('stands the foot from the start, with nothing to send yet and no per-question send line', async () => {
-        const container = await renderAnsweredSet(390, 300, false);
+        const container = await renderQuestionTray(390, 300, false);
         const layout = await measureWebLayout(container, { viewport: { width: 390, height: 844 }, settle: (replay) => act(replay) });
         const questions = layout.rect('agentInput.permissionRequests.scroll');
         expect(layout.rect('question-group-progress').text).toBe('0 of 2 answered');
@@ -105,9 +127,9 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         // A sent answer leaves the tray and takes the set with it; an answer that fails keeps its question waiting,
         // so the outcome lands at the end of the set, out of view of the Send that sent it.
         const homeDown = async () => { throw new HappyError('The Home is unavailable', true, { code: 'http_error' }); };
-        const container = await renderAnsweredSet(390, 300, true, homeDown);
+        const container = await renderQuestionTray(390, 300, true, homeDown);
         const viewport = { width: 390, height: 844 };
-        await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        const before = await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
         const scroller = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.scroll"]')!;
         expect(scroller.scrollTop).toBe(0);
         await act(async () => { container.querySelector<HTMLElement>('[data-testid="question-group-send"]')!.click(); });
@@ -117,6 +139,8 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         expect(scroller.scrollTop).toBeGreaterThan(0);
         expect(outcome.top).toBeGreaterThanOrEqual(questions.top);
         expect(outcome.bottom).toBeLessThanOrEqual(questions.bottom);
+        expect(container.querySelector('[data-testid="question-group-summary"]')).toBeNull();
+        expect(layout.rect('question-group-send').bottom).toBeCloseTo(before.rect('question-group-send').bottom, 0);
         // The failed question is still there to answer again.
         expect(container.querySelector('[data-testid="question-group-send"]')).not.toBeNull();
     });

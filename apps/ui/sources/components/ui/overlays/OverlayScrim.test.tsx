@@ -2,7 +2,7 @@ import { readBrowserMaterialVariables, resolveBrowserMaterialPaint } from '@/dev
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Color from 'color';
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 
@@ -150,6 +150,10 @@ describe('native floating composer band', () => {
 
 describe('floating menu edge material', () => {
     it.each([0, 0.2, 1])('keeps both gradient endpoints within floating opacity %s', async (opacity) => {
+        // Native paints the fades; on the web the rows themselves fade through a mask.
+        const previousOS = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        onTestFinished(() => Object.defineProperty(Platform, 'OS', { configurable: true, value: previousOS }));
         const { FloatingOverlay } = await import('./FloatingOverlay');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
         const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');

@@ -17,6 +17,41 @@ const byKey = (items: readonly ProcessesItem[], key: string) =>
   items.find((item) => item.key === key);
 
 describe('buildMachineProcessesView', () => {
+  it('lists the scoped Session flat, shows its runner once and keeps MCP rows out of the idle fold', () => {
+    const answer = createProcessesAnswer();
+    const [session] = answer.owners;
+    session.members.push(
+      processRow('mcp-direct', 'runner', { role: 'mcp_server' }),
+      processRow('mcp-idle-shell', 'runner', { role: 'tool_shell' }),
+      processRow('mcp-child', 'mcp-idle-shell', { role: 'mcp_server' }),
+      ...Array.from({ length: 10 }, (_, index) => processRow(`idle-${index}`, 'runner')),
+    );
+    const runnerRef = session.members.find(row => row.rowId === 'runner')!.ref;
+    const view = buildMachineProcessesView({ answer, scope: 'happier', sessionId: 'refactor',
+      sort: { key: 'cpu', direction: 'descending' }, readings: new Map([[runnerRef, { cpu: { state: 'warming' }, memory: { state: 'missing' } }]]) });
+    expect(view.items.filter(item => item.key === 'p:runner')).toHaveLength(1);
+    expect(byKey(view.items, 'o:session:refactor')).toBeUndefined();
+    // The Session's owner is not a row, but the view hands it back for Stop and Kill tree.
+    expect(view.sessionOwner?.key).toBe('o:session:refactor');
+    // A scoped reading travels on its process item, so the row can say Measuring… rather than a figure.
+    expect(byKey(view.items, 'p:runner')).toMatchObject({ reading: { cpu: { state: 'warming' }, memory: { state: 'missing' } } });
+    // The Session's own processes read as one list (lab r3 tab-live): no row nests under another.
+    expect(byKey(view.items, 'p:runner')).toMatchObject({ parentKey: null, hasChildren: false });
+    expect(byKey(view.items, 'p:mcp-direct')).toMatchObject({ parentKey: null });
+    expect(byKey(view.items, 'p:mcp-child')).toMatchObject({ parentKey: null });
+    expect(byKey(view.items, 'p:mcp-idle-shell')).toBeUndefined();
+    expect(view.items.some(item => item.kind === 'fold' && item.parentKey === null && item.group === 'happier')).toBe(true);
+    expect(byKey(view.items, 'o:service:website')).toMatchObject({ group: 'linked' });
+  });
+
+  it('keeps a linked owner\'s listeners on its one row, where a list draws no children', () => {
+    const answer = createProcessesAnswer({ owners: [{ rowId: 'terminal:t1', owner: { kind: 'terminal', terminalId: 't1', sessionId: 's1' },
+      state: 'running', totals: { memoryBytes: 2, cpuPercent: 0, processCount: 2 }, members: [processRow('zsh', 'terminal:t1'),
+        processRow('api', 'zsh', { ports: [{ port: 8787, inventoryEntryId: 'port-8787' }] })] }] });
+    const view = buildMachineProcessesView({ answer, scope: 'happier', sessionId: 's1', sort: { key: 'memory', direction: 'descending' } });
+    expect(byKey(view.items, 'o:terminal:t1')).toMatchObject({ group: 'linked', ports: [{ port: 8787, inventoryEntryId: 'port-8787' }] });
+  });
+
   it('keeps unknown CPU in app and search aggregates, while measured zero stays zero', () => {
     const answer = createProcessesAnswer({ owners: [], leftBehind: [], notHappier: [{ appGroup: 'Editor', members: [
       { name: 'Editor', appGroup: 'Editor', pid: 900, ref: 'editor', memoryBytes: 640 },

@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import ts from 'typescript';
 
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+
 import {
     AutomationIdV1Schema as canonicalAutomationIdV1Schema,
     AutomationConversationAdmitInputV1Schema as canonicalAutomationConversationAdmitInputV1Schema,
@@ -35,6 +37,10 @@ import type {
     AutomationResultDeliverySourceV1,
 } from './automations/index.js';
 import type { ProtocolComposableSchema } from './protocol/protocolFacade.js';
+import {
+    AutomationConversationTargetsListInputV1ProtocolSchema,
+    AutomationConversationTargetsListResultV1ProtocolSchema,
+} from '@happier-dev/protocol/automations/automationConversationTargetsV1';
 
 const source = {
     kind: 'automationResult',
@@ -79,6 +85,18 @@ const conversationAdmissionInput = {
 } as const;
 
 describe('Automation result-delivery public projection', () => {
+    it('projects the canonical conversation target page without an SDK parser or eligibility policy', async () => {
+        const publicAutomations = await import('./automations/index.js');
+        expect(publicAutomations.AutomationConversationTargetsListInputV1Schema)
+            .toBe(AutomationConversationTargetsListInputV1ProtocolSchema);
+        expect(publicAutomations.AutomationConversationTargetsListResultV1Schema)
+            .toBe(AutomationConversationTargetsListResultV1ProtocolSchema);
+        const page = { items: [{ automationId: 'workflow-1', label: 'Workflow', execution: { targetType: null, enabled: false } }], nextCursor: null };
+        expect(publicAutomations.AutomationConversationTargetsListInputV1Schema.parse({ cursor: null })).toEqual({ cursor: null });
+        expect(publicAutomations.AutomationConversationTargetsListResultV1Schema.parse(page)).toEqual(page);
+        expect(publicAutomations.AutomationConversationTargetsListResultV1Schema.safeParse({ ...page, recipe: 'private' }).success).toBe(false);
+    });
+
     it('declares the realm-neutral /automations package subpath', async () => {
         const packageJson = JSON.parse(
             await readFile(new URL('../package.json', import.meta.url), 'utf8'),
@@ -200,5 +218,17 @@ describe('Automation result-delivery public projection', () => {
         );
         expect(emitted.outputText).not.toContain('AutomationIdV1Schema:');
         expect(emitted.outputText).not.toMatch(/\b(?:Zod|_zod)\b/u);
+    });
+});
+
+describe('Workflow authoring reference factories', () => {
+    it('declare only the reference arm each factory builds', async () => {
+        const publicAutomations = await import('./automations/index.js');
+        expectTypeOf(publicAutomations.input).returns
+            .toEqualTypeOf<Extract<WorkflowValueReference, { kind: 'input' }>>();
+        expectTypeOf(publicAutomations.literal).returns
+            .toEqualTypeOf<Extract<WorkflowValueReference, { kind: 'literal' }>>();
+        expect(publicAutomations.input('topic', ['title'])).toEqual({ kind: 'input', name: 'topic', path: ['title'] });
+        expect(publicAutomations.literal(3)).toEqual({ kind: 'literal', value: 3 });
     });
 });

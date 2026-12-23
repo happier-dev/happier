@@ -3,18 +3,18 @@ import { ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, 
 import { RPC_METHODS } from '../../rpc/methods.js';
 
 
-export const REVIEW_COMMENT_ACTION_TITLES: Readonly<Record<ReviewCommentActionIdV1, string>> = Object.freeze({
-  'reviews.comments.create': 'Create review comment',
-  'reviews.comments.list': 'List review comments',
-  'reviews.comments.get': 'Get review comment',
-  'reviews.comments.transition': 'Transition review comment',
-  'reviews.comments.edit': 'Edit review comment',
-  'reviews.comments.reply': 'Reply to review comment',
-  'reviews.comments.redact': 'Redact review comment',
-  'reviews.comments.setDisposition': 'Set review comment disposition',
-  'reviews.comments.attachEvidence': 'Attach review comment evidence',
-  'reviews.comments.bulkTransition': 'Bulk transition review comments',
-  'reviews.comments.claimPublicationDispatch': 'Claim review comment publication dispatch',
+const REVIEW_COMMENT_ACTION_PRESENTATION: Readonly<Record<ReviewCommentActionIdV1, Readonly<{ title: string; titleKey?: string }>>> = Object.freeze({
+  'reviews.comments.create': { title: 'Create review comment' },
+  'reviews.comments.list': { title: 'List review comments' },
+  'reviews.comments.get': { title: 'Get review comment' },
+  'reviews.comments.transition': { title: 'Transition review comment' },
+  'reviews.comments.edit': { title: 'Edit review comment', titleKey: 'files.reviewComments.durable.editPromptTitle' },
+  'reviews.comments.reply': { title: 'Reply to review comment', titleKey: 'files.reviewComments.durable.replyPromptTitle' },
+  'reviews.comments.redact': { title: 'Redact review comment' },
+  'reviews.comments.setDisposition': { title: 'Set review comment disposition' },
+  'reviews.comments.attachEvidence': { title: 'Attach review comment evidence' },
+  'reviews.comments.bulkTransition': { title: 'Bulk transition review comments' },
+  'reviews.comments.claimPublicationDispatch': { title: 'Claim review comment publication dispatch' },
 });
 
 export const REVIEW_COMMENT_ACTION_SDK_METHODS: Readonly<Record<ReviewCommentActionIdV1, string>> = Object.freeze({
@@ -54,7 +54,7 @@ export const REVIEW_COMMENT_ACTION_SUMMARIES: Readonly<Record<ReviewCommentActio
   'reviews.comments.edit': 'Change the text of a review comment.',
   'reviews.comments.reply': 'Answer a review comment.',
   'reviews.comments.redact': 'Hide the text of a review comment that should not be shown, keeping its place in the review.',
-  'reviews.comments.setDisposition': 'Record what was decided about a review comment, such as whether it must be fixed.',
+  'reviews.comments.setDisposition': 'Record a reviewer suggestion with its reason, or save the disposition used by a Judge workflow.',
   'reviews.comments.attachEvidence': 'Add proof to a review comment, such as a failing test or a file reference.',
   'reviews.comments.bulkTransition': 'Move several review comments along in one step.',
   'reviews.comments.claimPublicationDispatch': 'Reserve review comments for posting to the pull request, so they are posted only once.',
@@ -68,7 +68,7 @@ export const REVIEW_COMMENT_ACTION_VOICE_EXAMPLES = {
   'reviews.comments.edit': '{"workspace":{"machineId":"machine-1","path":"/repo"},"commentId":"comment-1","expectedServerRevision":1,"expectedBodyVersion":1,"nextBody":"Check the cancellation path.","clientMutationId":"edit-1"}',
   'reviews.comments.reply': '{"workspace":{"machineId":"machine-1","path":"/repo"},"parentCommentId":"comment-1","expectedParentServerRevision":1,"body":"Added a regression test.","clientMutationId":"reply-1"}',
   'reviews.comments.redact': '{"workspace":{"machineId":"machine-1","path":"/repo"},"commentId":"comment-1","expectedServerRevision":1,"reason":"Contains private content.","clientMutationId":"redact-1"}',
-  'reviews.comments.setDisposition': '{"workspace":{"machineId":"machine-1","path":"/repo"},"commentId":"comment-1","expectedServerRevision":1,"disposition":"blocking","clientMutationId":"disposition-1"}',
+  'reviews.comments.setDisposition': '{"reviewId":"review-1","commentId":"comment-1","expectedServerRevision":1,"disposition":"suggest_fix","reason":"An empty list reaches the unguarded access.","clientMutationId":"disposition-1"}',
   'reviews.comments.attachEvidence': '{"workspace":{"machineId":"machine-1","path":"/repo"},"commentId":"comment-1","expectedServerRevision":1,"evidence":[{"kind":"reasoning","message":"Cancellation leaves the destination unchanged."}],"clientMutationId":"evidence-1"}',
   'reviews.comments.bulkTransition': '{"workspace":{"machineId":"machine-1","path":"/repo"},"commentIds":["comment-1"],"expectedServerRevisions":{"comment-1":1},"expectedState":"open","toState":"resolved","reason":"The regression test passes.","clientMutationId":"bulk-1"}',
 } as const satisfies Record<Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>, string>;
@@ -85,7 +85,7 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     id: actionId, approval: { result: actionId === 'reviews.comments.claimPublicationDispatch' ? 'required' : 'none' },
     ...(actionId === 'reviews.comments.claimPublicationDispatch' ? { irreversible: true as const } : {}),
     executionPlacement: 'account',
-    title: REVIEW_COMMENT_ACTION_TITLES[actionId],
+    ...REVIEW_COMMENT_ACTION_PRESENTATION[actionId],
     description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
     safety: isRead || isReversibleMutation ? 'safe' : 'danger',
     ...(isReversibleMutation ? { approvalPolicy: { agentDefault: 'authority' as const } } : {}),

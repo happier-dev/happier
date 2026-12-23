@@ -40,22 +40,20 @@ export async function finalizeTeamOAuthAdmissionInTx(
     }>,
 ): Promise<TeamOAuthAdmissionResult> {
     await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
-    const [team, connection, membership] = await Promise.all([
-        tx.team.findUnique({
-            where: { id: input.teamId },
-            select: { admissionMode: true, archivedAt: true },
-        }),
-        input.connectionId
-            ? readTeamIdentityConnectionInTx(tx, { id: input.connectionId, teamId: input.teamId })
-            : Promise.resolve(null),
-        tx.teamMembership.findUnique({
-            where: { teamId_accountId: { teamId: input.teamId, accountId: input.accountId } },
-            select: {
-                status: true,
-                account: { select: { status: true } },
-            },
-        }),
-    ]);
+    const team = await tx.team.findUnique({
+        where: { id: input.teamId },
+        select: { admissionMode: true, archivedAt: true },
+    });
+    const connection = input.connectionId
+        ? await readTeamIdentityConnectionInTx(tx, { id: input.connectionId, teamId: input.teamId })
+        : null;
+    const membership = await tx.teamMembership.findUnique({
+        where: { teamId_accountId: { teamId: input.teamId, accountId: input.accountId } },
+        select: {
+            status: true,
+            account: { select: { status: true } },
+        },
+    });
     if (!team || team.archivedAt !== null) return { status: "unavailable" };
     if (input.connectionId !== null && (connection?.status !== "ready"
         || connection.connection.state !== "connected"
@@ -102,29 +100,27 @@ export async function finalizeTeamOAuthAdmissionInTx(
     }
     if (team.admissionMode === "provisioned") {
         if (source.kind !== "team_provisioned_identity") return { status: "admission_required" };
-        const [identity, providerInstance] = await Promise.all([
-            tx.teamProvisionedIdentity.findUnique({
-                where: { id: source.provisionedIdentityId },
-                select: {
-                    id: true,
-                    state: true,
-                    boundAccountId: true,
-                    source: {
-                        select: {
-                            id: true,
-                            teamId: true,
-                            kind: true,
-                            teamIdentityConnectionId: true,
-                            githubAppInstallationId: true,
-                        },
+        const identity = await tx.teamProvisionedIdentity.findUnique({
+            where: { id: source.provisionedIdentityId },
+            select: {
+                id: true,
+                state: true,
+                boundAccountId: true,
+                source: {
+                    select: {
+                        id: true,
+                        teamId: true,
+                        kind: true,
+                        teamIdentityConnectionId: true,
+                        githubAppInstallationId: true,
                     },
                 },
-            }),
-            tx.identityProviderInstance.findUnique({
-                where: { id: input.providerInstanceId },
-                select: { kind: true, githubAppInstallationId: true },
-            }),
-        ]);
+            },
+        });
+        const providerInstance = await tx.identityProviderInstance.findUnique({
+            where: { id: input.providerInstanceId },
+            select: { kind: true, githubAppInstallationId: true },
+        });
         const sourceMatchesProvider = identity?.source.kind === "workos_directory"
             ? identity.source.teamIdentityConnectionId === input.connectionId
             : identity?.source.kind === "github_organization"

@@ -54,7 +54,7 @@ import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { machineSecretGrantTestKeys, publishedMachineInstallationRow, readMachineSecretGrantTestSeedForIdentity, serveHomeIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const sourceFixtures: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>[] = [];
 const bindingGrantRef = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
@@ -118,6 +118,7 @@ it.each([
     const requesterToken = `header.${Buffer.from(JSON.stringify({ sub: 'requester', fixture })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(47);
     const enrolledReadAccess = readAccessChild && mode === 'e2ee';
+    if (enrolledReadAccess) serveHomeIdentity('srv_bindings_read_access');
     const serverId = enrolledReadAccess ? 'srv_bindings_read_access' : 'home';
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
         type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey,
@@ -293,6 +294,10 @@ it.each([
         return { status: 404, data: {} };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+        if (url === `${serverHttpBaseUrl}/v1/machines/read-batch` && enrolledReadAccess) return { status: 200, data: { results: [{
+            machineId: controller.machineId, status: 'found', machine: publishedMachineInstallationRow({ installation: controller,
+                owner: { accountId: 'owner', displayName: 'Owner' },
+                boundBy: { homeId: serverId, accountId: 'owner', contentRoot: deriveAccountContentRootV2(machineKey) } }) }] } };
         expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
         if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') throw new Error('Expected protected Artifact');
         artifactWrites.push(body.id);
@@ -1048,6 +1053,7 @@ it('allows a PAT with admitted accountArtifacts to prepare non-secret bindings w
         if (url.includes(`/v1/deployments/environments/${environment.id}`)) {
             return { status: 200, data: { ok: true, environment, targetLinks: targetLinkHeaders } };
         }
+        if (url.includes('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
         if (url.includes('/v1/features/authenticated')) {
             return { status: 200, data: { features: {}, capabilities: {} } };
         }

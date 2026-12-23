@@ -10,6 +10,7 @@ import type { core } from 'zod/mini';
 export async function executeMachineGuardAction(input: Readonly<{
   actionId: MachineGuardActionId; input: unknown; serverId: string;
   assertCurrent: () => Promise<void>;
+  assertDisclosureCurrent?: () => Promise<void>;
   call: (request: Readonly<{ machineId: string; method: string; input: unknown; timeoutMs?: null }>) => Promise<unknown>;
 }>): Promise<unknown> {
   const request = MACHINE_GUARD_ACTION_INPUT_SCHEMAS[input.actionId].parse(input.input);
@@ -17,6 +18,7 @@ export async function executeMachineGuardAction(input: Readonly<{
   const spec = await loadActionSpecAsync(input.actionId);
   if (!spec) throw new Error(`Unknown action spec: ${input.actionId}`);
   const raw = await executeCapturedMachineAction({ actionId: input.actionId, assertCurrent: input.assertCurrent,
+    assertDisclosureCurrent: input.assertDisclosureCurrent ?? input.assertCurrent,
     invoke: options => input.call({ machineId: request.machineId, method: spec.bindings!.rpcMethod!,
       input: { ...request, serverId: input.serverId }, ...options,
       ...(resolveMachineGuardOperationTimeoutMs(input.actionId) === null ? { timeoutMs: null } : {}) }) });

@@ -39,6 +39,7 @@ import { admitRequesterSessionBootstrap } from '@/daemon/sessionEncryption/reque
 import { createMachineSessionDirectTargetTransport, createMachineSessionTargetPreparation } from './sessionServerStartLifecycleAdapter';
 import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ResolveRequesterSessionRuntimeContext, RequesterSessionRuntimeContext, AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readDefaultSessionIdFromRpcInput } from './registerActionSpecRpcHandlers';
@@ -53,6 +54,8 @@ import type { createSessionHandoffPrepareTargetJobStore } from '@/session/handof
 import type { SessionHandoffPrepareTargetResultGetSuccessResponse } from '@happier-dev/protocol';
 import { createWorkflowRequesterCustody, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import { sessionControlUnavailable, sessionControlThrownFailure } from '@/session/shared/sessionControlFailure';
+import { isScopedHandoffSessionContinuationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 
 function matchesPreparedHandoffNativeTarget(
     input: Pick<SpawnSessionOptions, 'agentTarget' | 'backendTarget' | 'directory' | 'resume' | 'transcriptStorage' | 'runtimeDescriptorV1'>,
@@ -183,6 +186,27 @@ export type SessionHandoffRequesterBootstrapBoundary = Readonly<{
     readActiveHandoffPrepareJob?(jobId: string): Promise<void> | undefined;
 }>;
 
+/** Rebuild the HTTP port for the accepted target using its own installation. */
+async function projectScopedHandoffTargetTransport(
+    context: RpcHandlerContext,
+    boundary: SessionHandoffRequesterBootstrapBoundary | undefined,
+): Promise<RpcHandlerContext | null> {
+    const { callerInputAuthorization: authorization, machineAdmission: admission, verifyMachineAdmissionCurrent } = context;
+    if (!authorization || !admission || !verifyMachineAdmissionCurrent || !boundary?.readInstallation) return null;
+    const { binding } = authorization;
+    if (admission.actorAccountId !== binding.accountId || admission.custodianAccountId !== binding.custodianAccountId
+        || admission.machineId !== binding.machineId || admission.installationId !== binding.installationId) return null;
+    const [current, homeId] = await Promise.all([boundary.readInstallation(), boundary.getObservedServerIdentityId()]);
+    if (!current || !homeId || current.machineId !== admission.machineId
+        || current.identity.installationId !== admission.installationId) return null;
+    const projected = await projectExternalActionRequesterHttpAuthorization({
+        authorization, serverId: boundary.serverId, serverIdentityId: homeId, serverHttpBaseUrl: boundary.serverHttpBaseUrl,
+        target: binding.target, installationId: current.identity.installationId, privateKey: current.identity.privateKey,
+        rootAdmitted: true, isCurrent: verifyMachineAdmissionCurrent, signal: context.signal,
+    });
+    return projected ? { ...context, callerInputAuthorization: projected } : null;
+}
+
 /** Handoff ingress owns the private carriers; preflight reads never acquire persistent transfer custody.
  * A workspace capture keeps the admitted bootstrap for the capture owner to dispose on release. */
 export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
@@ -234,7 +258,7 @@ export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
     try {
         const observedServerIdentityId = await boundary.getObservedServerIdentityId() ?? '';
         if (capture && context.callerInputAuthorization) {
-            captureAccount = await custody.admitted.projectHandoffCaptureAccountContext(
+            captureAccount = await custody.admitted.projectRetainedActionAccountContext(
                 context.callerInputAuthorization, observedServerIdentityId, context.signal);
         }
         const authorization = context.callerInputAuthorization
@@ -325,6 +349,14 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
                 lifecycleInput = parsed.data.input;
             }
             const replay = lifecycleInput && typeof lifecycleInput === 'object' ? Reflect.get(lifecycleInput, 'replay') : undefined;
+            const scopedBinding = context.callerInputAuthorization?.binding;
+            if (scopedBinding && isScopedHandoffSessionContinuationV1(scopedBinding)) {
+                if (!await readAdmittedHandoffTargetSessionId(method, lifecycleInput, context, params.readHandoffPrepareAuthorization)) {
+                    return sessionControlUnavailable('session.handoff.requester.binding');
+                }
+                const projected = await projectScopedHandoffTargetTransport(context, params.requesterBootstrapBoundary);
+                return projected ? await handler(input, projected) : sessionControlUnavailable('session.handoff.requester.transport');
+            }
             const sessionId = readDefaultSessionIdFromRpcInput(lifecycleInput)
                 ?? (replay && typeof replay === 'object' && typeof Reflect.get(replay, 'previousSessionId') === 'string'
                     ? String(Reflect.get(replay, 'previousSessionId')).trim() : undefined)
@@ -471,7 +503,12 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
         }
         let custody: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>>;
         try { custody = await admitRequesterSessionBootstrap({ bootstrap: requesterBootstrap, boundary, context }); }
-        catch { custody = null; }
+        catch (error) {
+            if (!context.signal.aborted && readActionErrorCodeV1(error)) {
+                return sessionControlThrownFailure(error, 'session.requester_bootstrap.custody');
+            }
+            custody = null;
+        }
         if (!custody) return { ok: false, errorCode: context.signal.aborted ? 'cancelled' : 'target_unavailable',
             error: context.signal.aborted ? 'cancelled' : 'target_unavailable' };
         if (parsed.data.scope === 'workflow_trigger') {
@@ -598,6 +635,7 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
     requireSessionCreationOutcome?: boolean;
     requesterSessionRuntime?: RequesterSessionRuntimeOwner;
     handoffTargetResume?: Readonly<{ prepareJobStore: ReturnType<typeof createSessionHandoffPrepareTargetJobStore>; machineId?: string }>;
+    requesterBootstrapBoundary?: SessionHandoffRequesterBootstrapBoundary;
 }>): void {
     const settlePrimaryFreshSpawn = async (response: unknown): Promise<unknown> => {
         if (!response || typeof response !== 'object' || (response as { type?: unknown }).type !== 'success') {
@@ -747,8 +785,14 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
             }
         }
         const admission = context?.machineAdmission;
+        const scopedHandoff = binding && isScopedHandoffSessionContinuationV1(binding);
+        if (scopedHandoff) {
+            const projected = resumeContext && await projectScopedHandoffTargetTransport(resumeContext, params.requesterBootstrapBoundary);
+            if (!projected) return projectDaemonSpawnUnavailable('requester_machine_admission_unavailable', 'Requester Machine admission unavailable');
+            resumeContext = projected;
+        }
         const foreignResume = admission && admission.actorAccountId !== admission.custodianAccountId
-            && !context.requesterSessionBootstrap;
+            && !context.requesterSessionBootstrap && !scopedHandoff;
         if (foreignResume && (parsed.data.type !== 'resume-session' || !parsed.data.sessionId)) {
             return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable');
         }

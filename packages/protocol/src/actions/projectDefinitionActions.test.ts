@@ -41,7 +41,12 @@ describe('project definition Actions', () => {
     expect(update.cli?.commands[0]?.path).toEqual(['project', 'manifest', 'update']);
     expect(update.safety).toBe('danger');
     expect(isApprovalRequiredByActionsSettings('projects.manifest.update', { v: 1, actions: {} }, { surface: 'agent' })).toBe(true);
-    expect(isApprovalRequiredByActionsSettings('projects.manifest.update', { v: 1, actions: {} }, { surface: 'ui', authority: 'present_user' })).toBe(true);
-    expect(isApprovalRequiredByActionsSettings('projects.manifest.update', { v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.manifest.update': ['ui'] } }, { surface: 'ui', authority: 'present_user' })).toBe(false);
+    const ownPress = { actionId: update.id, spec: update, context: { surface: 'ui', authority: 'present_user' } } as const;
+    expect(resolveActionApprovalRouting({ ...ownPress, settings: { v: 1, actions: {} } }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    const waived = resolveActionApprovalRouting({ ...ownPress,
+      settings: { v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.manifest.update': ['ui'] } } });
+    expect(waived.required).toBe(false);
+    expect(waived.uiConfirmationRequired).toBeUndefined();
   });
 });

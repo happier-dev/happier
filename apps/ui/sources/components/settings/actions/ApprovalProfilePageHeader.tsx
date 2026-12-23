@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
-import { Stack, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
@@ -14,38 +14,40 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions
 import { HEADER_ACTIONS_GAP_PX, PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { t } from '@/text';
 
-import { confirmDeleteApprovalProfile, createApprovalProfileFromStart, renameApprovalProfile, setApprovalProfileMachineDefault,
+import { confirmDeleteApprovalProfile, renameApprovalProfile, setApprovalProfileMachineDefault,
     type ApprovalProfileWriter } from './approvalProfileWrites';
+import { showNewApprovalProfile } from './profile/NewApprovalProfileModal';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useApprovalProfileMachineNames } from './useApprovalProfileMachineNames';
 import { useApprovalProfileAudience } from './useApprovalProfileAudience';
 import { joinList } from '@/utils/text/joinList';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 const stylesheet = StyleSheet.create(() => ({
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: HEADER_ACTIONS_GAP_PX },
 }));
 
 /**
- * A profile's page head: its name and what it changes, then the Machines where it is my Sessions' default. Its owner
+ * A profile's page head: its name and what it does with Actions it doesn't list. Its owner
  * shares it (the Artifact share sheet owns grants) and keeps Rename and Delete in "…". Someone it was shared with sees
  * who shared it and what they may do; a person who can only use it duplicates it to change it.
  * A deleted or unknown profile says so instead of showing an Actions list it cannot edit.
  */
 export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePageHeader(props: Readonly<{
     profileRow: ReadableApprovalProfileV1 | null;
-    machineApprovalProfiles: Readonly<Record<string, string>> | undefined;
+    /** A built-in profile has no saved row: it can only be copied. */
+    builtIn?: ApprovalProfileV1 | null;
+    /** The profile with its unsaved edits, for what it does with Actions it doesn't list. */
+    edited?: ApprovalProfileV1 | null;
     write: ApprovalProfileWriter;
     machineChip: React.ReactNode;
 }>) {
     const router = useRouter();
-    const { profileRow, write } = props;
-    // The profile's Automations read its own Home: the Account this settings page belongs to.
-    const serverId = useActiveServerAccountScope()?.serverId;
-    const profile = profileRow?.profile ?? null;
-    const title = profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
-    const screenOptions = React.useMemo(() => ({ headerTitle: title }), [title]);
+    const { builtIn, profileRow, write } = props;
+    const profile = profileRow?.profile ?? builtIn ?? null;
+    const title = !profileRow && builtIn ? builtInApprovalProfileTitle(builtIn.id) ?? builtIn.name : profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
     const access = profileRow?.access ?? null;
     const isOwner = access === 'owner';
     const manages = isOwner || access === 'admin';
@@ -63,11 +65,13 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
             artifactId: profileRow.id, name: profileRow.profile.name, linkPath: buildApprovalProfileSettingsRoute(profileRow.id),
             kindLabel: t('workflows.triggers.guided.profile.title'), description: t('workflows.triggers.guided.profile.shareDescription') });
     }, [profileRow]);
-    const duplicate = React.useCallback(async () => {
-        if (!profileRow) return;
-        const created = await createApprovalProfileFromStart(write, profileRow.profile);
-        if (created) router.push(buildApprovalProfileSettingsRoute(created.id));
-    }, [profileRow, router, write]);
+    const duplicate = React.useCallback(() => {
+        if (!profile) return;
+        showNewApprovalProfile({ profileRows: [], write,
+            // The built-in profile is a rule, not a list: a copy of it starts from today's read Actions.
+            ...(profileRow ? { copyOf: profile } : { start: 'readOnly' as const }),
+            onCreated: (created) => router.push(buildApprovalProfileSettingsRoute(created.id)) });
+    }, [profile, profileRow, router, write]);
     // Its owner reads who it is shared with from the profile's own grant roster; nothing reads defaults back from a
     // profile (Plan 03 R19), so the line names its audience only.
     const audience = useApprovalProfileAudience(manages ? profileRow?.id ?? null : null);
@@ -82,11 +86,11 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     ], [changes, manages, profileRow, sharedWith]);
     return (
         <>
-            <Stack.Screen options={screenOptions} />
             <PageHeader
                 testID="settings-actions:approval-profile-page:header"
                 title={title}
-                description={profile ? t('workflows.triggers.guided.profile.pageDescription')
+                description={profile && !profileRow ? t('approvalProfilePage.readOnlyDescription')
+                    : profile ? t((props.edited ?? profile).unlistedDefault === 'off' ? 'approvalProfilePage.offDescription' : 'approvalProfilePage.inheritDescription')
                     : t('workflows.triggers.guided.profile.notFoundDescription')}
                 {...(meta ? { meta } : {})}
                 actions={profile && (manages || !changes || props.machineChip) ? (
@@ -96,16 +100,30 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
                                 title={t('workflows.triggers.guided.profile.share')} onPress={share} />
                         ) : changes ? null : (
                             <SectionActionButton testID="settings-actions:approval-profile-page:duplicate" icon="copy"
-                                title={t('workflows.triggers.guided.profile.duplicateToChange')} onPress={() => { void duplicate(); }} />
+                                title={t('approvalProfilePage.startCopy')} onPress={duplicate} />
                         )}
                         {props.machineChip}
                     </View>
                 ) : undefined}
                 menu={profile && menu.length > 0 ? <PageHeaderMenu testID="settings-actions:approval-profile-page:menu" actions={menu} /> : undefined}
             />
-            {profile ? <ApprovalProfileDefaultOn profile={profile} machineApprovalProfiles={props.machineApprovalProfiles} write={write} /> : null}
-            {profile && serverId ? (
-                <SubjectTriggersSection subject={{ kind: 'approvalProfile', serverId, profileId: profile.id }} subjectName={profile.name} />
+        </>
+    );
+});
+
+/** Beneath a profile's rules: the Machines where it is my Sessions' default, and the Automations that watch it. */
+export const ApprovalProfilePageFooter = React.memo(function ApprovalProfilePageFooter(props: Readonly<{
+    profile: ApprovalProfileV1;
+    machineApprovalProfiles: Readonly<Record<string, string>> | undefined;
+    write: ApprovalProfileWriter;
+}>) {
+    // The profile's Automations read its own Home: the Account this settings page belongs to.
+    const serverId = useActiveServerAccountScope()?.serverId;
+    return (
+        <>
+            <ApprovalProfileDefaultOn profile={props.profile} machineApprovalProfiles={props.machineApprovalProfiles} write={props.write} />
+            {serverId ? (
+                <SubjectTriggersSection subject={{ kind: 'approvalProfile', serverId, profileId: props.profile.id }} subjectName={props.profile.name} />
             ) : null}
         </>
     );

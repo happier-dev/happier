@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import { admitAccountWritePolicy, AutomationOccurrenceKeyV1Schema, createAccountScopedCryptoMaterialSnapshotV1, sealAutomationConversationReplyContextStoredEnvelopeV1 } from "@happier-dev/protocol";
 
@@ -109,5 +109,27 @@ describe("Automation reply-handoff dispatchability", () => {
             facts: facts(),
             mode: "e2ee",
         })).toBe("immutableHandoffInvalid");
+    });
+
+    it("validates plain Workflow resultEnvelope via serializedEnvelope without re-copying outer PluginJsonValueV2", () => {
+        const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: "plain",
+            binding: { v: 1, purpose: "final_result", accountId: ACCOUNT_ID, runId: "run-1" },
+            finalResult: {
+                kind: "happier.workflow-final-result.v1",
+                result: { kind: "text", value: "Reply from the Workflow" },
+                producerInvocation: { recordId: "prompt-invocation" },
+            },
+        }));
+        const protoSpy = vi.spyOn(Object, "getPrototypeOf");
+        try {
+            expect(classifyAutomationReplyHandoffDispatchability({
+                facts: facts({ resultEnvelope, replyContextEnvelope: envelope("replyContext"), workflowCustodyState: "settled" }),
+                mode: "plain",
+            })).toBe("dispatchable");
+            expect(protoSpy.mock.calls.some(([obj]) => obj !== null && typeof obj === "object" && "producerInvocation" in obj)).toBe(false);
+        } finally {
+            protoSpy.mockRestore();
+        }
     });
 });

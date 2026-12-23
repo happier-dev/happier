@@ -33,6 +33,9 @@ describe('organization Home profile selection writes', () => {
       expect((await useServerProfile(previous.id)).id).toBe(previous.id);
       Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","home":{"url":"https://company.example","locked":true}}') });
       expect((await addServerProfile({ name: 'company', serverUrl: 'https://company.example/', webappUrl: 'https://company.example', use: true })).serverUrl).toBe('https://company.example/');
+      // Replacing the mandated Home removes its entry and saves the same address again.
+      expect(await removeServerProfile('company', { force: true })).toMatchObject({ active: null });
+      expect((await setServerProfileEndpointsById({ id: 'custom', serverUrl: 'https://company.example', webappUrl: 'https://company.example', use: true })).id).toBe('custom');
     });
   });
 

@@ -1,6 +1,6 @@
 import type { TransportHandler } from '@/agent/transport/TransportHandler';
 import { isPureJsonObjectOrArrayStdoutFilter } from '@/agent/transport/utils/jsonStdoutFilter';
-import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 const preparsedAcpFrames = new WeakMap<Uint8Array, unknown>();
 

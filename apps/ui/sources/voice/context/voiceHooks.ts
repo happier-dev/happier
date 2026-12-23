@@ -14,6 +14,7 @@ import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/rea
 import { storage } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { VOICE_CONFIG } from '@/voice/runtime/voiceConfig';
+import { recordActiveVoiceSpokenRequestObserved } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { getVoiceContextSinkForSession } from '@/voice/context/getVoiceContextSinkForSession';
 import type { VoiceContextSink } from '@/voice/context/VoiceContextSink';
 import { resolveEffectiveVoiceTargetState } from '@/voice/context/resolveEffectiveVoiceTargetState';
@@ -310,7 +311,7 @@ export const voiceHooks = {
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
     const sessionId = address.sessionId;
-    const sink = getVoiceContextSinkForSession(sessionId);
+    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
@@ -321,6 +322,9 @@ export const voiceHooks = {
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
     reportSession(sink, address);
+    recordActiveVoiceSpokenRequestObserved(
+      requestKind === 'user_action' ? `user_action:${sessionId}:${requestId}` : `permission:${sessionId}:${requestId}`,
+    );
     const prefs = getVoiceContextPrefs(address);
     announceAssistantText(
       sink,
@@ -365,7 +369,7 @@ export const voiceHooks = {
     if (messages.length === 0) return;
     const sessionId = address.sessionId;
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
-    const sink = getVoiceContextSinkForSession(sessionId);
+    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
     const policy = resolvePolicy(address);
     const level = policy.level;
@@ -440,7 +444,7 @@ export const voiceHooks = {
     if (!address) return;
     const sessionId = address.sessionId;
     if (VOICE_CONFIG.DISABLE_READY_EVENTS) return;
-    const sink = getVoiceContextSinkForSession(sessionId);
+    const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 
     reportSession(sink, address);

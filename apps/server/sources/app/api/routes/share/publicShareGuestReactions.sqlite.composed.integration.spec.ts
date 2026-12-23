@@ -16,6 +16,7 @@ import { changePublicReviewDiscussionMessageInTx } from '@/app/discussions/mutat
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { MessageReactionMutationV1, MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -81,6 +82,50 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
         const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
         return { artifactId, lookupId, publicShare, viewerOrigin };
     }
+
+    it('carries a signed Plain owner expression through the guest page and refuses anonymous expressions', async () => {
+        const { id: ownerId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const link = await createPlainReviewLink(app, ownerId);
+            const url = `/v1/public-shares/${link.lookupId}`;
+            const guest = { host: new URL(link.viewerOrigin).host, 'x-public-share-guest-secret': 'G'.repeat(43) };
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guest })).statusCode).toBe(200);
+            const expression = {
+                t: 'expression',
+                attachment: {
+                    v: 1, instanceId: crypto.randomUUID(), attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'ready',
+                    value: { kind: 'pack_asset', packId: 'review-stickers', assetId: 'ready', version: '2', label: 'Ready' },
+                    presentation: { label: 'Ready', typeLabel: 'Sticker' },
+                },
+            };
+            const reviewContent = (name: string, parts: unknown[]) => ({ t: 'plain', v: { v: 1, parts, publicReview: { name } } });
+            const guestPost = (parts: unknown[]) => app.inject({
+                method: 'POST', url: `${url}/comments`, headers: guest,
+                payload: { localId: crypto.randomUUID(), content: reviewContent('Guest', parts) },
+            });
+            const guestExpression = reviewContent('Guest', [expression]);
+            expect((await guestPost([expression])).statusCode).toBe(400);
+            const parent = await guestPost([{ t: 'text', text: 'Ready to ship?' }]);
+            expect(parent.statusCode, parent.body).toBe(200);
+            const replyTo: string = parent.json().comment.id;
+            expect((await app.inject({ method: 'PATCH', url: `${url}/comments/${replyTo}`, headers: guest,
+                payload: { content: guestExpression } })).statusCode).toBe(400);
+            const replyAsOwner = (content: ReturnType<typeof reviewContent>) => app.inject({
+                method: 'POST', url: `/v1/public-shares/${link.publicShare.id}/review-comments`, headers: { 'x-test-user-id': ownerId },
+                payload: { artifactId: link.artifactId, comment: { localId: crypto.randomUUID(), replyTo, content } },
+            });
+            const mention = { t: 'mention', participant: { kind: 'account', accountId: ownerId } };
+            expect((await replyAsOwner(reviewContent('Owner', [mention]))).statusCode).toBe(400);
+            const content = reviewContent('Owner', [expression]);
+            const reply = await replyAsOwner(content);
+            expect(reply.statusCode, reply.body).toBe(200);
+            const commentId: string = reply.json().comment.id;
+            const page = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guest });
+            expect(page.statusCode, page.body).toBe(200);
+            expect(page.json().comments).toHaveLength(2);
+            expect(page.json().comments).toContainEqual(expect.objectContaining({ id: commentId, author: 'owner', replyTo, content }));
+        });
+    });
 
     it.each(['plain', 'e2ee'] as const)('keeps Account reaction identities private through guest pages and mutations (%s)', async mode => {
         const ownerId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id

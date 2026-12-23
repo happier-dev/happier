@@ -6,6 +6,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
+import { holdApprovalProfileDraft, readApprovalProfileDraft } from './profile/approvalProfileDrafts';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -18,15 +19,21 @@ export async function executeActionPolicyWrite(
     input: ActionSettingsTargetWrite,
 ): Promise<ActionExecuteResult> {
     const result = 'ok' in input ? input : await execute('actions.policy.set', input);
-    if (!result.ok) alertActionExecutionFailure(result, {
-        fallbackMessage: t('profileChange' in input ? 'workflows.triggers.guided.profile.saveFailed' : 'common.requestFailed'),
-    });
+    if (!result.ok) {
+        const profileChange = 'profileChange' in input ? input.profileChange : undefined;
+        const creating = profileChange?.kind === 'create';
+        alertActionExecutionFailure(result, {
+            ...(creating ? { title: t('workflows.triggers.guided.profile.saveFailed') } : {}),
+            fallbackMessage: t(profileChange && !creating ? 'workflows.triggers.guided.profile.saveFailed' : 'common.requestFailed'),
+        });
+    }
     return result;
 }
 
 /**
  * Submit one policy intent for the screen's target; mounted Action admission owns the Account and approval lifetime.
- * A profile target turns the intent into its held Artifact row and revision current at the press.
+ * A profile target turns a rule edit into its draft, which Save writes once; a whole `profileChange` (Save, rename,
+ * delete, Machine default) is written at once.
  */
 export function useActionPolicyWriter(
     target: ActionSettingsTarget = ACCOUNT_ACTION_SETTINGS_TARGET,
@@ -38,14 +45,22 @@ export function useActionPolicyWriter(
         let write: ActionSettingsTargetWrite;
         if ('ok' in input) write = input;
         else if (profileId === null) {
-            if ('sessionAttention' in input) throw new Error('approval_profile_unsupported_change');
+            if ('sessionAttention' in input || 'edit' in input) throw new Error('approval_profile_unsupported_change');
             write = input;
         } else {
             const account = normalizeActionsSettingsV1(getStorage().getState().settings.actionsSettingsV1);
+            const profileRows = getApprovalProfileCatalogRows(scope);
+            const draft = readApprovalProfileDraft(scope, profileId);
             const resolved = resolveActionSettingsTargetWrite({ target: { kind: 'profile', id: profileId }, account,
-                profileRows: getApprovalProfileCatalogRows(scope), input });
+                profileRows: draft ? profileRows.map(row => row.id === profileId ? { ...row, profile: draft.profile } : row) : profileRows,
+                input });
             // The profile screens offer only what a profile carries, so an unsupported intent is a screen defect.
             if (!resolved) throw new Error('approval_profile_unsupported_change');
+            const saved = profileRows.find(row => row.id === profileId);
+            if (scope && saved && !('profileChange' in input) && 'profileChange' in resolved && resolved.profileChange.kind === 'update') {
+                holdApprovalProfileDraft(scope, saved.profile, { ...resolved.profileChange.profile, id: profileId });
+                return { ok: true, result: null };
+            }
             write = resolved;
         }
         return executeActionPolicyWrite(execute, write);

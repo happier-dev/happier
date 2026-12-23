@@ -43,17 +43,11 @@ test('tests workflow keeps slow CI jobs above the observed timeout floor', async
   assert.match(uiUnitJob, /HAPPIER_UI_VITEST_PARTS:\s*["']16["']/);
   assert.match(uiIntegrationJob, /name:\s*UI Integration Tests[\s\S]*?timeout-minutes:\s*240\b/);
 
-  assert.match(
-    serverJob,
-    /name:\s*Server Tests \(unit \+ integration\)[\s\S]*?timeout-minutes:\s*45\b/,
-    'Server Tests should reserve enough time for dependency installation plus unit and integration suites',
-  );
-
-  assert.match(
-    stackJob,
-    /name:\s*Stack Tests \(unit \+ integration\)[\s\S]*?timeout-minutes:\s*45\b/,
-    'Stack Tests should reserve enough time for dependency installation plus unit and integration suites',
-  );
+  for (const [suite, job] of [['Server', serverJob], ['Stack', stackJob]]) {
+    const limit = Number(/^    timeout-minutes:\s*(\d+)\s*$/m.exec(job)?.[1]);
+    // Installing alone took 16 to 21 minutes, and the Server unit suite was cut off after another 28.
+    assert.ok(limit > 60, `${suite} Tests should reserve enough time for dependency installation plus unit and integration suites`);
+  }
 
   assert.match(
     installerSmokeWindowsJob,

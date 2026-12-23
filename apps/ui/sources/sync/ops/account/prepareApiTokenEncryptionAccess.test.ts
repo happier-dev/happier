@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { encodeBase64 } from '@/encryption/base64';
@@ -35,6 +38,33 @@ describe('trusted API token encryption preparation', () => {
         }
         const limited = await prepareApiTokenEncryptionAccess({ credentials, currentness, ...issuanceScope, restricted: true });
         expect(limited.encryptionAccess.v).toBe(1);
+    });
+
+    it('prepares exact Embed custody and standalone SDK access for an enrolled Account before switch-on', async () => {
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const recoverySecret = new Uint8Array(32).fill(7);
+        const targets = { sessions: ['chosen'], machines: [] };
+        const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            homeId: context.serverIdentityId, accountId: context.accountId, recoverySecret, randomBytes: getRandomBytes,
+        });
+        const currentness = {
+            mode: 'e2ee' as const, version: 1, updatedAt: 1, signingKeyFingerprint: 'signing',
+            accountScopedWriteV2At: null, signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey),
+            recipientEnvelopeReadiness: { status: 'available' as const },
+        };
+        const prepared = await prepareApiTokenEncryptionAccess({ credentials, currentness, ...issuanceScope, restricted: true, embed: { targets } });
+        try {
+            const access = prepared.encryptionAccess;
+            if (access.v !== 1 || !access.embedSessionRecipientPublicKey) throw new Error('Expected an Embed key');
+            expect(verifyEmbedSessionRecipientBindingV1({ binding: access.embedSessionRecipientBinding,
+                contentRoot: deriveAccountContentRootV2(recoverySecret), expected: { homeId: issuanceScope.serverIdentityId, accountId: issuanceScope.accountId,
+                    embedTokenId: issuanceScope.tokenId, recipientPublicKey: access.embedSessionRecipientPublicKey, targets } })).toBe(true);
+            const full = await prepareApiTokenEncryptionAccess({ credentials, currentness, ...issuanceScope });
+            try {
+                expect(full.encryptionAccess).toMatchObject({ v: 2, accountXWingPublicKey: signedXWingRecipient.binding.xWingDraft11Pk });
+            } finally { full.wrappingSecret.fill(0); }
+        } finally { prepared.wrappingSecret.fill(0); }
     });
 
     it('exports the same narrow content key from recovery-secret and data-key devices', async () => {

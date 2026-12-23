@@ -24,5 +24,6 @@
   "machineCrabbox.presentation.ready": "Готово",
   "machineCrabbox.presentation.unavailable": "Аккаунт недоступен",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox недоступен на этом компьютере",
-  "machineCrabbox.presentation.coordinatorDescription": "Серверы вашего координатора"
+  "machineCrabbox.presentation.coordinatorDescription": "Серверы вашего координатора",
+  "plugins.machine.crabbox.actions.install": "Установить Crabbox"
 }

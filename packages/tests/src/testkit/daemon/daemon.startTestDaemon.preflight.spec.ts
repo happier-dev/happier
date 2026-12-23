@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { platform, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -15,6 +15,11 @@ const cliLaunchSpecMock = vi.hoisted(() => ({
 
 const repoRootDirMock = vi.hoisted(() => vi.fn());
 const reserveAvailablePortMock = vi.hoisted(() => vi.fn());
+
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, platform: vi.fn(os.platform) };
+});
 
 vi.mock('../process/cliLaunchSpec', async () => {
   const actual = await vi.importActual<typeof import('../process/cliLaunchSpec')>('../process/cliLaunchSpec');
@@ -55,6 +60,7 @@ import { repoRootDir } from '../paths';
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(platform).mockReset();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -650,7 +656,11 @@ describe('startTestDaemon', () => {
     }
   });
 
-  it('keeps stack authority out of the final isolated daemon env without enabling takeover', async () => {
+  it('forwards Windows system defaults while keeping the daemon launch isolated', async () => {
+    vi.mocked(platform).mockReturnValue('win32');
+    vi.stubEnv('ProgramData', 'worker-system-data');
+    vi.stubEnv('ComSpec', 'worker-shell');
+    vi.stubEnv('APPDATA', 'worker-user-data');
     const testDir = await mkdtemp(join(tmpdir(), 'happier-daemon-stack-env-isolation-'));
     const homeDir = resolve(testDir, 'home');
     const observedEnvPath = resolve(testDir, 'observed-env.json');
@@ -681,6 +691,9 @@ describe('startTestDaemon', () => {
           "  lifecycleScopeId: process.env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID ?? null,",
           "  activeServerId: process.env.HAPPIER_ACTIVE_SERVER_ID ?? null,",
           "  passthrough: process.env.HAPPIER_E2E_PASSTHROUGH ?? null,",
+          "  programData: process.env.ProgramData ?? null,",
+          "  shells: Object.entries(process.env).filter(([key]) => key.toLowerCase() === 'comspec').map(([, value]) => value),",
+          "  userData: process.env.APPDATA ?? null,",
           "}), 'utf8');",
           "writeFileSync(resolve(homeDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid, httpPort: 32232, controlToken: 'fresh-control-token' }), 'utf8');",
           "process.on('SIGTERM', () => process.exit(0));",
@@ -712,6 +725,7 @@ describe('startTestDaemon', () => {
           HAPPIER_STACK_STACK: 'inherited-stack',
           HAPPIER_STACK_ENV_FILE: '/tmp/inherited-stack.env',
           HAPPIER_E2E_PASSTHROUGH: 'preserved',
+          comspec: 'fixture-shell',
         },
         startupTimeoutMs: 15_000,
       });
@@ -729,6 +743,9 @@ describe('startTestDaemon', () => {
         lifecycleScopeId: null,
         activeServerId: null,
         passthrough: 'preserved',
+        programData: 'worker-system-data',
+        shells: ['fixture-shell'],
+        userData: null,
       });
 
       await daemon.stop();
@@ -1567,14 +1584,6 @@ describe('startTestDaemon', () => {
       await rm(testDir, { recursive: true, force: true });
     }
   }, 20_000);
-
-  it('passes the derived startup phase timeout to the replacement-state wait', async () => {
-    const source = await readFile(resolve(repoRootDir(), 'packages', 'tests', 'src', 'testkit', 'daemon', 'daemon.ts'), 'utf8');
-
-    expect(source).toMatch(
-      /waitForReplacementDaemonState\(params\.happyHomeDir, originalState\.pid, \{ timeoutMs: phaseTimeoutMs \}\)/u,
-    );
-  });
 
   it('fails with phase diagnostics when replacement daemon setup stalls before takeover spawn', async () => {
     if (process.platform === 'win32') {

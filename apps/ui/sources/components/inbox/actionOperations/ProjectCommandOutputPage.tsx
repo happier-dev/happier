@@ -22,6 +22,7 @@ import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actio
 import { actionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
@@ -48,6 +49,10 @@ export type ProjectCommandOutputPageProps = CustomModalInjectedProps &
  * run is going or went and where, what runs, and the same retained terminal the wide row discloses.
  * The operation stays live while the page is open; Stop is the page's only action while it runs.
  */
+function selectMachineSentenceName(machine: Machine | null): string | null {
+  return machine ? getMachineSentenceName(machine) : null;
+}
+
 export const ProjectCommandOutputPage = React.memo(
   function ProjectCommandOutputPage(props: ProjectCommandOutputPageProps) {
     const { theme } = useUnistyles();
@@ -57,14 +62,12 @@ export const ProjectCommandOutputPage = React.memo(
     const attachment = operation
       ? readActionOperationOutputAttachment(operation.snapshot)
       : null;
-    const target = useServerScopedMachine(
+    const targetMachineName = useServerScopedMachine(
       attachment?.serverId ?? props.serverId,
       attachment?.machineId ?? '',
+      selectMachineSentenceName,
     );
-    const machineName =
-      (target ? getMachineSentenceName(target) : null) ??
-      attachment?.machineId ??
-      null;
+    const machineName = targetMachineName ?? attachment?.machineId ?? null;
     const presentation = presentProjectRun(operation ?? null, machineName, '');
     const workspaceRefs = useWorkspaceRefs();
     const projectName = React.useMemo(() => {

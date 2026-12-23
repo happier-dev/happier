@@ -6,6 +6,9 @@ import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.te
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 
 const source = 'c123456789012345678901234';
 const target = 'c123456789012345678901235';
@@ -194,6 +197,157 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(startedOn).toEqual(['own']);
   });
 
+  it("tells an Agent why a Run can't start in a Session shared with its person", async () => {
+    const effects: string[] = [];
+    const start = async (share: { accessLevel: string; canApprovePermissions: boolean } | null) => await createActionExecutor({
+      resolveSessionReference: async ({ sessionId, context }) => ({ kind: 'unique', address: { serverId: context.serverId ?? 'home', sessionId: sessionId! } }),
+      // Home keeps a Session's Machine with its owner, so a recipient reads the share and no placement.
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, share } }),
+      executionRunStart: async () => { effects.push('run'); return { runId: 'run', callId: 'call', sidechainId: 'call' }; },
+    }).execute('execution.run.start', cases.find(item => item.actionId === 'execution.run.start')!.input, agent);
+
+    expect(await start({ accessLevel: 'edit', canApprovePermissions: false })).toMatchObject({ ok: false,
+      errorCode: 'execution_run_not_allowed', details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    // The person's own Session without a readable Machine is a different problem and keeps its answer.
+    expect(await start(null)).toMatchObject({ ok: false, errorCode: 'unavailable' });
+    expect(effects).toEqual([]);
+  });
+
+  it.each([
+    ['execution.run.start', false],
+    ['execution.run.start', true],
+    ['subagents.delegate.start', false],
+    ['subagents.delegate.start', true],
+  ] as const)(
+    'starts only the selected Crew Run row through %s with custom Setup %s', async (actionId, customSetup) => {
+      const starts: unknown[] = [];
+      const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' } as const;
+      const purpose = { consumer, purpose: 'auth' };
+      const service = { pluginId: 'test.accounts', localId: 'auth' };
+      const chosenProfile = { service, accountId: 'requester-only' };
+      const executor = createActionExecutor({
+        readCrewRunSetupConnectedServiceFacts: async ({ context, agentTarget }) => {
+          expect(context.actionCaller).toMatchObject({ kind: 'session', sessionId: source });
+          expect(agentTarget.identity).toEqual(consumer);
+          return { purposes: [{ purpose, service, teamResource: null, target: null }] };
+        },
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async (sessionId, request, options) => {
+          starts.push({ sessionId, request, options });
+          return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+        },
+      });
+      const { agentStartContext } = agent;
+      if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+      const crewTarget = 'agent:happier.agent.claude/claude';
+      const setup = customSetup ? { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({
+        preferredAgentTargetKey: crewTarget,
+        connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account', account: chosenProfile } } }],
+        preferredModelSelection: { v: 1, updatedAt: 4, ref: { agentTargetKey: crewTarget, providerConnectionId: null, modelId: 'crew-model' } },
+        configuration: {
+          model: { value: null, updatedAtMs: 4 }, mode: { value: null, updatedAtMs: 4 },
+          permissionIntent: { value: null, updatedAtMs: 4 }, options: { reasoning_effort: { value: 'high', updatedAtMs: 4 } },
+        },
+      }) } : undefined;
+      const context: ActionExecutorContext = {
+        ...agent,
+        agentStartContext: {
+          ...agentStartContext,
+          availableAgentTargetKeys: [targetKey, crewTarget],
+          baseline: { ...agentStartContext.baseline, configuration: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            connectedServices: { v: 2, bindingsByServiceId: {
+              'parent/auth': { source: 'connected', profileId: 'parent-only' },
+            } },
+          } },
+          crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+            { rowId: 'review', label: 'Reviewer', as: 'subagent', job: 'Read the diff', instructions: 'Verify the changed behavior', setup },
+            { rowId: 'build', label: 'Builder', as: 'session', job: 'Make the change' },
+          ] },
+        },
+      };
+      const input = {
+        sessionId: source, instructions: 'Review the work', ...(actionId === 'execution.run.start' ? {
+          intent: 'delegate', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response',
+        } : {}),
+      };
+      expect(await executor.execute(actionId, { ...input, crewRowId: 'deleted-row' }, context))
+        .toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+      expect(await executor.execute(actionId, { ...input, crewRowId: 'build' }, context))
+        .toMatchObject({ ok: false, errorCode: 'crew_row_wrong_run_kind' });
+      expect(starts).toEqual([]);
+
+      const started = await executor.execute(actionId, { ...input, crewRowId: 'review' }, context);
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({
+        sessionId: source,
+        request: { intent: 'delegate', backendTarget: { kind: 'agent',
+          identity: customSetup ? { pluginId: 'happier.agent.claude', localId: 'claude' }
+            : { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        options: { startedCrewRow: { rowId: 'review', title: 'Reviewer', job: 'Read the diff',
+          instructions: 'Verify the changed behavior' } },
+      });
+      if (customSetup) {
+        expect(starts[0]).toMatchObject({ request: { modelSelection: { modelId: 'crew-model' },
+          sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high', updatedAt: 4 } } } } });
+        expect(starts[0]).not.toHaveProperty('request.childSelection');
+        expect(starts[0]).toHaveProperty('request.connectedServices', { v: 2, bindingsByServiceId: {
+          'test.accounts/auth': { source: 'connected', selection: 'profile', profileId: 'requester-only' },
+        } });
+        const cleared = await executor.execute(actionId, { ...input, crewRowId: 'review', connectedServices: null }, context);
+        expect(cleared, JSON.stringify(cleared)).toMatchObject({ ok: true });
+        expect(starts[1]).toHaveProperty('request.connectedServices', null);
+      } else {
+        expect(starts[0]).toHaveProperty('request.childSelection', 'agentDefault');
+      }
+      expect(starts[0]).not.toHaveProperty('request.crewRowId');
+      expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');
+    });
+
+  it('delegates by Role alone to the Crew row that Role fills, and refuses an engine-less Role outside the Crew as unavailable', async () => {
+    const starts: unknown[] = [];
+    const executor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (sessionId, request, options) => {
+        starts.push({ sessionId, request, options });
+        return { runId: 'role-run', callId: 'role-call', sidechainId: 'role-call' };
+      },
+    });
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const verifier: ResolvedRoleV1 = { roleId: 'verifier', name: 'Verifier', instructions: roleInstructionsFromTextV1('Verify'),
+      runsAs: { kind: 'background_run', intent: 'delegate' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true };
+    const context: ActionExecutorContext = {
+      ...agent,
+      agentStartContext: {
+        ...agentStartContext,
+        availableAgentTargetKeys: [targetKey],
+        roles: { verifier },
+        baseline: { ...agentStartContext.baseline, configuration: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        } },
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'verify', label: 'Verifier', as: 'subagent', job: 'Check the change', roleId: 'verifier' },
+        ] },
+      },
+    };
+    const input = { sessionId: source, instructions: 'Check the work' };
+
+    const started = await executor.execute('subagents.delegate.start', { ...input, roleId: 'verifier' }, context);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(starts).toEqual([expect.objectContaining({ options: expect.objectContaining({
+      startedCrewRow: expect.objectContaining({ rowId: 'verify' }) }) })]);
+
+    const outside = await executor.execute('subagents.delegate.start', { ...input, roleId: 'not-in-crew' },
+      { ...context, agentStartContext: { ...context.agentStartContext!, crew: undefined } });
+    expect(outside).toMatchObject({ ok: false });
+    expect(outside).not.toMatchObject({ errorCode: 'invalid_parameters' });
+    expect(starts).toHaveLength(1);
+  });
+
   it('carries attached Run placement even with unrestricted reach', async () => {
     const { executor, placementReads } = fixture('other');
     const item = cases.find(item => item.actionId === 'execution.run.start')!;
@@ -290,7 +444,7 @@ describe('Machine reach through existing Session Action targets', () => {
     ['session.message.reply', { sessionId: target, requestLocalId: 'request', reply: { kind: 'text', text: 'Done' } }],
     ['session.compact', { sessionId: target }],
     ['session.pendingInput.interruptAndRun', { sessionId: target, localId: 'pending' }],
-    ['session.fork', { parentSessionId: target, forkPoint: { type: 'latest' } }],
+    ['session.fork', { sessionId: target, forkPoint: { type: 'latest' } }],
     ['session.rollback', { sessionId: target, targetMessageId: 'message' }],
     ['session.checkpoint_code_rollback', { sessionId: target, turnId: 'turn' }],
     // Usage-limit recovery resumes the target Session's work; refresh restarts its runner;

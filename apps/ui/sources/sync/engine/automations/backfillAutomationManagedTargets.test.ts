@@ -53,10 +53,11 @@ describe('backfillAutomationManagedTargetsForAccount (W7-12)', () => {
             dispose: () => {},
             readBorrowedAccountEncryptionCurrentness: mocks.readBorrowedAccountEncryptionCurrentness,
         });
-        mocks.listAutomationDefinitionDetails.mockImplementation(async (_creds: unknown, input: { legacySessionLifecycleSelections?: boolean; managedTargetUnindexed?: boolean }) => {
+        mocks.listAutomationDefinitionDetails.mockImplementation(async (_creds: unknown, input: { legacySessionLifecycleSelections?: boolean; managedTargetUnindexed?: boolean; retainedPreviewEnrollments?: boolean }) => {
             if (input.legacySessionLifecycleSelections) {
                 return { automations: [], legacySessionLifecycleSelections: [], nextCursor: null };
             }
+            if (input.retainedPreviewEnrollments) return { automations: [], nextCursor: null };
             return {
                 automations: [
                     {

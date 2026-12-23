@@ -295,6 +295,13 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                     { label: t('homeGovernance.activity.fieldNotice'), from: genericValue(null), to: event.summary.notice },
                 ],
             };
+        case 'community_index.listing.purged':
+            return {
+                verb: t('homeGovernance.activity.communityListingPurged', { slug: event.summary.slug }),
+                area: t('homeGovernance.activity.areaCommunityIndex'),
+                changes: [{ label: t('homeGovernance.activity.fieldReason'), from: genericValue(null),
+                    to: `${event.summary.reason}${event.summary.version ? ` (${event.summary.version})` : ''}` }],
+            };
         case 'community_index.listing.restricted':
         case 'community_index.listing.restored':
         case 'community_index.report.dismissed':

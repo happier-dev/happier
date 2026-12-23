@@ -291,7 +291,7 @@ describe("deleteOwnedSession stored-content compatibility (SQLite)", () => {
         if (withEdge) {
             const now = new Date();
             const run = await db.automationRun.create({ data: {
-                accountId: 'owner', state: 'failed', originKind: 'direct', causeKind: null,
+                accountId: 'owner', linkedAccountId: 'owner', state: 'failed', originKind: 'direct', causeKind: null,
                 workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
                 scheduledAt: now, dueAt: now, finishedAt: now,
             } });

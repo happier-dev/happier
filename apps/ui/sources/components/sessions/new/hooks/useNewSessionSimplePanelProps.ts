@@ -39,6 +39,10 @@ function buildContentPopoverStaticSignature(config: AgentInputContentPopoverConf
         edgeIndicators: config.edgeIndicators ?? null,
         initialVisibility: config.initialVisibility ?? null,
         header: config.header ?? null,
+        // What the chip itself shows of the choice.
+        selectionIcon: config.selectionIcon ?? null,
+        selectionUnavailable: config.selectionUnavailable ?? null,
+        selectionAccessibilityLabel: config.selectionAccessibilityLabel ?? null,
     });
 }
 
@@ -68,6 +72,9 @@ function useStableContentPopoverConfig(
             config?.maxWidthCap,
             config?.scrollEnabled,
             config?.header,
+            config?.selectionIcon,
+            config?.selectionUnavailable,
+            config?.selectionAccessibilityLabel,
         ],
     );
     const onRequestCloseRef = useLatestRef(config?.onRequestClose);
@@ -174,6 +181,7 @@ export function useNewSessionSimplePanelProps(
         statusTrailingActions: params.statusTrailingActions,
         machineName: params.machineName,
         machinePopover,
+        onChooseWorkflowMachine: params.onChooseWorkflowMachine,
         selectedPath: params.selectedPath,
         onChangeDirectory: params.onChangeDirectory,
         showResumePicker: params.showResumePicker,
@@ -182,6 +190,7 @@ export function useNewSessionSimplePanelProps(
         isResumeSupportChecking: params.isResumeSupportChecking,
         useProfiles: params.useProfiles,
         selectedProfileId: params.selectedProfileId,
+        startAsLabel: params.startAsLabel,
         selectedMachineId: params.selectedMachineId,
         isTemporaryComputer: params.isTemporaryComputer,
         selectedMachineHomeDir: params.selectedMachineHomeDir,
@@ -260,7 +269,9 @@ export function useNewSessionSimplePanelProps(
         params.safeAreaTop,
         params.selectedPath,
         params.onChangeDirectory,
+        params.onChooseWorkflowMachine,
         params.selectedProfileId,
+        params.startAsLabel,
         params.selectedMachineId,
         params.isTemporaryComputer,
         params.selectedMachineHomeDir,

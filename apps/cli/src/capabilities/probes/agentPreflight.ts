@@ -55,6 +55,7 @@ import { ProviderProbeCancelledError } from '@/providers/probe/client';
 import {
     PreflightPreparationResponseError,
     probeAgentModelsBestEffort,
+    type PreparedColdModelsProbe,
 } from './agentModelsProbe';
 import { isAgentPreflightDeadlineAbort } from './preflightDeadline';
 import { logger } from '@/ui/logger';
@@ -107,6 +108,7 @@ export type CliProbeRequestContext = Readonly<{
 
 type ConnectedServiceProbeEnvironment = Readonly<{
     exactPurposeBindingSubjectId?: string;
+    modelContextWindows?: PreparedColdModelsProbe['modelContextWindows'];
     materializedEnv: Readonly<Record<string, string>> | null;
     unsetEnvKeys: readonly string[];
     connectedServiceSelectionCacheKey: string | null;
@@ -118,6 +120,7 @@ type PreparedNativeLaunch = Readonly<{
     materializedEnv: Readonly<Record<string, string>>;
     acquireEnvironment: (signal?: AbortSignal) => Promise<NodeJS.ProcessEnv>;
     commandArgsSuffix?: readonly string[];
+    modelContextWindows?: PreparedColdModelsProbe['modelContextWindows'];
     connectedServiceSelectionCacheKey: string | null;
     profileCacheKey: string | null;
     dispose: () => Promise<void>;
@@ -295,6 +298,7 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     });
     return {
         materializedEnv: resolved.env,
+        modelContextWindows: resolved.modelContextWindows,
         unsetEnvKeys: resolved.unsetEnvKeys ?? [],
         exactPurposeBindingSubjectId: resolved.materializationPurposeLease?.subjectId,
         connectedServiceSelectionCacheKey:
@@ -749,6 +753,7 @@ export async function invokeCliPreflightMethod(
             return {
                 env: probeProcessEnv,
                 materializedEnv,
+                modelContextWindows: connectedEnv.modelContextWindows,
                 acquireEnvironment,
                 commandArgsSuffix: preparedLaunch?.commandArgsSuffix,
                 connectedServiceSelectionCacheKey: connectedEnv.connectedServiceSelectionCacheKey,
@@ -867,6 +872,7 @@ export async function invokeCliPreflightMethod(
                     return {
                         env: cold.env,
                         materializedEnv: cold.materializedEnv,
+                        modelContextWindows: cold.modelContextWindows,
                         acquireEnvironment: cold.acquireEnvironment,
                         commandArgsSuffix: cold.commandArgsSuffix,
                     };
@@ -924,6 +930,7 @@ export async function invokeCliPreflightMethod(
         env: prepared.env,
         acquireEnvironment: prepared.acquireEnvironment,
         materializedEnv: prepared.materializedEnv,
+        modelContextWindows: prepared.modelContextWindows,
         commandArgsSuffix: prepared.commandArgsSuffix,
         profileCacheKey: prepared.profileCacheKey,
         connectedServiceSelectionCacheKey: prepared.connectedServiceSelectionCacheKey,

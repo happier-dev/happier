@@ -427,12 +427,16 @@ describe('Project terminal through the incumbent pane workspace', () => {
             if (kind === 'online') {
                 await vi.waitFor(() => expect(screen.findAllByType(SessionTerminalWorkspaceView)).toHaveLength(1));
                 expect(screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.emptyAction).toBeTypeOf('function');
+            } else if (kind === 'offline') {
+                await vi.waitFor(() => expect(screen.findByTestId('project-terminal-unreachable-text')).toBeTruthy());
+                const cause = t('projects.checkouts.outOfReach', { machine: getMachineDisplayName(machine) ?? workspace.machineId });
+                expect(screen.findByTestId('project-terminal-unreachable-text')!.props.children).toContain(cause);
+                expect(screen.findByTestId('project-terminal-unreachable-text')!.props.children).toContain(t('terminalWorkspace.states.offlineEmpty'));
+                expect(screen.findByTestId('project-terminal-unreachable-action')!.props.accessibilityLabel).toBe(t('common.retry'));
             } else {
                 await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).some(node => node.props.kind === 'unavailable')).toBe(true));
                 const card = screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === 'unavailable')!;
-                expect(card.props.title).toBe(kind === 'offline'
-                    ? t('terminalWorkspace.states.offline', { machine: getMachineDisplayName(machine) ?? workspace.machineId })
-                    : kind === 'refused' ? t('machines.terminals.denied')
+                expect(card.props.title).toBe(kind === 'refused' ? t('machines.terminals.denied')
                     : kind === 'cwd-denied' ? t('terminalEmbedded.errors.cwdDenied')
                     : t('machines.terminals.unavailable'));
                 if (kind === 'refused' || kind === 'cwd-denied') {

@@ -38,7 +38,8 @@ it('settles an unsigned Home read without waiting for a Process snapshot', async
 it('pauses an inactive panel without erasing its rows and aborts its parked network demand', async () => {
     const serverId = await homes.addHome({ name: 'Processes', serverUrl: 'http://process-hook.test', accountId: 'a', currentAccount: true });
     const machine = createMachineFixture({ id: 'm', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
-    storage.setState({ profileScope: { serverId, accountId: 'a' }, machineListByServerId: { [serverId]: [machine] } });
+    storage.setState({ profileScope: { serverId, accountId: 'a' } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'a' }, [machine]);
     const signals: AbortSignal[] = [];
     network.execute.mockImplementation(async (input: { method: string; signal: AbortSignal }) => {
         if (input.method === RPC_METHODS.DAEMON_PROCESSES_WATCH) {
@@ -51,7 +52,7 @@ it('pauses an inactive panel without erasing its rows and aborts its parked netw
     const hook = await renderHook(({ active }: { active: boolean }) => useMachineProcesses({ serverId, machineId: 'm', scope: 'happier', view: 'tree', active }), { initialProps: { active: false } });
     await act(async () => { for (let index = 0; index < 15; index++) await Promise.resolve(); });
     expect(network.execute).not.toHaveBeenCalled();
-    await act(async () => { storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, daemonStateVersion: 2 }] } }); });
+    await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'a' }, [{ ...machine, daemonStateVersion: 2 }]); });
     expect(network.execute).not.toHaveBeenCalled();
     await hook.rerender({ active: true });
     await act(async () => {
@@ -99,7 +100,8 @@ it('reports an offline empty read as unavailable and resumes without losing the 
 it.each(['transport', 'native', 'watch'] as const)('recovers a mounted %s failure on a new daemon publication without interrupting a healthy watch', async failure => {
     const serverId = await homes.addHome({ name: 'Process recovery', serverUrl: 'https://process-recovery.test', accountId: 'a', currentAccount: true });
     const machine = createMachineFixture({ id: 'm', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
-    storage.setState({ machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    storage.setState({ profileScope: { serverId, accountId: 'a' } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'a' }, [machine]);
     const answer = { v: 1, machineId: 'm', capturedAtMs: 1000, state: 'live', platform: 'linux', evidenceModel: 'fenced', owners: [], leftBehind: [],
         totals: { happier: { processCount: 0, memoryBytes: 0 }, leftBehind: { processCount: 0, memoryBytes: 0 } } };
     let failing = true;
@@ -121,16 +123,16 @@ it.each(['transport', 'native', 'watch'] as const)('recovers a mounted %s failur
         const failedReads = network.execute.mock.calls.length;
         failing = false;
         // A normal Machine store update with the same publication does not silently retry.
-        await act(async () => { storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, activeAt: machine.activeAt + 1 }] } }); });
+        await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'a' }, [{ ...machine, activeAt: machine.activeAt + 1 }]); });
         expect(network.execute).toHaveBeenCalledTimes(failedReads);
         // The daemon's own new publication establishes recovery without navigating away or clicking Retry.
-        await act(async () => { storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, daemonStateVersion: 2 }] } }); });
+        await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'a' }, [{ ...machine, daemonStateVersion: 2 }]); });
         await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready')); });
         expect(hook.getCurrent().answer?.state).toBe('live');
         const healthyReads = network.execute.mock.calls.length;
         const watch = watches.at(-1);
         expect(watch?.aborted).toBe(false);
-        await act(async () => { storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, daemonStateVersion: 3 }] } }); });
+        await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'a' }, [{ ...machine, daemonStateVersion: 3 }]); });
         expect(network.execute).toHaveBeenCalledTimes(healthyReads);
         expect(watch?.aborted).toBe(false);
     } finally {

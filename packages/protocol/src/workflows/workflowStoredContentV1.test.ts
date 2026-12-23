@@ -639,4 +639,60 @@ describe('Workflow stored Account content', () => {
       expect(opened.content.stepProgress?.destinations?.[2]?.observation?.lifecycle).toBe('running');
     }
   });
+
+  it('validates serialized plain accepted_snapshot outer envelopes without re-walking strict JSON property descriptors', () => {
+    const definition = {
+      ...createDeepWorkflowDefinition(0),
+      inputs: [{ name: 'payload', valueType: 'string' as const, required: true }],
+    };
+    const acceptedSnapshot = {
+      startedBy: 'user' as const,
+      authoredDefinition: definition,
+      definition,
+      workDepth: 0,
+      metadata: null,
+      materializedLeaves: [],
+      frozenChildren: {},
+      inputs: { payload: 'hello' },
+      machineId: 'machine-1',
+      executionTarget: { kind: 'session' as const },
+      workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+      source: { kind: 'inline' as const },
+      origin: { kind: 'direct' as const },
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+    };
+    const envelope = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: acceptedBinding,
+      acceptedSnapshot,
+    });
+    const serialized = serializeWorkflowStoredContentEnvelopeV1(envelope);
+    const descSpy = vi.spyOn(Object, 'getOwnPropertyDescriptor');
+    try {
+      const result = validateWorkflowStoredEnvelopeOuterForModeV1({
+        mode: 'plain',
+        binding: acceptedBinding,
+        serializedEnvelope: serialized,
+      });
+      expect(result.kind).toBe('available');
+      expect(descSpy.mock.calls.some(([, prop]) => prop === 'payload' || prop === 'materializedLeaves')).toBe(false);
+    } finally {
+      descSpy.mockRestore();
+    }
+    expect(validateWorkflowStoredEnvelopeOuterForModeV1({
+      mode: 'plain',
+      binding: { ...acceptedBinding, runId: 'other-run' },
+      serializedEnvelope: serialized,
+    })).toEqual({ kind: 'bindingMismatch' });
+    expect(validateWorkflowStoredEnvelopeOuterForModeV1({
+      mode: 'e2ee',
+      binding: acceptedBinding,
+      serializedEnvelope: serialized,
+    })).toEqual({ kind: 'modeMismatch' });
+    expect(validateWorkflowStoredEnvelopeOuterForModeV1({
+      mode: 'plain',
+      binding: acceptedBinding,
+      serializedEnvelope: serialized.replace('"machineId":"machine-1"', '"machineId":123'),
+    })).toEqual({ kind: 'payloadInvalid' });
+  });
 });

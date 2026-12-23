@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 
+import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+
 import { connect } from './index.js';
 
 const PARENT_ID = '123e4567-e89b-42d3-a456-426614174000';
@@ -99,6 +102,25 @@ describe('API-token Home operations', () => {
     try {
       await expect(client.apiTokens.createChild({ label: 'Browser', expiresAt: EXPIRES_AT, grant: GRANT }))
         .rejects.toMatchObject({ code: 'private_label_unavailable' });
+      expect(paths).toEqual(['/v1/auth/api-tokens/self']);
+    } finally { await client.close(); }
+  });
+
+  it('refuses to mint a child when the Home reports Plain but the token holds Account keys', async () => {
+    const paths: string[] = [];
+    const home = await endpoint((request, response) => {
+      paths.push(request.url ?? '');
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ accountId: 'account-1', accountEncryptionMode: 'plain', credentialId: PARENT_ID,
+        parentTokenId: null, expiresAt: EXPIRES_AT, grant: GRANT, embedConfig: null }));
+    });
+    const client = connect({ endpoint: home, token: formatAccountApiTokenCredentialV1({
+      bearer: `hap_v1_${PARENT_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`,
+      wrappingSecret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), serverIdentityId: 'srv_tokens',
+      accountId: 'account-1', contentPublicKey: encodeBase64(new Uint8Array(32).fill(6), 'base64') }) });
+    try {
+      await expect(client.apiTokens.createChild({ label: 'Private label', expiresAt: EXPIRES_AT, grant: GRANT }))
+        .rejects.toMatchObject({ name: 'HappierTransportError', code: 'account_mode_downgrade_unverified' });
       expect(paths).toEqual(['/v1/auth/api-tokens/self']);
     } finally { await client.close(); }
   });

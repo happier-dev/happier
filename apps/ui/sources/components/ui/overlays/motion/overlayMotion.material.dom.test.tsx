@@ -61,7 +61,18 @@ describe('web overlay material composition', () => {
             </GlassMaterialSettingsProvider>;
         }
         try {
-            const styleReads = vi.spyOn(globalThis, 'getComputedStyle');
+            // jsdom computes a missing shadow as `currentcolor none`; every browser computes `none`.
+            const computeStyle = globalThis.getComputedStyle.bind(globalThis);
+            const styleReads = vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((element, pseudo) => {
+                const style = computeStyle(element, pseudo);
+                return style.boxShadow === 'currentcolor none'
+                    ? new Proxy(style, { get: (target, key) => {
+                        if (key === 'boxShadow') return 'none';
+                        const value: unknown = Reflect.get(target, key, target);
+                        return typeof value === 'function' ? value.bind(target) : value;
+                    } })
+                    : style;
+            });
             // The placement owner keeps this subtree hidden until its geometry is published.
             // There is no presented frame to animate out or material to sample yet.
             await act(async () => root.render(<Scene visible={false} disabled preset="auto" />));

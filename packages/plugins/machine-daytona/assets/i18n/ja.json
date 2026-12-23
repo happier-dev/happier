@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Daytona へのアクセスを確認",
+  "plugins.machine.daytona.actions.options": "Daytona のスナップショットを選択",
+  "plugins.machine.daytona.actions.acquire": "Daytona のサンドボックスを作成",
+  "plugins.machine.daytona.actions.reconcile": "Daytona のサンドボックスを復旧",
+  "plugins.machine.daytona.actions.bootstrap": "Daytona のゲスト環境を準備",
+  "plugins.machine.daytona.actions.inspect": "Daytona のサンドボックスを確認",
+  "plugins.machine.daytona.actions.power": "Daytona のサンドボックスの稼働状態を変更",
+  "plugins.machine.daytona.actions.renew": "稼働中の Daytona サンドボックスを利用可能な状態に維持",
+  "plugins.machine.daytona.actions.destroy": "Daytona のサンドボックスを削除",
+  "plugins.machine.daytona.actions.observe-cleanup": "Daytona の削除状況を確認",
+  "plugins.machine.daytona.actions.prepare-build": "Daytona の準備済みスナップショットを作成",
+  "plugins.machine.daytona.actions.prepare-inspect": "Daytona の準備済みスナップショットを確認",
+  "plugins.machine.daytona.actions.prepare-destroy": "Daytona の準備済みスナップショットを削除",
+  "plugins.machine.daytona.actions.exec": "Daytona のゲスト環境で実行",
+  "plugins.machine.daytona.actions.put-file": "Daytona のゲスト環境にファイルを書き込む"
+}

@@ -16,7 +16,7 @@ type Page = Pick<RegistryListPageV1, 'sourceId' | 'total' | 'nextCursor'> & {
     items: readonly DesignRegistryItem[];
     issue?: Exclude<RegistryListPageV1['status'], { state: 'ok' }>;
 };
-type Result = { state: 'loading' } | { state: 'failed'; message: string }
+type Result = { state: 'loading'; pages?: readonly Page[] } | { state: 'failed'; message: string }
     | { state: 'ready'; pages: readonly Page[]; loadingMore?: boolean; pageError?: string };
 type DesignRegistryQuery = {
     items: DesignRegistryItem[];
@@ -93,13 +93,15 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
     }, [enabled, executeAction, signal, request]);
 
     const sourceTitle = (sourceId: string) => titles.get(sourceId) ?? sourceId;
-    const pages = result.state === 'ready' ? result.pages : [];
+    const pages = result.state === 'failed' ? [] : result.pages ?? [];
     const visiblePages = sourceFilter === undefined ? pages : pages.filter(page => page.sourceId === sourceFilter);
     const totals = new Map(pages.map(page => [page.sourceId, page.total ?? page.items.length]));
     const sources = [...new Set([...titles.keys(), ...totals.keys()])]
         .map(sourceId => ({ sourceId, title: sourceTitle(sourceId), total: totals.get(sourceId) }));
     const continuations = visiblePages.flatMap(({ sourceId, nextCursor }) => nextCursor === null ? [] : [{ sourceId, cursor: nextCursor }]);
-    const sourceErrors = visiblePages.flatMap(page => page.issue ? [{ sourceId: page.sourceId, code: page.issue.state, title: sourceTitle(page.sourceId) }] : []);
+    const sourceErrors = result.state === 'ready'
+        ? visiblePages.flatMap(page => page.issue ? [{ sourceId: page.sourceId, code: page.issue.state, title: sourceTitle(page.sourceId) }] : [])
+        : [];
 
     async function loadMore() {
         const active = searchCycle.current?.signal;
@@ -125,7 +127,7 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
 
     function startSearch(query: string, sourceId?: string) {
         searchCycle.current?.controller.abort();
-        setResult({ state: 'loading' });
+        setResult({ state: 'loading', ...(sourceId === sourceFilter ? { pages } : {}) });
         setRequest({ query, sourceId });
     }
 
@@ -139,7 +141,7 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         query: request?.query ?? '',
         state: result.state,
         error: result.state === 'failed' ? result.message : result.state === 'ready' ? result.pageError : undefined,
-        hasMore: continuations.length > 0,
+        hasMore: result.state === 'ready' && continuations.length > 0,
         loadingMore: result.state === 'ready' && result.loadingMore === true,
         loadMore,
         sourceFilter,

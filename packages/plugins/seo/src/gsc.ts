@@ -1,8 +1,8 @@
-import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlPageRows, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
+import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, transferPrefix, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
-import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { growthGscWindowEndingAt, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
@@ -159,8 +159,37 @@ function createSearchClient(property: string, headers: Readonly<Record<string, s
     };
 }
 
-type SearchDecay = { kind: 'declined'; previousClicks: number; currentClicks: number; windowEnd: string }
-    | { kind: 'unavailable'; code: string };
+const closedSnapshot = { policy: 'closed' } as const;
+const snapshotNumber = defineProtocolNumber();
+const snapshotDay = defineProtocolString({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+const snapshotRow = defineProtocolObject({
+    keys: defineProtocolArray(defineProtocolString(), { minItems: 1, maxItems: 1 }),
+    clicks: snapshotNumber,
+    impressions: snapshotNumber,
+    ctr: snapshotNumber,
+    position: snapshotNumber,
+}, closedSnapshot);
+const snapshotDecay = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('declined'), previousClicks: snapshotNumber,
+        currentClicks: snapshotNumber, windowEnd: snapshotDay }, closedSnapshot),
+    defineProtocolObject({ kind: defineProtocolLiteral('unavailable'), code: text }, closedSnapshot),
+    defineProtocolLiteral(null),
+]);
+const snapshotRows = defineProtocolArray(snapshotRow);
+
+/** The one-dimensional finalized Search Console snapshot exchanged with the private hosted reader. */
+export const hostedGscSyncSnapshotSchema = defineProtocolObject({
+    daily: snapshotRows,
+    queries: snapshotRows,
+    pages: snapshotRows,
+    latestFinalDate: defineProtocolUnion([snapshotDay, defineProtocolLiteral(null)]),
+    windowStart: snapshotDay,
+    windowEnd: snapshotDay,
+    decay: snapshotDecay,
+}, closedSnapshot);
+
+type HostedGscSyncSnapshot = ReturnType<typeof hostedGscSyncSnapshotSchema.parse>;
+type SearchDecay = NonNullable<HostedGscSyncSnapshot['decay']>;
 
 function compareFinalClickWindows(rows: readonly SearchRow[], end: string) {
     const currentStart = offset(end, -27);
@@ -201,13 +230,14 @@ export function projectSearchDecayNotice(siteId: string, decay: SearchDecay | nu
     };
 }
 
-async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number, signal: AbortSignal) {
+async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number,
+    signal: AbortSignal): Promise<HostedGscSyncSnapshot> {
     const endDate = californiaDate(now);
     const startDate = latest ? offset(latest, 1) : backfillStart(endDate);
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];
     const latestFinalDate = daily.reduce((last, row) => row.keys[0] > last ? row.keys[0] : last, latest ?? '');
     const windowEnd = latestFinalDate || offset(endDate, -1);
-    const windowStart = offset(windowEnd, -27);
+    const { windowStart } = growthGscWindowEndingAt(windowEnd);
     const window = { startDate: windowStart, endDate: windowEnd };
     const [queries, pages, decay] = await Promise.all([
         search(['query'], window),
@@ -300,6 +330,10 @@ type DeployChange = { url: string; impressionsDelta: number }
     | { url: string; status: 'not_in_top_rows'; beforeImpressions: number; impressionsDelta: null };
 type DeployComparison = { status: 'awaiting_final_data'; changes: [] }
     | { status: 'comparable'; before: Window; after: Window; incomplete: boolean; changes: DeployChange[] };
+
+export type SeoReport = Awaited<ReturnType<typeof projectSearchReport>>;
+export type SeoDeployComparisonReport = { deployComparison: DeployComparison };
+
 async function getLatestFinalDate(db: DaemonDatabase, siteId: string, property: string, signal: AbortSignal) {
     const [{ latest }] = await db.query<{ latest: string | null }>(GSC_LATEST_FINAL_SQL, [siteId, property], { signal });
     return latest;
@@ -327,6 +361,29 @@ export async function readDeploySearchEvidence(
         client ??= searchClient(site, connectedAccount, context);
         return (await client)(groupBy, window);
     };
+    return deploySearchEvidence(latestFinalDate, search);
+}
+
+export async function readCloudDeploySearchEvidence(
+    service: Parameters<typeof readCloudSearchHistory>[0], site: Parameters<typeof readCloudSearchHistory>[1], signal: AbortSignal,
+) {
+    const { daily, dimensions } = await readCloudSearchHistory(service, site, 'gsc', signal);
+    const latestFinalDate = daily.at(-1)?.date ?? null;
+    const pageRowsByWindow = new Map<string, SearchRow[]>();
+    for (const row of dimensions) {
+        if (row.dimension !== 'page' || row.ctr === null || row.position === null) continue;
+        const key = `${row.windowStart}\0${row.windowEnd}`;
+        const existing = pageRowsByWindow.get(key);
+        const projected: SearchRow = { keys: [row.key], clicks: row.clicks, impressions: row.impressions, ctr: row.ctr, position: row.position };
+        if (existing) existing.push(projected);
+        else pageRowsByWindow.set(key, [projected]);
+    }
+    const search = async (_groupBy: Dimension[], window: Window): Promise<SearchRow[]> =>
+        pageRowsByWindow.get(`${window.startDate}\0${window.endDate}`) ?? [];
+    return deploySearchEvidence(latestFinalDate, search);
+}
+
+function deploySearchEvidence(latestFinalDate: string | null, search: Parameters<typeof readDeployPageComparison>[2]) {
     return async (observedAt: number, urls: readonly string[]) => {
         const comparison = await readDeployPageComparison({ startedAt: observedAt, deploymentObservedAt: observedAt }, latestFinalDate, search);
         if (!comparison) return { status: 'awaiting_final_data' as const };
@@ -366,7 +423,7 @@ export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>,
     const property = site.gscProperty ?? '';
     const storageProperty = await gscStorageProperty(db, site.id, property, signal);
     const endDate = await getLatestFinalDate(db, site.id, storageProperty, signal) ?? californiaDate(Date.now());
-    const windowStart = offset(endDate, -27);
+    const { windowStart } = growthGscWindowEndingAt(endDate);
     const rows = await search(['query', 'page'], { startDate: windowStart, endDate });
     const tracked = site.keywordAttachments?.length ? await trackedKeywords(site.id, context) : new Set<string>();
     await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
@@ -457,12 +514,16 @@ function cloudNumber(value: unknown): number {
     return value;
 }
 
-function cloudSearchCrawls(crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>): Array<DeployRow & { state: string }> {
-    return crawlHeaders.map(({ row }) => ({
+function projectDeployHeader(row: DeployCrawlHeader): DeployRow {
+    return {
         crawlId: row.id, deploymentId: row.deployment_id ?? '', startedAt: row.started_at,
         deploymentObservedAt: row.deployment_observed_at, commitSha: row.commit_sha,
-        finishedAt: row.finished_at, state: row.state,
-    }));
+        finishedAt: row.finished_at,
+    };
+}
+
+function cloudSearchCrawls(crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>): Array<DeployRow & { state: string }> {
+    return crawlHeaders.map(({ row }) => ({ ...projectDeployHeader(row), state: row.state }));
 }
 
 function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readCloudSearchHistory>>['dimensions'],
@@ -485,29 +546,34 @@ function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readClou
             .sort((a, b) => a.startedAt - b.startedAt || a.crawlId.localeCompare(b.crawlId)) };
 }
 
-async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site) {
+async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext, site: Site): Promise<SeoReport | SeoDeployComparisonReport> {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
-    const [history, crawlHeaders] = await Promise.all([
-        readCloudSearchHistory(service, site, 'gsc', context.signal),
-        cloudCrawlHeaders(service, site.id, context.signal),
-    ]);
-    const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
-    const latestFinalDate = allDaily.reduce<string | null>((latest, row) => latest === null || row.date > latest ? row.date : latest, null);
     const filters = reportFilters(input.device, input.country);
     let client: ReturnType<typeof searchClient> | undefined;
     const search = async (groupBy: Dimension[], window: Window) => {
         client ??= searchClient(site, input.connectedAccount, context);
         return (await client)(groupBy, window, filters);
     };
-    const crawls = cloudSearchCrawls(crawlHeaders);
     if (input.comparisonOnly) {
-        const deploy = crawls.find(crawl => crawl.deploymentId && crawl.crawlId === input.compareDeployCrawlId);
-        return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
+        const [history, selected] = await Promise.all([
+            readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily'),
+            input.compareDeployCrawlId === undefined ? undefined
+                : readCloudCrawlHeader(service, site.id, input.compareDeployCrawlId, context.signal),
+        ]);
+        const deploy = selected?.row.deployment_id ? projectDeployHeader(selected.row) : undefined;
+        return { deployComparison: await projectDeployComparison(deploy, history.daily.at(-1)?.date ?? null, search) };
     }
+    const [history, crawlHeaders] = await Promise.all([
+        readCloudSearchHistory(service, site, 'gsc', context.signal),
+        cloudCrawlHeaders(service, site.id, context.signal),
+    ]);
+    const latestFinalDate = history.daily.at(-1)?.date ?? null;
+    const crawls = cloudSearchCrawls(crawlHeaders);
+    const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
     const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
     const { unobserved, deploys } = projectCloudSearchCrawls(history.dimensions, crawls, latestPages);
@@ -535,7 +601,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         unobserved, deploys, latestFinalDate }, search);
 }
 
-export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site) {
+export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site): Promise<SeoReport | SeoDeployComparisonReport> {
     const start = searchDate(input.startDate);
     const end = searchDate(input.endDate);
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
@@ -548,12 +614,14 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     };
     const property = await gscStorageProperty(db, site.id, site.gscProperty ?? '', signal);
     const latestFinalDate = await getLatestFinalDate(db, site.id, property, signal);
-    const readDeploys = () => collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL,
-        [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
     if (input.comparisonOnly) {
-        const deploy = (await readDeploys()).find(row => row.crawlId === input.compareDeployCrawlId);
+        const row = input.compareDeployCrawlId === undefined ? undefined
+            : await readMachineDeployCrawlHeader(db, site.id, input.compareDeployCrawlId, signal);
+        const deploy = row ? projectDeployHeader(row) : undefined;
         return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
     }
+    const readDeploys = () => collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL,
+        [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
     let dailyPromise: Promise<DailyRow[]>;
     if (filters.length) {
         const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());

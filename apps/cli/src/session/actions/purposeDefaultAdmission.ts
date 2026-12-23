@@ -1,7 +1,7 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import type { ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { resolveConnectedAccountPurposeDefaultTargetV1, resolveConnectedAccountPurposeDefaultOriginV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
-import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { ConnectedAccountUiProjectionEntryV1Schema, matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 
@@ -35,7 +35,7 @@ export async function admitCliConnectedAccountPurposeDefaultTarget(params: Reado
       return parsed.success && parsed.data.availability.state === 'available' ? [parsed.data] : [];
     });
     readAuthentication = service => {
-      const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.serviceId === service.localId);
+      const matching = descriptors.filter(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service));
       return matching.length === 1 ? matching[0]!.authentication : null;
     };
   } else {

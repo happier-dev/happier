@@ -6,6 +6,8 @@ import {
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffRequiredResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { TeamArtifactKeyHandoffRequiredError } from '@/app/artifacts/artifactTeamCustody';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
@@ -220,6 +222,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     return reply.code(403).send({ error: result.status });
                 case 'stale_binding':
                 case 'credential_revision_conflict':
+                case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
                     return reply.code(409).send({ error: result.status });
                 case 'challenge_unavailable':
                     return reply.code(503).send({ error: result.status });
@@ -275,7 +278,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
                 response: {
                     200: z.union([AccountEncryptionModeResponseSchema, AccountPqEnrollmentMutationResponseV1Schema]),
-                    409: z.union([AccountPqEnrollmentConflictResponseSchema, AccountRecipientKeyUnavailableResponseSchema]),
+                    409: z.union([AccountPqEnrollmentConflictResponseSchema, AccountRecipientKeyUnavailableResponseSchema, ArtifactKeyHandoffRequiredResponseV1Schema]),
                     400: z.object({
                         error: z.enum([
                             "invalid-params",
@@ -333,6 +336,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 });
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
+                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 return reply.code(500).send({ error: "internal" });
             }
         },

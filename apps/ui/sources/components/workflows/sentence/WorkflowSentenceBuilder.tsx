@@ -65,9 +65,9 @@ const sameRetainedValue = <T,>(left: T, right: T): boolean =>
   retainDeep(left, right) === left;
 
 export type WorkflowSentenceBuilderProps = Readonly<{
-  anchorRef: React.RefObject<View | null>;
+  anchorRef: React.RefObject<View | React.ComponentRef<typeof View> | null>;
   /** A view the builder never covers (its host's header line): it opens beyond it, still hanging from the anchor. */
-  clearanceRef?: React.RefObject<View | null>;
+  clearanceRef?: React.RefObject<View | React.ComponentRef<typeof View> | null>;
   /** The source the sentence starts from (a resource's place, an event, a starter's trigger). One per mount. */
   intent: WorkflowSentenceEditorIntent;
   /** What is being automated, named in the title ("Automate Production · happier-web"); absent: "Automate this". */

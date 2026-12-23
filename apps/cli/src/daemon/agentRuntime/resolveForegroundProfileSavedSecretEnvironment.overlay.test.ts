@@ -10,6 +10,7 @@ import {
 
 import {
   LaunchSecretReferenceOverlayError,
+  captureLaunchProfileSecretBindings,
   readForegroundProfileRequiredSecretNamesMissingBinding,
   resolveForegroundProfileSavedSecretEnvironment,
   resolveSecretReferenceOverlayEnvironment,
@@ -376,17 +377,17 @@ describe('resolveSecretReferenceOverlayEnvironment', () => {
 describe('readForegroundProfileRequiredSecretNamesMissingBinding with an overlay', () => {
   it('does not ask the foreground for a requirement the overlay already binds', () => {
     const settings = { profiles: [profile], secretBindingsByProfileId: {} };
-    expect(readForegroundProfileRequiredSecretNamesMissingBinding({
+    expect(readForegroundProfileRequiredSecretNamesMissingBinding(captureLaunchProfileSecretBindings({
       profile,
       accountSettings: settings,
-    })).toEqual(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
+    }))).toEqual(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
 
-    expect(readForegroundProfileRequiredSecretNamesMissingBinding({
+    expect(readForegroundProfileRequiredSecretNamesMissingBinding(captureLaunchProfileSecretBindings({
       profile,
       accountSettings: settings,
       secretReferenceOverlay: overlay({
         ANTHROPIC_API_KEY: { ref: overlayBoundRef, revision: 7 },
       }),
-    })).toEqual(['OPENAI_API_KEY']);
+    }))).toEqual(['OPENAI_API_KEY']);
   });
 });

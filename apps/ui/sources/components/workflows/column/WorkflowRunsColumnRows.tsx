@@ -194,7 +194,8 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
     details.took ? readWorkflowRunTook(row) : null,
   ].filter(Boolean).join(' · ') || null : null;
   const pluginMark = readPluginDetail(row, 'mark');
-  const stateWord = row.quietOutcome ?? status?.word ?? row.result;
+  const outcomeIsSubtitle = lines !== 1 && row.quietOutcome !== null;
+  const stateWord = outcomeIsSubtitle ? null : queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
   return (
     <CollectionNavigationRow
       multiSelection={multiSelection}
@@ -220,9 +221,8 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
         ) : undefined
       }
       {...(lineThree === null ? {} : { lines: [{ key: 'line-3', start: lineThree }] })}
-      // The row's end is its compact status (the waiting glyph alone, as its neighbours' dots): the state word is
-      // spoken with the name, so the time stays whole and the name keeps the row's width (round 16 SHOULD 1).
-      accessibilityLabel={[row.title, row.setUpBy, queued?.label ?? stateWord, lineThree].filter(Boolean).join(', ')}
+      // The Collection row already speaks its subtitle. Include only facts outside it, such as a waiting glyph's state.
+      accessibilityLabel={[row.title, lines === 1 ? row.setUpBy : null, stateWord, lineThree].filter(Boolean).join(', ')}
       selected={props.selected}
       onPress={onOpen}
     />

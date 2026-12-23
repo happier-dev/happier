@@ -4,11 +4,12 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { StyleSheet, View, type TextProps } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { ChartDatum, type HappierChartDatum } from './ChartDatum.js';
 import { describeHappierDataFact } from './factReading.js';
+import type { HappierTextHostProps } from '../portableTypes.js';
 
 export type HappierFactStripFact = Readonly<{
   key: string;
@@ -34,9 +35,10 @@ export type HappierFactStripFact = Readonly<{
 }>;
 
 /** How a host draws each line of a fact: its own text owner (font scale, faces) and its inks. */
-export type HappierFactStripTextProps = Readonly<Pick<TextProps,
-  'aria-hidden' | 'accessibilityElementsHidden' | 'importantForAccessibility'
+export type HappierFactStripTextProps = Readonly<Pick<HappierTextHostProps,
+  'accessibilityElementsHidden' | 'importantForAccessibility'
 > & {
+  'aria-hidden'?: boolean;
   /** `label` quiet over the value; `value` (or `headline` at title size); `detail` the quiet line beneath. */
   role: 'label' | 'value' | 'headline' | 'detail';
   tone?: 'attention' | 'danger';

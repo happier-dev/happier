@@ -42,6 +42,10 @@ import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/sp
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { evaluateOrganizationPolicyLaunchCeiling } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 export type CliSettingsCatalogServicesV1 = ScmDiffSummaryCatalogMutationServicesV1<AccountSettings>
     & VoiceSettingsMutationServicesV1<AccountSettings> & Readonly<{
@@ -129,15 +133,11 @@ export function createCliSettingsCatalogServices(params: Readonly<{
         let executionTarget: ReturnType<typeof parseBackendTargetKeyV2>;
         try { executionTarget = parseBackendTargetKeyV2(selector.backendTargetKey); } catch { return null; }
         const registry = readCurrentContributionRegistry();
-        const identity = executionTarget.kind === 'agent' ? executionTarget.identity : null;
-        const parsedKey = identity
-            ? [...registry.agentDefinitionsById.values()].find(entry => entry.identity
-                && entry.identity.pluginId === identity.pluginId && entry.identity.localId === identity.localId)
-            : executionTarget.kind === 'backend' ? registry.agentDefinitionsById.get(executionTarget.backendId) : undefined;
         const configured = executionTarget.kind === 'agent' && Boolean(executionTarget.definitionId);
-        const agentId = parsedKey?.identity
-            ? readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity([...registry.agentDefinitionsById.values()]), parsedKey.identity)
-            : parsedKey?.id;
+        const agentId = executionTarget.kind === 'agent'
+            ? readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(registry.agentDefinitionsById.values()),
+                executionTarget.identity)
+            : executionTarget.kind === 'backend' ? registry.agentDefinitionsById.get(executionTarget.backendId)?.id : undefined;
         if (!agentId) return null;
         const target: ReturnType<typeof readBackendTargetRefV2> = executionTarget.kind === 'backend' ? executionTarget
             : configured ? readBackendTargetRefV2(executionTarget) : { kind: 'backend', backendId: agentId, sourceKind: 'built_in' };
@@ -152,7 +152,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             ...(acpCatalog ? { acpCatalogSnapshot: acpCatalog } : {}), ...(params.signal ? { signal: params.signal } : {}),
         });
         params.signal?.throwIfAborted();
-        const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: probe.availableModels,
+        const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: probe.availableModels, endpointProtocol: null,
             catalogModels: getAgentStaticModels(agentId, { catalogOnly: true }) });
         return { profiles, ...(probe.spawnFailure ? { probeFailures: [{ backendTargetKey: selector.backendTargetKey, spawnFailure: probe.spawnFailure }] } : {}),
             isCurrent: (current: AccountSettings) => !params.signal?.aborted
@@ -274,7 +274,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 const unavailableTargetKeys = new Set(automatic.unavailableTargets?.map(target => target.backendTargetKey));
                 const explicitProfiles = [...registry.agentDefinitionsById.values()].flatMap(entry => entry.identity
                     ? listAgentExecutionTargetsV1(entry.identity).flatMap(target => unavailableTargetKeys.has(buildBackendTargetKeyV2(target))
-                        ? buildScmDiffSummaryModelProfiles({ backendTarget: target,
+                        ? buildScmDiffSummaryModelProfiles({ backendTarget: target, endpointProtocol: null,
                             models: projectNativeModelStructuredOutputCapabilities(getAgentStaticModels(entry.id, { catalogOnly: true }),
                                 readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats) }) : []) : []);
                 const requestedTargets = new Set(configuredTargets);
@@ -315,7 +315,13 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             if (!storedValue) {
                 const registry = readCurrentContributionRegistry();
                 const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-                const agents = [...registry.agentDefinitionsById.values()];
+                const policy = configuration.organizationPolicy;
+                const permission = executionRunPermissionIntentV1(readLlmTaskPermissionModeV1('scm_diff_summary'));
+                // Auto consumes the same Machine policy decision that admits the eventual Run.
+                const agents = [...registry.agentDefinitionsById.values()].filter(({ id }) =>
+                    evaluateOrganizationPolicyLaunchCeiling(policy, {
+                        matchesRoutingId: configured => areSameAgentRoutingIdentity(id, configured),
+                    }, permission).ok);
                 const discoveryTargetKeys = new Set<string>();
                 const noToolsByTarget = new Map<string, boolean>();
                 const unavailableTargets: ScmDiffSummaryCatalogUnavailableTargetV1[] = [];
@@ -368,9 +374,10 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                                 return [];
                             }
                             if (route.kind === 'team') {
-                                return route.models.flatMap(({ descriptor, selection }) => {
+                                return route.models.flatMap(({ descriptor, selection, application }) => {
                                     const { kind: _kind, ...ref } = selection;
-                                    return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor] })
+                                    return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor],
+                                        endpointProtocol: application.protocol })
                                         .map(({ effortValues: _effortValues, ...profile }) => {
                                             const modelSelector = { backendTargetKey, modelId: ref.modelId,
                                                 modelSelection: { source: 'team_resource' as const, ...ref }, connectedServices: null };
@@ -392,7 +399,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                             if (route.kind === 'personal' && observation?.source === 'unavailable') return [];
                             const models = observation?.availableModels ?? projectNativeModelStructuredOutputCapabilities(staticModels,
                                 readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats);
-                            const modelProfiles = buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models });
+                            const modelProfiles = buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models, endpointProtocol: null });
                             return route.kind === 'personal' ? modelProfiles.map(profile => {
                                 const modelSelector = { ...profile.modelSelector, backendTargetKey, connectedServices: route.connectedServices };
                                 return { ...profile, modelSelector, catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };

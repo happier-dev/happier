@@ -20,6 +20,8 @@ export type VerifyResumeReachableResult =
       resolvedPath: string;
       /** Exact host-verified companion files/subtrees required by the Agent. */
       requiredPaths?: readonly string[];
+      /** Verified required paths whose live database must be snapshotted for selective import. */
+      sqliteSnapshotPaths?: readonly string[];
       proof?: never;
     }>
   | Readonly<{ ok: true; proof: 'native_session' }>

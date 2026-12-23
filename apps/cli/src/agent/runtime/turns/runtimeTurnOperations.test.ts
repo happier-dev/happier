@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { isRuntimeTurnOperations } from './runtimeTurnOperations';
+import { isRuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 
 describe('isRuntimeTurnOperations', () => {
   it('accepts a natively opened runtime without a post-construction session opener', () => {

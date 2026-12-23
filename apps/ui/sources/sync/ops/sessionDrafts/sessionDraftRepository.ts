@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { DocPassageRefV1Schema, type DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
+import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseCanonicalSessionDraftAddressV2, SESSION_DRAFT_LIST_MAX_COUNT_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { canonicalSessionDraftAddressV2, isAccountOwnedDraftAddressV2, NewSessionDraftDocumentV2Schema, DiscussionDraftDocumentV2Schema, SessionDraftAddressV2Schema, SessionDraftDocumentV2Schema, type AccountOwnedDraftAddressV2, type SessionDraftAddressV2, type SessionDraftDocumentV2, type SessionDraftListResponseV2, type SessionDraftListRequestV2, type SessionDraftMutateRequestV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -465,6 +466,11 @@ type PersistedReplica = {
     localRawDocument: SessionDraftDocumentV2 | null;
     documentRevision?: number;
     pendingFieldMutations: DraftFieldMutationV1[];
+    /**
+     * Field ids of the saves sent since `baseRevision` whose answer never arrived (null: the draft
+     * was removed). Finding one of them on the Home is this device's own save, not another device's edit.
+     */
+    unansweredFieldIds?: readonly (string | null)[];
     status: SessionDraftStatus;
     errorReason?: SessionDraftReplicaErrorReason;
     conflict: SessionDraftConflict | null;
@@ -551,6 +557,22 @@ function isIntrinsicDraftFieldDefault(path: DraftFieldPathV1, value: StrictJsonV
     if (path.kind === 'composer') return Array.isArray(value) && value.length === 0;
     if (path.kind === 'routing') return value === null;
     return false;
+}
+
+/**
+ * The text and the references of one message, from either of the two. A reference is a range in that
+ * text, so a version of the one is only right beside the same version of the other.
+ */
+function messagePaths(path: DraftFieldPathV1): Readonly<{ text: DraftFieldPathV1; mentions: DraftFieldPathV1 }> | null {
+    if (path.kind === 'composer') {
+        return path.field === 'attachments' ? null
+            : { text: { kind: 'composer', field: 'text' }, mentions: { kind: 'composer', field: 'mentions' } };
+    }
+    const launcher = path.kind === 'extension' && path.pluginId === 'happier'
+        ? /^(executionRunLauncherV1:[^:]+:)(?:text|mentions)$/.exec(path.fieldId)?.[1] : undefined;
+    return launcher === undefined ? null
+        : { text: { kind: 'extension', pluginId: 'happier', fieldId: `${launcher}text` },
+            mentions: { kind: 'extension', pluginId: 'happier', fieldId: `${launcher}mentions` } };
 }
 
 function areDraftFieldsSemanticallyEqual(
@@ -982,7 +1004,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
 }
 
 function normalizePreview(text: string): string {
-    return text.trim().split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ') ?? '';
+    return projectInlineReferenceLabelsV1(text).trim().split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ') ?? '';
 }
 
 function isPersistedReplica(value: unknown): value is PersistedReplica {
@@ -1594,6 +1616,7 @@ export class SessionDraftRepository {
             localRawDocument: document,
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
+            unansweredFieldIds: existing?.unansweredFieldIds,
             status: !entryContext && this.isSyncEnabledForScope(scope) ? 'pending' : 'clean',
             conflict: existing?.conflict ?? null,
             createdAt: existing?.createdAt ?? now,
@@ -2364,8 +2387,6 @@ export class SessionDraftRepository {
         scoped?: Readonly<{ runtime: SessionDraftRepositoryScopedRuntime; isCurrent: () => boolean; onTransportError?: (error: unknown) => void }>,
     ): Promise<SessionDraftFlushResult> {
         if (this.storage.prepare) await this.storage.prepare();
-        // Preserve the pending recovery document before sending or clearing it.
-        if (this.storage.flush) await this.flushStorage(params.scope);
         const runtime = scoped?.runtime ?? this.syncRuntime(params.scope);
         if (!runtime) {
             if (this.runtime.syncEnabled) return { status: 'pending' };
@@ -2390,6 +2411,16 @@ export class SessionDraftRepository {
                 || (submittedDocument !== null
                     && !hasMeaningfulContent(submittedDocument, params.address)
                     && params.address.kind !== 'newSession');
+            // Stored before sending: a reload or a lost answer must still recognize this save as ours.
+            // Nothing shown changes, so no subscriber is told.
+            this.getScopeState(params.scope).replicas.set(canonicalSessionDraftAddressV2(params.address), {
+                ...replica,
+                unansweredFieldIds: [...new Set([...replica.unansweredFieldIds ?? [], ...(shouldTombstone ? [null]
+                    : listFieldPaths(submittedDocument!).map((path) => getField(submittedDocument, path)?.mutationId ?? null))])],
+            });
+            this.persist(params.scope);
+            // Preserve the pending recovery document before sending or clearing it.
+            if (this.storage.flush) await this.flushStorage(params.scope);
             let content: SessionDraftStoredContentEnvelopeV2 | null;
             try {
                 content = shouldTombstone ? null : await runtime.cipher.seal(params.address, submittedDocument!);
@@ -2446,9 +2477,7 @@ export class SessionDraftRepository {
                     const acknowledged = new Map(submittedMutations.map((mutation) => [pathKey(mutation.path), mutation.mutationId]));
                     const remaining = latest.pendingFieldMutations
                         .filter((mutation) => acknowledged.get(pathKey(mutation.path)) !== mutation.mutationId)
-                        .map((mutation) => acknowledged.has(pathKey(mutation.path))
-                            ? { ...mutation, baseMutationId: null }
-                            : mutation);
+                        .map((mutation) => ({ ...mutation, baseMutationId: null }));
                     if (!latest.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, params.address,
                         { localSupplement: latest.localSupplement })) {
                         this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
@@ -2459,6 +2488,7 @@ export class SessionDraftRepository {
                         baseRevision: response.record.revision,
                         baseRawDocument: null,
                         pendingFieldMutations: remaining,
+                        unansweredFieldIds: undefined,
                         status: remaining.length > 0 ? 'pending' : 'clean',
                         conflict: null,
                         createdAt: response.record.createdAt,
@@ -2473,17 +2503,17 @@ export class SessionDraftRepository {
                 const acknowledged = new Map(submittedMutations.map((mutation) => [pathKey(mutation.path), mutation.mutationId]));
                 const remaining = latest.pendingFieldMutations
                     .filter((mutation) => acknowledged.get(pathKey(mutation.path)) !== mutation.mutationId)
-                    .map((mutation) => acknowledged.has(pathKey(mutation.path))
-                        ? {
-                            ...mutation,
-                            baseMutationId: getField(submittedDocument, mutation.path)?.mutationId ?? null,
-                        }
-                        : mutation);
+                    // The save carried every field, so an edit made meanwhile now starts from that document.
+                    .map((mutation) => ({
+                        ...mutation,
+                        baseMutationId: getField(submittedDocument, mutation.path)?.mutationId ?? null,
+                    }));
                 this.writeReplica(params.scope, {
                     ...latest,
                     baseRevision: response.record.revision,
                     baseRawDocument: submittedDocument,
                     pendingFieldMutations: remaining,
+                    unansweredFieldIds: undefined,
                     status: remaining.length > 0 ? 'pending' : 'clean',
                     conflict: null,
                     createdAt: response.record.createdAt,
@@ -2539,9 +2569,10 @@ export class SessionDraftRepository {
         const conflicts: SessionDraftConflictField[] = [];
         for (const mutation of replica.pendingFieldMutations) {
             const remoteField = getField(remoteDocument, mutation.path);
-            if (remoteField?.mutationId === mutation.baseMutationId || (!remoteField && mutation.baseMutationId === null)) {
+            if ((remoteField?.mutationId ?? null) === mutation.baseMutationId
+                || replica.unansweredFieldIds?.includes(remoteField?.mutationId ?? null)) {
                 localDocument = setField(localDocument, mutation.path, mutation.field);
-                remaining.push(mutation);
+                remaining.push({ ...mutation, baseMutationId: remoteField?.mutationId ?? null });
                 continue;
             }
             if (mutation.intent === 'clearCaptured') {
@@ -2561,6 +2592,9 @@ export class SessionDraftRepository {
                 synced: remoteField?.value ?? null,
             });
         }
+        for (const { text, mentions } of this.askOncePerMessage(replica.localRawDocument, remoteDocument, conflicts, remaining)) {
+            for (const path of [text, mentions]) localDocument = setField(localDocument, path, getField(replica.localRawDocument, path));
+        }
         const meaningfulContent = hasMeaningfulContent(localDocument, address, { localSupplement: replica.localSupplement });
         if (remoteDocument === null && remaining.length === 0 && conflicts.length === 0 && !meaningfulContent) {
             this.deleteReplica(scope, address, { authoritativeRemoval: true });
@@ -2574,6 +2608,7 @@ export class SessionDraftRepository {
             localRawDocument: localDocument,
             documentRevision: (replica.documentRevision ?? 0) + (documentChanged ? 1 : 0),
             pendingFieldMutations: remaining,
+            unansweredFieldIds: undefined,
             status: conflicts.length > 0 ? 'conflict' : remaining.length > 0 ? 'pending' : 'clean',
             conflict: conflicts.length > 0 ? { fields: conflicts } : null,
             createdAt: remoteRecord?.createdAt ?? replica.createdAt,
@@ -2582,6 +2617,43 @@ export class SessionDraftRepository {
             deleteWhenEmpty: remaining.some((mutation) => mutation.intent === 'clearCaptured') && !meaningfulContent,
         });
         return conflicts.length > 0 ? 'conflict' : 'rebased';
+    }
+
+    /**
+     * Where a message's text differs, one question on the text settles its references too: `conflicts` keeps
+     * only that question and `pending` carries both of this device's fields. Returns the joined messages.
+     */
+    private askOncePerMessage(
+        local: SessionDraftDocumentV2 | null,
+        remote: SessionDraftDocumentV2 | null,
+        conflicts: SessionDraftConflictField[],
+        pending: DraftFieldMutationV1[],
+    ): NonNullable<ReturnType<typeof messagePaths>>[] {
+        const joined = new Map<string, NonNullable<ReturnType<typeof messagePaths>>>();
+        for (const conflict of [...conflicts]) {
+            const message = messagePaths(conflict.path);
+            if (!message) continue;
+            const textId = pathKey(message.text);
+            const mine = getField(local, message.text);
+            const synced = getField(remote, message.text);
+            if (joined.has(textId) || areDraftFieldsSemanticallyEqual(message.text, mine, synced)) continue;
+            joined.set(textId, message);
+            const ids = [textId, pathKey(message.mentions)];
+            const at = conflicts.indexOf(conflict);
+            for (let index = conflicts.length - 1; index >= 0; index -= 1) {
+                if (ids.includes(conflicts[index]!.fieldId)) conflicts.splice(index, 1);
+            }
+            conflicts.splice(at, 0, { fieldId: textId, path: message.text, mine: mine?.value ?? null, synced: synced?.value ?? null });
+            for (const path of [message.text, message.mentions]) {
+                const field = getField(local, path);
+                const remoteField = getField(remote, path);
+                if (pending.some((mutation) => pathKey(mutation.path) === pathKey(path))
+                    || areDraftFieldsSemanticallyEqual(path, field, remoteField)) continue;
+                pending.push({ path, field, intent: 'edit', mutationId: field?.mutationId ?? this.randomUUID(),
+                    baseMutationId: remoteField?.mutationId ?? null });
+            }
+        }
+        return [...joined.values()];
     }
 
     async resolveSessionDraftConflict(params: Readonly<{
@@ -2596,26 +2668,33 @@ export class SessionDraftRepository {
         const conflictField = conflict?.fields.find((field) => field.fieldId === params.fieldId);
         if (!replica?.localRawDocument || !conflict || !conflictField) return;
         let document = replica.localRawDocument;
-        const conflictedMutation = replica.pendingFieldMutations.find((mutation) => pathKey(mutation.path) === params.fieldId);
-        let pending = replica.pendingFieldMutations.filter((mutation) => pathKey(mutation.path) !== params.fieldId);
-        const remoteField = getField(replica.baseRawDocument, conflictField.path);
-        if (params.action === 'useSynced') {
-            document = setField(document, conflictField.path, remoteField);
-        } else {
-            const mine = getField(document, conflictField.path);
-            if (mine || conflictedMutation?.field === null) {
-                const nextField = mine ? { mutationId: this.randomUUID(), value: mine.value } : null;
-                document = setField(document, conflictField.path, nextField);
-                pending.push({
-                    path: conflictField.path,
-                    mutationId: nextField?.mutationId ?? this.randomUUID(),
-                    intent: 'edit',
-                    baseMutationId: remoteField?.mutationId ?? null,
-                    field: nextField,
-                });
+        const message = messagePaths(conflictField.path);
+        // A card stored before both were asked at once may still list the references on their own.
+        const settled = message && (params.fieldId === pathKey(message.text)
+            || conflict.fields.some((field) => field.fieldId === pathKey(message.text)))
+            ? [message.text, message.mentions] : [conflictField.path];
+        const settledIds = settled.map(pathKey);
+        const pending = replica.pendingFieldMutations.filter((mutation) => !settledIds.includes(pathKey(mutation.path)));
+        for (const path of settled) {
+            const remoteField = getField(replica.baseRawDocument, path);
+            if (params.action === 'useSynced') {
+                document = setField(document, path, remoteField);
+                continue;
             }
+            const waiting = replica.pendingFieldMutations.find((mutation) => pathKey(mutation.path) === pathKey(path));
+            const mine = getField(document, path);
+            if (!waiting || (!mine && waiting.field !== null)) continue;
+            const nextField = mine ? { mutationId: this.randomUUID(), value: mine.value } : null;
+            document = setField(document, path, nextField);
+            pending.push({
+                path,
+                mutationId: nextField?.mutationId ?? this.randomUUID(),
+                intent: 'edit',
+                baseMutationId: remoteField?.mutationId ?? null,
+                field: nextField,
+            });
         }
-        const remainingConflicts = conflict.fields.filter((field) => field.fieldId !== params.fieldId);
+        const remainingConflicts = conflict.fields.filter((field) => !settledIds.includes(field.fieldId));
         if (
             params.action === 'useSynced'
             && remainingConflicts.length === 0
@@ -2899,8 +2978,11 @@ export class SessionDraftRepository {
                 mine: mutation.field?.value ?? null,
                 synced: null,
             }));
+            const pendingFieldMutations = [...local.pendingFieldMutations];
+            this.askOncePerMessage(local.localRawDocument, null, conflicts, pendingFieldMutations);
             this.writeReplica(scope, {
                 ...local,
+                pendingFieldMutations,
                 baseRevision: 'absent',
                 baseRawDocument: null,
                 status: 'conflict',

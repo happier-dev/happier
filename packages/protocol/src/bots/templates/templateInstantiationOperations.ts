@@ -1,6 +1,7 @@
 import { buildBotMemoryUpkeepInitialTriggerV1 } from '../../workflows/builtins/examples.js';
 import type { SessionInitialTriggerV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../actions/actionIdsPetsV1.js';
+import { derivePrivateArtifactSourceIdV1 } from '../../artifacts/idScope.js';
 import { readPetImportOutcomeV1 } from '../../pets/importActionV1.js';
 import { createAccountPetReferenceV1 } from '../../pets/selection.js';
 import { projectBotTemplateFaceV1 } from './botTemplateV1.js';
@@ -14,10 +15,11 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/ski
 import { MemoryMutationResultV1Schema } from '../../prompts/library/memoryActionsV1.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { decodeBase64 } from '../../crypto/base64.js';
-import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import { projectBotTemplateArtifactHeaderV1 } from './botTemplateV1.js';
-import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1 } from './botTemplateActionsV1.js';
+import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1,
+  type BotTemplateSavedSetupV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
 import { projectBotTemplatePostBirthNeedsV1, prepareBotTemplateSetupV1, applyBotTemplateMcpSetupV1, buildBotTemplateMachineSetupPlanInputV1 } from './templateSetupV1.js';
 import { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAcceptedVersionsV1.js';
@@ -25,7 +27,8 @@ import type { BotTemplateAcceptedVersionReporterV1 } from './templateAcceptedVer
 import { MachineSetupPlanResultV1Schema, MachineSetupApplyResultV1Schema, machineSetupApplyTargetFromPlanV1,
   buildMachineSetupTargetApplyInput, waitForMachineSetupOperationV1 } from '../../machines/managed/actionsV1.js';
 import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from './botTemplateActionIdsV1.js';
-import { SESSION_INSTRUCTIONS_CONTEXT_ENTRY_ID_V1 } from '../../actions/sessionStateFieldActions.js';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../profiles/profileActionsV1.js';
+import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 
 export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & Readonly<{
   readSession(ref: Readonly<{ serverId: string; sessionId: string }>, context: ActionExecutorContext): Promise<Readonly<{
@@ -37,7 +40,7 @@ export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & 
     context: ActionExecutorContext): Promise<void>;
   updateInstance?(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
     expectedInstance: BotTemplateInstance, context: ActionExecutorContext): Promise<void>;
-  content?: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute' | 'skillsRead'>;
+  content?: Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>;
 }>;
 const fail = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 function failure(error: unknown): ActionExecuteFailure {
@@ -83,6 +86,31 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       { homeId: machineSetupPlanInput.homeId, machineId: machineSetupPlanInput.machineId }, softwarePlan)) : undefined;
     // The parent settles after content and launch; a child-only early receipt cannot settle it.
     const { observeSessionCommit: _observeSessionCommit, ...creationSelection } = creation;
+    const { context: caller } = request;
+    const origin = caller.approvedActionReplay?.origin;
+    const accountId = origin?.accountId ?? caller.expectedAccountId ?? caller.runtimeAccountId ?? fail('not_authenticated');
+    const actor = origin?.caller ?? caller.actionCaller;
+    const copyIdentity = [caller.serverIdentityId ?? serverId, accountId, actor, creation.creationKey];
+    // These are public, Account-scoped occurrence identities. No content or key material enters them.
+    const roleId = input.savedSetup?.roleId ?? derivePrivateArtifactSourceIdV1(JSON.stringify(['bot-copy-role', ...copyIdentity]), null);
+    const newPresetId = derivePrivateArtifactSourceIdV1(JSON.stringify(['bot-copy-preset', ...copyIdentity]), null);
+    let presetId = input.savedSetup?.presetId ?? newPresetId;
+    if (input.savedSetup && presetId !== newPresetId && !origin) {
+      const invoke = request.invokeChild ?? fail('admission_unavailable');
+      const result = await invoke({ action: 'launch_profiles.read', role: 'template_preset_recovery', input: { id: presetId } });
+      if (!result.ok || isDeferredApprovalResult(result)) return result;
+      const existing = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(result.result);
+      // A deleted Preset still has a Home tombstone. A replacement needs the fresh launch's id.
+      if (existing.status === 'invalid' && existing.reason === 'profile-not-found') presetId = newPresetId;
+      else if (existing.status !== 'present') return fail(existing.status === 'conflict' ? 'currentness_conflict' : existing.reason);
+    }
+    const roleInput = { roleId, role: content.startsAs.role };
+    const roleAddress = { roleId };
+    const presetInput = { expectedRevision: 'absent' as const, profile: {
+      ...content.startsAs.preset, id: presetId,
+      name: input.name?.trim() ?? content.startsAs.preset.name, startsAs: { kind: 'role' as const, roleId: roleInput.roleId },
+    } };
+    const presetAddress = { id: presetInput.profile.id };
     const selectedPet = content.pet && input.setup?.pet !== false ? content.pet : undefined;
     const selectedFace = input.face ?? (content.identity.face ? projectBotTemplateFaceV1(content.identity.face) : undefined);
     const initialTriggers = (content.pausedWorkflows ?? []).flatMap((workflow): SessionInitialTriggerV1[] => {
@@ -95,19 +123,22 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       }];
     });
     const postBirthNeeds = projectBotTemplatePostBirthNeedsV1(content.needs, content.pausedWorkflows);
-    const spawnInput = SessionSpawnNewActionInputV2Schema.parse({ ...creationSelection,
+    const spawnInput = SessionSpawnNewMachineActionInputV2Schema.parse({ ...creationSelection, profileId: presetInput.profile.id,
       ...(initialTriggers.length ? { initialTriggers } : {}),
-      ...(content.toolCalls === undefined ? {} : { initialToolCalls: content.toolCalls }),
-      ...(setup.connectedServices ? { connectedServices: setup.connectedServices } : {}),
+      ...(setup.connectedServices ? { connectedServices: { ...setup.connectedServices, bindingsByServiceId: {
+        ...creationSelection.connectedServices?.bindingsByServiceId, ...setup.connectedServices.bindingsByServiceId,
+      } } } : {}),
       title: input.name ?? content.identity.name,
       identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });
     const children: HostReviewedChildrenPreparationV1['children'] = [
       { action: 'session.spawn_new', role: 'create_bot', ...(!selectedPet ? { input: projectNativeJsonValueForTransport(spawnInput) } : {}) },
       ...(selectedPet ? [{ action: PET_IMPORT_ACTION_ID_V1, role: 'template_pet', input: projectNativeJsonValueForTransport({ source: selectedPet.source }) }] : []),
-      { action: 'prompt_doc.create', role: 'create_instructions' },
-      { action: 'session.instructions.set', role: 'attach_instructions' },
+      { action: 'roles.create', role: 'template_role', input: projectNativeJsonValueForTransport(roleInput) },
+      { action: 'launch_profiles.create', role: 'template_preset', input: projectNativeJsonValueForTransport(presetInput) },
+      { action: 'roles.get', role: 'template_role_recovery', input: roleAddress },
+      { action: 'launch_profiles.read', role: 'template_preset_recovery', input: presetAddress },
       ...content.memoryRules.map(rule => ({ action: 'memory.remember' as const, role: `memory:${rule.key}` })),
-      ...content.skills.map(skill => ({ action: 'skills.create' as const, role: `skill:${skill.key}` })),
+      ...content.startsAs.skills.map(skill => ({ action: 'skills.create' as const, role: `skill:${skill.key}` })),
       ...(setupApply ? [
         { action: 'machines.setup.apply' as const, role: BOT_TEMPLATE_SETUP_APPLY_ROLE_V1, input: projectNativeJsonValueForTransport(setupApply) },
         { action: 'action.operations.get' as const, role: 'template_setup_wait' },
@@ -118,11 +149,13 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         ...setup.mcp.map(item => ({ action: 'session.capabilities.set' as const, role: `template_mcp:${item.key}` })),
       ] : []),
     ];
-    return { input: { ...input, ...(resolved.revision ? { expectedRevision: resolved.revision } : {}) },
+    return { input: { ...input, ...(resolved.revision ? { expectedRevision: resolved.revision } : {}),
+      ...(input.savedSetup ? { savedSetup: { roleId, presetId } } : {}) },
       children, approvalPreview: projectNativeJsonValueForTransport({ ...resolved, ...(softwarePlan ? { softwarePlan } : {}) }),
       executeAdmittedAction: async ({ context }) => {
         const execute = async (context: ActionExecutorContext): Promise<ActionExecuteResult> => {
         let knownSessionId: string | undefined;
+        let savedSetup: BotTemplateSavedSetupV1 | undefined;
         let contentFailure: { error: unknown } | undefined;
         let acceptedInstance: BotTemplateInstance | undefined;
         const resourceIds: string[] = [];
@@ -138,6 +171,34 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             if (failed) throw failed;
             return result.result;
           };
+          let role: ReturnType<typeof RoleActionOutputSchemasV1['roles.create']['parse']>;
+          try {
+            role = RoleActionOutputSchemasV1['roles.create'].parse(await invoke('roles.create', 'template_role', roleInput));
+            resourceIds.push(role.roleId);
+          } catch (error) {
+            const code = failure(error).errorCode;
+            if (code !== 'currentness_conflict') throw error;
+            const existing = RoleActionOutputSchemasV1['roles.get'].parse(await invoke('roles.get', 'template_role_recovery', roleAddress));
+            if (existing.shared || !existing.revision || !sameStrictJsonValue(existing.role, roleInput.role, { omitUndefinedObjectMembers: true })) throw error;
+            role = { roleId: existing.roleId, revision: existing.revision };
+          }
+          if (role.roleId !== roleInput.roleId) return fail('invalid_action_output');
+          const savedPreset = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(
+            await invoke('launch_profiles.create', 'template_preset', presetInput));
+          let preset: { id: string; revision: number };
+          if (savedPreset.status === 'conflict') {
+            const existing = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(
+              await invoke('launch_profiles.read', 'template_preset_recovery', presetAddress));
+            if (existing.status !== 'present') return fail(existing.status === 'conflict' ? 'currentness_conflict' : existing.reason);
+            if (!('record' in existing) || existing.location.kind !== 'account_row' || existing.record.definition.kind !== 'inline'
+              || !sameStrictJsonValue(existing.record.definition.profile, presetInput.profile, { omitUndefinedObjectMembers: true })) return fail('currentness_conflict');
+            preset = { id: existing.record.id, revision: existing.revision };
+          } else {
+            if (savedPreset.status !== 'updated') return fail(savedPreset.reason);
+            preset = savedPreset;
+            resourceIds.push(preset.id);
+          }
+          if (preset.id !== presetAddress.id) return fail('invalid_action_output');
           let petOutcome: BotTemplatePetOutcomeV1 | undefined;
           let birthInput = spawnInput;
           if (selectedPet) {
@@ -155,6 +216,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 pet: createAccountPetReferenceV1(pet) } } };
             } else petOutcome = outcome ?? { kind: 'could_not_add', errorCode: 'invalid_action_output' };
           }
+          savedSetup = { roleId: role.roleId, presetId: preset.id };
           const result = await invoke('session.spawn_new', 'create_bot', birthInput, { sessionCreation: {
             hostOnboarding: { templateName: content.identity.name, templateVersion: resolved.release.version,
               ...(resolved.presentation?.ownerDisplayName ? { authorDisplayName: resolved.presentation.ownerDisplayName } : {}),
@@ -172,27 +234,13 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                   acceptedInstance = existing; return;
                 }
               }
-              const instructions = readRecord(await invoke('prompt_doc.create', 'create_instructions', {
-                title: `${spawnInput.title} instructions`, markdown: content.instructions.markdown,
-              }));
-              if (typeof instructions.artifactId !== 'string') return fail('invalid_action_output');
-              resourceIds.push(instructions.artifactId);
-              // Fresh birth adds one absent entry. The context owner can preserve
-              // concurrent metadata changes while refusing an existing entry.
-              const birthRevision = birth.metadataRevision;
-              const initializeInstructions = birth.disposition === 'created' && birthRevision !== undefined
-                && !birthInput.promptStack?.some(entry => entry.id === SESSION_INSTRUCTIONS_CONTEXT_ENTRY_ID_V1);
-              const expectedMetadataRevision = initializeInstructions
-                ? birthRevision : (await recipient.readSession(ref, context)).revision;
-              const attached = readRecord(await invoke('session.instructions.set', 'attach_instructions', { ...ref,
-                expectedMetadataRevision, ref: { kind: 'doc', serverId, artifactId: instructions.artifactId },
-              }, initializeInstructions ? { templateInstructionsSessionId: birth.sessionId } : undefined));
+              const expectedMetadataRevision = birth.metadataRevision
+                ?? (content.memoryRules.length ? (await recipient.readSession(ref, context)).revision : undefined);
               let memoryTarget: { ref: NonNullable<ReturnType<typeof MemoryMutationResultV1Schema.parse>['ref']>;
                 expectedRevision: NonNullable<ReturnType<typeof MemoryMutationResultV1Schema.parse>['revision']> } | undefined;
               for (const rule of content.memoryRules) {
-                if (!memoryTarget && typeof attached.version !== 'number') return fail('invalid_action_output');
                 const remembered = MemoryMutationResultV1Schema.parse(await invoke('memory.remember', `memory:${rule.key}`, {
-                  ...(memoryTarget ?? { sessionRef: ref, expectedMetadataRevision: attached.version }),
+                  ...(memoryTarget ?? { sessionRef: ref, expectedMetadataRevision }),
                   text: rule.text, ...(rule.topic === undefined ? {} : { topic: rule.topic }),
                 }));
                 resourceIds.push(remembered.artifactId);
@@ -201,7 +249,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 else if (content.memoryRules.at(-1) !== rule) return fail('invalid_action_output');
               }
               const skillIds: Record<string, string> = {};
-              for (const skill of content.skills) {
+              for (const skill of content.startsAs.skills) {
                 const entry = skill.entries.find(file => file.path === 'SKILL.md');
                 const name = entry && readSkillFrontmatterV1(new TextDecoder().decode(decodeBase64(entry.contentBase64, 'base64'))).name;
                 if (!name) return fail('invalid_skill_name');
@@ -228,7 +276,9 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 body: JSON.stringify(envelope), savedBy: null, signal: context.signal });
               resourceIds.push(baseId);
               const instanceFields = { acceptedVersion: resolved.release.version,
-                acceptedBase: { serverId, artifactId: baseId }, skillIds, mcpServerIds,
+                acceptedBase: { serverId, artifactId: baseId },
+                installedRole: { id: role.roleId, revision: role.revision },
+                installedPreset: { id: preset.id, revision: preset.revision }, skillIds, mcpServerIds,
                 ...postBirthNeeds, follow: true };
               const instance: BotTemplateInstance = resolved.source.kind === 'registry'
                 ? { v: 2, source: resolved.source, ...instanceFields }
@@ -249,7 +299,12 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
           return { ok: true, result: petOutcome && readRecord(result).type === 'success' ? { ...readRecord(result), petOutcome } : result };
         } catch (error) {
           const refused = failure(contentFailure?.error ?? error);
-          return { ...refused, ...(knownSessionId ? { details: { sessionId: knownSessionId, resourceIds } } : {}) };
+          if (knownSessionId) return { ...refused, details: { sessionId: knownSessionId, resourceIds } };
+          if (savedSetup && refused.effectAttempted === false) return {
+            ...refused, ...(resourceIds.length ? { effectAttempted: true } : {}),
+            details: { savedSetup, ...(refused.details === undefined ? {} : { refusal: refused.details }) },
+          };
+          return refused;
         }
         };
         const runOperation = context.runActionOperation ?? request.context.runActionOperation;

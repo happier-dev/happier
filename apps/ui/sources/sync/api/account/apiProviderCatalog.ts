@@ -1,9 +1,19 @@
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { loadProviderConnectionsCatalogV1, listProviderConnectionsCatalogSavedSecretRefsV1,
     providerConnectionsSourceNeedsCleanupV1, readRetainedProviderConnectionsCatalogV1, type ProviderConnectionImportIntentV1,
     type ProviderConnectionsCatalogImportInputV1, type ProviderConnectionsCatalogImportResultV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
     ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema, sealProviderConnectionsContentV1,
+    listNewProviderConnectionsSavedSecretRefsV1,
     type ProviderConnectionsCatalogV1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsRowMutationV1,
     type ProviderConnectionsCatalogRowReadResultV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -71,14 +81,61 @@ type ReadPublication = Readonly<{
     importConnection?: never;
 }>;
 export type ProviderCatalogImportOptions = Omit<ReadPublication, 'importConnection'> & Readonly<{ importConnection: ProviderConnectionImportIntentV1 }>;
+const PROVIDER_CONNECTIONS_CACHE_NAMESPACE = 'provider-connections-v1';
+
+function resolveProviderConnectionsConditionalScope(context: LazyActionAccountContext) {
+    return resolveHttpConditionalScope({
+        namespace: PROVIDER_CONNECTIONS_CACHE_NAMESPACE,
+        token: context.credentials.token,
+        credentials: context.credentials,
+        accountId: context.accountId,
+        serverId: context.serverId,
+        endpointUrl: context.endpointUrl,
+        request: context.request,
+    });
+}
+
 /** Raw row census only; composite SavedSecret operations must not recursively start import maintenance. */
 export async function readProviderCatalogRowInContext(context: LazyActionAccountContext, signal?: AbortSignal): Promise<ProviderConnectionsCatalogRowReadResultV1> {
-    const response = await context.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { method: 'GET', signal }, { retry: 'none' });
+    const scope = resolveProviderConnectionsConditionalScope(context);
+    const cacheKey = buildHttpConditionalCacheKey(scope, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1);
+    const row = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent): Promise<ProviderConnectionsCatalogRowReadResultV1> => {
+        const cached = readConditionalHttpCache<ProviderConnectionsCatalogRowReadResultV1>(cacheKey);
+        const response = await context.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, {
+            method: 'GET',
+            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+            signal: sharedSignal,
+        }, { retry: 'none' });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isRequestCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            return { status: 'unavailable', reason: 'unreachable' };
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isRequestCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            return { status: 'unavailable', reason: response.status === 401 ? 'unauthorized'
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable' };
+        }
+        const parsed = ProviderConnectionsRowReadResponseV1Schema.safeParse(await response.json().catch(() => null));
+        if (!parsed.success) return { status: 'unavailable', reason: 'invalid-stored-content' };
+        if (isRequestCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data } : null);
+        }
+        return parsed.data;
+    }, signal);
     context.assertCurrent();
-    if (!response.ok) return { status: 'unavailable', reason: response.status === 401 ? 'unauthorized'
-        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable' };
-    const row = ProviderConnectionsRowReadResponseV1Schema.safeParse(await response.json().catch(() => null));
-    context.assertCurrent(); return row.success ? row.data : { status: 'unavailable', reason: 'invalid-stored-content' };
+    return row;
 }
 async function readProviderCatalogSource(context: LazyActionAccountContext, mode: 'plain' | 'e2ee',
     signal?: AbortSignal, current = false) {
@@ -235,10 +292,17 @@ export function prepareProviderCatalogMutationInContext(context: LazyActionAccou
     signal?: AbortSignal): Promise<ProviderConnectionsRowMutationV1> {
     return prepareProviderCatalogWrite(context, input, signal).then(prepared => prepared.mutation);
 }
-function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: ProviderCatalogWriteInput, signal?: AbortSignal) {
+function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: ProviderCatalogWriteInput, signal?: AbortSignal,
+    retainPlainBindings = false) {
     return admit(context, 'fresh-authority', async (mode, material, writePolicy) => {
-        const references = listProviderConnectionsCatalogSavedSecretRefsV1(input.catalog).map(reference => reference.secretId);
-        const captures = await captureSavedSecretReferenceRevisionsInContext(context, { references, signal,
+        const bindings = listProviderConnectionsCatalogSavedSecretRefsV1(input.catalog);
+        const references = [...new Set(bindings.map(reference => reference.secretId))];
+        const retained = retainPlainBindings && mode === 'plain' && typeof input.expectedRevision === 'number'
+            ? getProviderCatalogSnapshot(context.accountLifetime.scope) : null;
+        const previous = retained?.cryptoAdmission === null && retained.catalog.status === 'ready'
+            && retained.catalog.revision === input.expectedRevision ? retained.catalog.catalog : null;
+        const referencesToCapture = previous ? listNewProviderConnectionsSavedSecretRefsV1(previous, bindings) : references;
+        const captures = await captureSavedSecretReferenceRevisionsInContext(context, { references: referencesToCapture, signal,
             savedSecretRevisions: input.savedSecretRevisions, pendingResourceIds: input.pendingResourceIds }).catch(error => {
                 // The shared Saved Secret capture refuses before the Provider
                 // row write. Preserve that domain failure through Action dispatch.
@@ -254,21 +318,25 @@ function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: P
             });
         context.assertCurrent();
         const mutation = ProviderConnectionsRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,
-            content: sealProviderConnectionsContentV1({ mode, material, writePolicy, catalog: input.catalog, randomBytes: getRandomBytes }), ...captures,
+            content: sealProviderConnectionsContentV1({ mode, material, writePolicy, catalog: input.catalog, randomBytes: getRandomBytes }),
+            referencedSavedSecretIds: references, savedSecretRevisions: captures.savedSecretRevisions,
             ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }) });
         return { mutation, cryptoAdmission: providerCatalogCryptoAdmission(context, material) };
     });
 }
 export async function writeProviderCatalogInContext(context: LazyActionAccountContext, input: ProviderCatalogWriteInput,
     signal?: AbortSignal): Promise<ProviderCatalogMutationResponse> {
-    const { mutation, cryptoAdmission } = await prepareProviderCatalogWrite(context, input, signal);
+    const { mutation, cryptoAdmission } = await prepareProviderCatalogWrite(context, input, signal, true);
     context.assertCurrent();
+    const cacheScope = resolveProviderConnectionsConditionalScope(context);
+    invalidateConditionalHttpCacheForScope(cacheScope);
     let response: Response;
     try {
         response = await context.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation), signal,
         }, { retry: 'none' });
     } catch (error) { throw new ProviderCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error); }
+    finally { invalidateConditionalHttpCacheForScope(cacheScope); }
     const payload: unknown = await response.json().catch(() => null);
     if (response.status === 503 && payload && typeof payload === 'object'
         && 'error' in payload && (payload.error === 'database_transaction_conflict_exhausted'

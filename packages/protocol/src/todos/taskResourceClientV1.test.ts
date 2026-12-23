@@ -5,6 +5,10 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
 import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
+import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -15,13 +19,20 @@ import { createActionExecutor, type ActionExecutorDeps } from '../actions/action
 import { ResourceAccessGrantRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 
-function recipient(accountId: string) {
-  const signingSecret = randomBytes(32), signingPublic = ed25519.getPublicKey(signingSecret);
-  const secret = randomBytes(32), publicKey = x25519.getPublicKey(secret);
-  return { secret, row: { recipientAccountId: accountId,
-    contentKey: { status: 'available' as const, accountSigningPublicKey: bytesToHex(signingPublic), contentPublicKey: encodeBase64(publicKey),
-      contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: publicKey })) },
-    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey), encryptedDataKey: null, recipientContentPublicKeyFingerprint: null } };
+const homeId = 'srv_task-resource';
+async function recipient(accountId: string) {
+  const recoverySecret = randomBytes(32), signingPublic = ed25519.getPublicKey(recoverySecret);
+  const contentPublic = x25519.getPublicKey(randomBytes(32));
+  const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId, homeId, recoverySecret, randomBytes });
+  const row = { recipientAccountId: accountId, signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk,
+    contentKey: { status: 'available' as const, accountSigningPublicKey: bytesToHex(signingPublic),
+      contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+        accountSigningSecretKey: new Uint8Array([...recoverySecret, ...signingPublic]), contentPublicKey: contentPublic })) },
+    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(proof.binding)),
+    encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
+  const { signedXWingRecipient: _proof, recipientEd25519Pk: _locator, ...predecessor } = row;
+  return { row, predecessor: { ...predecessor, contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublic) },
+    recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))) };
 }
 async function seal(value: unknown, key: Uint8Array): Promise<string> {
   const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, nonce);
@@ -33,8 +44,9 @@ async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   const cipher = createDecipheriv('aes-256-gcm', key, parsed.nonce); cipher.setAuthTag(parsed.authTag);
   return JSON.parse(Buffer.concat([cipher.update(parsed.ciphertext), cipher.final()]).toString());
 }
-function fixture(mode: 'plain' | 'e2ee') {
-  const owner = recipient('owner'), peer = recipient('peer'), accountKey = randomBytes(32);
+function fixture(mode: 'plain' | 'e2ee', enrollment: 'current' | 'predecessor' = 'current') {
+  const accounts = mode === 'e2ee' ? Promise.all([recipient('owner'), recipient('peer')]) : null;
+  const accountKey = randomBytes(32);
   const todo = createTodoItemV1({ id: 'task', title: 'Original', notes: 'Private notes', links: [{ url: 'https://example.com' }] }, 1);
   const writes: { method: string; body: unknown }[] = [];
   const envelopes = new Map<string, string>();
@@ -42,16 +54,17 @@ function fixture(mode: 'plain' | 'e2ee') {
   const initialized = (async () => { row = TaskResourceV1Schema.parse({ ownerAccountId: 'owner', taskId: 'task', version: 1,
     content: mode === 'plain' ? { t: 'plain', v: todo } : { t: 'encrypted', c: await seal(todo, accountKey) },
     access: 'owner', encryptionMode: mode, encryptedDataKey: null }); })();
-  const options = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => ({ accountId, requireCurrent: () => {},
+  const options = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => ({ accountId, readHomeId: () => homeId, requireCurrent: () => {},
     crypto: { randomBytes, seal, open, openAccount: async ciphertext => ({ value: await open(ciphertext, accountKey) }), sealAccount: value => seal(value, accountKey),
-      openKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: accountId === 'owner' ? owner.secret : peer.secret }) },
+      openKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'task', kem: await loadXWingDraft11(),
+        recipient: (await accounts!)[accountId === 'owner' ? 0 : 1].recipient }) },
     request: async request => {
       await initialized;
       if (accountId === 'peer' && revoked) return { status: 404, body: { error: 'task_not_found' } };
       if (request.path.endsWith('/recipients/census')) return { status: 200, body: TaskAccessRecipientCensusResponseV1Schema.parse({
         ownerAccountId: 'owner', taskId: 'task', access: 'owner', encryptionMode: mode,
         dataEncryptionKey: envelopes.get('owner') ?? null, callerDataEncryptionKey: envelopes.get(accountId) ?? null,
-        recipients: [owner.row, peer.row].map(item => ({ ...item, encryptedDataKey: envelopes.get(item.recipientAccountId) ?? null,
+        recipients: (await accounts ?? []).map(account => enrollment === 'current' ? account.row : account.predecessor).map(item => ({ ...item, encryptedDataKey: envelopes.get(item.recipientAccountId) ?? null,
           recipientContentPublicKeyFingerprint: envelopes.has(item.recipientAccountId) ? item.contentPublicKeyFingerprint : null })),
       }) };
       if (request.method === 'PUT' && request.path.endsWith('/grants')) {
@@ -80,7 +93,7 @@ function fixture(mode: 'plain' | 'e2ee') {
 
 describe('resource-aware task operations', () => {
   it('refuses Task promotion when the owner census only has a predecessor recipient', async () => {
-    const state = fixture('e2ee');
+    const state = fixture('e2ee', 'predecessor');
     const client = createTaskResourceClientV1(state.options('owner'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };
     await expect(client.read(address)).resolves.toMatchObject({ todo: state.todo, dataKey: null });
@@ -97,7 +110,7 @@ describe('resource-aware task operations', () => {
       createdByAccountId: 'owner', createdAt: 1, display: { name: 'Current team' }, ...(metadata ? { readiness } : {}) };
     const roster = { ownerAccountId: 'owner', taskId: 'task', access: 'admin', grants: [grant],
       ...(metadata ? { ownerDisplayName: 'Current owner' } : {}) };
-    if (metadata) expect(ResourceAccessGrantRowV1Schema.safeParse(grant).success).toBe(false);
+    expect(ResourceAccessGrantRowV1Schema.parse(grant)).toEqual(grant);
     const deps = { internalTaskAction: async ({ actionId, input }) => executeInternalTaskAction({
       actionId, input, scope: { serverId: 'home', accountId: 'peer' }, requireCurrent: () => {}, createId: () => 'unused',
       resources: { ...state.options('peer'), request: async request => {

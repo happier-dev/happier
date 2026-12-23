@@ -1,14 +1,16 @@
 import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isStackContext } from './serverContext';
-import { canonicalizeServerUrl, createServerUrlComparableKey } from './url/serverUrlCanonical';
+import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from './url/serverUrlCanonical';
 import { readWebServerUrlOverrideFromLocation } from './url/webServerUrlOverride';
 import { sanitizeServerUrlForShareableLink } from './url/shareableServerUrl';
 import { readConfiguredServerUrlEnv, readConfiguredServerUrlEnvRaw } from './readConfiguredServerUrlEnv';
@@ -21,8 +23,9 @@ import type { ServerSelectionGroup } from './selection/serverSelectionTypes';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed } from '@/sync/domains/organizationPolicy/organizationPolicy';
-import { assertOrganizationPolicyActionAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export type ServerProfileSource =
     | 'manual' | 'qr' | 'account-directory' | 'desktop-personal-home' | 'legacy'
@@ -102,6 +105,7 @@ export type ActiveServerSnapshot = Readonly<{
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     connectionDescriptorRevision?: number;
+    connectionEndpoints?: HomeConnectionDescriptorV1['endpoints'];
     isSelectionExplicit?: boolean;
     generation: number;
 }>;
@@ -164,7 +168,9 @@ type ActiveRuntimeOriginLease = Readonly<{
     leaseId: string;
     runtimeOrigin: string | null;
     homeCarrier: HomeCarrier | null;
+    certificateEndpoint: PreparedHomeCertificateEndpoint | null;
     carrier: 'https' | 'iroh';
+    verifiedHttpsBindingId?: string | null;
 }>;
 let activeRuntimeOriginLease: ActiveRuntimeOriginLease | null = null;
 // URL cleanup retires the admission command, not the Home/address chosen for this load.
@@ -576,8 +582,14 @@ function createProfileScopeResolver(byIdentifier: ReadonlyMap<string, ProfileIde
     };
 }
 
+/**
+ * The scope each identifier of a forgotten Home named. Whatever is kept under one of them is withdrawn after the
+ * profile is gone, so its identifiers go on naming that one Home; a saved profile always wins.
+ */
+const forgottenIdentifierScopes = new Map<string, string>();
+
 function resolveScopeIdFromIdentifiers(byIdentifier: ReadonlyMap<string, ProfileIdentifier>, id: string): string {
-    return byIdentifier.get(id)?.scopeId ?? id;
+    return byIdentifier.get(id)?.scopeId ?? forgottenIdentifierScopes.get(id) ?? id;
 }
 
 function readProfileIdentifierProjection(servers: Record<string, ServerProfile>) {
@@ -1139,8 +1151,8 @@ function dedupeIdentityProfiles(params: Readonly<{
 
 // Parse cache keyed by the raw persisted string: readPersistedState sits on hot selector
 // paths and re-parsing the whole blob per call costs CPU and breaks referential stability.
-// Keying by the raw value (re-read every call) stays correct for cross-tab and self-heal
-// writes without invalidation wiring; local writes clear it explicitly.
+// Re-read storage and the managed Home seed so cross-tab writes and late-arriving
+// native policy cannot leave the cached profile projection stale.
 type HomeDescriptorObservation = Readonly<{
     profileCreatedAt: number;
     descriptor: HomeConnectionDescriptorV1;
@@ -1148,6 +1160,7 @@ type HomeDescriptorObservation = Readonly<{
 
 let persistedStateParseCache: {
     raw: string;
+    managedHomeUrl: string | undefined;
     base: Required<PersistedServerState>;
     observationsRaw: string | undefined;
     observations: ReadonlyMap<string, HomeDescriptorObservation>;
@@ -1327,6 +1340,7 @@ function cacheProfileState(
     raw: string,
     base: Required<PersistedServerState>,
     observationsRaw: string | undefined,
+    managedHomeUrl: string | undefined,
 ): Required<PersistedServerState> {
     const previous = persistedStateParseCache;
     const observations = previous && previous.observationsRaw === observationsRaw
@@ -1355,7 +1369,7 @@ function cacheProfileState(
         servers[id] = projected;
     }
     const state = servers === base.servers ? base : { ...base, servers };
-    persistedStateParseCache = { raw, base, observationsRaw, observations, state };
+    persistedStateParseCache = { raw, managedHomeUrl, base, observationsRaw, observations, state };
     return state;
 }
 
@@ -1374,9 +1388,11 @@ function readPersistedState(): Required<PersistedServerState> {
         };
     }
     const observationsRaw = storage.getString(HOME_DESCRIPTOR_CACHE_KEY);
-    if (persistedStateParseCache?.raw === raw) {
+    const organizationPolicy = readOrganizationPolicy();
+    const managedHomeUrl = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home?.url : undefined;
+    if (persistedStateParseCache?.raw === raw && persistedStateParseCache.managedHomeUrl === managedHomeUrl) {
         if (persistedStateParseCache.observationsRaw === observationsRaw) return persistedStateParseCache.state;
-        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw);
+        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw, managedHomeUrl);
     }
 
     try {
@@ -1444,10 +1460,8 @@ function readPersistedState(): Required<PersistedServerState> {
             homeViewStateInitialized = true;
         }
 
-        const organizationPolicy = readOrganizationPolicy();
-        const policyHome = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home : undefined;
-        const effectiveServers = policyHome
-            ? applyRuntimeSeedPolicy(deduped.servers, [{ url: policyHome.url, name: '', source: 'preconfigured' }])
+        const effectiveServers = managedHomeUrl
+            ? applyRuntimeSeedPolicy(deduped.servers, [{ url: managedHomeUrl, name: '', source: 'preconfigured' }])
             : deduped.servers;
         const state: Required<PersistedServerState> = {
             activeServerIdIsExplicit,
@@ -1461,7 +1475,7 @@ function readPersistedState(): Required<PersistedServerState> {
         // Cache even a not-yet-persisted canonical projection: mounted external-store
         // readers require stable identity for unchanged bytes. Reads stay side-effect
         // free; the next explicit mutation persists it under the existing write lock.
-        return cacheProfileState(raw, state, observationsRaw);
+        return cacheProfileState(raw, state, observationsRaw, managedHomeUrl);
     } catch (error) {
         if (error instanceof ServerProfilesPersistenceError) throw error;
         const seeded = applyRuntimeSeedPolicy({});
@@ -1723,7 +1737,8 @@ function buildActiveSnapshotFromState(
             isSelectionExplicit,
             ...(selected.homeConnectionDescriptor === undefined
                 ? {}
-                : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision }),
+                : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision,
+                    connectionEndpoints: selected.homeConnectionDescriptor.endpoints }),
             // An address is only a candidate for a Home that declares Iroh, or that was saved with its
             // identity and is reached over plain HTTP: its carrier policy checks the Home there first,
             // then publishes it through the lease.
@@ -1764,10 +1779,14 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     leaseId: string;
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     carrier: 'https' | 'iroh';
+    /** Certificate binding used by the exact HTTPS identity probe, or null for direct TLS. */
+    verifiedHttpsBindingId?: string | null;
 }>): boolean {
     const runtimeOrigin = String(params.runtimeOrigin ?? '').trim();
     const homeCarrier = params.homeCarrier ?? null;
+    const certificateEndpoint = params.certificateEndpoint ?? null;
     const leaseId = params.leaseId.trim();
     const current = captureActiveServerRuntimeTarget();
     // A semantic carrier is Iroh-only: HTTPS is addressable by definition, and a
@@ -1776,18 +1795,28 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     if (
         !publishesExactlyOneTransport
         || (homeCarrier !== null && params.carrier !== 'iroh')
+        || (certificateEndpoint !== null && (params.carrier !== 'https'
+            || certificateEndpoint.origin !== resolveHomeClientCertificateOrigin(runtimeOrigin)
+            || certificateEndpoint.endpoint.leaseId !== leaseId))
         || !leaseId
         || current.serverId !== params.target.serverId
         || current.generation !== params.target.generation
     ) {
         return false;
     }
+    const verifiedHttpsBindingId = params.carrier === 'https' ? params.verifiedHttpsBindingId : undefined;
+    const previous = readCurrentRuntimeOriginLease();
+    if (previous?.leaseId === leaseId && previous.runtimeOrigin === (runtimeOrigin || null)
+        && previous.carrier === params.carrier && previous.homeCarrier === homeCarrier
+        && previous.certificateEndpoint === certificateEndpoint && previous.verifiedHttpsBindingId === verifiedHttpsBindingId) return true;
     activeRuntimeOriginLease = {
         target: params.target,
         leaseId,
         runtimeOrigin: runtimeOrigin || null,
         homeCarrier,
+        certificateEndpoint,
         carrier: params.carrier,
+        ...(verifiedHttpsBindingId !== undefined ? { verifiedHttpsBindingId } : {}),
     };
     activeServerSnapshotCache = null;
     const snapshot = getActiveServerSnapshot();
@@ -1823,13 +1852,31 @@ export function releaseActiveServerRuntimeOrigin(params: Readonly<{
  * It is read alongside the snapshot rather than embedded in it: the snapshot is
  * a compared, cached, logged value, and a carrier is a live handle.
  */
-export function getActiveServerHomeCarrier(): HomeCarrier | null {
+function readCurrentRuntimeOriginLease(): ActiveRuntimeOriginLease | null {
     const lease = activeRuntimeOriginLease;
-    if (!lease || lease.homeCarrier === null) return null;
+    if (!lease) return null;
     const current = captureActiveServerRuntimeTarget();
     return current.serverId === lease.target.serverId && current.generation === lease.target.generation
-        ? lease.homeCarrier
+        ? lease
         : null;
+}
+
+export function getActiveServerHomeCarrier(): HomeCarrier | null {
+    return readCurrentRuntimeOriginLease()?.homeCarrier ?? null;
+}
+
+export function getActiveServerCertificateEndpoint(): PreparedHomeCertificateEndpoint | null {
+    return readCurrentRuntimeOriginLease()?.certificateEndpoint ?? null;
+}
+
+/** How requests reach the focused Home now: its address, carrier and certificate from one publication. */
+export function readActiveServerTransportFields(): HomeTransportFields {
+    const lease = readCurrentRuntimeOriginLease();
+    return homeTransportFields({
+        runtimeOrigin: getActiveServerSnapshot().runtimeOrigin,
+        homeCarrier: lease?.homeCarrier,
+        certificateEndpoint: lease?.certificateEndpoint,
+    });
 }
 
 /**
@@ -1841,16 +1888,27 @@ export function getActiveServerHomeCarrier(): HomeCarrier | null {
 export function readActiveHomeTransport(target: Readonly<{
     serverIdentityId: string | null | undefined;
     canonicalServerUrl: string;
-}>): Readonly<{ runtimeOrigin?: string; carrier?: 'https' | 'iroh'; homeCarrier: HomeCarrier | null }> | null {
+}>): Readonly<{
+    runtimeOrigin?: string;
+    carrier?: 'https' | 'iroh';
+    homeCarrier: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    verifiedHttpsBindingId?: string | null;
+}> | null {
     const serverIdentityId = target.serverIdentityId?.trim();
     const active = getActiveServerSnapshot();
     if (!serverIdentityId || active.serverId !== serverIdentityId
         || comparableUrlKey(active.serverUrl) !== comparableUrlKey(target.canonicalServerUrl)) return null;
-    const homeCarrier = getActiveServerHomeCarrier();
+    const lease = readCurrentRuntimeOriginLease();
+    const homeCarrier = lease?.homeCarrier ?? null;
+    const certificateEndpoint = lease?.certificateEndpoint;
+    const verifiedHttpsBindingId = lease?.runtimeOrigin === active.runtimeOrigin ? lease?.verifiedHttpsBindingId : undefined;
     if (!homeCarrier && !active.runtimeOrigin) return null;
     return {
         ...(active.runtimeOrigin ? { runtimeOrigin: active.runtimeOrigin } : {}),
         ...(active.carrier ? { carrier: active.carrier } : {}),
+        ...(verifiedHttpsBindingId !== undefined ? { verifiedHttpsBindingId } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
         homeCarrier,
     };
 }
@@ -1886,12 +1944,17 @@ function emitActiveServerChanged(
     options: Readonly<{ force?: boolean }> = {},
 ): void {
     let next = getActiveServerSnapshot();
+    const revisionChanged = previous !== null
+        && (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null);
+    // A newer revision that reaches the Home the same way is no other target. Applying it again would close open work.
+    const endpointsChanged = revisionChanged && !(previous.connectionEndpoints && next.connectionEndpoints
+        && sameStrictJsonValue(previous.connectionEndpoints, next.connectionEndpoints, { omitUndefinedObjectMembers: true }));
     const targetChanged = Boolean(
         previous
         && (
             previous.serverId !== next.serverId
             || previous.serverUrl !== next.serverUrl
-            || (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null)
+            || endpointsChanged
         )
     );
     const invalidateRuntimeOrigin = targetChanged;
@@ -1910,10 +1973,12 @@ function emitActiveServerChanged(
         || (previous.activeShareableServerUrl ?? null) !== (next.activeShareableServerUrl ?? null)
         || (previous.activeShareableServerUrlValidatedAgainstServerUrl ?? null) !== (next.activeShareableServerUrlValidatedAgainstServerUrl ?? null)
         || (previous.activeLocalRelayUrl ?? null) !== (next.activeLocalRelayUrl ?? null)
-        || (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null)
         || (previous.isSelectionExplicit ?? null) !== (next.isSelectionExplicit ?? null)
         || invalidateRuntimeOrigin;
-    if (!materiallyChanged && !options.force) return;
+    if (!materiallyChanged && !options.force) {
+        if (revisionChanged) notifyIndependentListeners(activeServerListeners, [next], 'active_server_changed');
+        return;
+    }
     activeServerGeneration += 1;
     const emitted: ActiveServerSnapshot = getStableActiveServerSnapshot({ ...next, generation: activeServerGeneration });
     notifyIndependentListeners(activeServerListeners, [emitted], 'active_server_changed');
@@ -1960,11 +2025,15 @@ type SavedHomeConnectionTarget = Readonly<{
 }>;
 
 function resolveSavedHomeConnectionProfile(target: SavedHomeConnectionTarget): ServerProfile | null {
-    const profile = target.serverIdentityId
-        ? getServerProfileById(target.serverIdentityId)
-        : resolveUniqueServerProfileByUrl(target.canonicalServerUrl, { includeCanonicalServerUrl: true });
-    return profile && (profile.canonicalServerUrl ?? profile.serverUrl) === target.canonicalServerUrl
-        ? profile : null;
+    const isTarget = (profile: ServerProfile) => (profile.canonicalServerUrl ?? profile.serverUrl) === target.canonicalServerUrl;
+    if (target.serverIdentityId) {
+        const profile = getServerProfileById(target.serverIdentityId);
+        return profile && isTarget(profile) ? profile : null;
+    }
+    // Another Home that is only reached at this address does not make its own Home ambiguous:
+    // losing the Home here would also lose the identity its address is checked against.
+    const matches = listServerProfiles().filter(isTarget);
+    return matches.length === 1 ? matches[0]! : null;
 }
 
 /** The carrier policy consumes the profile owner's one selected-address reader. */
@@ -2065,14 +2134,18 @@ export function subscribeAccountServiceEndpoint(listener: (endpoint: AccountServ
     return () => accountServiceEndpointListeners.delete(listener);
 }
 
-export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): Promise<void> {
-    assertOrganizationPolicyActionAllowed(readOrganizationPolicy(), 'accountService');
+export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): Promise<'managed' | 'saved'> {
+    const policy = readOrganizationPolicy();
+    assertOrganizationPolicyEndpointAllowed(policy, 'accountService', endpoint.url);
     const parsed = parseAccountServiceEndpoint(endpoint);
     if (!parsed) throw new Error('Invalid Account Service endpoint');
+    // The policy already selects this service. Keep the underlying preference for policy removal.
+    if (getOrganizationPolicyLock(policy, 'accountService')) return Promise.resolve('managed');
     return withPersistedStateMutation(() => {
         const state = readPersistedState();
         writePersistedState({ ...state, accountServiceEndpoint: parsed });
         notifyIndependentListeners(accountServiceEndpointListeners, [parsed], 'account_service_endpoint_changed');
+        return 'saved' as const;
     });
 }
 
@@ -2536,8 +2609,11 @@ function adoptHomeProfileWithOptionsUnlocked(
     return updated;
 }
 
-export async function adoptHomeProfile(params: HomeProfileAdoptionParams): Promise<ServerProfile> {
-    return await withPersistedStateMutation(() => adoptHomeProfileWithOptionsUnlocked(params));
+export async function adoptHomeProfile(params: HomeProfileAdoptionParams, signal?: AbortSignal): Promise<ServerProfile> {
+    return await withPersistedStateMutation(() => {
+        throwIfAborted(signal);
+        return adoptHomeProfileWithOptionsUnlocked(params);
+    });
 }
 
 /** Used only by a composition that already owns the shared Home mutation authority. */
@@ -2623,7 +2699,7 @@ export function areServerProfileIdentifiersEquivalent(
     let state: ReturnType<typeof readPersistedState> | undefined;
     return areProfileIdentifiersEquivalent(leftRaw, rightRaw, id => {
         state ??= readPersistedState();
-        return readProfileIdentifierProjection(state.servers).get(id)?.scopeId ?? null;
+        return readProfileIdentifierProjection(state.servers).get(id)?.scopeId ?? forgottenIdentifierScopes.get(id) ?? null;
     });
 }
 
@@ -3048,7 +3124,7 @@ export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot)
     };
 }
 
-export function removeServerProfile(idRaw: string): Promise<void> {
+export function removeServerProfile(idRaw: string, authority?: HomeMutationAuthority): Promise<void> {
     const id = normalizeServerId(idRaw);
     if (!id) throw new Error('server id is required');
 
@@ -3101,12 +3177,14 @@ export function removeServerProfile(idRaw: string): Promise<void> {
             servers: rest,
             homeViewState: nextHomeViewState,
         });
+        const forgottenScopeId = resolveServerProfileScopeId(removed);
+        for (const removedId of removedIds) forgottenIdentifierScopes.set(removedId, forgottenScopeId);
         for (const removedId of removedIds) retireIrohHomeTransportDiagnostics(removedId);
         retireHomeMachineStorageViews(removedIds);
         if (nextHomeViewState !== state.homeViewState) emitHomeViewStateChanged();
         emitServerProfilesChanged();
         emitActiveServerChanged(previousSnapshot);
-    });
+    }, authority);
 }
 
 export function setServerProfileShareableUrl(

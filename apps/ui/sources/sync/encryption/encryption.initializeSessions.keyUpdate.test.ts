@@ -159,7 +159,7 @@ describe('Encryption.initializeSessions (key updates)', () => {
     const generationBefore = encryption.getCurrentGeneration('account-a', 'server-a');
 
     let settled = false;
-    const pending = encryption.decryptEncryptionKeys(envelopes, scope).finally(() => { settled = true; });
+    const pending = encryption.decryptEncryptionKeys(envelopes, { ...scope, dataKeyPurpose: undefined }).finally(() => { settled = true; });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(settled).toBe(false);
     // Each Session's key becomes readable (null → key), then one is replaced and one removed.

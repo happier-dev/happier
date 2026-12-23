@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -697,8 +698,8 @@ describe('composed CLI managed Action origination', () => {
             registerDeploymentRoutes(http);
         }, []);
         const restoreHttp = installAxiosFastifyAdapter({ app: instance, origin: serverHttpBaseUrl });
-        const started = Promise.withResolvers<void>();
-        const finish = Promise.withResolvers<void>();
+        const started = createDeferred<void>();
+        const finish = createDeferred<void>();
         let cancellations = 0;
         let operationId: string | undefined;
         const observed = operations.observeExecution({ actionId: 'machines.managed.acquire', input: owner.input,
@@ -1198,8 +1199,8 @@ describe('composed CLI managed Action origination', () => {
                 execution: { ok: true, result: { managedId: row.id } } })) };
         }, () => {}, []);
         const usageClient = await createDbMaintenanceClient('postgres', process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL!);
-        const ready = Promise.withResolvers<number>();
-        const release = Promise.withResolvers<void>();
+        const ready = createDeferred<number>();
+        const release = createDeferred<void>();
         // The loaded usage writer retains this admission during its record work.
         // Keep all Action, authorization, managed and publication owners real.
         const holder = usageClient.$transaction(async tx => {
@@ -1247,8 +1248,8 @@ describe('composed CLI managed Action origination', () => {
         const input = { ...selected.input, enrollmentIdentity: { kind: 'dedicatedDaemonUser' as const,
             username: 'happier', serviceMode: 'user' as const, role: 'server' as const,
             adminAccessAtCreation: 'preauthorized' as const } };
-        const entered = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
         let activeTransactions = 0;
         let transactionStarts = 0;
         const originalTransaction = db.$transaction;

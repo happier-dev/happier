@@ -1,4 +1,4 @@
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Transport } from "@/mcp/sdk/server";
 import type { Readable } from 'node:stream';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import type { McpServerConfig } from '@/agent';
@@ -22,7 +22,7 @@ export async function prepareHostMcpStdioTransport(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<PreparedMcpStdioTransport> {
   input.signal?.throwIfAborted();
-  const { getDefaultEnvironment } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const { getDefaultEnvironment } = await import('@/mcp/sdk/clientStdio');
   input.signal?.throwIfAborted();
   const environment = buildScopedProcessEnv({ baseEnv: getDefaultEnvironment(), explicitEnv: input.environment });
   const invocation = resolveWindowsCommandInvocation({ command: input.command, args: input.args ?? [], env: environment });
@@ -45,15 +45,15 @@ export type AdmittedMcpStdioRuntime = Readonly<{
 /** Adapts an already admitted, supervised process; never selects launch authority.
  * The supervisor writes its host preamble before handle.write accepts MCP input. */
 export function createSupervisedMcpStdioTransport(process: SupervisedPluginProcess): Transport {
-  type StdioCodec = typeof import('@modelcontextprotocol/sdk/shared/stdio.js');
+  type StdioCodec = typeof import('@/mcp/sdk/server');
   let codec: Readonly<{ buffer: InstanceType<StdioCodec['ReadBuffer']>; serializeMessage: StdioCodec['serializeMessage'] }> | undefined;
   let started = false;
   let closed = false;
   let closing: Promise<void> | undefined;
   const error = (value: unknown) => value instanceof Error ? value : new Error('mcp_stdio_transport_failed');
   const connectionClosed = async () => {
-    const { ErrorCode, McpError } = await import('@modelcontextprotocol/sdk/types.js');
-    return new McpError(ErrorCode.ConnectionClosed, 'Connection closed');
+    const { SdkErrorCode, SdkError } = await import('@/mcp/sdk/server');
+    return new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
   };
   const receive = (chunk: Buffer) => {
     if (!codec) return;
@@ -78,7 +78,7 @@ export function createSupervisedMcpStdioTransport(process: SupervisedPluginProce
       if (closed) throw await connectionClosed();
       if (started) throw new Error('mcp_stdio_transport_already_started');
       started = true;
-      const { ReadBuffer, serializeMessage } = await import('@modelcontextprotocol/sdk/shared/stdio.js');
+      const { ReadBuffer, serializeMessage } = await import('@/mcp/sdk/server');
       if (closed) throw await connectionClosed();
       codec = { buffer: new ReadBuffer(), serializeMessage };
       process.child.stdout.on('data', receive);

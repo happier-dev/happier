@@ -220,7 +220,7 @@ describe('Provider Account source visibility Action', () => {
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources')).toHaveLength(1);
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
     });
-    it('settles a Home refusal under its own cause and reopens an approval after a Home failure or a retryable Saved Secret', async () => {
+    it('settles each Home failure and a retryable Saved Secret under its own cause', async () => {
         const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
         const ref = formatSharedSavedSecretRefV1('requester-key');
         const entry = { ref, source: 'shared_resource', relationship: 'owner', name: 'Requester key', kind: 'apiKey', revision: 3,
@@ -269,18 +269,20 @@ describe('Provider Account source visibility Action', () => {
         const approve = (artifactId: string) => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
             { ...requester, surface: 'ui', authority: 'present_user' });
         try {
-            const refused = await request('home-refusal');
             for (const [answer, errorCode] of [
                 [{ status: 500, body: { error: 'internal' } }, 'internal'],
                 [{ body: { resources: 'malformed' } }, 'home_invalid'],
                 [{ dispatchThenFail: true }, 'home_unreachable'],
             ] as const) {
+                const failed = await request(`home-${errorCode}`);
                 home = answer;
-                expect(await approve(refused)).toMatchObject({ ok: false, errorCode, effectAttempted: false });
-                expect(approvals.get(refused)).toMatchObject({ status: 'open' });
+                expect(await approve(failed)).toMatchObject({ ok: true, result: { status: 'failed',
+                    execution: { ok: false, errorCode } } });
+                expect(approvals.get(failed)).toMatchObject({ status: 'failed', execution: { ok: false, errorCode } });
                 expect(rowWrites).toBe(0);
             }
 
+            const refused = await request('home-refusal');
             home = { status: 403, body: { error: 'forbidden' } };
             const homeRefusal = { ok: false, errorCode: 'forbidden' };
             expect(await approve(refused)).toMatchObject({ ok: true, result: { status: 'failed', execution: homeRefusal } });
@@ -299,14 +301,10 @@ describe('Provider Account source visibility Action', () => {
 
             home = { body: { resources: [{ ...entry, materialStatus: 'temporarily_unavailable' }] } };
             const retryable = await request('retryable-key');
-            expect(await approve(retryable)).toMatchObject({ ok: false, errorCode: 'provider_secret_unavailable',
-                effectAttempted: false, details: { savedSecretReason: 'reference_unavailable' } });
-            expect(approvals.get(retryable)).toMatchObject({ status: 'open' });
+            expect(await approve(retryable)).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false,
+                errorCode: 'provider_secret_unavailable', details: { savedSecretReason: 'reference_unavailable' } } } });
+            expect(approvals.get(retryable)).toMatchObject({ status: 'failed' });
             expect(rowWrites).toBe(0);
-
-            home = { body: { resources: [entry] } };
-            expect(await approve(retryable)).toMatchObject({ ok: true, result: { status: 'executed' } });
-            expect(rowWrites).toBe(1);
         } finally { captured.dispose(); }
     });
     it('keeps a cancelled Saved Secret read a cancellation', async () => {

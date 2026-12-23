@@ -35,7 +35,7 @@ it('drops retired scan state and node fields when reopening the stored index', a
     } finally { index.close(); await rm(home, { recursive: true, force: true }); }
 });
 
-it('rejects changed malformed scan state before ingesting another entry, then accepts repaired state', async () => {
+it.each(['single', 'batch'] as const)('rejects changed malformed scan state before %s ingestion, then accepts repaired state', async mode => {
     const home = await mkdtemp(join(tmpdir(), 'happier-scan-admission-'));
     const volume = { id: 'volume', mountPath: home, usedBytes: 0 };
     const index = createStorageScanIndex({ activeServerDir: home });
@@ -46,16 +46,19 @@ it('rejects changed malformed scan state before ingesting another entry, then ac
         const entry = (name: string) => ({ v: 1 as const, type: 'dir-entry' as const, parent: home,
             node: { id: join(home, name), name, kind: 'file' as const, allocatedBytes: 0, logicalBytes: 0, items: 1,
                 mtimeMs: 1, flags: { atLeast: false } }, visible: true, retained: false, replaceFacts: false });
-        index.ingest(volume.id, entry('first'));
+        const ingest = (name: string) => mode === 'batch'
+            ? index.withIngestBatch(volume.id, () => index.ingest(volume.id, entry(name)))
+            : index.ingest(volume.id, entry(name));
+        ingest('first');
         const directory = join(home, 'storage', 'scans');
         const filename = (await readdir(directory)).find(file => file.endsWith('.sqlite'))!;
         const database = openProtectedSqliteDatabaseSync(join(directory, filename));
         try {
             database.prepare("UPDATE meta SET value=? WHERE key='state'").run(JSON.stringify({ ...state, status: 'invalid' }));
-            expect(() => index.ingest(volume.id, entry('second'))).toThrow();
+            expect(() => ingest('second')).toThrow();
             expect(database.prepare('SELECT COUNT(*) AS count FROM entries').get()).toEqual({ count: 1 });
             database.prepare("UPDATE meta SET value=? WHERE key='state'").run(JSON.stringify(state));
-            index.ingest(volume.id, entry('second'));
+            ingest('second');
             expect(database.prepare('SELECT COUNT(*) AS count FROM entries').get()).toEqual({ count: 2 });
         } finally { database.close(); }
     } finally { index.close(); await rm(home, { recursive: true, force: true }); }

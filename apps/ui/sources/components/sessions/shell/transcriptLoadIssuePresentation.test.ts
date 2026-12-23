@@ -45,6 +45,17 @@ describe('presentTranscriptLoadIssue', () => {
     }
   });
 
+  it('says which Machine is offline and offers a retry', () => {
+    for (const issue of [
+      { kind: 'authority_unavailable', reason: 'machine_offline' },
+      { kind: 'read_failed', errorCode: 'machine_offline' },
+    ] as const) {
+      const presented = presentTranscriptLoadIssue(issue, context);
+      expect(presented.body).toContain('NLDW6-3-11-20');
+      expect(presented.retryable).toBe(true);
+    }
+  });
+
   it('explains an unsupported Agent session format and offers no retry for it', () => {
     const presented = presentTranscriptLoadIssue(
       { kind: 'read_failed', errorCode: 'agent_format_unsupported' },

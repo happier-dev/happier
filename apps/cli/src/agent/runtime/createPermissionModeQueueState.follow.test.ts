@@ -11,10 +11,10 @@ import { createSessionFollowSourceHydrator } from './session/follow/sessionFollo
 import { createSessionFollowSourceMaterialResolver } from './session/follow/sessionFollowSourceMaterialResolver';
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
-import type { RuntimeTurnPromptMeta } from './turns/runtimeTurnOperations';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPermissionModeQueueState } from './createPermissionModeQueueState';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from './session/input/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 function createFollowHarness(overrides?: Omit<Partial<ApiSessionClient>, 'updateMetadata'>) {

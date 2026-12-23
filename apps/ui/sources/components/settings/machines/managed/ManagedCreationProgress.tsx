@@ -8,6 +8,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -18,7 +20,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { ManagedMachineStateRow, type ManagedLifecycleHandlers } from './ManagedMachineStateRow';
 import { nativeIdentityLines } from './managedMachineDisplay';
-import { currentManagedCreationOperation, resolveManagedInstallationRecovery, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
+import { currentManagedCreationOperation, resolveManagedInstallationRecovery, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, resolveManagedSetupMainStep, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
@@ -39,7 +41,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
     /** D53: Setup recovers on this same enrolled machine. */
-    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean }>;
+    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean; failure?: React.ReactNode }>;
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
@@ -94,8 +96,10 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     // A held Ask is the user's step, not a stage to wait on: say so and open it (QB76 projection).
     const heldAsk = operation?.snapshot.state === 'running' && progress?.kind === 'phase' ? progress.approval ?? null : null;
     const setup = managedCreationSetup(machine, operation);
-    const retrySetup = setup?.recoveryActions.includes('retrySetup') ? props.setupRecovery?.retry : undefined;
-    const skipSetup = setup?.recoveryActions.includes('continueWithoutSetup') ? props.setupRecovery?.skip : undefined;
+    const mainStep = resolveManagedSetupMainStep(setup, { canRetry: canRetryInstallation && Boolean(props.handlers?.reinstall),
+        guestOnline: props.enrolledMachine?.online });
+    const retrySetup = mainStep === 'setup' ? props.setupRecovery?.retry : undefined;
+    const skipSetup = mainStep === 'setup' && setup?.recoveryActions.includes('continueWithoutSetup') ? props.setupRecovery?.skip : undefined;
     const { pending: setupActionPending, disabled: setupActionsDisabled } = props.setupRecovery ?? {};
     // A local machine runs on its controller and never bills; "may bill" would contradict its receipt.
     const mayBill = resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: props.provider ?? null }).kind !== 'local';
@@ -177,47 +181,47 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     useCurrentUiContextLocalCommands(reviewHeldApproval
         ? [{ key: 'managed-machine.installation-review', title: t('approvals.review'), invoke: reviewHeldApproval }]
         : []);
-    return <>
-        {setup?.state === 'failed' || retrySetup ? <ItemGroup>
-            <Item title={setup?.state === 'failed' ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
-                : t('managedMachines.creation.interruptedTitle')} titleLines={0}
-                mode="info" showChevron={false}
-                testID="managed-machine.setup" accessoryLayout="adaptive"
-                rightElement={retrySetup || skipSetup ? <View style={setupActions}>
-                    {skipSetup ? <RoundButton title={t('managedMachines.creation.skipSetup')} display="inverted" size="small"
-                        testID="managed-machine.setup-skip" onPress={skipSetup}
-                        loading={setupActionPending === 'skip'} disabled={setupActionsDisabled === true && setupActionPending !== 'skip'} /> : null}
-                    {retrySetup ? <RoundButton title={t('managedMachines.creation.retrySetup')} display="secondary" size="small"
-                        testID="managed-machine.setup-retry" onPress={retrySetup}
-                        loading={setupActionPending === 'retry'} disabled={setupActionsDisabled === true && setupActionPending !== 'retry'} /> : null}
-                </View> : undefined} />
-        </ItemGroup> : null}
-        {operationCard ? <ItemGroup>
-            {/* The task waits on the user here: its own question replaces the stage, with its answer beside it. */}
-            {failure ? <SectionContentRow>
-                {/* One story: the short cause in the app's words with its recovery; the installer's own message waits behind Details. */}
-                {failedOperation ? <FailedInstallationCard operation={failedOperation} title={failure.title} detail={failure.detail}
-                    action={failureAction} /> : <SurfaceStateCard kind="error" size="details" layout="inline" title={failure.title}
-                    diagnosticCode={failure.detail} testID="managed-machine.installation-error" action={failureAction} />}
-            </SectionContentRow> : <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
-                subtitle={recoveryRow ? recoverySubtitle : prompt ? promptMessage : heldAsk ? t('approvals.waitingForYou')
-                : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line}
-                mode="info" showChevron={false} testID="managed-machine.installation" subtitleLines={prompt || recoveryRow ? 0 : undefined}
-                accessoryLayout={prompt && props.answerPrompt ? 'adaptive' : undefined}
-                subtitleLeading={!prompt && !heldAsk && status?.tone === 'active' ? <ActivitySpinner size="small"
-                    accessibilityElementsHidden importantForAccessibility="no" /> : undefined}
-                rightElement={reviewHeldApproval ? <RoundButton title={t('approvals.review')} display="secondary" size="small"
-                    testID="managed-machine.installation-review" onPress={reviewHeldApproval} />
-                : reviewHostKey ? <RoundButton title={t('approvals.review')} display="secondary" size="small"
-                    testID="managed-machine.installation-prompt-review" onPress={reviewHostKey} />
-                : prompt && props.answerPrompt ? <View style={setupActions}>
-                    <RoundButton title={t('common.cancel')} display="inverted" size="small"
-                        testID="managed-machine.installation-prompt-decline" onPress={() => props.answerPrompt?.(false)} />
-                    <RoundButton title={t('common.continue')} size="small"
-                        testID="managed-machine.installation-prompt-approve" onPress={() => props.answerPrompt?.(true)} />
-                </View> : installationRetry} />}
-            {operationTells && !recoveryRow ? observationRow : null}
-        </ItemGroup> : null}
+    const observationStands = Boolean(observationRow) && !operationTells && (Boolean(staleRead) || observationChecks);
+    // A question, a banner about what may bill, and the leading step itself are never folded away.
+    const showSetup = setup?.state === 'failed' || Boolean(retrySetup) || mainStep === 'installation';
+    const foldsOperation = showSetup && mainStep === 'setup' && operationCard && !prompt && !heldAsk;
+    const foldsState = showSetup && (mainStep === 'setup' || mainStep === 'installation' && operationCard) && !lifecycle.banner
+        && (stateRow || observationStands);
+    // Where the installation leads, its card stands under the Setup title and its diagnostic joins the one fold below.
+    const installationLeads = mainStep === 'installation' && operationCard;
+    // The card's own freshness row carries Check now: beside a leading Retry install it is one more thing to press.
+    const foldedObservation = installationLeads && operationTells && !recoveryRow ? observationRow : null;
+    const foldsMore = foldsOperation || foldsState || foldedObservation !== null;
+    const foldedDetail = installationLeads && foldsMore ? failure?.detail ?? null : null;
+    const cardDetail = foldedDetail ? null : failure?.detail ?? null;
+    const operationRows = operationCard ? <>
+        {/* The task waits on the user here: its own question replaces the stage, with its answer beside it. */}
+        {failure ? <SectionContentRow>
+            {/* One story: the short cause in the app's words with its recovery; the installer's own message waits behind Details. */}
+            {failedOperation ? <FailedInstallationCard operation={failedOperation} title={failure.title} detail={cardDetail}
+                action={failureAction} /> : <SurfaceStateCard kind="error" size="details" layout="inline" title={failure.title}
+                diagnosticCode={cardDetail} testID="managed-machine.installation-error" action={failureAction} />}
+        </SectionContentRow> : <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
+            subtitle={recoveryRow ? recoverySubtitle : prompt ? promptMessage : heldAsk ? t('approvals.waitingForYou')
+            : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line}
+            mode="info" showChevron={false} testID="managed-machine.installation" subtitleLines={prompt || recoveryRow ? 0 : undefined}
+            accessoryLayout={prompt && props.answerPrompt ? 'adaptive' : undefined}
+            subtitleLeading={!prompt && !heldAsk && status?.tone === 'active' ? <ActivitySpinner size="small"
+                accessibilityElementsHidden importantForAccessibility="no" /> : undefined}
+            rightElement={reviewHeldApproval ? <RoundButton title={t('approvals.review')} display="secondary" size="small"
+                testID="managed-machine.installation-review" onPress={reviewHeldApproval} />
+            : reviewHostKey ? <RoundButton title={t('approvals.review')} display="secondary" size="small"
+                testID="managed-machine.installation-prompt-review" onPress={reviewHostKey} />
+            : prompt && props.answerPrompt ? <View style={setupActions}>
+                <RoundButton title={t('common.cancel')} display="inverted" size="small"
+                    testID="managed-machine.installation-prompt-decline" onPress={() => props.answerPrompt?.(false)} />
+                <RoundButton title={t('common.continue')} size="small"
+                    testID="managed-machine.installation-prompt-approve" onPress={() => props.answerPrompt?.(true)} />
+            </View> : installationRetry} />}
+        {operationTells && !recoveryRow && !foldedObservation ? observationRow : null}
+    </> : null;
+    const operationGroup = operationRows ? <ItemGroup>{operationRows}</ItemGroup> : null;
+    const stateGroup = <>
         {/* A blocking or billing-uncertain state is the page's banner, which already says what may bill. */}
         {stateRow && lifecycle.banner ? <ManagedMachineStateRow name={name} mark={null}
             state={state} provider={props.provider} handlers={props.handlers ?? {}}
@@ -242,7 +246,35 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                 subtitle={recoveryHelp ?? undefined} subtitleLines={0} mode="info" showChevron={false}
                 testID="managed-machine.installation" rightElement={installationRetry} /> : null}
             {asOfOnStateRow ? null : observationRow}
-        </ItemGroup> : observationRow && !operationTells && (staleRead || observationChecks) ? <ItemGroup>{observationRow}</ItemGroup> : null}
+        </ItemGroup> : observationStands ? <ItemGroup>{observationRow}</ItemGroup> : null}
+    </>;
+    return <>
+        {showSetup ? <ItemGroup>
+            <Item title={setupActionPending === 'retry' ? t('managedMachines.creation.setupRunning', { name: machine.launch.name })
+                : setup?.state === 'failed' ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
+                : t('managedMachines.creation.interruptedTitle')} titleLines={0}
+                mode="info" showChevron={false}
+                testID="managed-machine.setup" accessoryLayout="adaptive"
+                rightElement={retrySetup || skipSetup ? <View style={setupActions}>
+                    {skipSetup ? <RoundButton title={t('managedMachines.creation.skipSetup')} display="inverted" size="small"
+                        testID="managed-machine.setup-skip" onPress={skipSetup}
+                        loading={setupActionPending === 'skip'} disabled={setupActionsDisabled === true && setupActionPending !== 'skip'} /> : null}
+                    {retrySetup ? <RoundButton title={t('managedMachines.creation.retrySetup')} display="secondary" size="small"
+                        testID="managed-machine.setup-retry" onPress={retrySetup}
+                        loading={setupActionPending === 'retry'} disabled={setupActionsDisabled === true && setupActionPending !== 'retry'} /> : null}
+                </View> : undefined} />
+            {props.setupRecovery?.failure ?? null}
+            {installationLeads ? operationRows : null}
+            {/* One step leads. What else is known, and its Retry install or Check now, waits one press away. */}
+            {foldsMore ? <CountedDisclosureItem title={t('approvals.technicalDetails')} testID="managed-machine.setup-more">
+                <ItemGroupRowPositionBoundary>
+                    {foldedDetail ? <Text selectable style={styles.identity} testID="managed-machine.installation-error-detail">{foldedDetail}</Text> : null}
+                    {foldedObservation}{foldsOperation ? operationGroup : null}{foldsState ? stateGroup : null}
+                </ItemGroupRowPositionBoundary>
+            </CountedDisclosureItem> : null}
+        </ItemGroup> : null}
+        {foldsOperation || installationLeads ? null : operationGroup}
+        {foldsState ? null : stateGroup}
         {/* Recovery is on-demand detail: what to look for, with where to look said once above it, never a title-weight row (TH D-J). */}
         {needsRecovery && (machine.resource || machine.recovery) ? <ItemGroup title={t('managedMachines.detail.recoveryTitle')} testID="managed-machine.recovery"
             description={machine.allocation !== 'confirmed-absent' && (machine.cleanup || machine.allocation === 'may-exist')

@@ -36,6 +36,7 @@ export type AgentDefinitionCapabilityFacts = Readonly<{
     }>;
     usageLimitRecovery?: Readonly<{
       checkNow: string;
+      consumeResetCredit?: string;
       activeOnly?: boolean;
     }>;
     usageReporting?: string;
@@ -193,6 +194,11 @@ export function projectAgentCapabilitiesV2FromDefinition(
     ...(hostsTerminal(facts) ? (['terminal'] as const) : []),
     ...(authored.surfaces ?? []),
   ];
+  const recovery = facts.sessionCapabilities.usageLimitRecovery;
+  const recoveryOperations = [
+    ...(recovery?.checkNow === 'supported' ? (['checkNow'] as const) : []),
+    ...(recovery?.consumeResetCredit === 'supported' ? (['consumeResetCredit'] as const) : []),
+  ];
 
   const sessions: PluginAgentSessionCapabilitiesV2 | null = authored.sessions
     ? {
@@ -204,11 +210,11 @@ export function projectAgentCapabilitiesV2FromDefinition(
       ...(declaresConversationRollback(facts) ? { conversationRollback: true as const } : {}),
       ...(facts.sessionCapabilities.usageReporting === 'supported' ? { usageReporting: true as const } : {}),
       ...(facts.sessionCapabilities.compaction ? { compaction: facts.sessionCapabilities.compaction } : {}),
-      ...(facts.sessionCapabilities.usageLimitRecovery?.checkNow === 'supported'
+      ...(recoveryOperations.length > 0
         ? {
           usageLimitRecovery: {
-            active: ['checkNow'] as const,
-            ...(facts.sessionCapabilities.usageLimitRecovery.activeOnly ? {} : { inactive: ['checkNow'] as const }),
+            active: recoveryOperations,
+            ...(recovery?.activeOnly ? {} : { inactive: recoveryOperations }),
           },
         }
         : {}),

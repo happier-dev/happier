@@ -25,6 +25,7 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 const actionId = 'teams.credentials.entitled.list';
 const toolName = 'teams_credentials_entitled_list';
+const usageActionId = 'teams.credentials.usage.query';
 const savedSecretId = 'metadata-list-saved-secret';
 const savedSecretValue = 'fixture-value-for-material-refusal';
 
@@ -39,6 +40,11 @@ describe('External Team credential entitlement read', () => {
     let machineScopedPat: string;
     let ownerMetadataPat: string;
     let outsiderMetadataPat: string;
+    let memberUsagePat: string;
+    let outsiderUsagePat: string;
+    let usageSessionId: string;
+    let ownerUsageSessionId: string;
+    let observedAt: Date;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -65,7 +71,7 @@ describe('External Team credential entitlement read', () => {
             teamId, custodianAccountId: owner.id, displayName: storedPlainPrivateLabel('Synthetic brokered credential'),
             sourceBindingJson: JSON.stringify({ v: 1, kind: 'provider_connection', connectionId: 'missing-source',
                 connectionSecurityFingerprint: 'connection-security:v1:missing', credentialSlotId: 'apiKey' }),
-            disclosureCeiling: 'brokered_only',
+            disclosureCeiling: 'brokered_only', quotaVisible: true,
             sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
         } });
         resourceId = resource.id;
@@ -81,6 +87,27 @@ describe('External Team credential entitlement read', () => {
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] }, targets },
         })).token;
         memberPat = await issuePat(member.id);
+        const issueUsagePat = async (accountId: string) => (await auth.createApiToken({
+            accountId, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, 'Recipient usage read'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [usageActionId] } },
+        })).token;
+        memberUsagePat = await issueUsagePat(member.id);
+        outsiderUsagePat = await issueUsagePat(outsider.id);
+        observedAt = new Date();
+        const recordUsage = async (accountId: string, requestCount: number) => {
+            const session = await db.session.create({ data: {
+                accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            } });
+            await db.usageEvent.create({ data: {
+                accountId, sessionId: session.id, observedAt, agentId: 'team_credential_broker',
+                source: 'team_credential_admission', scope: 'turn_delta', requestCount,
+                teamCredentialResourceId: resourceId, teamCredentialActorAccountId: accountId, credentialDeliveryMode: 'brokered',
+            } });
+            return session.id;
+        };
+        usageSessionId = await recordUsage(member.id, 1);
+        ownerUsageSessionId = await recordUsage(owner.id, 3);
         outsiderPat = await issuePat(outsider.id);
         machineScopedPat = await issuePat(member.id, { machines: [randomUUID()], sessions: [] });
         const issueMetadataPat = async (accountId: string) => (await auth.createApiToken({
@@ -177,6 +204,46 @@ describe('External Team credential entitlement read', () => {
         expect(discovered.json()).toMatchObject({ execution: { ok: true, result: {
             resources: [{ id: resourceId }], failures: [],
         } } });
+    });
+
+    it('returns only the admitted PAT recipient’s exact Session usage from the public Action', async () => {
+        const input = {
+            resourceId, startMs: observedAt.getTime() - 1_000, endMs: observedAt.getTime() + 1_000,
+            breakdown: 'session' as const,
+        };
+        const native = bindHomeDomainActionHttpRequestV1(usageActionId, input);
+        const signed = await app.inject({
+            method: 'POST', url: native.path, payload: native.body, headers: bearer(memberToken),
+        });
+        expect(signed.statusCode, signed.body).toBe(200);
+        expect(signed.json()).toMatchObject({
+            totals: { requestCount: 1 },
+            breakdown: [{ key: usageSessionId, totals: { requestCount: 1 } }],
+        });
+        expect(signed.body).not.toContain(ownerUsageSessionId);
+
+        const direct = await app.inject({
+            method: 'POST', url: native.path, payload: native.body, headers: bearer(memberUsagePat),
+        });
+        expect(direct.statusCode, direct.body).toBe(403);
+        expect(direct.json()).toMatchObject({ error: 'present_user_required' });
+
+        const invoke = (token: string) => app.inject({
+            method: 'POST', url: `/v1/actions/${usageActionId}`, headers: bearer(token),
+            payload: { v: 1, requestId: randomUUID(), input },
+        });
+        const missingScope = await invoke(memberPat);
+        expect(missingScope.statusCode, missingScope.body).toBe(403);
+        expect(missingScope.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+        const member = await invoke(memberUsagePat);
+        expect(member.statusCode, member.body).toBe(200);
+        expect(member.json()).toMatchObject({ execution: { ok: true, result: signed.json() } });
+
+        const outsider = await invoke(outsiderUsagePat);
+        expect(outsider.statusCode, outsider.body).toBe(200);
+        expect(outsider.json()).toMatchObject({ execution: { ok: false, errorCode: 'not_found_or_not_visible' } });
+        expect(outsider.body).not.toContain(usageSessionId);
     });
 
     it('publishes the Account read as a named MCP tool and uses the caller’s entitlement', async () => {

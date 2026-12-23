@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { fitWidgetBodyRows, useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { ListeningMasts, type ListeningMast } from '@happier-dev/plugin-ui/presentation';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useLocalServiceLiveFeeds } from '@/components/sessions/localServices/useLocalServiceLiveFeeds';
 import { useLocalServicePresentationFeatures } from '@/components/sessions/localServices/useLocalServicePublicPreviewFeature';
 import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
@@ -15,10 +19,14 @@ import { useSessionMachineTarget } from '@/components/sessions/model/useSessionM
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame, type WidgetFrameBody, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
+import { WidgetSummaryPicture } from '@/components/widgets/frame/WidgetSummaryPicture';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Typography } from '@/constants/Typography';
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
@@ -66,13 +74,19 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
     /** Last-known while away or after a failed refresh; replaces the running count. */
     asOf?: number | null;
     onOpen?: (target: LocalServiceLaunchTarget) => void;
+    onOpenList?: (machineId: string) => void;
     onRetry?: () => void;
     testID: string;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const compact = useWidgetPresentation()?.footprint.height === 'compact';
+    const widget = useWidgetPresentation();
+    const compact = widget?.footprint.height === 'compact';
     const state = props.state;
+    // A Home card (Home widgets r5) leads with how many run and where, over a mast per running service; a tall
+    // card and the Companion keep the rows, with Open and the scripts that are not running.
+    const masted = state.kind === 'ready' && 'scope' in state && state.runningCount > 0
+        && widget?.bodyAllowance !== undefined && widget.footprint.height !== 'tall';
     let body: WidgetFrameBody;
     if (state.kind === 'loading') {
         body = { kind: 'loading', accessibilityLabel: t('widgetGlances.servicesLoading') };
@@ -95,22 +109,27 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
             ...(props.onRetry ? { action: { label: t('common.retry'), onPress: props.onRetry } } : {}),
         };
     } else if (state.rows.length === 0 && 'scope' in state) {
-        // Home's App glance: the frame sizes the state (a scene and one line in a card, a line in a column). A machine
-        // it could not ask replaces the promise with that reason, said once; and with no machine listed at all the
-        // title says only what is known, never that nothing runs.
-        const degradedLine = readAppDegradedLine(state.degraded);
-        const unlisted = degradedLine !== null && state.listedMachineCount === 0;
-        body = { kind: 'empty', scene: 'nothingListening',
-            title: unlisted ? t('widgetGlances.appUnlistedTitle') : t('widgetGlances.appEmptyTitle'),
-            // Under "Services aren't listed" the reason says only why, never "aren't listed" twice.
-            reason: unlisted ? readAppUnlistedReason(state.degraded) : degradedLine ?? t('widgetGlances.appEmptyReason') };
+        const line = readAppDegradedLine(state) ?? (state.machineAvailability?.kind === 'unavailable' && state.listedMachineCount === 0
+            ? t('widgetGlances.appUnlistedTitle') : t('widgetGlances.appEmptyTitle'));
+        body = { kind: 'content', children: (
+            <Text testID={`${props.testID}.empty`} style={styles.quiet} numberOfLines={1} accessibilityLabel={line}>{line}</Text>
+        ) };
     } else if (state.rows.length === 0) {
         body = { kind: 'content', children: <Text style={styles.quiet}>{t('widgetGlances.nothingRunning')}</Text> };
+    } else if (masted && 'scope' in state && widget?.bodyAllowance !== undefined) {
+        body = { kind: 'content', children: <LocalServicesHomeSummary state={state}
+            onOpen={props.onOpen} onOpenList={props.onOpenList} testID={props.testID} /> };
     } else {
-        const degradedLine = 'scope' in state ? readAppDegradedLine(state.degraded) : null;
+        const app = 'scope' in state ? state : null;
+        const degradedLine = app ? readAppDegradedLine(app) : null;
+        const displayed = app && widget?.bodyAllowance !== undefined ? fitWidgetBodyRows({ count: app.rows.length,
+            allowance: widget.bodyAllowance, rowHeight: ROW_MIN_HEIGHT_PX,
+            leadingHeight: degradedLine ? Number(HAPPIER_PAGE_TEXT.meta.lineHeight) : 0,
+            overflowHeight: HAPPIER_PAGE_METRICS.controlHeightPx }).count : state.rows.length;
+        const next = app?.rows[displayed];
         body = {
             kind: 'content',
-            children: [...state.rows.map((row) => {
+            children: <>{state.rows.slice(0, displayed).map((row) => {
                 const onOpen = props.onOpen;
                 const openTarget = row.openTarget;
                 const status = row.running ? t('widgetGlances.running') : t('widgetGlances.notRunning');
@@ -146,12 +165,16 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
                         ) : null}
                     </View>
                 );
-            }), degradedLine ? <Text key="degraded" testID={`${props.testID}.degraded`} style={styles.quiet}>{degradedLine}</Text> : null],
+            })}{degradedLine ? <Text testID={`${props.testID}.degraded`} style={styles.quiet} numberOfLines={1}>{degradedLine}</Text> : null}
+            {next && props.onOpenList ? <SectionActionButton testID={`${props.testID}.more`}
+                title={t('homeWidgets.yourHomeMore', { count: state.rows.length - displayed })}
+                accessibilityLabel={t('homeWidgets.open', { destination: `${next.machineName} · ${t('machineServices.tab')}` })}
+                destination onPress={() => props.onOpenList?.(next.machineId)} /> : null}</>,
         };
     }
     const meta = props.asOf
         ? <SurfaceAsOfLabel at={props.asOf} testID={`${props.testID}.asOf`} />
-        : state.kind === 'ready' && state.runningCount > 0
+        : state.kind === 'ready' && state.runningCount > 0 && !masted
             ? <Text style={styles.meta}>{t('widgetGlances.runningCount', { count: state.runningCount })}</Text>
             : null;
     return (
@@ -173,23 +196,60 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
     );
 });
 
-/** The one honest line for machines Home could not list: who, and that their services are missing. */
-function readAppDegradedLine(degraded: AppLocalServicesGlanceState['degraded']): string | null {
-    const first = degraded[0];
-    if (!first) return null;
-    if (degraded.length > 1) return t('widgetGlances.machinesNotListed', { count: degraded.length });
-    if (first.kind !== 'offline') return t('widgetGlances.machineUnreadable', { machine: first.machineName });
-    return first.nativeWord ? [first.machineName, first.nativeWord, t('widgetGlances.appUnlistedTitle')].join(' · ')
-        : t('widgetGlances.machineOffline', { machine: first.machineName });
+/**
+ * The Home card's running services (lab Local services): the count and the machine it runs on (or how many), the
+ * one sentence (a machine it could not list, else how to open one), and one mast per running service, pressable
+ * to open it.
+ */
+function LocalServicesHomeSummary(props: Readonly<{
+    state: AppLocalServicesGlanceState;
+    onOpen?: (target: LocalServiceLaunchTarget) => void;
+    onOpenList?: (machineId: string) => void;
+    testID: string;
+}>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+    const { state, onOpen, onOpenList, testID } = props;
+    const running = React.useMemo(() => state.rows.filter(row => row.running), [state.rows]);
+    const machineCount = new Set(running.map(row => row.machineId)).size;
+    const degradedLine = readAppDegradedLine(state);
+    const sentence = degradedLine ?? (onOpen && running.some(row => row.openTarget) ? t('widgetGlances.pressOneToOpen') : null);
+    const masts = React.useMemo((): readonly ListeningMast[] => running.map((row) => {
+        const target = row.openTarget;
+        return {
+            key: row.id, name: row.title,
+            detail: [machineCount > 1 ? row.machineName : null, row.detail].filter(Boolean).join(' · ') || null,
+            accessibilityLabel: target && onOpen ? t('widgetGlances.openInBrowser', { name: row.title })
+                : `${row.title}, ${t('widgetGlances.running')}`,
+            ...(target && onOpen ? { onPress: () => onOpen(target) } : {}),
+            testID: `${testID}.mast.${row.id}`,
+        };
+    }), [machineCount, onOpen, running, testID]);
+    const byKey = React.useMemo(() => new Map(running.map(row => [row.id, row.machineId])), [running]);
+    return (
+        <WidgetSummaryPicture testID={testID}
+            summary={{
+                figure: String(state.runningCount),
+                unit: machineCount === 1 && running[0] ? t('widgetGlances.runningOn', { machine: running[0].machineName })
+                    : t('widgetGlances.runningOnMachines', { count: machineCount }),
+                ...(sentence ? { sentence, ...(degradedLine ? { tone: 'warning' as const } : {}) } : {}),
+            }}
+            picture={room => (
+                <CorePluginUiPresentationScope>
+                    <ListeningMasts theme={pluginTheme} masts={masts} height={room.height} testID={`${testID}.masts`}
+                        moreLabel={count => t('homeWidgets.yourHomeMore', { count })}
+                        {...(onOpenList ? { onMore: (first: ListeningMast) => { const machineId = byKey.get(first.key); if (machineId) onOpenList(machineId); } } : {})} />
+                </CorePluginUiPresentationScope>
+            )} />
+    );
 }
 
-/** Why no machine's services are listed, under the title that already says so. */
-function readAppUnlistedReason(degraded: AppLocalServicesGlanceState['degraded']): string {
-    const first = degraded[0]!;
-    if (degraded.length > 1) return t('widgetGlances.appUnlistedMany', { count: degraded.length });
-    if (first.kind !== 'offline') return t('widgetGlances.machineUnreadable', { machine: first.machineName });
-    return first.nativeWord ? `${first.machineName} · ${first.nativeWord}`
-        : t('widgetGlances.appUnlistedOffline', { machine: first.machineName });
+function readAppDegradedLine(state: AppLocalServicesGlanceState): string | null {
+    if (state.machineAvailability?.kind === 'unreachable') return state.machineAvailability.outage.sentence;
+    const first = state.degraded[0];
+    if (!first) return null;
+    if (state.degraded.length > 1) return t('widgetGlances.machinesNotListed', { count: state.degraded.length });
+    return first.kind === 'machineOutage' ? first.outage.sentence : t('widgetGlances.machineUnreadable', { machine: first.machineName });
 }
 
 type LocalServicesGlanceProps = Readonly<{
@@ -205,8 +265,14 @@ type LocalServicesGlanceProps = Readonly<{
 
 /** App and Session data share the same Services presenter. */
 export function AppLocalServicesGlance(props: Readonly<{ serverId: string; testID: string }>) {
-    const state = useAppLocalServicesGlance(props.serverId);
-    return <LocalServicesGlanceView state={state} machineName={null} frameStyle="plain" presentation="body" testID={props.testID} />;
+    const allowance = useWidgetPresentation()?.bodyAllowance;
+    const state = useAppLocalServicesGlance(props.serverId, allowance === undefined || allowance > 0);
+    const router = useRouter();
+    const door = useMachinesDoor();
+    const openList = React.useCallback((machineId: string) => router.push(machinePageHref({ door,
+        target: { serverId: props.serverId, machineId }, tab: { id: 'services' } }) as never), [door, props.serverId, router]);
+    return <LocalServicesGlanceView state={state} machineName={null} frameStyle="plain" presentation="body"
+        onOpenList={openList} testID={props.testID} />;
 }
 
 /**

@@ -510,6 +510,7 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'account.encryption.automationTemplates.recover',
   'account.encryption.historicalKey.forget',
   'account.security.get',
+  'account.identity.disconnect',
   'account.password.enroll',
   'account.password.change',
   'account.password.remove',
@@ -894,16 +895,20 @@ describe('Action Spec Registry', () => {
       ['plugins.reload', 'danger'],
       ['plugins.list', 'safe'],
       ['plugins.change.status', 'safe'],
+      ['plugins.change.decline', 'safe'],
       ['plugins.logs.read', 'safe'],
     ] as const;
 
     for (const [actionId, safety] of expectations) {
       const spec = getActionSpec(actionId as ActionId);
+      // Declining a review is the person's own answer in the App that showed it.
+      const openToCallers = actionId !== 'plugins.change.decline';
       expect(spec.safety).toBe(safety);
-      expect(spec.surfaces.agent).toBe(true);
+      expect(spec.surfaces.agent).toBe(openToCallers);
       expect((spec.surfaces as Record<string, unknown>).session_agent).toBeUndefined();
-      expect(spec.surfaces.cli).toBe(true);
-      expect(spec.surfaces.mcp).toBe(true);
+      expect(spec.surfaces.cli).toBe(openToCallers);
+      expect(spec.surfaces.mcp).toBe(openToCallers);
+      expect(spec.surfaces.plugin).toBe(openToCallers);
       expect(spec.bindings?.mcpToolName).toBe(actionId.replaceAll('.', '_'));
       expect(spec.outputSchema).toBeDefined();
     }
@@ -1840,13 +1845,13 @@ describe('Action Spec Registry', () => {
     expect(PluginInvocableActionIdSchema.safeParse('voice_agent.start').success).toBe(true);
   });
 
-  it('exposes bounded subagent reads and keeps lifecycle mutations RPC-only', () => {
+  it('exposes bounded subagent reads and keeps the legacy snapshot and lifecycle mutations RPC-only', () => {
     const readActionIds = [
       'sessions.subagents.list',
       'sessions.subagents.get',
-      'sessions.subagents.watch',
     ] as const;
-    const mutationActionIds = [
+    const internalActionIds = [
+      'sessions.subagents.watch',
       'sessions.subagents.upsert',
       'sessions.subagents.updateStatus',
       'sessions.subagents.complete',
@@ -1865,7 +1870,7 @@ describe('Action Spec Registry', () => {
       expect(isPluginSurfaceExcludedActionId(actionId)).toBe(false);
       expect(isInternalActionId(actionId)).toBe(false);
     }
-    for (const actionId of mutationActionIds) {
+    for (const actionId of internalActionIds) {
       const spec = getActionSpec(actionId);
       expect(spec.surfaces.rpc).toBe(true);
       expect(spec.surfaces.api).toBe(false);

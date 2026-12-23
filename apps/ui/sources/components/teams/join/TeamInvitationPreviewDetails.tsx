@@ -204,20 +204,25 @@ export const TeamInvitationFactsLine = React.memo(function TeamInvitationFactsLi
     const { preview } = props;
     return (
         <Text testID="team-join-preview-facts" variant="label" style={styles.facts}>
-            <Text variant="label" emphasis="semiBold" style={styles.factsLead}>{teamRoleLabel(preview.role)}</Text>
+            <Text variant="label" emphasis="semiBold" style={styles.factsLead}>{keepWhole(teamRoleLabel(preview.role))}</Text>
             {FACT_SEPARATOR}
-            {props.homeLabel}
+            {keepWhole(props.homeLabel)}
             {FACT_SEPARATOR}
             <Text testID="team-join-preview-expiry" variant="label" style={styles.facts}>
-                {t('teams.join.expiresShort', {
+                {keepWhole(t('teams.join.expiresShort', {
                     when: formatCalendarDate(preview.expiresAt, getPreferredLanguage()),
-                })}
+                }))}
             </Text>
         </Text>
     );
 });
 
 const FACT_SEPARATOR = '  ·  ';
+
+/** A fact stays whole on the line ("Expires Dec 25", never "Expires Dec / 25"): the line wraps only between facts. */
+function keepWhole(fact: string): string {
+    return fact.replace(/ /g, '\u00A0');
+}
 
 const styles = StyleSheet.create((theme) => ({
     block: {

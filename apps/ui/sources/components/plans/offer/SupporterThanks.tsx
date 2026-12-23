@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { SupporterRingSetResultV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,6 +16,7 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
+import type { FirstSupporterRingSettlement } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
@@ -47,6 +49,8 @@ export function SupporterThanks(props: Readonly<{
     editionLabel?: string;
     /** Null keeps the pass blank until the number arrives; it turns over once it has assembled. */
     identity: SupporterPassIdentity | null;
+    /** Someone who already held a number and supports again: thanked again. */
+    returning?: boolean;
     ring: boolean;
     /** The ring also shows on the Account's published public profile, so the hint says so. */
     hasPublishedPublicProfile?: boolean;
@@ -66,7 +70,7 @@ export function SupporterThanks(props: Readonly<{
     const number = props.identity ? formatSupporterNumber(props.identity.number) : '';
     const name = props.identity?.name?.trim() || null;
     const editionLabel = props.editionLabel ?? t('planSurface.passSupporterEdition');
-    const { identity, setChrome, onDone, onOpenAppIcon } = props;
+    const { identity, setChrome, onDone, onOpenAppIcon, returning } = props;
     const moment = React.useMemo(() => (
         <SupporterPassMoment
             editionLabel={editionLabel}
@@ -83,7 +87,9 @@ export function SupporterThanks(props: Readonly<{
             header: 'question',
             headerTop: null,
             screenKey: 'thanks',
-            title: name ? t('planSurface.thanksTitleNamed', { name }) : t('planSurface.thanksTitle'),
+            title: returning
+                ? (name ? t('planSurface.thanksAgainTitleNamed', { name }) : t('planSurface.thanksAgainTitle'))
+                : name ? t('planSurface.thanksTitleNamed', { name }) : t('planSurface.thanksTitle'),
             subtitle: number ? t('planSurface.thanksBody', { number }) : null,
             testID: 'supporter-thanks-sheet',
             scrollHost: 'bounded',
@@ -99,7 +105,7 @@ export function SupporterThanks(props: Readonly<{
                 </ModalCardFooterActions>
             ),
         });
-    }, [moment, name, number, onDone, onOpenAppIcon, rail, setChrome]);
+    }, [moment, name, number, onDone, onOpenAppIcon, rail, returning, setChrome]);
 
     // The rows settle in as the pass turns over to its number. Under reduced motion they only fade; nothing rises.
     const controls = useSharedValue(0);
@@ -139,14 +145,16 @@ const selectIconPerks = (entry: AccountPlanEntry) => hasSupporterPerks(entry.dat
 
 /**
  * The thank-you for this account's own purchase, whichever it was: the Supporter pack from its
- * sheet, or a paid plan from the plans page. The number and the ring come from the account
- * plan read. A first purchase can enable the ring. Later thank-yous keep the existing preference.
+ * sheet, or a paid plan from the plans page. It displays the Account's pass and ring,
+ * and reports the purchase's ring settlement when there is one.
  */
 type SupporterThanksPurchase = Readonly<{
     editionLabel: string;
     profileName: string | null;
     scope: ServerAccountScopeLifetime;
-    enableRingByDefault: boolean;
+    ringSettlement?: FirstSupporterRingSettlement;
+    /** Already a numbered supporter before this purchase. */
+    returning?: boolean;
 }>;
 
 export function SupporterThanksForAccount(props: SupporterThanksPurchase & Readonly<{
@@ -157,7 +165,7 @@ export function SupporterThanksForAccount(props: SupporterThanksPurchase & Reado
     const ring = useAccountSupporterRingVisible();
     const iconPerks = useAccountPlanValue(selectIconPerks);
     const router = useRouter();
-    const { onClose, scope, enableRingByDefault } = props;
+    const { onClose, scope, ringSettlement } = props;
     React.useEffect(() => {
         const retirement = scope.onRetire(onClose);
         return () => retirement.dispose();
@@ -169,24 +177,17 @@ export function SupporterThanksForAccount(props: SupporterThanksPurchase & Reado
     const [error, setError] = React.useState<string | null>(null);
     const [hasPublishedPublicProfile, setHasPublishedPublicProfile] = React.useState(false);
     const actions = React.useMemo(createDefaultActionExecutor, []);
-    const ringWritten = React.useRef(false);
     React.useEffect(() => {
-        if (ringWritten.current || !enableRingByDefault || !scope.isCurrent()) return;
-        ringWritten.current = true;
-        void actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible: true, includePublicProfile: true }, {
-            surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
-        }).then((execution) => {
-            if (!scope.isCurrent()) return;
-            if (!execution.ok) {
-                setError(t('planSurface.ringFailed'));
-                return;
-            }
-            const result = execution.result;
-            if (typeof result === 'object' && result !== null && 'hasPublishedPublicProfile' in result) {
-                setHasPublishedPublicProfile(result.hasPublishedPublicProfile === true);
-            }
-        }).catch(() => { if (scope.isCurrent()) setError(t('planSurface.ringFailed')); });
-    }, [actions, enableRingByDefault, scope]);
+        if (!ringSettlement) return;
+        let mounted = true;
+        void ringSettlement.then(execution => {
+            if (!mounted || !scope.isCurrent() || !execution) return;
+            const result = execution.ok ? SupporterRingSetResultV1Schema.safeParse(execution.result) : null;
+            if (result?.success) setHasPublishedPublicProfile(result.data.hasPublishedPublicProfile === true);
+            else setError(t('planSurface.ringFailed'));
+        });
+        return () => { mounted = false; };
+    }, [ringSettlement, scope]);
 
     const number = supporter?.active ? supporter.number : null;
     const since = supporter?.since ?? null;
@@ -206,6 +207,7 @@ export function SupporterThanksForAccount(props: SupporterThanksPurchase & Reado
         <SupporterThanks
             editionLabel={props.editionLabel}
             identity={identity}
+            returning={props.returning}
             ring={ring}
             hasPublishedPublicProfile={hasPublishedPublicProfile}
             onRingChange={onRingChange}

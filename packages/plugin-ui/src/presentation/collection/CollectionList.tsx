@@ -1,5 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
+import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
 import {
   HappierColumnLeadContext,
   HappierColumnScrollHeadContext,
@@ -116,6 +116,12 @@ export type HappierCollectionListHost = Readonly<{
    * follows the host's theme. A host without one draws no chevron and keeps the label's press.
    */
   useGroupGlyphColor?: () => string;
+  /**
+   * The line the host's `Text` draws the `groupTitle` role on, when it draws that role in another step than the
+   * column's (a phone's section labels: `HAPPIER_COLLECTION_LIST_TEXT.groupTitleTouch`). The label keeps its one
+   * height (`groupLabelHeight`) with its line on the block's floor, whatever that line's height.
+   */
+  groupTitleLineHeight?: number;
 }>;
 
 export type HappierCollectionListSearch = Readonly<{
@@ -132,6 +138,8 @@ export type HappierCollectionListSearch = Readonly<{
    * header), so the header is one row. A query keeps it open; closing it clears the query.
    */
   collapsible?: boolean;
+  /** Reuse the controller of the toolbar that can also open or close this field. */
+  disclosure?: HappierSearchDisclosure;
   /**
    * A collapsible field stays open while what it carries is in use: its funnel's menu, opened from elsewhere (View
    * options' Filter…), stands on the field it ends.
@@ -237,9 +245,9 @@ const COLUMN_GROUP_LABEL_HEIGHT_PX = 28;
 /** A column row's fill gutter (see `rowInset`). */
 const COLUMN_ROW_INSET_PX = 8;
 /**
- * The column's one gap rhythm: the rail's step, centre to centre (owner 2026-11-16, r2 item 3). The title row to the
- * first row, a row to the next group's label, and the title row to a group label directly under it are each one
- * step, so the header gap and the gap between sections read alike.
+ * The column's header rhythm: the rail's step, centre to centre (owner 2026-11-16, r2 item 3). The title row to the
+ * first row and the title row to a group label directly under it are each one step. A row to the next section's label
+ * is the section pause instead (`groupLabelPaddingTop`, owner 2026-12-10): half a row, 12, then half a label.
  */
 const COLUMN_HEADER_GAP_PX = HAPPIER_SHELL_RAIL_STEP_PX - COLUMN_TITLE_ROW_HEIGHT_PX / 2 - COLUMN_ROW_MIN_HEIGHT_PX / 2;
 
@@ -377,6 +385,8 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   groupGap: 24,
   /** A group label's row: its glyph, title, count, disclosure and hover actions on one line (lab `.ls-h`). */
   groupLabelHeight: COLUMN_GROUP_LABEL_HEIGHT_PX,
+  /** The space between controls in a group label's trailing action slot. */
+  groupLabelActionGap: 2,
   /**
    * A section label (Needs you, Sessions, a named section) stands this far below the row before it and this far above
    * its own first row, so a section reads as one block by proximity (owner, 2026-12-01; no rules between rows). The
@@ -657,7 +667,7 @@ export const HappierCardFillsCellContext = createContext(false);
 
 /**
  * Where a Collection grid card's row actions sit: the end of its title line (`top` from the card's edge,
- * `end` from its trailing edge, `height` the title line's). Without it the actions take a cell beside the
+ * `end` from its trailing edge, `height` the size of the square to keep clear of the title). Without it the actions take a cell beside the
  * card's body and centre on it, which puts them between the body's lines. Under a precise pointer the
  * actions show while the card is hovered, focused or its menu is open; on touch they always show.
  */
@@ -741,6 +751,8 @@ const groupLabelRowStyle: ViewStyle = {
   justifyContent: 'space-between',
 };
 const GROUP_LABEL_LINE_PX = HAPPIER_COLLECTION_LIST_TEXT.groupTitle.lineHeight;
+/** The air above a group label's title line of this height, so the label stays one height with its line on the floor. */
+const groupLabelPaddingTopPx = (linePx: number) => Math.max(0, M.groupLabelHeight - linePx - M.groupLabelPaddingBottom);
 const groupLabelStyle: ViewStyle = {
   ...groupLabelRowStyle,
   // One block of the label's height, its line on the block's floor so the label sits close over its first row.
@@ -749,7 +761,7 @@ const groupLabelStyle: ViewStyle = {
   paddingLeft: M.contentInset,
   // Hover actions end on the gutter, so their glyphs sit on the rows' trailing text edge.
   paddingRight: M.rowInset,
-  paddingTop: M.groupLabelHeight - GROUP_LABEL_LINE_PX - M.groupLabelPaddingBottom,
+  paddingTop: groupLabelPaddingTopPx(GROUP_LABEL_LINE_PX),
   paddingBottom: M.groupLabelPaddingBottom,
 };
 const groupLabelFirstStyle: ViewStyle = { marginTop: M.groupLabelFirstPaddingTop };
@@ -771,8 +783,9 @@ const groupLabelLeadStyle: HappierPortableStyle = { flexDirection: 'row', alignI
 const GROUP_LABEL_MARK_PX = M.rowGlyphBox;
 const GROUP_LABEL_MARK_GAP_PX = M.rowGlyphGap;
 const groupLabelMarkStyle: ViewStyle = {
-  width: GROUP_LABEL_MARK_PX,
-  height: 16,
+  // Minimums: a mark that grows with a larger title widens its box instead of reaching into the title.
+  minWidth: GROUP_LABEL_MARK_PX,
+  minHeight: 16,
   marginRight: GROUP_LABEL_MARK_GAP_PX - 8,
   alignItems: 'center',
   justifyContent: 'center',
@@ -789,7 +802,7 @@ const GROUP_LABEL_SPACER_MIN_PX = 8;
 const groupLabelSpacerStyle: ViewStyle = { flex: 1, minWidth: GROUP_LABEL_SPACER_MIN_PX };
 const groupLabelEndCountStyle: ViewStyle = { marginRight: M.contentInset - M.rowInset };
 // The hover actions keep the label's line: taller action targets overhang it rather than grow the block.
-const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: 2, height: GROUP_LABEL_LINE_PX };
+const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: M.groupLabelActionGap, height: GROUP_LABEL_LINE_PX };
 const groupLabelActionsHiddenStyle: ViewStyle = { opacity: 0 };
 // A count or chevron waiting for the label's hover or focus keeps its place, so revealing it moves nothing.
 const groupLabelRevealHiddenStyle: ViewStyle = { opacity: 0 };
@@ -870,7 +883,13 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const clearSearch = useCallback(() => onSearchChange?.(''), [onSearchChange]);
   // The one search-behind-a-magnifier rule, shared with every main screen's head.
   const searchHeld = search?.held === true;
-  const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined, searchHeld);
+  const ownsSearchDisclosure = search?.disclosure === undefined;
+  const localSearchDisclosure = useHappierSearchDisclosure(
+    ownsSearchDisclosure ? search?.value ?? '' : '',
+    ownsSearchDisclosure && searchCollapses ? clearSearch : undefined,
+    ownsSearchDisclosure && searchHeld,
+  );
+  const searchDisclosure = search?.disclosure ?? localSearchDisclosure;
   const searchOpen = !searchCollapses || searchDisclosure.open || searchHeld;
   const listRef = useRef<View>(null);
   const revealSearch = searchDisclosure.reveal;
@@ -1104,8 +1123,9 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   /**
    * `menu`: the label heads menu-role rows in a popover or sheet, so it starts on their text edge with the
    * menu's row rhythm above it (the same edge `Menu` group labels use), not on the column's content inset.
+   * `section`: an already-inset heading on a scrolling page. Its count and fold cue stay visible while the person scrolls.
    */
-  presentation?: 'list' | 'menu';
+  presentation?: 'list' | 'menu' | 'section';
   /**
    * A disclosure (lab `clgroups`): the label folds its rows. Its glyph, title and count are one press target
    * and the chevron after them turns with the state. Collapsed groups keep the same gap below them.
@@ -1152,7 +1172,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   testID?: string;
 }>): ReactElement {
   const { Text } = props.host;
-  const titleRole = props.level === 'subgroup' ? 'subgroupTitle' : 'groupTitle';
+  const section = props.presentation === 'section';
+  const titleRole = section ? 'groupHeading' : props.level === 'subgroup' ? 'subgroupTitle' : 'groupTitle';
   // Inside a page section's sheet the label heads a group of the sheet's rows
   // (`HappierPageSheetGroup`): the sub-heading step, on the rows' inset.
   const pageSection = useHappierPageSection();
@@ -1164,9 +1185,12 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   // label's hover or keyboard focus; on touch nothing hovers, so they stay. Hidden, they keep their place and their
   // words stay with assistive tech.
   const revealed = !precisePointer || hovered || focused || props.actionsHeld === true;
-  const revealStyle = revealed ? null : groupLabelRevealHiddenStyle;
-  const count = props.count !== undefined ? (
-    <View style={revealStyle}>
+  const revealStyle = section || revealed ? null : groupLabelRevealHiddenStyle;
+  // Beside a fold glyph that always shows, a hidden count would leave a hole. It speaks for the rows the group hides, as a
+  // disclosed row's count does: shown while folded, absent while its rows are listed.
+  const folder = props.disclosure?.alwaysShowChevron === true;
+  const count = props.count !== undefined && !(folder && props.disclosure?.expanded) ? (
+    <View style={folder ? null : revealStyle}>
       <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text>
     </View>
   ) : null;
@@ -1179,7 +1203,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       }]
     : props.presentation === 'menu'
       ? groupLabelMenuStyle
-      : [groupLabelStyle,
+      : section ? groupLabelRowStyle : [groupLabelStyle,
+          props.host.groupTitleLineHeight === undefined ? null : { paddingTop: groupLabelPaddingTopPx(props.host.groupTitleLineHeight) },
           props.level === 'subgroup' ? (props.first ? subgroupLabelFirstStyle : subgroupLabelStyle) : props.first ? groupLabelFirstStyle : null,
           props.indentPx ? { paddingLeft: M.contentInset + props.indentPx } : null];
   // The title is the group's name: a long detail (a Machine, "offline") yields its width first.
@@ -1197,6 +1222,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       </View>
     );
     const opens = disclosure.onOpen !== undefined;
+    const toggleLabel = disclosure.toggleAccessibilityLabel
+      ?? (section && props.count !== undefined ? `${props.title}, ${props.count}` : props.title);
     // Under a precise pointer the actions come with it; on touch nothing hovers, so they stay.
     const actionsShown = revealed;
     // Siblings, never nested: the lead, the fold control and each action are their own targets.
@@ -1212,7 +1239,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       >
         <HappierPressable
           accessibilityRole="button"
-          accessibilityLabel={opens ? disclosure.openAccessibilityLabel ?? props.title : props.title}
+          accessibilityLabel={opens ? disclosure.openAccessibilityLabel ?? props.title : toggleLabel}
           {...(opens ? {} : { expanded: disclosure.expanded })}
           onPress={opens ? disclosure.onOpen! : disclosure.onToggle}
           {...(disclosure.roving === undefined ? {} : {
@@ -1239,7 +1266,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
         {opens && chevron ? (
           <HappierPressable
             accessibilityRole="button"
-            accessibilityLabel={disclosure.toggleAccessibilityLabel ?? props.title}
+            accessibilityLabel={toggleLabel}
             expanded={disclosure.expanded}
             onPress={disclosure.onToggle}
             hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}

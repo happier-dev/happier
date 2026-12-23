@@ -26,10 +26,14 @@ import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { getActionSpec, listActionSpecMcpToolBindings, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
+import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1 } from './actionIds.js';
+import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 import { createActionExecutor } from './actionExecutor.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from './actionSettings.js';
 import { HOME_GOVERNANCE_ACTION_SPECS } from './specs/home.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { deriveActionInputHints } from './schemaInputHints.js';
@@ -330,6 +334,49 @@ describe('Home runtime Action parity', () => {
     expect(buildApprovalPreviewSummary(spec, actionArgs)).toMatch(summary);
   });
 
+  const placementOnly = { placement: { kind: 'preset', homeId: 'home-a', presetId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' } };
+  it.each([
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: placementOnly }, ['notSetForHome']],
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: {} }, ['notSetForHome']],
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: null }, ['notSetForHome']],
+    ['home.policy.set', 'sessionDefaults', { expectedRevision: 1, sessionDefaults: { approvalProfileId: null } }, ['eachAccountSettings']],
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: { team: placementOnly, groups: {} } }, ['notSetForTeam', 'unlistedGroups']],
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: { team: {}, groups: { 'group-a': {} } } }, ['notSetForTeam', 'unlistedGroups', 'notSetForGroup']],
+    // The request names its Groups first: the Team's own line still leads.
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: { groups: { 'group-a': placementOnly, 'group-b': {} }, team: {} } },
+      ['notSetForTeam', 'unlistedGroups', 'notSetForGroup', 'notSetForGroup']],
+    ['teams.policy.set', 'managedDefaults', { managedDefaults: null }, ['notSetForTeam', 'unlistedGroups']],
+    ['teams.policy.set', 'managedGroupDefaults', { managedGroupDefaults: { teamGroupId: 'group-a', defaults: placementOnly } }, ['notSetForGroup']],
+    ['teams.policy.set', 'managedGroupDefaults', { managedGroupDefaults: { teamGroupId: 'group-a', defaults: null } }, ['notSetForGroup']],
+  ] as const)('reads the approval profiles %s drops from %s (%j) without changing the request', (actionId, path, change, unset) => {
+    // These saves replace the stored defaults (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222): what they leave out goes.
+    const actionArgs = actionId === 'home.policy.set' ? change : { v: 1, teamId: 'team-a', ...change };
+    expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const before = structuredClone(actionArgs);
+    const row = describeApprovalActionFields({ actionId, actionArgs }).rows.find(row => row.path === path);
+    expect(row).not.toHaveProperty('technical');
+    expect(row?.kind === 'value' ? row.entries?.flatMap(entry => entry.reference?.kind === 'approvalProfile' ? [entry.reference.unset] : []) : null).toEqual(unset);
+    expect(actionArgs).toEqual(before);
+  });
+
+  const claude = 'agent:happier.agent.claude/claude';
+  const keepsProfile = { approvalProfileId: 'profile-a' };
+  it.each([
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: keepsProfile }, 1],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: { ...keepsProfile, permissionModeByAgentTargetKey: { [claude]: 'read-only' } } }, 1],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: null }, 0],
+    ['teams.policy.set', { v: 1, teamId: 'team-a', managedDefaults: { team: keepsProfile, groups: { 'group-a': keepsProfile } } }, 2],
+    ['teams.policy.set', { v: 1, teamId: 'team-a', managedGroupDefaults: { teamGroupId: 'group-a', defaults: keepsProfile } }, 1],
+    ['projects.organization.update', { projectRef: { serverId: 'home-a', projectKey: 'project-a' }, expectedRevision: 'absent',
+      sessionDefaults: { expectedRevision: 2, defaults: keepsProfile } }, 1],
+    ['projects.sources.update', { serverId: 'home-a', sourceId: 'source', expectedRevision: 4,
+      patch: { sessionDefaults: { expectedRevision: 2, defaults: keepsProfile } } }, 1],
+  ] as const)('%s says once per replaced group that a permission mode it leaves out goes (%j)', (actionId, actionArgs, groups) => {
+    expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const entries = describeApprovalActionFields({ actionId, actionArgs }).rows.flatMap(row => row.kind === 'value' ? row.entries ?? [] : []);
+    expect(entries.filter(entry => entry.reference?.kind === 'replacedDefaults')).toHaveLength(groups);
+  });
+
   it('exposes invitation admission and Team selection to MCP while retaining dangerous Ask', () => {
     for (const id of ['teams.invitations.preview', 'teams.invitations.accept', 'teams.get', 'teams.list'] as const) {
       expect(getActionSpec(id).surfaces.mcp, id).toBe(true);
@@ -527,8 +574,15 @@ describe('Home and Teams Action family', () => {
         // Allow only declarative reading/visibility metadata: no default, example,
         // placeholder, option source or any other carrier for a secret value.
         expect.soft(Object.keys(field ?? {}).filter(key => ![
-          'path', 'title', 'titleKey', 'description', 'descriptionKey', 'widget', 'required',
+          'path', 'title', 'titleKey', 'description', 'descriptionKey', 'widget', 'required', 'requiredWhen',
         ].includes(key)), `${actionId}:${path}`).toEqual([]);
+        // A condition can carry a compared value, so only this exact one is
+        // allowed: it asks for the token when no continuation was supplied.
+        expect.soft(field?.requiredWhen, `${actionId}:${path}`).toEqual(
+          actionId === 'teams.invitations.accept' && path === 'token'
+            ? { op: 'not', predicate: { op: 'truthy', path: 'continuation' } }
+            : undefined,
+        );
       }
     }
     const serializedHints = JSON.stringify(
@@ -786,11 +840,14 @@ describe('Home and Teams Action family', () => {
   /**
    * Placement and authority belong to each domain owner. Lane 01's governance
    * and Team transactions are Account-placed; the shared transport family also
-   * carries intents answered by Session or client owners.
+   * carries intents answered by Session or client owners. The private webhook
+   * credential write is signed in the App, so the client answers it.
    */
   it('keeps every organization mutation Account-placed, including the many-Session batch writes', () => {
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
-      expect(getActionSpec(actionId).executionPlacement, actionId).toBe('account');
+      expect(getActionSpec(actionId).executionPlacement, actionId).toBe(
+        actionId === PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 ? 'client' : 'account',
+      );
     }
   });
 
@@ -804,7 +861,7 @@ describe('Home and Teams Action family', () => {
   });
 
   it('exposes Home policy and the consumed Team lifecycle and invitation intents on MCP', () => {
-    const mcpActions = new Set(['home.policy.set', 'teams.create', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
+    const mcpActions = new Set(['home.policy.set', 'teams.create', 'teams.update', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
       'teams.invitations.create', 'teams.invitations.reissue', 'teams.invitations.preview',
       'teams.invitations.accept', 'teams.get', 'teams.list']);
     for (const actionId of LANE_01_ACTION_IDS) {
@@ -823,35 +880,69 @@ describe('Home and Teams Action family', () => {
   });
 
   /**
-   * Referral and delivery preparation require a person in the app. Hosted
-   * invalidation is a plugin operation. The internal invitation
+   * Delivery preparation and the private webhook credential write require a
+   * person in the app. Closing a supporter ask is offered to the app and
+   * Agents, not the CLI. Hosted invalidation and the preferred Automation slot
+   * are plugin operations. The internal invitation
    * preparation row is covered separately above.
    */
   it('preserves the declared UI, CLI and plugin exposure for Home Actions', () => {
-    const appOnly = new Set<string>([
-      CUSTOMER_REFERRAL_LINK_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
+    const withoutCli = new Set<string>([
       HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
+      PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1,
+      SUPPORTER_ASK_CLOSE_ACTION_ID_V1,
     ]);
     const pluginOnly = new Set<string>([
       HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
+      AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
     ]);
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       if (actionId === 'teams.invitations.accept.prepareApproval') continue;
       const surfaces = getActionSpec(actionId).surfaces;
       expect({ ui: surfaces.ui, cli: surfaces.cli, plugin: surfaces.plugin }, actionId).toEqual({
         ui: !pluginOnly.has(actionId),
-        cli: !pluginOnly.has(actionId) && !appOnly.has(actionId),
+        cli: !pluginOnly.has(actionId) && !withoutCli.has(actionId),
         plugin: PluginInvocableActionIdSchema.safeParse(actionId).success,
       });
     }
     for (const actionId of LANE_01_ACTION_IDS) {
       const surfaces = getActionSpec(actionId).surfaces;
       const humanMint = actionId === 'teams.invitations.create' || actionId === 'teams.invitations.reissue';
-      expect(surfaces.api, actionId).toBe(!humanMint);
-      expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(!humanMint);
+      // The API lists every intent; a token is still refused where only a person may mint a bearer.
+      expect(surfaces.api, actionId).toBe(true);
+      expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
+      if (humanMint) {
+        expect(resolveCredentialActionAdmissionV1({ spec: getActionSpec(actionId), authority: 'account_automation',
+          grant: null, surface: 'api', hasExternalCredential: true }), actionId)
+          .toEqual({ ok: false, errorCode: 'present_user_required' });
+      }
       expect(PluginInvocableActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
       expect(surfaces.agent, actionId).toBe(true);
     }
+  });
+
+  it.each([
+    [CUSTOMER_REFERRAL_LINK_ACTION_ID, 'link'],
+    [CUSTOMER_REFERRAL_CLAIM_ACTION_ID, 'claim'],
+  ] as const)('offers %s through the existing protected approval on customer surfaces', (actionId, command) => {
+    const spec = getActionSpec(actionId);
+    expect(spec.cli?.commands ?? []).toContainEqual({ path: ['plans', 'referral', command], visibility: 'canonical' });
+    expect(spec.bindings?.mcpToolName).toBe(`plans_referral_${command}`);
+    expect(PublicActionIdSchema.safeParse(actionId).success).toBe(false);
+    for (const surface of ['cli', 'agent', 'mcp'] as const) {
+      expect(resolveActionSurfaceAvailability({ actionId, surface })).toMatchObject({ available: true });
+      expect(resolveActionApprovalRouting({ actionId, spec, input: {},
+        context: { surface, authority: 'account_automation' } }))
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
+    }
+    const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(), actionId,
+      surface: 'cli', approvalRequired: false });
+    expect(resolveActionApprovalRouting({ actionId, spec, input: {}, settings,
+      context: { surface: 'cli', authority: 'present_user' } }))
+      .toMatchObject({ required: true, deciderRequirement: 'person' });
+    expect(resolveActionApprovalRouting({ actionId, spec, input: {}, settings,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }))
+      .toMatchObject({ required: false });
   });
 
   it('keeps invitation bearer URLs out of Action observations without changing caller result schemas', () => {

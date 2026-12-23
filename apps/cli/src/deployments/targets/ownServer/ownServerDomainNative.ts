@@ -35,6 +35,9 @@ import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/d
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readNativeCaddyHostListeners } from '@/machines/reachability/nativeCaddyHostListeners';
 import { readNativeCaddyDnsReadiness, nativeCaddyDnsResult } from '@/machines/reachability/nativeCaddyDnsReadiness';
+import { readNativeCaddyCertificateRenewal } from '@/machines/reachability/nativeCaddyCertificateRenewal';
+import { readNativeComposeLogsForHost } from '@/daemon/local/services/launch/nativeComposeLogs';
+import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { createNativeCaddyRoutes } from '@/machines/reachability/nativeCaddyRoutes';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -196,17 +199,25 @@ export function createOwnServerDomainNative(host: Readonly<{
             return refuse('unsupported_platform');
         }
     }
-    async function readInstalledDocker(custody: ReturnType<typeof createProjectNativeInvocationCustody>, signal: AbortSignal): Promise<ProjectNativeDockerPort> {
+    async function readInstalledDocker(custody: ReturnType<typeof createProjectNativeInvocationCustody>, signal: AbortSignal) {
         // The installed Machine profile selects Docker. The engine id is an admission key, never a URI.
         const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
         const io = createProjectNativeIo().environmentIo.createInvocation({ signal, retainCapture: custody.retain });
         const profile = { io, command: 'docker', prefix: [], cwd: homedir(), env, signal };
         const engine = await readNativeComposeEngine(profile);
         return { engineId: engine.id, engineKind: engine.kind, engineRootless: engine.rootless,
-            removeOwnedContainer: retainNativeDockerContainerRemoval(profile), run: (args, nativeSignal, inputBytes) => io.run({
+            removeOwnedContainer: retainNativeDockerContainerRemoval(profile), run: (args: readonly string[], nativeSignal?: AbortSignal, inputBytes?: Uint8Array) => io.run({
                 command: profile.command, args, cwd: profile.cwd, env: profile.env, signal: nativeSignal ?? signal,
                 ...(inputBytes ? { stdin: inputBytes } : {}),
-            }) };
+            }),
+            async readRecentLogs(containerId: string): Promise<Readonly<{ text: string; truncated: boolean }> | null> {
+                const result = await readNativeComposeLogsForHost({ containerIds: [containerId],
+                    run: (args, nativeSignal, capture) => io.run({ command: profile.command, args, cwd: profile.cwd,
+                        env: profile.env, signal: nativeSignal ?? signal, ...capture }),
+                }, { kind: 'read', signal, window: 'latest', maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES });
+                return result.kind === 'page' ? result.page : null;
+            },
+        };
     }
     async function acquire(job: DomainJob, context: ActionExecutorContext) {
         const signal = context.signal ?? new AbortController().signal;
@@ -300,11 +311,14 @@ export function createOwnServerDomainNative(host: Readonly<{
                 service.kind === 'environment' && service.environmentId === serviceEnvironmentId
                 && service.composeService === serviceName && service.machineId === host.machineId) : undefined;
             let docker: ProjectNativeDockerPort;
+            let readRecentLogs: Awaited<ReturnType<typeof readInstalledDocker>>['readRecentLogs'] | undefined;
             if (job.kind !== 'domainDns' && !withoutWorkload && nativeService) {
                 if (!service?.readNativeDocker) return serviceUnavailable(job, 'service_docker');
                 docker = await service.readNativeDocker({ signal });
             } else {
-                docker = await readInstalledDocker(custody, signal);
+                const installed = await readInstalledDocker(custody, signal);
+                docker = installed;
+                readRecentLogs = installed.readRecentLogs;
             }
             requireDomainEngine(docker);
             if (job.kind === 'domain' && job.capture.dockerEngineId !== docker.engineId) return refuse('target_mismatch');
@@ -429,7 +443,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             // A named Tunnel Add applies connector setup on each active member
             // even when its existing Caddy needs no changes.
             const needsNativeSetup = needsCaddySetup || reviewing && namedTunnel && !!member;
-            return { identity, signal, environmentContent, members, domain, docker, run, caddy, needsNativeSetup, privatePlacementRefusal,
+            return { identity, signal, environmentContent, members, domain, docker, run, caddy, needsNativeSetup, privatePlacementRefusal, readRecentLogs,
                 get topology() { return DeploymentDomainMachineTopologyV1Schema.parse({ machineId: host.machineId,
                     installationId: identity.installationId, dockerEngineId: docker.engineId, privateNetworks, caddy, replicas,
                     ...(telemetryBridge ? { telemetryBridge } : {}), ...(telemetryApp ? { telemetryApp } : {}),
@@ -596,6 +610,16 @@ export function createOwnServerDomainNative(host: Readonly<{
                 }
                 const networkExposure = await native.readExposure({ placement: job.capture.placement,
                     route: routeIdentity, caddy: topology.caddy, signal });
+                if (job.projection === 'certificateRenewal') {
+                    const { caddy } = topology;
+                    const endpoint = caddy.servers.find(server => server.serverId === job.capture.placement.nativeServer)?.endpoints[0];
+                    const { readRecentLogs } = acquired;
+                    if (networkExposure.kind !== 'ready' || !endpoint || !readRecentLogs || publicTls.kind !== 'managed') {
+                        return { kind: 'unknown' as const };
+                    }
+                    return await readNativeCaddyCertificateRenewal({ hostname: domain.hostname, endpoint, signal,
+                        readLogs: () => readRecentLogs(caddy.containerId) });
+                }
                 if (networkExposure.kind !== 'ready') return failure(job, networkExposure.reason,
                     networkExposure.details ?? { requiredFact: networkExposure.requiredFact, remedy: networkExposure.remedy },
                     networkExposure.failureCause);

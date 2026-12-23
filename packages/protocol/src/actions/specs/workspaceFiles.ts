@@ -35,6 +35,7 @@ function createWorkspaceFileActionSpecs() {
     id: 'workspace.files.exec', executionPlacement: 'machine', approval: { result: 'required' },
     title: 'Run a shell command in the Session workspace',
     description: 'Run a shell command in the calling Session’s managed workspace. The exit code and bounded output tails are returned. The optional cwd is relative to that workspace.',
+    inputHints: { description: 'Run a shell command in the Session’s managed workspace. See its exit status and the end of its output.', fields: [], },
     sideEffectClass: 'danger', safety: 'danger', placements: [],
     bindings: { mcpToolName: 'workspace_files_exec', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: true },
@@ -55,7 +56,7 @@ function createWorkspaceFileActionSpecs() {
     placements: [],
     bindings: { mcpToolName: 'workspace_files_search' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { title: 'Search text in workspace files', fields: [
+    inputHints: { description: 'Find text across files in a workspace on the selected Machine.', title: 'Search text in workspace files', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'rootPath', title: 'Workspace root', widget: 'text' },
       { path: 'query', title: 'Search text', widget: 'text' },
@@ -79,7 +80,7 @@ function createWorkspaceFileActionSpecs() {
     inputSchema: WorkspaceFilesReplacePreviewActionInputSchema,
     outputSchema: DaemonWorkspaceFileReplacePreviewResponseSchema,
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
-    inputHints: { fields: [
+    inputHints: { description: 'See matching text and review a replacement before any file changes.', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'rootPath', title: 'Workspace root', widget: 'text' },
       { path: 'query', title: 'Search text', widget: 'text' },
@@ -98,7 +99,7 @@ function createWorkspaceFileActionSpecs() {
     inputSchema: WorkspaceFilesReplaceActionInputSchema,
     outputSchema: WorkspaceFilesReplaceActionOutputSchema,
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],
-    inputHints: { fields: [
+    inputHints: { description: 'Apply the reviewed text replacement or undo it if the files still match the reviewed versions.', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'rootPath', title: 'Workspace root', widget: 'text' },
       { path: 'operation', title: 'Guarded replacement or restore', widget: 'json' },

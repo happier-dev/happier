@@ -1335,6 +1335,7 @@ describe('serverFeaturesClient', () => {
         expect(homeCarrierRequest).toHaveBeenCalledWith(
             'http://localhost:3010/v1/features/authenticated',
             expect.objectContaining({ method: 'GET' }),
+            expect.any(Function),
         );
         expect(release).toHaveBeenCalledTimes(1);
         expect(featuresFetchMock).not.toHaveBeenCalled();
@@ -1632,6 +1633,7 @@ describe('serverFeaturesClient', () => {
         expect(homeCarrierRequest).toHaveBeenCalledWith(
             'http://localhost:3010/v1/features',
             expect.objectContaining({ method: 'GET' }),
+            expect.any(Function),
         );
         expect(featuresFetchMock).not.toHaveBeenCalled();
     });

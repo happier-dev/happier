@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { Platform, View, StyleSheet, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, StyleSheet, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 
+import type { HappierStyleProp } from '../portableTypes.js';
 import { resolveFloatingTabBarBottomPadding } from './floatingTabBarBottomInset.js';
 
 /** Runtime material/motion leaves; the shared surface alone owns layout and geometry. */
@@ -8,10 +9,10 @@ export type FloatingTabBarSurfaceHost = Readonly<{
     maxWidth: number;
     Panel: React.ComponentType<Readonly<{
         children: React.ReactNode; radius: number; maxWidth?: number; softShadow: boolean;
-        style?: StyleProp<ViewStyle>; frameStyle?: StyleProp<ViewStyle>; testID?: string;
+        style?: HappierStyleProp; frameStyle?: HappierStyleProp; testID?: string;
     }>>;
     MorphBackdrop: React.ComponentType<Readonly<{
-        children: React.ReactNode; backdrop: React.ReactNode; contentStyle?: StyleProp<ViewStyle>;
+        children: React.ReactNode; backdrop: React.ReactNode; contentStyle?: HappierStyleProp;
     }>>;
     PictureBackdrop: React.ComponentType<Readonly<{ children: React.ReactNode }>>;
 }>;

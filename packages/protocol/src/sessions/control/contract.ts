@@ -470,6 +470,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
     lifecycleStateReason: z.optional(MachineDeletedSessionLifecycleReasonSchema),
+    /** Execution location projected from the committed placement by the admitted detail reader. */
+    runtimePlacement: z.optional(z.strictObject({ kind: z.literal('home') })),
     runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),
     runtimeActivityActiveCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     runtimeActivityObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
@@ -480,6 +482,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     thinking: z.optional(z.boolean()),
     thinkingAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     currentStorageState: z.optional(ExternalSessionStorageStateV1Schema),
+    cloudCopyLeavesAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     cloudCopyLeftAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     acceptedThroughServerSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     materializedThroughSourceAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),

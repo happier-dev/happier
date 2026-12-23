@@ -1,4 +1,5 @@
-import { isProviderBatchActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -63,7 +64,6 @@ import { acquireHandoffPayloadTransport, handoffTransportUnavailable } from '@/a
 import { prepareAdmittedExternalActionHandoffCarrier } from '@/api/externalActionExecutionAuthorization';
 import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
 import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs } from '@/api/machine/sessionHandoff/runtimeConfig';
-import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
 import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
@@ -95,7 +95,6 @@ import { subscribeManagedSessionDirectoryRemoval } from '../sessions/subscribeMa
 import { subscribeArchivedManagedCheckoutCleanup } from '../sessions/subscribeArchivedManagedCheckoutCleanup';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
-import type { DaemonServerWorkScheduler } from '../serverWork';
 import { createDaemonConnectivityCoordinator } from '../connection/createDaemonConnectivityCoordinator';
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import { logger } from '@/ui/logger';
@@ -691,7 +690,6 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   connectedServiceRefreshLoopHandle: ConnectedServiceRefreshLoopHandle | null;
   connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null;
   publicProfileRefreshHandle?: import('../lifecycle/singleFlightIntervalLoop').SingleFlightIntervalLoopHandle | null;
-  daemonServerWorkScheduler: DaemonServerWorkScheduler;
   sessionLaunchActivity?: SessionLaunchActivity;
   retryTemporaryThrottleNow?: (input: Readonly<{ sessionId: string }>) => Promise<unknown> | unknown;
   readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
@@ -831,6 +829,11 @@ export async function bootstrapMachineSyncRuntime(
     }
   };
 
+  const createRegistryHost = (signal?: AbortSignal, context?: RpcHandlerContext) => createCliRegistryHostV1({
+    credentials: params.credentials, signal, secretSources: params.secretSources,
+    operationContext: params.savedSecretOperationContext, rpcContext: context,
+  });
+
   const getAttemptResources = (): MachineSyncRuntimeAttemptResources => ({
     apiMachine: connectedApiMachine,
     automationWorker,
@@ -876,8 +879,8 @@ export async function bootstrapMachineSyncRuntime(
   });
   const directTransferExportHandlers = directPeerServerLifecycle
     ? {
-        releaseExportSession: (transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null) => {
-          directPeerServerLifecycle.clearPublishedTransfer(transferId, filesystemScope);
+        releaseExportSession: (transferId: string, filesystemScope?: PreparedFilesystemTransferScope | null, context?: RpcHandlerContext) => {
+          directPeerServerLifecycle.clearPublishedTransfer(transferId, filesystemScope, context?.machineAdmission?.actorAccountId);
         },
         prepareExportSession: async (
           input: DirectTransferExportPrepareRequest,
@@ -955,8 +958,8 @@ export async function bootstrapMachineSyncRuntime(
           const resolvedSource =
             input.t === 'prompt_registry_download_v1'
               ? await resolveRegistryItemDownloadSource({
-                    host: context?.machineAdmission
-                      ? createCliRegistryHostV1({credentials:params.credentials,signal:context.signal,machineAdmission:context.machineAdmission})
+                    host: context
+                      ? createRegistryHost(context.signal, context)
                       : params.directTransferRegistryHost,
                     request: {
                       kind: input.kind,
@@ -1321,14 +1324,19 @@ export async function bootstrapMachineSyncRuntime(
     providerOperationsProducer = createRuntimeProviderOperationsProducer({
       machineId: params.machineId,
       featureGate: providerFeatureGate,
+      describeForRequester: providerConnectionRuntimeServices?.describeForRequester,
       executeForAccount: async (request, context) => {
         if (isProviderBatchActionRequestV1(request)) return await providerRuntimeServices.batchForAccount(request.input, context);
+        if (isProviderModelLoadActionRequestV1(request)) return await providerRuntimeServices.modelLoadForAccount(request.input, context);
         if (request.actionId === 'providers.models.list' || request.actionId === 'providers.models.refresh') {
           return await providerRuntimeServices.models({ ...request.input, machineId: params.machineId }, context.signal,
             { ...createProviderAccountOperationScope(context), ...(request.actionId === 'providers.models.refresh' ? { forceRefresh: true } : {}) });
         }
         if (request.actionId === 'providers.probe') {
           return await providerRuntimeServices.probeForAccount({ ...request.input, machineId: params.machineId }, context);
+        }
+        if (request.actionId === PROVIDER_USAGE_REFRESH_ACTION_ID_V1) {
+          return await providerRuntimeServices.refreshUsage(request.input, { signal: context.signal }, createProviderAccountOperationScope(context));
         }
         if (request.actionId === 'providers.binding.status') {
           return await providerRuntimeServices.resolveBindingStatusForAccount({ ...request.input, machineId: params.machineId }, context);
@@ -1364,10 +1372,6 @@ export async function bootstrapMachineSyncRuntime(
       },
     });
 
-    const machineTransferChannel: MachineTransferChannel = {
-      onEnvelope: listener => connectedApiMachine.onMachineTransferEnvelope(listener),
-      sendEnvelope: payload => connectedApiMachine.sendMachineTransferEnvelope(payload),
-    };
     const handoffInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
     const handoffAccountId = storedCredentials && readAccountIdFromToken(storedCredentials.token);
     const handoffServerId = configuration.activeServerId;
@@ -1396,7 +1400,7 @@ export async function bootstrapMachineSyncRuntime(
       }
       if (!authorization && admission.actorAccountId !== handoffAccountId) throw handoffTransportUnavailable();
       const owned = { handoffId: request.handoffId, sessionId: request.sessionId, sourceMachineId: request.sourceMachineId };
-      return acquireHandoffPayloadTransport({ request, openCarrier: handoffOpenCarrier, machineTransferChannel,
+      return acquireHandoffPayloadTransport({ request, openCarrier: handoffOpenCarrier,
         transferTimeoutMs: resolveSessionHandoffTransferTimeoutMs(readSessionHandoffRuntimeConfig()),
         prepare: carrierPublicKey => prepareAdmittedExternalActionHandoffCarrier({
           carrierPublicKey, installation: { machineId: params.machineId, installationId: signer.installationId, privateKey: signer.privateKey },
@@ -1405,6 +1409,9 @@ export async function bootstrapMachineSyncRuntime(
         }),
       });
     };
+    // Set once this Machine's metadata is published; cleared when install facts or CLI update facts
+    // still need the next connect edge (refreshMachineMetadataPublication).
+    let didRefreshMachineMetadata = false;
     const machineRpcLifecycleRegistration = connectedApiMachine.setRPCHandlers(
       {
         spawnSession: params.spawnSession,
@@ -1431,8 +1438,6 @@ export async function bootstrapMachineSyncRuntime(
           void params.beforeShutdown().finally(() => params.requestShutdown('happier-app'));
         },
         memory: roleRuntime.memoryExternalObservation,
-        daemonServerWorkScheduler: params.daemonServerWorkScheduler,
-        machineTransferChannel,
         ...(directPeerServerLifecycle
           ? {
               clearHandoffExport: directPeerServerLifecycle.clearPublishedTransfer,
@@ -1459,11 +1464,11 @@ export async function bootstrapMachineSyncRuntime(
         sessionHandoffLocalInstallationId: handoffInstallationId,
         secretSources: params.secretSources,
         savedSecretOperationContext: params.savedSecretOperationContext,
-        createRegistryHost:(signal,context)=>createCliRegistryHostV1({credentials:params.credentials,signal,
-          secretSources:params.secretSources,operationContext:params.savedSecretOperationContext,machineAdmission:context?.machineAdmission}),
+        createRegistryHost,
         ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
         ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
         sessionPendingResetStartInstalled: pendingResetStartPorts !== null && pendingResetStartReady,
+        onAgentInventoryPublicationDeferred: () => { didRefreshMachineMetadata = false; },
         npmRegistryProfiles: {
           machineId: params.machineId,
           service: createNpmRegistryProfileService({
@@ -2547,7 +2552,6 @@ export async function bootstrapMachineSyncRuntime(
       cleanupPeerTcpTunnelRelay?.();
     };
 
-    let didRefreshMachineMetadata = false;
     let publishedCliUpdateFacts: string | null = null;
     let machineMetadataRefreshInFlight: Promise<void> | null = null;
     const refreshMachineMetadataPublication = async (): Promise<void> => {

@@ -246,4 +246,4 @@ it('P4-F9-known-good-observation-run', async () => {
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

@@ -123,4 +123,4 @@ it('publishes the next native Usage event after daemon restart while unrelated r
     unrelatedRecovery.resolve();
     await fixture.stop();
   }
-}, 0);
+});

@@ -16,6 +16,8 @@ import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/sto
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactKeyHandoffRequiredResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { TeamArtifactKeyHandoffRequiredError } from '@/app/artifacts/artifactTeamCustody';
 import { ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema } from '@happier-dev/protocol/reviews/comments/content';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -30,6 +32,7 @@ import {
 } from "@/app/api/routes/connect/credentials/accountEncryptionMigration";
 import {
     AutomationAccountEncryptionMigrationConflictError,
+    AutomationAccountEncryptionMigrationApprovalPendingError,
     matchAutomationAccountEncryptionMigrationPostStateInTx,
     migrateAutomationAccountEncryptionInTx,
     readAutomationAccountEncryptionMigrationInventoryInTx,
@@ -264,6 +267,7 @@ class AccountEncryptionMigrationAutomationRejectedError extends Error {
             | "not_empty"
             | "migration_incomplete"
             | "migration_too_large"
+            | "workflow_admission_approval_pending"
             | "invalid_content",
     ) {
         super(`Automation migration rejected: ${status}`);
@@ -363,7 +367,7 @@ function classifyReviewCommentMigrationError(
 function accountEncryptionTransitionFailure(status: string): Readonly<{
     statusCode: 400 | 404 | 500;
     body:
-        | Readonly<{ error: "invalid-params"; reason: "migration_inventory_changed" | "recipient_key_unavailable" }>
+        | Readonly<{ error: "invalid-params"; reason: "migration_inventory_changed" | "recipient_key_unavailable" | "workflow_admission_approval_pending" }>
         | Readonly<{ error: "migration_too_large" }>
         | Readonly<{ error: "not_found" }>
         | Readonly<{ error: "internal" }>;
@@ -377,8 +381,8 @@ function accountEncryptionTransitionFailure(status: string): Readonly<{
     if (status === "migration_too_large") {
         return { statusCode: 400, body: { error: "migration_too_large" } };
     }
-    if (status === "recipient_key_unavailable") {
-        return { statusCode: 400, body: { error: "invalid-params", reason: "recipient_key_unavailable" } };
+    if (status === "recipient_key_unavailable" || status === "workflow_admission_approval_pending") {
+        return { statusCode: 400, body: { error: "invalid-params", reason: status } };
     }
     return {
         statusCode: 400,
@@ -615,6 +619,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: { response: {
             200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
+            400: AccountEncryptionMigrateBadRequestResponseSchema,
             500: AccountEncryptionMigrateInternalResponseSchema,
         } },
     }, async (request, reply) => {
@@ -624,6 +629,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             }), { isolationLevel: "Serializable" /* Migration inventory captures definition, source and Run envelopes as one Account-mode snapshot. */ }));
         } catch (error) {
             if (error instanceof InactiveAccountError) throw error;
+            if (error instanceof AutomationAccountEncryptionMigrationApprovalPendingError) {
+                return reply.code(400).send({ error: "invalid-params", reason: "workflow_admission_approval_pending" });
+            }
             return reply.code(500).send({ error: "internal" });
         }
     });
@@ -919,6 +927,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     400: AccountEncryptionMigrateBadRequestResponseSchema,
                     403: PresentUserRequiredResponseSchema,
                     404: AccountEncryptionMigrateNotFoundResponseSchema,
+                    409: ArtifactKeyHandoffRequiredResponseV1Schema,
                     500: AccountEncryptionMigrateInternalResponseSchema,
                 },
             },
@@ -945,6 +954,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     updatedAt: result.updatedAt,
                 });
             } catch (error) {
+                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 if (error instanceof InactiveAccountError) throw error;
                 return reply.code(500).send({ error: "internal" });
             }
@@ -963,7 +973,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     PresentUserRequiredResponseSchema,
                 ]),
                 404: AccountEncryptionMigrateNotFoundResponseSchema,
-                409: AccountEncryptionMigrateConflictResponseSchema,
+                409: z.union([AccountEncryptionMigrateConflictResponseSchema, ArtifactKeyHandoffRequiredResponseV1Schema]),
                 413: ArtifactQuotaExceededV1Schema,
                 500: AccountEncryptionMigrateInternalResponseSchema,
             },
@@ -1549,13 +1559,19 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
                 let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
                 let firstKeyEnrollment: AccountPqEnrollmentV1 | null = null;
+                // A keyed Plain Account with no PQ enrollment is enrolled by this conversion, like a keyless one.
+                let firstPqEnrollmentPending = false;
                 if (toMode === "e2ee" && !isFirstKeyEnrollment) {
                     const proof = await readAccountPqModeConversionBindingInTx(tx, userId, migrationRequest.targetAccountRecipient);
-                    if (!proof) return {
+                    if (proof) {
+                        targetRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
+                    } else if (migrationRequest.targetAccountRecipient) {
+                        // The admission owner decides whether this Account may enroll and fails closed.
+                        firstPqEnrollmentPending = true;
+                    } else return {
                         type: "invalid-params" as const,
                         reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.recipient_key_unavailable,
                     };
-                    targetRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
                 }
 
                 const protocolRequestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
@@ -1684,7 +1700,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         throw new MigrationAccountProofRejected("key_proof_required");
                     }
                 }
-                if (isFirstKeyEnrollment) {
+                if (isFirstKeyEnrollment || firstPqEnrollmentPending) {
                     if (publicKeyHexUpdate) {
                         firstKeyEnrollment = await admitFirstAccountPqEnrollmentForModeConversionInTx(tx, {
                             accountId: userId, verifiedAccountPublicKeyHex: publicKeyHexUpdate,
@@ -2242,6 +2258,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     : {}),
             }));
         } catch (error) {
+            if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
             if (error instanceof MigrationAccountProofRejected) {
                 return reply.code(400).send({ error: "invalid-params", ...(error.reason ? { reason: error.reason } : {}) });
             }
@@ -2446,6 +2463,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 });
             }
             if (error instanceof AccountEncryptionMigrationAutomationRejectedError) {
+                if (error.status === "workflow_admission_approval_pending") {
+                    return reply.code(400).send({ error: "invalid-params", reason: error.status });
+                }
                 if (error.status === "invalid_content") {
                     return reply.code(400).send({
                         error: "invalid-params",

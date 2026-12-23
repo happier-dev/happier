@@ -38,6 +38,38 @@ const deleteCapturedScmComparison = withAccount(unscopedDeleteCapturedScmCompari
 const holderPath = resolveSessionHolderExecutablePath();
 const helperPath = resolveProcessCustodySupportExecutable('linux');
 
+it('reviews only the child effects when a deleted sandbox directory must keep a host edit', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'hreturn-reviewed-directory-'));
+  try {
+    const hostRoot = join(directory, 'host');
+    const stageRoot = join(directory, 'staged');
+    const sessionId = 'returned-directory-with-host-edit';
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({ definition: { id: 'git', kind: 'git' },
+      qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration })]);
+    await mkdir(join(hostRoot, 'tree'), { recursive: true });
+    await mkdir(stageRoot);
+    await writeFile(join(hostRoot, 'tree', 'edited.txt'), 'copied file');
+    await writeFile(join(hostRoot, 'tree', 'safe.txt'), 'also copied');
+    const baseline = await scanWorkspaceManifest({ workspaceRoot: hostRoot, safeFilterPolicy: { excludeAdministrativePaths: false } });
+    await writeFile(join(hostRoot, 'tree', 'edited.txt'), 'person edit');
+
+    const preview = await prepareManagedWorkspaceReturnFromStage({
+      sessionId, activeServerDir: directory, hostRoot, stageRoot, registry, baseline,
+    });
+    const [group] = preview.paths;
+    expect(group?.path).toBe('tree');
+    expect(group?.conflicts).toEqual([{ path: 'tree/edited.txt', code: 'both_changed' }]);
+    expect(group?.files.map(file => file.path)).toEqual(['tree/edited.txt', 'tree/safe.txt']);
+    await expect(applyManagedWorkspaceReturn({ sessionId, activeServerDir: directory, returnId: preview.returnId, paths: ['tree'] }))
+      .resolves.toEqual({ appliedPaths: ['tree/safe.txt'], conflicts: group?.conflicts });
+    await expect(readFile(join(hostRoot, 'tree', 'safe.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(hostRoot, 'tree', 'edited.txt'), 'utf8')).resolves.toBe('person edit');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('managed workspace reviewed return', () => {
   let directory: string;
   let hostRoot: string;

@@ -435,6 +435,11 @@ describe('a Check’s recent results as bars (MONITOR-LAB-1115 Q1)', () => {
     expect(bars.partialLead).toBe(false);
   });
 
+  it('only supplies a value for an observed bar with a recorded numeric result', () => {
+    const { bars } = serviceCheckRecentBars(recentOf([at(1, 'up', 0), at(2, 'unknown')]), 3);
+    expect(bars.map((bar) => bar.valueLabel ?? null)).toEqual([null, expect.stringMatching(/^0\s*ms$/), null]);
+  });
+
   it('a new check reserves its empty slots before the first results; nothing read yet is all empty slots', () => {
     expect(serviceCheckRecentBars(recentOf([at(1, 'up')]), 3).bars.map((bar) => bar.tone)).toEqual(['unobserved', 'unobserved', 'up']);
     expect(serviceCheckRecentBars(null, 2).bars.map((bar) => bar.tone)).toEqual(['unobserved', 'unobserved']);

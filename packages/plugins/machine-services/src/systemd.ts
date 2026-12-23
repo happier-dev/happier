@@ -51,16 +51,8 @@ async function command(scope: Scope, args: readonly string[], options: PluginCan
         truncated: result.stdoutTruncated, output: new TextDecoder().decode(result.stdout) };
 }
 
-async function inspect(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions, context?: PluginInvocationContext) {
-    const selected = parseInstance(instance);
-    if (process.platform !== 'linux') return observation(undefined, undefined, undefined, selected.unit);
-    const result = await command(selected.scope, ['show', '--no-pager', '--property=LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp', '--', selected.unit], options, context);
-    if (!result.complete) return observation(undefined, undefined, undefined, selected.unit);
-    const properties = new Map(result.output.split(/\r?\n/u).flatMap(line => {
-        const separator = line.indexOf('=');
-        return separator < 0 ? [] : [[line.slice(0, separator), line.slice(separator + 1)] as const];
-    }));
-    const current = observation(properties.get('LoadState'), properties.get('ActiveState'), properties.get('SubState'), selected.unit);
+function propertiesObservation(properties: ReadonlyMap<string, string>, unit: string): ManagedServiceNativeObservationV1 {
+    const current = observation(properties.get('LoadState'), properties.get('ActiveState'), properties.get('SubState'), unit);
     if (current.phase !== 'running') return current;
     const memory = properties.get('MemoryCurrent');
     const memoryBytes = memory && /^\d+$/u.test(memory) && Number.isSafeInteger(Number(memory)) ? Number(memory) : undefined;
@@ -72,6 +64,31 @@ async function inspect(instance: ManagedServiceNativeInstanceV1, options?: Plugi
         } } : {}),
         ...(healthSince !== undefined ? { healthSince } : {}),
     };
+}
+
+/** systemctl separates requested units with a blank line and identifies each property set by Id. */
+async function inspectUnits(scope: Scope, units: readonly string[], options?: PluginCancellationOptions, context?: PluginInvocationContext, allLoaded = false) {
+    const observations = new Map<string, ManagedServiceNativeObservationV1>();
+    if (!units.length || process.platform !== 'linux') return observations;
+    // systemctl expands the discovery glob itself. A Machine census never becomes an argv-sized list.
+    const result = await command(scope, ['show', '--no-pager', '--property=Id,LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp', '--', ...(allLoaded ? ['*.service'] : units)], options, context);
+    if (!result.complete) return observations;
+    const selected = new Set(units);
+    for (const block of result.output.trim().split(/\r?\n\s*\r?\n/u)) {
+        const properties = new Map(block.split(/\r?\n/u).flatMap(line => {
+            const separator = line.indexOf('=');
+            return separator < 0 ? [] : [[line.slice(0, separator), line.slice(separator + 1)] as const];
+        }));
+        const unit = properties.get('Id');
+        if (unit && selected.has(unit)) observations.set(unit, propertiesObservation(properties, unit));
+    }
+    return observations;
+}
+
+async function inspect(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions, context?: PluginInvocationContext) {
+    const selected = parseInstance(instance);
+    return (await inspectUnits(selected.scope, [selected.unit], options, context)).get(selected.unit)
+        ?? observation(undefined, undefined, undefined, selected.unit);
 }
 
 /** System mutation requires the actual host P10 authority, not a sudo/polkit fallback:
@@ -130,13 +147,18 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
                 // solely when the native newline was observed before the cap.
                 lines.pop();
             }
+            const units = new Map<string, ManagedServiceNativeObservationV1>();
             for (const line of lines) {
                 const fields = line.trim().split(/\s+/u);
                 const unit = fields[0];
                 if (!unit || !/^[a-zA-Z0-9:_.@\\-]+\.service$/u.test(unit) || fields.length < 4) continue;
-                candidates.push({ instance: { adapter, nativeResourceId: `${scope}/${unit}` }, name: unit,
-                    observation: observation(fields[1], fields[2], fields[3], unit) });
+                units.set(unit, observation(fields[1], fields[2], fields[3], unit));
             }
+            // The same scan supplies establishment facts for the whole reviewed selection.
+            // A watch never needs another show subprocess for each accepted row.
+            const observations = await inspectUnits(scope, [...units.keys()], options, context, true);
+            for (const [unit, listed] of units) candidates.push({ instance: { adapter, nativeResourceId: `${scope}/${unit}` }, name: unit,
+                observation: observations.get(unit) ?? listed });
         }
         return { kind: failures.length ? 'partial' : 'ready', candidates, failures };
     },

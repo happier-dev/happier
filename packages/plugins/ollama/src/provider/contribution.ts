@@ -152,6 +152,7 @@ export const OLLAMA_CLOUD_PROVIDER_CONTRIBUTION = {
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }],
   },
+  usageSources: [{ id: 'balance', endpointTemplateId: 'ollama-native', path: '/api/balance', parser: 'ollama-cloud-balance' }],
   catalog: {
     source: 'probe',
     manualModelPolicy: 'allowed',

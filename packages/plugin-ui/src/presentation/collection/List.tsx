@@ -5,6 +5,7 @@ import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'reac
 
 import {
   resolveHappierUiPalette,
+  useOptionalHappierUiAccessibility,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -31,18 +32,20 @@ import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageS
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../text/middleEllipsis.js';
 import { HAPPIER_META_COLUMN_STYLE } from '../text/metaColumn.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import {
+  nativeCollectionItem,
   resolveHappierItemBehavior,
   type HappierItemDensity,
   type HappierRovingCollectionItem,
 } from './semantics.js';
 import { useHappierItemGroupItemBehavior } from './ItemGroup.js';
-import { ListItemFrame, ListItemOverlayActions, useHappierListRowHovered } from './ListItemFrame.js';
+import { HappierRowActionsReveal as RowActionsReveal, ListItemFrame, ListItemOverlayActions, useHappierListRowHovered } from './ListItemFrame.js';
 import { useHappierRovingRowStop } from './rovingRowStop.js';
-export { HappierRowActionsReveal } from './ListItemFrame.js';
+export const HappierRowActionsReveal: (props: Readonly<{ children: ReactNode }>) => ReactElement = RowActionsReveal;
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
   type HappierCollectionRowRole,
@@ -486,14 +489,15 @@ export function HappierListSection({
       )}
     </HappierText>
   );
+  const headingCount = count === undefined ? null : (
+    <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
+  );
   const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasActionProp);
   const heading = stackedLine ? (
     <View style={sectionHeadingStackStyle}>
       <View style={sectionHeadingStyle}>
         {headingTitle}
-        {count === undefined ? null : (
-          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
-        )}
+        {headingCount}
         {hasCaption ? <View style={sectionHeadingActionStyle}>{columnCaption}</View> : null}
       </View>
       <View style={sectionHeadingStyle}>
@@ -507,9 +511,7 @@ export function HappierListSection({
     <View style={sectionHeadingStackStyle}>
       <View style={sectionHeadingStyle}>
         {headingTitle}
-        {count === undefined ? null : (
-          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
-        )}
+        {headingCount}
         {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
       </View>
       <HappierText accessible={false} style={pageDescriptionStyle}>{description}</HappierText>
@@ -519,9 +521,7 @@ export function HappierListSection({
     : (
       <View style={sectionHeadingStyle}>
         {headingTitle}
-        {count === undefined ? null : (
-          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
-        )}
+        {headingCount}
         {description === undefined ? null : (
           <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>
             {count === undefined ? description : `· ${description}`}
@@ -543,13 +543,7 @@ export function HappierListSection({
             // @ts-expect-error React Native's published types omit collection-item facts.
             accessibilityCollectionItem={accessibilityRowIndex === undefined || accessibilityRowCount === undefined
               ? undefined
-              : {
-                  rowIndex: accessibilityRowIndex - 1,
-                  columnIndex: 0,
-                  rowSpan: 1,
-                  columnSpan: 1,
-                  heading: true,
-                }}
+              : nativeCollectionItem(accessibilityRowIndex - 1, true)}
             accessibilityRole="header"
             accessibilityLabel={title}
             testID={testID}
@@ -587,7 +581,6 @@ export function HappierListSection({
       testID={testID}
       style={[sectionStyle, style]}
     >
-      {/** The group owns the accessible name; its visible heading stays out of that name. */}
       {heading}
       {children}
     </View>
@@ -712,6 +705,7 @@ export function HappierListItem({
   const titleMiddleNative = titleMiddleRequested && titleMiddle === null;
   const paintColor = useHappierMaterialColorResolver();
   const environmentTheme = useOptionalHappierUiTheme();
+  const environmentTextScale = useOptionalHappierUiAccessibility()?.textScale;
   const hostTypography = useOptionalHappierUiTypography();
   // React Native Web 0.21 drops `accessibilityHint` entirely and emits a
   // description only from `aria-describedby`, so a web row needs a referenced
@@ -748,9 +742,27 @@ export function HappierListItem({
   const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
   const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
     && !precisePointer;
+  // A busy row's ⋯ is disabled, so where it stands at rest the spinner takes its place and no cell moves.
+  const busyInOverflow = rowActionsAtRest && overflow != null;
+  const inFlowOverflow = !busyInOverflow ? overflow : (
+    <View>
+      <View style={busy === true ? { opacity: 0 } : null}>{overflow}</View>
+      {busy === true ? (
+        <View pointerEvents="none" style={{ position: 'absolute', start: 0, end: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>
+          <HappierSpinner
+            aria-hidden
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            size="small"
+            color={resolvedTheme?.colors.secondaryText}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
   const endCellContent = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
-    : authoredAccessory == null ? overflow
-      : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
+    : authoredAccessory == null ? inFlowOverflow
+      : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{inFlowOverflow}</View>;
   // A table row's ⋯ at rest stands in the row's flow, so its cells end before the header's: the cell reports its width
   // and holds the table's widest, and the Collection keeps that slot after its last title (Settings › Storage, cut 92).
   // Every row of that table ends in this one cell, whatever it holds: its control, the ⋯ when its menu has anything (its
@@ -780,7 +792,11 @@ export function HappierListItem({
   const [detailWidthPx, setDetailWidthPx] = useState<number | null>(null);
   const [titleNaturalWidthPx, setTitleNaturalWidthPx] = useState<number | null>(null);
   const [leadingWidthPx, setLeadingWidthPx] = useState<number | null>(null);
-  const pageLeadingWidth = icon ? leadingWidthPx ?? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 0;
+  // The icon beside the title grows with the title's text, and its column with it; a catalog page's mark keeps its box.
+  const rowTextScale = textScale ?? environmentTextScale;
+  const rowTextGrowth = resolveHappierRowTextGrowth(rowTextScale, useHappierHostFontScale(rowTextScale));
+  const iconGrowth = pageCatalogRow ? 1 : rowTextGrowth;
+  const pageLeadingWidth = icon ? leadingWidthPx ?? resolveHappierIconBesideLabelPx(HAPPIER_PAGE_METRICS.rowLeadingColumnPx, iconGrowth) : 0;
   const pageTextInset = icon ? pageLeadingWidth + HAPPIER_PAGE_METRICS.rowLeadingGapPx : 0;
   // The hairline under a page row starts at its text: past the measured leading glyph column and its gap.
   const pageRowDividerInset = pageSection === null ? null : happierPageRowDividerInset({
@@ -956,7 +972,7 @@ export function HappierListItem({
       style={{ ...resolveHappierPageTextStyle('rowDescription', hostTypography), ...pageRowMetrics?.subtitle,
         color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolveHappierToneTextColor(resolvedTheme, detailTone) }}
     >{detailContent ?? detail}</HappierText> : null;
-    const busyIndicator = isBusy ? (
+    const busyIndicator = isBusy && !busyInOverflow ? (
       <HappierSpinner
         aria-hidden
         accessibilityElementsHidden
@@ -974,6 +990,9 @@ export function HappierListItem({
     );
 
     const titleColor = resolveHappierToneTextColor(resolvedTheme, tone);
+    // At larger text a navigation row's quiet fact gives way before its name is cut: it leaves the one title line whole.
+    const detailYieldsAtPx = navigationRow && rowTextGrowth > 1 && titleNumberOfLines === 1 && Boolean(detail) && !subtitle
+      ? Math.ceil(HAPPIER_COLLECTION_LIST_TEXT.rowTitle.lineHeight * rowTextGrowth) : undefined;
     const pageCompact = behavior.density === 'compact' || behavior.density === 'tight';
     return (
       <View
@@ -1024,23 +1043,23 @@ export function HappierListItem({
               ? pageCatalogRow
                 ? { width: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox, alignItems: 'center', justifyContent: 'center' }
                 // A column's catalog row fits its mark from the text edge (an avatar widens it); glyphs keep the box.
-                : catalogRow ? { minWidth: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
-                : { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
+                : catalogRow ? { minWidth: resolveHappierIconBesideLabelPx(HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, iconGrowth), alignItems: 'center', justifyContent: 'center' }
+                : { width: resolveHappierIconBesideLabelPx(HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, iconGrowth), alignItems: 'center', justifyContent: 'center' }
               : pageSection
-              ? { minWidth: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, alignItems: 'center', justifyContent: 'center' }
+              ? { minWidth: resolveHappierIconBesideLabelPx(HAPPIER_PAGE_METRICS.rowLeadingColumnPx, iconGrowth), alignItems: 'center', justifyContent: 'center' }
               : { alignItems: 'center', justifyContent: 'center' }}
           >
-            {icon}
+            <HappierIconLabelGrowthContext.Provider value={iconGrowth}>{icon}</HappierIconLabelGrowthContext.Provider>
           </View>
         ) : null}
-        <StackedTitleLine wrap={stackedTitleLine} gapPx={resolvedTheme.spacing.small}>
+        <StackedTitleLine wrap={stackedTitleLine} gapPx={resolvedTheme.spacing.small} detailYieldsAtPx={detailYieldsAtPx}>
         <View
           style={pageSection ? {
             // A page row decides placement by measurement, not by wrapping.
             ...(stackPageAccessory && includeAccessory && !icon && !stackedTitleLine ? { flexGrow: 0, flexShrink: 0 } : { flex: 1 }),
             minWidth: 0,
             gap: 0,
-          } : {
+          } : detailYieldsAtPx !== undefined ? DETAIL_YIELDING_TITLE_STYLE : {
             flex: 1,
             // Half the row when the accessory may wrap, because that is what
             // makes it wrap at all: a column free to shrink to nothing lets an
@@ -1117,6 +1136,7 @@ export function HappierListItem({
               // title's width, and changing counts or ages must not jitter.
               DETAIL_TEXT_STYLE,
               detailInlineMaxWidthPx === null ? null : { maxWidth: detailInlineMaxWidthPx },
+              detailYieldsAtPx === undefined ? null : YIELDING_DETAIL_STYLE,
             ]}
           >
             {detailContent ?? detail}
@@ -1384,13 +1404,7 @@ export function HappierListItem({
         // item fact; RN's public View types omit the platform prop.
         accessibilityCollectionItem: accessibilityRowIndex === undefined || accessibilityRowCount === undefined
           ? undefined
-          : {
-              rowIndex: accessibilityRowIndex - 1,
-              columnIndex: 0,
-              rowSpan: 1,
-              columnSpan: 1,
-              heading: false,
-            },
+          : nativeCollectionItem(accessibilityRowIndex - 1),
       } : {}) : parentOwnsMembership ? {} : { role: 'listitem' })}
       {...(suppressListItemRole && isGridRow && treeRow !== null ? {
         'aria-level': treeRow.level,
@@ -1505,8 +1519,21 @@ function ListRowRule(props: Readonly<{ startPx: number; endPx?: number; color: s
     ? <HappierListRowRule startPx={props.startPx} color={props.color} {...(props.endPx === undefined ? {} : { endPx: props.endPx })} /> : null;
 }
 
-/** The title block and its trailing value on one line, when the row's control stacks beneath them. */
-function StackedTitleLine(props: Readonly<{ wrap: boolean; gapPx: number; children: ReactNode }>): ReactElement {
+/** A detail that shows whole or, past the title's room, not at all. */
+const YIELDING_DETAIL_STYLE = { flexShrink: 0, maxWidth: '100%' } as const;
+/** A title that keeps its natural width, up to the whole line, ahead of the detail beside it. */
+const DETAIL_YIELDING_TITLE_STYLE = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, maxWidth: '100%' } as const;
+
+/**
+ * The title block and its trailing value on one line, when the row's control stacks beneath them. With
+ * `detailYieldsAtPx` (the line's height) a value that does not fit whole beside the title wraps onto a second line the
+ * row does not show, so the name keeps the room and no figure is cut in half. Pure layout, nothing measured.
+ */
+function StackedTitleLine(props: Readonly<{ wrap: boolean; gapPx: number; detailYieldsAtPx?: number | undefined; children: ReactNode }>): ReactElement {
+  if (props.detailYieldsAtPx !== undefined) {
+    return <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: props.gapPx,
+      height: props.detailYieldsAtPx, overflow: 'hidden' }}>{props.children}</View>;
+  }
   if (!props.wrap) return <>{props.children}</>;
   return <View style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', gap: props.gapPx, minWidth: 0 }}>{props.children}</View>;
 }

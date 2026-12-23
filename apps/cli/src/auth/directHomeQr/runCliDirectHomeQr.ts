@@ -16,6 +16,7 @@ import {
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveHomeQrRendezvousVerifierV2, encodeHomeQrInviteV2Payload, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
@@ -35,7 +36,7 @@ import {
 } from '@/server/serverProfiles';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 import { configuration } from '@/configuration';
-import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { readSavedCliHomeProfile, resolveCurrentCliHomeTarget, resolveSavedCliHomeEnrollmentTarget } from '@/server/homeTarget';
 import { printTerminalQRCode, renderTerminalQRCode } from '@/ui/qrcode';
 
 export type CliDirectHomeQrResult =
@@ -148,15 +149,15 @@ async function acquireCliHomeQrTarget(
   const credentials = await readStoredCredentialsForServerId(profile?.id ?? configuration.activeServerId);
   if (!credentials?.token) return { kind: 'failed' as const, status: 401 };
 
-  let target: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
+  let target: Awaited<ReturnType<typeof resolveCurrentCliHomeTarget>>;
   try {
     target = profile
-      ? await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id })
+      ? await resolveSavedCliHomeEnrollmentTarget(profile)
       : await resolveCurrentCliHomeTarget();
   } catch {
     return { kind: 'failed' as const, status: 412 };
   }
-  const acquired = await acquireTerminalAuthEnrollmentRuntime(storedDescriptor ?? target, undefined, signal);
+  const acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
   if (!acquired.ok) return signal?.aborted
     ? { kind: 'cancelled' as const }
     : { kind: 'failed' as const, status: 503 };
@@ -236,7 +237,7 @@ function cliHomeQrRequest({ credentials, origin }: CliHomeQrTarget) {
       headers.set(key, value);
     }
     headers.set('Authorization', `Bearer ${credentials.token}`);
-    return fetchWithCredentialRedirectRefusal(`${origin}${path}`, { ...init, headers });
+    return fetchWithCredentialRedirectRefusal(`${origin}${path}`, { ...init, headers }, fetchWithConfiguredHomeTransport);
   };
 }
 

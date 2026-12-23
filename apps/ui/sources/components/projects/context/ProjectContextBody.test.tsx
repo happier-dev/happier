@@ -206,7 +206,7 @@ describe('ProjectContextBody', () => {
             let source: ProjectSourceV1 = { id: 'audience-source', revision: 1, name: 'Happier',
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'happier/repo', visibility: 'private' }, protocol: 'https' },
-                audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }], createdByAccountId: scope.accountId,
+                audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }], owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId,
                 attachments: [] };
             homes.answer(serverId, '/v1/projects/sources', { body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } } });
             homes.answer(serverId, '/v1/projects/sources/audience-source', { select: (input, request) => {

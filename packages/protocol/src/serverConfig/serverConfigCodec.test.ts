@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseServerConfigRaw, readServerConfig, serializeServerConfigValue, validateServerConfigValue } from './serverConfigCodec.js';
+import {
+    joinHomeCertificateIssuers,
+    joinHomeTrustedProxies,
+    parseServerConfigRaw,
+    readHomeTrustedProxies,
+    readServerConfig,
+    serializeServerConfigValue,
+    splitHomeCertificateIssuers,
+    validateServerConfigValue,
+} from './serverConfigCodec.js';
 import { composeServerConfigRegistry, defineServerConfigRegistry } from './serverConfigEntry.js';
 import { SERVER_CONFIG, SERVER_CONFIG_REGISTRY_BASE } from './registry.js';
 
@@ -236,5 +245,22 @@ describe('registry declaration rules', () => {
             OTHER_PORT: { type: 'int', sensitivity: 'plain', apply: 'restart', editable: 'home', section: 'server', aliases: ['LEGACY_TEST_PORT'], description: 'Other.' },
         });
         expect(() => composeServerConfigRegistry(TEST_CONFIG, other)).toThrow(/LEGACY_TEST_PORT is already declared by TEST_PORT/);
+    });
+});
+
+describe('certificate list settings', () => {
+    it('keeps a DN whole through a join and the server-side split', () => {
+        const issuers = ['CN=Harbor Issuing CA 2,O=Harbor,C=NL', 'Harbor Root'];
+        const joined = joinHomeCertificateIssuers(issuers);
+        expect(joined).not.toContain('\n');
+        expect(splitHomeCertificateIssuers(joined)).toEqual(issuers);
+        expect(splitHomeCertificateIssuers(joinHomeCertificateIssuers(['Harbor CA', 'Harbor CA', 'Other CA']))).toEqual(['Harbor CA', 'Other CA']);
+    });
+
+    it('tells trusting every peer apart from a list of addresses', () => {
+        expect(readHomeTrustedProxies('true')).toEqual({ kind: 'all' });
+        expect(readHomeTrustedProxies(' ')).toEqual({ kind: 'unset' });
+        expect(readHomeTrustedProxies('off')).toEqual({ kind: 'none' });
+        expect(readHomeTrustedProxies(joinHomeTrustedProxies(['10.20.0.4', ' 10.0.0.0/8 ', '10.20.0.4']))).toEqual({ kind: 'list', addresses: ['10.20.0.4', '10.0.0.0/8'] });
     });
 });

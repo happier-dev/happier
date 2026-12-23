@@ -33,6 +33,12 @@ have, an account that can't be opened, an account the host refuses, a private
 repository and every push end in "authentication required". Happier never retries
 without a sign-in. Fetch and pull follow the same rule.
 
+GitHub Review Prepare uses the Connected Account selected for the pull request
+when fetching the approved source from the matching repository over HTTPS.
+The host opens that account for the fetch and keeps the credential in the
+repository relay. Ordinary Git commands by the Machine custodian may still
+use their existing native sign-in.
+
 ## Project launch environment composition (0.3 development)
 
 `workspaces/projectSetup/projectLaunchEnvironment.ts` owns Project launch inputs.
@@ -572,6 +578,17 @@ from turn/error events. Current-account and quota reads describe the current
 account. The 0.3 request owner captures accepted auth after asynchronous
 request preparation; an in-turn auth change invalidates attribution until the next
 request rather than restoring a previous account's proof.
+
+In 0.3 development, the Machine custodian can approve a saved reset for the
+current usage-limit issue in an active or stopped Codex app-server Session using
+its native ChatGPT login. The plugin uses the Session's admitted native home and
+the existing Codex credit client. Retries reuse one redeem ID per native account
+and exhausted limit window. The plugin needs the absolute reset time of each
+exhausted window to identify the latest one. When one is missing, the plugin
+refuses before calling the credit provider. The redeem key rounds that time to
+the nearest five minutes. Recovery timing and display use the original time.
+If the provider receipt is lost, the spend outcome is unknown. A Connected
+Account reset goes through `connectedServices.quota.reset` and its quota coordinator.
 
 Standard account-switch continuations use neutral resume
 text; only continuations after a reset claim that limits are lifted. Custom
@@ -1514,9 +1531,9 @@ application. A target with a changed or unknown revision follows the existing
 application owner; other Sessions sharing the same profile keep their applied state.
 
 Codex app-server authentication is process-local after token application. Its
-runtime records the account actually accepted at startup or hot application,
-and reset-credit requests use that accepted access material rather than the
-launch home's credential file. The daemon's existing runtime-auth refresh owner
+runtime records the account actually accepted at startup or hot application.
+Connected Account credit observations use that accepted access material. The
+daemon's existing runtime-auth refresh owner
 returns access material only for the exact settled credential revision after
 current-target and materialization checks; the plugin does not reread a previous
 account's launch home after a switch. This proof carries no refresh token. These
@@ -1738,7 +1755,20 @@ without interactive enrollment, including retained 0.2 profiles. The authenticat
 feature projection supplies both identity and descriptor; public predecessor fallback
 does not acquire exact authority. Startup then resolves its pinned profile again so
 downstream owners consume the established Home binding. Ordinary networking remains
-available when an older Home has no authenticated descriptor projection.
+available when an older Home has no authenticated descriptor projection. For a plain
+`http://` address, that exchange saves the Home's identity through
+`persistence.ts#saveHttpHomeIdentityId`. `savedHttpHomeAnswer.ts#assertSavedHttpHomeAnswering`
+compares it before the daemon's Home transport sends the sign-in; the Machine, Session
+and registration readiness probes make the same comparison. Startup does not wait for
+that Home, so local control stays available. When several entries save one address,
+an entry without its own identity expects the Home of the others, and entries that saved
+different Homes are told apart by the sign-in being sent. An entry with a connection
+descriptor compares that descriptor's Home. At an address where signed requests are held
+back this way, another Home, a Home that leaves out its identity and any other program are
+outages: the daemon keeps running, retries with the ordinary steps and asks again who
+answers. Only a refusal by the matching Home (401 or 403) ends it. Elsewhere, as over
+`https://`, another Home still ends the daemon. `daemon status`
+reports `homeRoute.waitingReason` as `home_unreachable` or `home_identity_mismatch`.
 
 CLI Action target resolution reads that persisted exact identity for explicit and
 ambient saved profiles while retaining the local profile id for credential routing.
@@ -2599,6 +2629,12 @@ path. Qualification does not rewrite historical birth or create a second stamp.
 Owner Agents retain isolated Agent custody with `separationRequired: false`;
 direct or Team-brokered model selection does not confer person break-glass.
 
+When a scoped Start or Resume has no selected requester credential, the daemon
+still returns `agent_signed_out`. In 0.3 development its existing launch detail
+carries `requester_agent_credential_required` in the authentication cause. The
+Action and App use that cause to direct the person to their own credential.
+Earlier replies that omit the cause retain the usual Machine sign-in recovery.
+
 The installed Session Account Action preparer projects captured Account readers
 from either admitted private birth or that independently qualified ordinary owner
 custody. The latter still requires literal absence of the private capsule and
@@ -2922,9 +2958,9 @@ offering them.
 The remote Session handoff payload uses the prepared finite-transfer listener
 over Iroh `happier/machine/1`. The target installation signs its Home carrier
 request and opens the tunnel with its locally generated proof key. The source
-binds its retained Agent bundle and managed seed to the grant. Same-Account
-handoff can use V1 Machine relay when Iroh acquisition is unavailable and Home
-allows the relay. Cross-Account handoff requires Iroh.
+binds its retained Agent bundle and managed seed to the grant. If Iroh
+acquisition is unavailable, the receiving daemon returns `transport_unavailable`
+for both same-Account and cross-Account handoffs.
 
 For an original Account Handoff, managed wake preparation and readiness read the
 exact admitted destination's Machine presence through the current requester
@@ -5725,6 +5761,11 @@ sessions. Existing Agent session Trash entries stay available for explicit
 restore or emptying. They have no automatic expiry. If an older empty operation
 was interrupted, remaining history stays in the payload for machine-local recovery.
 
+When a retained Session recorded a materialization identity and the Machine
+still has its native home, link and transcript reads use that home. The daemon
+resolves it from owner metadata and the Agent's native-home declaration. A
+managed reader started for that home is released when the read settles.
+
 Previously saved per-Agent automatic cleanup periods have no effect. The daemon
 refuses cleanup writes, and the page hides their controls. Claude retention can be
 lengthened at once. A shorter period first has `local_history.status` count the
@@ -5968,6 +6009,16 @@ the UI reads the retained field through `useMachineField`. The managed-services
 owner places adopted observations in its existing semantic entries. Unwatch and
 daemon observation disposal detach without stopping the native resource; an
 unsettled admitted control retains custody until it settles.
+
+In unreleased 0.3, Watch accepts one reviewed `selection` of candidate ids and
+their expected revisions. Singular inputs retain their existing result shape;
+a selection returns an ordered per-candidate mutation result. The Watch owner
+discovers each selected adapter once and saves accepted watches with one
+metadata-field mutation. Stale or refused rows keep their own outcomes. Initial
+supervision consumes those admitted native observations once; later inspections
+use the native lifecycle normally. Systemd reads property sets in one query per
+manager rather than one query per watch. Matching App, daemon and Protocol builds
+carry the new closed selection contract; persisted watch declarations do not change.
 
 In development source, native Compose observations share an event connection
 per resolved Docker endpoint and reconcile changed container ids in batches.
@@ -6798,6 +6849,29 @@ existing loop source and frame inputs to recover the same item. Result text
 cannot introduce a new executable identity. Participant pickers and composed
 live Pattern validation remain separate, pending integration work.
 
+An Action that starts an Agent can name a Role inside its own input, for example
+a `review.start` reviewer's `roleId`. The materializer resolves each such Role
+once at acceptance and freezes the definition in the leaf's optional
+`inputRoles`, keyed by Role id. It covers the starts that
+`readWorkflowAcceptedAgentStartLeavesV1` lists, and the field is absent when the
+input names no Role. The leaf's `role` stays separate because that Role also
+selects the step's engine. Dispatch, approval replay and Run replay use only the
+frozen definition, so a later Role edit or deletion doesn't change an accepted
+Run. A Role that's missing, or that the requester can't see, refuses the
+Workflow Start with the Role and step named.
+
+Three cases have no frozen definition. The Agent start refuses them with
+`role_target_unavailable` instead of looking the Role up:
+
+- a Role id taken from an earlier step's result
+- a Role id a called Workflow receives through its inputs
+- a Run accepted before `inputRoles` existed; start the Workflow again
+
+An approved step runs with its Run requester's retained sign-in. The approval
+gives up that sign-in once the Start is answered. A detached Run started by the
+approval keeps its own hold on it until the Run ends, however it ends. A refused
+Start keeps none. An attached Run uses its Session's own sign-in instead.
+
 The coordinator reads the root checkpoint and each entered body, If, loop or
 inline Workflow cursor. It does not rebuild completed siblings to recover a
 result map. Completed container selectors expand only when a declared dependency
@@ -6924,6 +6998,8 @@ Trailing strikes are computed from committed loop results, without a stored
 counter. Session-context input drops oldest turns to fit the canonical 256 KiB
 materialized-input bound, keeps the goal, and marks `truncated`; if no turns remain
 and input is still too large, preparation fails with `workflow_input_too_large`.
+When a native Agent step exceeds the Execution Run instruction limit, Workflow
+reports `workflow_input_too_large` before launching the Agent.
 Context bindings and `origin_session` inputs without an origin are refused at
 Run admission, before leaf effects. The Session-step producer renders the exact
 input, including frozen role and result-contract instructions, into admitting
@@ -7223,8 +7299,8 @@ while that finding is current. The existing Session-addressed change and
 reconnect signals invalidate it. Older Homes omit the field and the host uses
 the existing delivery reader.
 
-The editor's in-place Test run admits `source: saved` with the exact reviewed
-Artifact revision, not the unsaved editor document. Its results use the existing
+The editor's in-place Test run admits `source: inline` with the reviewed editor
+document, as Run now does, and binds a saved Workflow as `sourceArtifactId`. Its results use the existing
 `workflow.run.invocations.list` Action's opt-in `includeContent` page, incumbent
 mode-aware progress opening and Account-scoped invocation fact store. The
 default page remains an index-only read. No new activity stream or per-card
@@ -8346,6 +8422,10 @@ Managed Personal Home installation runs the SQLite migration phase with the
 updater's forward-recovery contract. Ordinary start and restart of an installed
 Personal Home start the service with SQLite auto-migration disabled and require
 a fresh startup receipt for the same Home identity and listener.
+Packaged PostgreSQL, MySQL and PGlite migration deploys also require the
+updater contract when an irreversible migration is pending. A release
+migration already recorded as finished and not rolled back in the target
+Prisma ledger needs no updater handoff.
 
 SSH Personal Home setup and management use the installed remote CLI. The shared
 installer reads that binary's root help before invoking a Home command. If the
@@ -8454,6 +8534,12 @@ exact native generation evidence alongside them. Missing helpers, unreadable fie
 and failed reads remain explicitly unavailable; there is no shell-listing fallback.
 Private argv, paths and the narrow daemon-ownership environment projection are read
 only for the daemon's OS principal.
+
+On macOS, Session Resources and Happier process views keep targeted metric reads when
+the OS refuses a process owned by another user. The helper reports a partial PID
+observation, and the daemon keeps any previously proven generation as uncertain.
+Only an actively watched All processes view permits the helper to use one inventory
+read after that refusal.
 
 Linux consumers select the optional observation fields they need. Local-service
 inventory keeps the full principal, lineage and ownership table, while command
@@ -8580,10 +8666,11 @@ abort/timeout owns automatic cleanup, and people can use the normal process Acti
 
 ### Native containment
 
-Linux's existing launch-spec builder gives supported roots owner-encoded systemd user
-scope names under `happier-jobs.slice`. Names include the Happier-home scope and a
-unique launch suffix. systemd collects the scope when its last member exits,
-including when the target executable fails to start.
+Linux's launch-spec builder gives supported roots systemd user scopes. Agent
+Sessions and detached daemons use `happier-critical.slice`. Installed Linux user
+services use that same slice. Finite native jobs use `happier-jobs.slice`.
+Session and job scope names include the Happier-home scope and a unique launch
+suffix. systemd collects those scopes when their last member exits.
 Membership comes from the census cgroup path, not a persisted containment registry.
 Unavailable user-manager/cgroup support is an unavailable fence, not fabricated proof.
 macOS has no such fence and uses exact tree, marker and group/port evidence.
@@ -8601,6 +8688,12 @@ definitions. Host toolchain onboarding runs it through a fresh SSH connection as
 the final worker account, after any account change, separately from root package
 installation. It reloads an available user manager even when noninteractive SSH
 does not export an explicit bus address. Existing processes are not migrated.\nEffective CPU/I/O weights require the corresponding delegated cgroup controllers;\nmissing delegation does not refuse ordinary jobs or add per-payload weight probes.
+
+On Ubuntu controller hosts, run `linux-ubuntu-provision.sh --profile=resources --controller`
+as the Happier worker account with sudo. The provisioner persists `CPUWeight=50`
+and `IOWeight=50` on that account's `user-<uid>.slice` in the system manager.
+It also writes the existing `happier-jobs.slice` weights in the worker's user
+manager. The full `happier` profile accepts the same controller option.
 
 
 Native Compose attribution joins an admitted engine observation's PID and full
@@ -8624,8 +8717,12 @@ the ceiling capability; ordinary containment does not require its memory
 controller. Unbounded launches add no memory properties. An explicit ceiling
 adds `MemoryAccounting=yes` and the requested `MemoryHigh`, never `MemoryMax`,
 and must be enforced before the target runs. Without a usable user manager,
-ordinary launches can run uncontained. Only observed containment, chain and marker
-evidence authorizes attribution. An explicit ceiling cannot silently become unbounded.
+ordinary launches can run uncontained. Agent Sessions and detached daemon starts
+refuse to inherit the jobs slice. A detached daemon uses the critical slice whenever its
+user manager is reachable, including before `MemoryLow` is provisioned. The memory
+ceiling can still attach to pre-existing Session scopes in the jobs slice.
+Only observed containment, chain and marker evidence authorizes attribution.
+An explicit ceiling cannot silently become unbounded.
 Accepted-spawn persistence still requires a fresh PID and process-start witness
 before the launch can succeed.
 
@@ -9242,11 +9339,11 @@ groups containing them. A non-detached child sharing the reader's group can stil
 ended individually. Listener termination keeps its existing TOCTOU and port-release
 checks around this terminator, rather than another descendant/signal loop.
 
-The shared CLI process-tree owner gives Windows `taskkill` the containing
-teardown phase's budget and spends only the remainder on liveness checks. A
-hung tool is force-stopped at the same subprocess boundary. Cleanup that cannot
-prove containment retains `plugin_exec_termination_incomplete` rather than
-reporting success.
+The shared CLI process-tree owner gives Windows `taskkill` at least its ordinary
+process-tree budget. A longer termination phase still supplies its own budget.
+The target's grace for liveness checks starts after signal delivery. A hung tool
+is force-stopped at the same subprocess boundary. Cleanup that cannot prove
+containment reports `plugin_exec_termination_incomplete`.
 
 After a runner's confirmed exit, requested or unexpected,
 [`endOwnerRemainder`](../apps/cli/src/daemon/processes/endOwnerRemainder.ts) ends only
@@ -9276,9 +9373,12 @@ execution authority keeps cleanup unconfirmed.
 
 [`createMachineProcessesView`](../apps/cli/src/daemon/processes/view/createMachineProcessesView.ts)
 consumes that ownership runtime, the same Left-behind pass, the machine-vitals sampler
-and the local-services inventory. An actively parked Processes watch holds the existing
-`demand('live')` cadence (2 seconds), not Overview extras or a second sampling timer.
-That cadence refreshes metrics for known PIDs. Full ownership discovery runs on
+and the local-services inventory. An actively parked Processes watch holds one
+cursor-aware `demandWatch('summary')` on the sampler, so it follows the Machine's
+monitoring interval (2 seconds by default) without Overview extras or a second
+sampling timer. Re-arming after a reply continues from the sampler's own read position,
+so changed replies and failed first reads do not restart native reads. Each tick refreshes
+metrics once for the union of demanded PIDs. Full ownership discovery runs on
 open and uses the shared 25-second watch window as its backstop. Host launch owners
 also notify the view through the private authenticated control endpoint in
 [`launchNotification`](../apps/cli/src/processes/launchNotification.ts); root owners
@@ -9312,11 +9412,46 @@ history for comparison. A cursor that outlives the daemon's idle baseline still
 receives a gap before the new observations. The metrics owner appends to its
 retained arrays and amortizes expired-prefix compaction across the one-hour
 window rather than copying each array on every sample.
+A summary-only Session Resources sample refreshes the current totals and CPU baseline
+without appending process or owner history. An overlapping detail watch continues to
+record history for its disclosed processes from the same metric read.
+If discovery reassigns the same native process, its new Session starts with a fresh
+CPU baseline and no detail history from the prior attribution.
 Clients retain last-known rows only for their app lifetime, not across restarts.
 
+Session Resources (0.3 development) uses `daemon.processes.watchScoped.v1` on the same
+view. After requester disclosure, each discovery indexes a Session's proven members and
+its typed associated owners: the terminals, Runs and services launched for that Session.
+A `detail` selector returns one Session's rows, ports and the opened process's history.
+A `summary` selector returns totals for a set of Session ids. Both, and the finite
+`session-summary` read, use `readScopedProcessTotal`: a value (zero included), warming
+until a generation has two CPU observations, or missing, with counts over the proven
+members. An unreadable member stays in those counts until it exits, its PID is reused or
+discovery refreshes. Associated owners keep their own totals outside the Session's.
+
+Watches over the retained discovery share one grant-list read for requester display
+names. A finite list, get or check takes its own census and reads the grants each time.
+An admitted scoped watch stays parked while its answer is equal, including when its
+last process exits. With monitoring enabled, the existing sampler checks whether discovery
+is due after `MACHINE_WATCH_WINDOW_MS` so detached work can appear on the next discovery.
+An empty scope does no targeted process reads or port following. The last Processes
+viewer releases its sampler demand and any port watch.
+
+The UI hook [`useScopedMachineProcesses`](../apps/ui/sources/sync/domains/machines/processes/useMachineProcesses.ts)
+decides the connection state once: live, paused, reconnecting, stale, offline or refused.
+A held answer keeps memory and withdraws CPU. Refused access or a Machine leaving the
+inventory clears it. The generic transcript tool view renders an agent's
+`session-summary` result; it has no dedicated card.
+
 The [protocol process Action family](../packages/protocol/src/actions/specs/machineProcesses.ts)
-owns list/get/check, Stop, Start again, Kill and Left-behind cleanup. Destructive
-execution re-reads evidence and checks the daemon-issued generation ref and expected
+owns list/get/check, Stop, Start again, Kill and Left-behind cleanup. In 0.3
+development, call `machines.processes.list` with `sessionId` and
+`view: 'session-summary'` for one observation of the Session's owned processes.
+The finite read uses the same membership and CPU and memory coverage as the
+Session Resources watch, including warming and missing readings. Use the
+associated-work list for linked terminals, Runs and services.
+
+Destructive execution re-reads evidence and checks the daemon-issued generation ref and expected
 owner/level. Refs identify processes; they confer no authority. Stop dispatches through
 the existing lifecycle owner; deliberate Session end stamps stop intent before signalling
 so the respawn owner does not treat it as a crash. Start again keeps the service's original
@@ -9385,28 +9520,21 @@ Guard's Agent tools controls
 write idle-close and browser concurrency through the existing resources-policy
 Action; they do not introduce another policy store or approval floor.
 
-In unreleased 0.3 source, agent browser sidecars are admitted at the existing
-[`productSource`](../apps/cli/src/daemon/browser/sidecar/productSource.ts) Session
-launch owner. Auto reads the vitals sampler's reported effective memory total,
-including Linux cgroup limits, and allows one engine per 4 GiB, at least one and
-at most four: two at 8 GiB, three at 12 GiB, four at 16 GiB. An unavailable memory
-sample keeps one usable engine. The budget rounds up the
-2026-10-12 Linux observation of a 2340.7 MiB Chromium tree (main process,
-renderers and helpers) to the next binary GiB budget, 4 GiB. Aggregate RSS can
-double-count shared pages; this is a concurrency sizing proxy, not a process
-memory ceiling or a guarantee for arbitrary pages.
-`processes.browserMaxConcurrent` in the same resources policy overrides Auto;
-null restores Auto and a positive safe integer permits a custom count through
-`machines.resources.policy.set`. Changes apply to the next open without stopping
-existing engines. Starting and stopping engines occupy slots; additional views
-of an already admitted Session reuse its engine. A failed open with no usable
-views retires its engine through the profile lifecycle once no sibling command
-is still using it. At capacity, the open returns
-`waiting_for_memory`, retryable with known no-effect completion. The caller
-retries after the last view closes, the Session profile is purged, an exited
-engine is retired, or the override is raised. Nothing launches later from a
-hidden queue. Close and cleanup settle the engine through its original launch
-and profile owners before releasing its slot. Tool-idle close remains separate.
+In unreleased 0.3 source, the
+[`productSource`](../apps/cli/src/daemon/browser/sidecar/productSource.ts)
+launch owner admits agent browser sidecars and finite Design renderers. By default
+Happier sets no concurrency limit. Set a positive `processes.browserMaxConcurrent`
+in Machine Guard or through `machines.resources.policy.set` to limit new engines.
+Use `null` to clear the limit. A limit change applies to the next launch.
+Starting and stopping engines occupy slots, and additional views of an admitted
+Session reuse its engine. A failed open with no usable views retires its engine
+through the profile lifecycle once sibling commands settle.
+
+At the configured limit, the daemon returns `browser_limit_reached` with the
+active count and configured limit. Browser commands mark the refusal retryable
+with known no-effect completion. Retry after an engine exits or raise the limit.
+Close and cleanup settle the engine through its existing launch and profile
+owners before releasing its slot. Tool-idle close remains separate.
 
 Doctor's process section projects this owner through `machines.processes.list`; its
 cleanup projects the confirmed Left-behind Action with terminal confirmation. Without
@@ -9431,6 +9559,12 @@ Blocking `systemctl` commands defer to the unit/manager's start and stop timeout
 An explicitly supplied containing service deadline still bounds every command.
 `HAPPIER_DAEMON_SERVICE_COMMAND_TIMEOUT_MS` no longer imposes a competing limit.
 This does not change daemon shutdown grace or the service ownership readiness wait.
+
+In development source, a macOS service stop captures the service PID with
+`launchctl print` before `bootout` and waits for the captured process's exit
+notification before returning. Relay Host checks its terminal service state after
+that wait. The native observer holds an idle-sleep assertion while it runs and
+uses the containing operation's cancellation and deadline, when supplied.
 
 Managed enrollment consumes service CLI failures from their `--json` stdout through
 the protocol's guest-failure selector. The retained cause carries the service step,
@@ -11522,7 +11656,10 @@ Home/Account/Machine and selects the strongest currently demanded detail; closin
 the last detail view leaves any summary consumer live without a second transport.
 Summary and Overview share availability facts, so older failure metadata cannot
 hide an authorized recovered reading. Their compact/full presentation remains
-surface-owned. These are development-source contracts, not loaded QA evidence.
+surface-owned. The Overview's **More from** disclosure requests the Linux
+same-principal inotify census on the existing sampler cadence. Ordinary Overview
+does not traverse process descriptor trees. These are development-source
+contracts, not loaded QA evidence.
 
 Proposal receipts borrow one qualified complete-Trash category projection and
 the existing 30-day Activity observation per Home/Account/Machine. The category
@@ -11584,10 +11721,10 @@ then runs at most one system-tool call per extras read; a missing or failing too
 does not hide the base sample. Non-Overview responses omit extras even when a
 concurrent Overview requested them.
 
-Linux does not walk other processes' descriptor trees for an inotify count.
-The optional file-watch count and its limit attention are therefore unreported;
-file, PTY, daemon-descriptor and cgroup-process limits remain available from
-their direct kernel facts.
+Linux estimates file watches from readable same-principal descriptors while
+More from is open. Duplicated and inherited descriptors can inflate the
+estimate. It does not drive limit attention or alerts. Open files, PTYs, daemon
+descriptors and cgroup processes use their direct kernel facts.
 The client's history range remains one global device UI lens, held by keyed
 persistent UI state rather than Settings; the existing migration owner imports
 its retired local-settings value without replacing a current lens.
@@ -11928,6 +12065,12 @@ read-only-file removal semantics differ. Stack selections point to the shared
 bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibility.
 Revision installations retain the two newest completed identities and any older
 installation still mounted by a retained build or held by an active consumer.
+
+Shared compiled Server bundles capture their external runtime packages with the
+same dependency owner as the daemon, so a producer checkout can be removed after
+publication. Selection treats a missing package in the captured closure as
+unavailable. The producer rebuilds legacy Server bundles that mount checkout
+packages and completed bundles whose captured package paths have gone missing.
 
 Development installs use one pnpm content store per host user under the canonical
 Stack home (`pnpm-store`); auxiliary caches and provisioning tools remain scoped

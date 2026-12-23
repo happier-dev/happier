@@ -3,19 +3,24 @@ import { createHash } from 'node:crypto';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { logger } from '@/ui/logger';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { DatabaseStatementAdmissionPricingV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { AnalyticsViewSourceEstimateV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { buildReportSnapshotArtifactHeaderV1, type BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1, type ReportsBoardDigestPreparedV1, type ReportsBoardDigestSourceEstimatesV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, ReportSnapshotRenderUnavailableV1Schema } from '@happier-dev/protocol/reports/reportRenderV1';
 import type { WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WidgetDefinitionArtifactPortV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { prepareBoardDigest, type InstalledDigestWidgetDescriptor } from './reportBoardDigest';
 
 type ReportSnapshotArtifactWriter = Readonly<{
+  readCreateMode: AccountArtifactStore['readCreateMode'];
   create(input: Readonly<{
     creationSource: string;
     header: Readonly<Record<string, unknown>>;
@@ -53,13 +58,30 @@ function createdReportSource(context: ActionExecutorContext): string {
  * It neither renders Widgets nor sends notifications: those remain the snapshot and notification owners.
  */
 export function createCliReportBoardDigestAction(host: CliReportBoardDigestActionHost): NonNullable<ActionExecutorDeps['reportsBoardDigest']> {
-  return async (input: ReportsBoardDigestInputV1, context: ActionExecutorContext) => {
+  const capture = async (input: ReportsBoardDigestInputV1, context: ActionExecutorContext, quote?: Readonly<{ maximumUsd?: number }>):
+    Promise<ReportsBoardDigestSourceEstimatesV1 | ReportsBoardDigestPreparedV1 | ActionExecuteFailure> => {
     const effectiveHost = context.externalActionExecutionAuthorization ? host.resolveRequesterHost?.(context) ?? null : host;
     if (!effectiveHost) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+    // A Widget read can bill the person's database. Refuse first when the snapshot could not be stored or rendered.
+    let refusal: string | undefined;
+    try {
+      const mode = await effectiveHost.artifactStore.readCreateMode({ ...(context.signal ? { signal: context.signal } : {}),
+        authorizationHeaders: request => effectiveHost.resolveAuthorizationHeaders(context, REPORTS_BOARD_DIGEST_ACTION_ID_V1, request) });
+      if (mode === 'unknown') refusal = 'account_encryption_mode_unavailable';
+      else if (mode === 'e2ee' && input.discloseSnapshotToHomeForRender !== true) refusal = 'report_render_disclosure_required';
+    } catch (error) {
+      context.signal?.throwIfAborted();
+      refusal = failureCode(error, 'account_encryption_mode_unavailable');
+    }
+    if (refusal) return { ok: false, errorCode: refusal, error: refusal };
     const acquireLease = effectiveHost.acquirePluginRuntimeRegistryLease ?? acquireAuthoritativePluginRuntimeRegistryLease;
     const lease = await acquireLease();
     try {
+      const admitted = input.admittedSources && new Map(input.admittedSources.map(source => [source.slot, source]));
+      const estimates: ReportsBoardDigestSourceEstimatesV1['sources'][number][] = [];
+      let estimateFailure: string | undefined;
       const preparation = await prepareBoardDigest({
+        ...(quote === undefined ? {} : { inspectSourcesOnly: true }),
         boardId: input.boardId,
         ...(input.channels === undefined ? {} : { channels: input.channels }),
         ...(input.channelDestinations === undefined ? {} : { channelDestinations: input.channelDestinations }),
@@ -69,23 +91,48 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
         readBoardAccess: boardId => effectiveHost.boardArtifacts.readBoardAccess(boardId, context.signal),
         readWidgetDefinition: artifactId => effectiveHost.widgetDefinitionArtifacts.get(artifactId, context.signal),
         readInstalledWidget: input => effectiveHost.readInstalledWidget?.(input, context) ?? Promise.resolve(null),
-        readResource: async ({ ref, resource, input: resourceInput }) => {
+        readResource: async ({ path, ref, resource, input: resourceInput }) => {
+          const analyticsSource = path === 'document' && resource.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
+            && resource.localId === ANALYTICS_VIEW_DOCUMENT_ID;
+          if (quote !== undefined && !analyticsSource) return { kind: 'failure', errorCode: 'widget_resource_not_inspected' } as const;
+          const slot = formatWidgetInstanceRefKeyV1(ref);
+          const retained = analyticsSource ? admitted?.get(slot) : undefined;
+          const parsedPricing = retained && DatabaseStatementAdmissionPricingV1ProtocolSchema.safeParse(retained.pricing);
+          if (analyticsSource && admitted !== undefined && (!retained || !sameStrictJsonValue(retained.input, resourceInput)
+              || !parsedPricing?.success || parsedPricing.data.kind === 'estimate')) {
+            return { kind: 'failure', errorCode: 'paid_automatic_work_requires_person' } as const;
+          }
           const occurrenceId = lease.registry.readPluginOccurrenceId?.(resource.pluginId);
           const readUiResource = lease.registry.readUiResource;
-          if (!occurrenceId || !readUiResource) return { kind: 'failure', errorCode: 'widget_resource_unavailable' } as const;
+          if (!occurrenceId || !readUiResource) {
+            if (quote !== undefined) estimateFailure ??= 'widget_resource_unavailable';
+            return { kind: 'failure', errorCode: 'widget_resource_unavailable' } as const;
+          }
           try {
-            const mountInstanceKey = `reports.board.digest:${createHash('sha256').update(formatWidgetInstanceRefKeyV1(ref)).digest('hex')}`;
+            const mountInstanceKey = `reports.board.digest:${createHash('sha256').update(slot).digest('hex')}`;
+            const pricing = quote === undefined ? parsedPricing?.success ? parsedPricing.data : undefined : {
+              kind: 'estimate' as const, ...(quote.maximumUsd === undefined ? {} : { maximumUsd: quote.maximumUsd }),
+            };
+            const launchInput = { ...resourceInput, ...(pricing === undefined ? {} : { pricing }) };
             const read = await readUiResource({ requesterAccountId: effectiveHost.accountId,
               requesterContext: projectPluginResourceRequesterContext(context, context),
               callerPluginId: resource.pluginId, expectedCallerOccurrenceId: occurrenceId, resourceId: resource.localId,
-              context: { kind: 'surface', mountInstanceKey, launchInput: resourceInput },
+              context: { kind: 'surface', mountInstanceKey, launchInput },
               ...(context.signal ? { signal: context.signal } : {}) });
             const parsed = StrictJsonValueSchema.safeParse(JSON.parse(new TextDecoder().decode(read.bytes)));
+            if (quote !== undefined) {
+              const estimate = AnalyticsViewSourceEstimateV1Schema.safeParse(parsed.success ? parsed.data : null);
+              if (!estimate.success) estimateFailure ??= 'widget_resource_output_invalid';
+              else estimates.push({ slot, input: resourceInput, ...(estimate.data.cost ? { cost: estimate.data.cost } : {}) });
+              return { kind: 'failure', errorCode: 'widget_resource_not_inspected' } as const;
+            }
             return parsed.success ? { kind: 'success', output: parsed.data } as const
               : { kind: 'failure', errorCode: 'widget_resource_output_invalid' } as const;
           } catch (error) {
             context.signal?.throwIfAborted();
-            return { kind: 'failure', errorCode: failureCode(error, 'widget_resource_unavailable') } as const;
+            const errorCode = failureCode(error, 'widget_resource_unavailable');
+            if (quote !== undefined) estimateFailure ??= errorCode;
+            return { kind: 'failure', errorCode } as const;
           }
         },
         persistSnapshot: async (snapshot: BoardReportSnapshotV1) => {
@@ -124,6 +171,9 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
           }
         },
       });
+      if (preparation.kind === 'inspected') return estimateFailure === undefined
+        ? { kind: 'board-source-estimates', sources: estimates.sort((a, b) => a.slot.localeCompare(b.slot)) }
+        : { ok: false, errorCode: estimateFailure, error: estimateFailure };
       return preparation.kind === 'ready'
         ? { artifactId: preparation.artifactId, notification: preparation.notification }
         : { ok: false, errorCode: preparation.errorCode, error: preparation.errorCode };
@@ -132,4 +182,16 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
       catch { logger.warnLocalFile('[Report] Board digest runtime lease release failed'); }
     }
   };
+  return Object.assign(async (input: ReportsBoardDigestInputV1, context: ActionExecutorContext) => {
+    const result = await capture(input, context);
+    if ('kind' in result) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return result;
+  }, {
+    quote: async (input: ReportsBoardDigestInputV1, context: ActionExecutorContext, budget: Readonly<{ maximumUsd?: number }>) => {
+      const result = await capture(input, context, budget);
+      if ('kind' in result) return result;
+      if ('artifactId' in result) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+      return result;
+    },
+  });
 }

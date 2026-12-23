@@ -10,7 +10,7 @@ import { createCliDeploymentActionDeps } from '@/deployments/createCliDeployment
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { DATABASE_EDITS_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -3088,6 +3088,98 @@ describe('target action invocation registry', () => {
             status: 'unavailable',
             code: 'plugin_action_generation_retired',
         });
+    });
+
+    it('returns an accepted automatic SQL bill when the caller stops a pending results read', async () => {
+        const { pluginId, localId } = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const triggerId = '11111111-1111-4111-8111-111111111111';
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+            occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
+            }) });
+        const { definition } = action({ readOnly: true, id: localId, inputSchema: { type: 'object' }, resultSchema: { type: 'object' } });
+        const statement = { operation: 'statement.run', mode: 'read',
+            savedQuery: { ownerAccountId: 'requester', rowId: 'query', revision: 1 }, parameters: [] };
+        const controller = new AbortController();
+        const bill = { ok: false, status: 'cancelled', code: 'database_cancelled',
+            cost: { billingPending: { id: 'bigquery:accepted-job', observedAt: 1, cursor: 'receipt' } } };
+        const handler = vi.fn((_input, context) => new Promise(resolve => {
+            context.signal.addEventListener('abort', () => resolve(bill), { once: true });
+        }));
+        const registry = createRegistry({ actions: [{ ...action(), pluginId, localId, definition, handler }] });
+        try {
+            const invocation = registry.invoke({ pluginId, localId, input: statement, surface: 'cli',
+                signal: controller.signal, caller: { kind: 'automationRun', runId: 'run', automationId: 'auto', cause },
+                approvalContext: { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'requester',
+                    workflowAutomationCause: cause },
+            });
+            await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+            controller.abort();
+            await expect(invocation).resolves.toEqual({ status: 'executed', value: bill });
+        } finally { registry.dispose(); }
+    });
+
+    it('retains completed and late accepted Board source bills outside the stopped Resource', async () => {
+        const { resolvePluginActionCaller } = await import('./services/actionCaller');
+        const { createDynamicResourceActionBinding } = await import('./services/resourceActions');
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEWS_PLUGIN_ID } = await import('@happier-dev/plugin-sdk/resources');
+        const { pluginId, localId } = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+        const savedQuery = { ownerAccountId: 'requester', rowId: 'query', revision: 1 };
+        const statement = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
+        const first = { id: 'bigquery:finished-board-job', observedAt: 1 };
+        const receipt = { id: 'bigquery:accepted-board-job', observedAt: 2, cursor: 'original-private-cursor' };
+        const firstStatement = { ...statement, savedQuery: { ...savedQuery, rowId: 'earlier-widget-query' } };
+        const { definition } = action({ readOnly: true, id: localId, surfaces: ['cli', 'plugin'],
+            inputSchema: { type: 'object' }, resultSchema: { type: 'object' } });
+        const controller = new AbortController();
+        const handler = vi.fn()
+            .mockResolvedValueOnce({ ok: true, cost: { billingObservation: first, billedUsd: 0.125 } })
+            .mockImplementationOnce((_input, context) => new Promise(resolve => {
+                context.signal.addEventListener('abort', () => resolve({ ok: false, status: 'cancelled', code: 'database_cancelled',
+                    cost: { billingPending: receipt } }), { once: true });
+            }));
+        const retainBoardDigestSourceUsage = vi.fn<(receipt: Promise<import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowPaidWorkSourceV1 | undefined>) => void>();
+        const triggerId = '11111111-1111-4111-8111-111111111111';
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+            occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
+            }) });
+        const caller = { kind: 'plugin', pluginId: ANALYTICS_VIEWS_PLUGIN_ID,
+            contribution: { id: ANALYTICS_VIEW_DOCUMENT_ID, qualifiedId: `${ANALYTICS_VIEWS_PLUGIN_ID}/resources/${ANALYTICS_VIEW_DOCUMENT_ID}` },
+            occurrenceId: 'widget-occurrence', sourceCustody: createManagedPluginSourceCustody('widget-occurrence') } as const;
+        const immediateCaller = resolvePluginActionCaller({ plugin: { id: caller.pluginId }, caller,
+            surface: 'plugin', occurrenceId: caller.occurrenceId, sourceCustody: caller.sourceCustody, contribution: caller.contribution });
+        expect(immediateCaller?.kind).toBe('plugin');
+        const registry = createRegistry({ actions: [{ ...action(), pluginId, localId, definition, handler }],
+            readCurrentPluginOccurrenceId: id => id === caller.pluginId ? caller.occurrenceId : '7' });
+        const resource = createDynamicResourceActionBinding({
+            binding: { pluginId: caller.pluginId, resourceId: ANALYTICS_VIEW_DOCUMENT_ID, occurrenceId: caller.occurrenceId,
+                context: { kind: 'surface', mountInstanceKey: 'board-capture' }, isOccurrenceCurrent: () => true,
+                signal: controller.signal, approvalContext: { surface: 'cli', authority: 'account_automation',
+                    runtimeAccountId: 'requester', retainBoardDigestSourceUsage,
+                    actionCaller: immediateCaller!, workflowAutomationCause: cause } },
+            readCaller: () => caller,
+            invoke: ({ action: target, ...request }) => registry.invoke({ ...target, ...request }),
+        });
+        try {
+            await expect(resource.readAction({ pluginId, localId }, firstStatement)).resolves.toMatchObject({ ok: true });
+            const pending = resource.readAction({ pluginId, localId }, statement);
+            const refusal = pending.then(() => undefined, (error: unknown) => error);
+            await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+            const retainedBeforeStop = retainBoardDigestSourceUsage.mock.calls.length;
+            controller.abort();
+            const failure = await refusal;
+            expect(retainedBeforeStop).toBe(2);
+            expect(failure).toMatchObject({ code: 'plugin_resource_aborted' });
+            await expect(Promise.all(retainBoardDigestSourceUsage.mock.calls.map(([result]) => result))).resolves.toEqual([
+                { ...first, reportedCostUsd: 0.125 }, { ...receipt, statementInput: statement },
+            ]);
+            expect(handler.mock.calls.map(([, context]) => context.requesterAccount?.accountId)).toEqual(['requester', 'requester']);
+        } finally { registry.dispose(); }
     });
 
     it('retains a successful mutation result that settles after caller cancellation', async () => {

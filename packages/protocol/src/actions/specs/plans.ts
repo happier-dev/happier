@@ -41,7 +41,7 @@ import {
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SUPPORTER_ASK_CLOSE_PATH_V1, SUPPORTER_RING_PATH_V1, SupporterAskCloseInputV1Schema, SupporterAskCloseResultV1Schema,
-  SupporterCodeV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
+  SupporterCodeV1Schema, SupporterCreditsResultV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema } from '../../retention/sessionLeavingV1.js';
@@ -65,6 +65,7 @@ const BillingCheckoutOpenInputSchema = z.strictObject({
   interval: z.enum([...PLAN_INTERVALS_V1, 'once']),
   amountMinor: z.optional(z.int().check(z.positive())),
   storeProductId: z.optional(trimmed),
+  expectedStorePrice: z.optional(z.string().check(z.minLength(1))),
 });
 const BillingManageOpenInputSchema = z.strictObject({ target: z.optional(trimmed) });
 const SupporterCodeApplyInputSchema = lazyZodSchema(() => z.strictObject({ code: SupporterCodeV1Schema }));
@@ -80,7 +81,7 @@ export const AppIconListOutputSchema = z.object({
   icons: z.array(z.object({ id: nonEmpty, name: nonEmpty, locked: z.boolean() })),
 });
 const SessionRetentionLeavingDismissInputSchema = z.union([
-  z.strictObject({ through: natural }),
+  z.strictObject({ through: natural, batchId: z.optional(nonEmpty) }),
   z.strictObject({ policyStartsAt: natural }),
 ]);
 const SessionExportInputSchema = z.strictObject({
@@ -105,6 +106,10 @@ const SessionExportInputSchema = z.strictObject({
 }));
 export type SessionExportInput = z.infer<typeof SessionExportInputSchema>;
 const UI_SURFACES = { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false } as const;
+const customerReferralApprovalPolicy = {
+  requiredSurfaces: ['cli', 'agent', 'mcp'],
+  deciderRequirementForInput: () => 'person',
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPolicy']>;
 
 export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
@@ -139,7 +144,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/machines/always-on/enrollment/set',
     inputSchema: AlwaysOnServerEnrollmentSetInputV1Schema,
     outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Enable or disable Home-managed operations for this Machine. A plan lapse stops bundled monitoring and leaves Machine power unchanged.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'enabled', title: 'Enable Always-On', widget: 'boolean', required: true },
     ] },
@@ -157,7 +162,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/machines/maintenance/get',
     inputSchema: MachineMaintenanceGetInputV1Schema,
     outputSchema: MachineMaintenanceGetResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Read the configured maintenance window and standing update/reboot grants for a Machine.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
     ] },
   }),
@@ -173,7 +178,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/machines/maintenance/set',
     inputSchema: MachineMaintenanceSetInputV1Schema,
     outputSchema: MachineMaintenanceSetResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Set the maintenance window and standing reboot, OS update, and Happier update grants for a Machine.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'window', title: 'Maintenance window', widget: 'text' },
       { path: 'grants', title: 'Standing maintenance grants', widget: 'text', required: true },
@@ -193,7 +198,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: MACHINE_DRIVE_REACH_PATH_V1,
     inputSchema: MachineDriveReachGetInputV1Schema,
     outputSchema: MachineDriveReachMachineReadV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Read the effective agent drive-reach rule, Account default, and per-Machine override for a Machine.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
     ] },
   }),
@@ -212,7 +217,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: MACHINE_DRIVE_REACH_PATH_V1,
     inputSchema: MachineDriveReachSetInputV1Schema,
     outputSchema: MachineDriveReachMachineReadV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Set or clear the per-Machine agent drive-reach rule override for a Machine.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'rule', title: 'Drive reach rule', widget: 'json' },
     ] },
@@ -231,7 +236,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
     inputSchema: AccountMachineDriveReachGetInputV1Schema,
     outputSchema: MachineDriveReachReadV1Schema,
-    inputHints: { fields: [] },
+    inputHints: { description: 'Read the Account default agent drive-reach rule applied to Machines without a per-Machine override.', fields: [] },
   }),
   homeDomainActionRow({
     id: ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
@@ -248,7 +253,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
     inputSchema: MachineDriveReachAccountWriteV1Schema,
     outputSchema: MachineDriveReachReadV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Set the Account default agent drive-reach rule applied to Machines without a per-Machine override.', fields: [
       { path: 'rule', title: 'Drive reach rule', widget: 'json' },
     ] },
   }),
@@ -264,7 +269,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/automations/home-monitor/placement',
     inputSchema: HomeMonitorPlacementSetInputV1Schema,
     outputSchema: HomeMonitorPlacementSetResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Choose whether the built-in health monitor runs on this Home, on a Machine or is turned off.', fields: [
       { path: 'automationId', title: 'Automation', widget: 'text', required: true },
       { path: 'placement', title: 'Placement', widget: 'text', required: true },
     ] },
@@ -281,7 +286,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/billing/always-on/add-ons/set',
     inputSchema: AlwaysOnAddOnSetInputV1Schema,
     outputSchema: AlwaysOnAddOnSetResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change the monthly number of Managed Servers or Monitor Packs on this Home.', fields: [
       { path: 'addOn', title: 'Add-on', widget: 'text', required: true },
       { path: 'units', title: 'Monthly units', widget: 'number', required: true },
     ] },
@@ -316,14 +321,14 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     cli: { acceptsServerId: true, commands: [{ path: ['teams', 'billing', 'checkout'], visibility: 'canonical' }] },
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamBillingCheckoutOpenedV1Schema,
-    inputHints: { fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
+    inputHints: { description: 'Open the Team owner’s paid seats checkout in a connected browser or desktop app.', fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
   },
   // A read of the requester's own Account: the Home answers for the
   // authenticated requester, so every surface shares the one Home transport.
   homeDomainActionRow({
     id: ACCOUNT_PLAN_GET_ACTION_ID,
     title: 'Get account plan',
-    description: 'Read the account plan, its limits and the offers available on this server.',
+    description: 'Read the account plan, its limits and the offers available on this server. A plan with graceEndsAt set and renews false has ended: only its history limits stay until graceEndsAt.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'required' },
@@ -333,7 +338,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/account/plan',
     outputSchema: AccountPlanResponseV1Schema,
     inputSchema: EmptyObjectSchema,
-    inputHints: { title: 'Get account plan', fields: [] },
+    inputHints: { description: 'See your plan, its limits and the offers available on this Home.', title: 'Get account plan', fields: [] },
   }),
 
   homeDomainActionRow({
@@ -348,7 +353,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/account/plan/resets/redeem',
     inputSchema: PlanResetRedeemByGrantInputV1Schema,
     outputSchema: PlanResetRedeemResultV1Schema,
-    inputHints: { fields: [{ path: 'grantId', title: 'Reset', widget: 'text', required: true }] },
+    inputHints: { description: 'Spend one available personal reset for the current UTC month.', fields: [{ path: 'grantId', title: 'Reset', widget: 'text', required: true }] },
   }),
   {
     id: CUSTOMER_REFERRAL_LINK_ACTION_ID,
@@ -360,7 +365,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
-    surfaces: UI_SURFACES,
+    approvalPolicy: customerReferralApprovalPolicy,
+    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
+    cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['plans', 'referral', 'link'], visibility: 'canonical' }] },
+    bindings: { mcpToolName: 'plans_referral_link' },
     serverTransport: { method: 'POST', path: CUSTOMER_REFERRAL_LINK_PATH },
     inputSchema: EmptyObjectSchema,
     outputSchema: CustomerReferralLinkV1Schema,
@@ -375,7 +383,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
-    surfaces: UI_SURFACES,
+    approvalPolicy: customerReferralApprovalPolicy,
+    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
+    cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['plans', 'referral', 'claim'], visibility: 'canonical' }] },
+    bindings: { mcpToolName: 'plans_referral_claim' },
     serverTransport: { method: 'POST', path: CUSTOMER_REFERRAL_CLAIM_PATH },
     inputSchema: CustomerReferralClaimInputV1Schema,
     outputSchema: CustomerReferralClaimResultV1Schema,
@@ -469,6 +480,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     outputSchema: OpenedSchema,
     inputSchema: BillingManageOpenInputSchema,
     inputHints: {
+      description: 'Open the billing portal on this device. The provider asks for an email code.',
       title: 'Manage billing',
       fields: [{ path: 'target', title: 'Target', widget: 'text' }],
     },
@@ -489,7 +501,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'restore'], visibility: 'canonical' }] },
     outputSchema: BillingRestoreResultV1Schema,
     inputSchema: EmptyObjectSchema,
-    inputHints: { title: 'Restore purchases', fields: [] },
+    inputHints: { description: 'Restore store purchases on this device. The store can transfer them to the current Account.', title: 'Restore purchases', fields: [] },
   },
   {
     id: BILLING_REFRESH_ACTION_ID_V1,
@@ -518,7 +530,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     description: 'Apply a supporter code on this device. Agents never take the code.',
     safety: 'safe',
     sideEffectClass: 'write',
-    approval: { result: 'none' },
+    approval: { result: 'none', flow: 'blocking' },
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',
@@ -584,6 +596,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     description: 'List the public supporter credits.',
     safety: 'safe',
     sideEffectClass: 'read',
+    returnsContent: 'none',
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'client',
@@ -591,7 +604,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     bindings: { mcpToolName: 'supporter_credits_list' },
     cli: { acceptsServerId: true, commands: [{ path: ['supporter', 'credits', 'list'], visibility: 'canonical' }] },
-    outputSchema: z.object({ supporters: z.array(z.object({ name: nonEmpty, link: z.optional(z.url()) })) }),
+    outputSchema: SupporterCreditsResultV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'List supporter credits', fields: [] },
   },
@@ -610,6 +623,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     outputSchema: SupporterRingSetResultV1Schema,
     inputSchema: SupporterRingSetInputV1Schema,
     inputHints: {
+      description: 'Show or hide the supporter ring other people see on your avatar.',
       title: 'Show supporter ring',
       fields: [{ path: 'visible', title: 'Visible', widget: 'boolean', required: true }],
     },
@@ -733,7 +747,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   },
   {
     id: 'session.retention.leaving.list',
-    title: 'List sessions leaving',
+    title: 'List Sessions leaving',
     description: 'List sessions due to leave the cloud under the retention policy, with titles decrypted on this device.',
     safety: 'safe',
     sideEffectClass: 'read',
@@ -773,7 +787,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   },
   {
     id: SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
-    title: 'Keep session in Happier Cloud',
+    title: 'Keep Session in Happier Cloud',
     description: 'Pin an owned session in Happier Cloud and return it to your list if it is archived.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -790,6 +804,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     outputSchema: SessionLeavingKeepResultV1Schema,
     inputSchema: SessionLeavingKeepInputV1Schema,
     inputHints: {
+      description: 'Keep your Session in Happier Cloud and return it to your list if it was archived.',
       title: 'Keep session in Happier Cloud',
       fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }],
     },
@@ -810,11 +825,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     serverTransport: { method: 'GET', path: SESSION_RETENTION_SUMMARY_PATH_V1 },
     outputSchema: SessionRetentionSummaryV1Schema,
     inputSchema: EmptyObjectSchema,
-    inputHints: { title: 'Get retention summary', fields: [] },
+    inputHints: { description: 'Read the account session retention summary.', title: 'Get retention summary', fields: [] },
   },
   {
-    id: 'session.export',
-    title: 'Export sessions',
+    id: 'session.export', returnsContent: 'download',
+    title: 'Export Sessions',
     description: 'Export one session, selected messages, or all sessions as Markdown or JSON. CLI export requires a connected Happier app, which saves the file on its device.',
     safety: 'safe',
     sideEffectClass: 'read',

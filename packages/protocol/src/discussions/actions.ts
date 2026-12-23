@@ -39,6 +39,8 @@ import {
 import {
   DiscussionInitialParticipantsV1Schema,
   DiscussionInitialSessionParticipantV1Schema,
+  DiscussionAgentParticipantTargetV1Schema,
+  DiscussionAnswerPolicyV1Schema,
   DiscussionInviteRequestV1Schema,
   DiscussionOwnerTransferRequestV1Schema,
   DiscussionParticipantRouteParamsV1Schema,
@@ -230,6 +232,8 @@ export const DiscussionInviteInputV1Schema = lazyZodSchema(() => z.union([
     ...DiscussionGetInputV1Schema.shape, participant: DiscussionSessionParticipantTargetV1Schema,
   }),
   z.safeExtend(DiscussionInviteRequestV1Schema.def.options[2], DiscussionGetInputV1Schema.shape),
+  z.strictObject({ ...DiscussionGetInputV1Schema.shape, participant: DiscussionAgentParticipantTargetV1Schema,
+    answerPolicy: z.optional(DiscussionAnswerPolicyV1Schema) }),
 ]));
 export type DiscussionInviteInputV1 = z.infer<typeof DiscussionInviteInputV1Schema>;
 

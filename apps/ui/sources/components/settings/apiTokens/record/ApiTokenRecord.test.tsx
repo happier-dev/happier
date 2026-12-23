@@ -1,0 +1,197 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import {
+    apiTokenReadWireFixture,
+    createApiTokenSettingsControllerHarness,
+    disposeApiTokenSettingsControllerHarnesses,
+} from '../apiTokenSettingsControllerTestHarness';
+
+const tokenId = vi.hoisted(() => '11111111-1111-4111-8111-111111111111');
+const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: vi.fn() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router, params: () => ({ tokenId }) }).module);
+
+afterEach(async () => {
+    await standardCleanup();
+    await disposeApiTokenSettingsControllerHarnesses();
+    vi.clearAllMocks();
+});
+
+async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = null,
+    { mode = 'plain', labelSource, editProfile, beforeMount }: Readonly<{
+        mode?: 'plain' | 'e2ee'; labelSource?: 'app' | 'person'; editProfile?: boolean;
+        beforeMount?: () => void;
+    }> = {}) {
+    const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({ tokenId, label: 'Claude',
+        displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt,
+        hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        ...(labelSource ? { labelSource } : {}) }));
+    const harness = await createApiTokenSettingsControllerHarness({ mode, rows: [token] });
+    const { getCurrentAuth, InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const credentials = getCurrentAuth()?.credentials;
+    if (!credentials) throw new Error('The record fixture requires an authenticated Account');
+    if (mode === 'e2ee') {
+        // The Home returns an encrypted label for an encrypted Account.
+        const { createPrivateLabelClient } = await import('@/sync/ops/privateLabels/privateLabelClient');
+        const accountId = harness.scope.accountId;
+        const stored = await createPrivateLabelClient(harness.scope).seal({
+            owner: { kind: 'account', accountId },
+            binding: { entity: 'account_api_token', field: 'label', id: tokenId },
+            value: 'Claude',
+        });
+        if (!stored) throw new Error('Could not seal the record fixture label');
+        Object.assign(token, { label: projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId }) });
+    }
+    if (editProfile) {
+        if (!harness.encryption) throw new Error('The saved profile fixture requires an encrypted Account');
+        const id = '33333333-3333-4333-8333-333333333333';
+        const content = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Updated elsewhere', unlistedDefault: 'off', actions: { 'session.list': {} } },
+        });
+        const header = buildApprovalProfileArtifactHeaderV1(content);
+        const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+        const codec = new ArtifactEncryption(dataKey);
+        harness.artifacts.replaceStoredRow({
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(header)), id, ownerAccountId: harness.scope.accountId,
+            access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
+            dataEncryptionKey: encodeBase64(await harness.encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })),
+            header: await codec.encryptHeader(header), body: await codec.encryptBody({ body: JSON.stringify(content) }),
+            headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
+        });
+        // Load the Home's newer profile through the real catalog before judging which version Manage uses.
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const context = await captureLazyActionAccountContext(harness.scope.serverId);
+        try {
+            const rows = await readApprovalProfileCatalog(context);
+            if (!rows.some(row => row.id === id && row.revision.bodyVersion === 2)) {
+                throw new Error('The Home fixture did not open the updated profile');
+            }
+        } finally {
+            context.dispose();
+        }
+        // This older key kept the materialization it was issued with.
+        Object.assign(token, { grant: materializeApiTokenApprovalProfileGrantV1(grant, {
+            id, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+            profile: { id, name: 'Installed rules', unlistedDefault: 'off', actions: { 'daemon.filesystem.readFile': {} } },
+        }) });
+    }
+    const { ApiTokenSettingsScope } = await import('../collection/ApiTokenSettingsScope');
+    const { ApiTokenDetailScreen } = await import('../ApiTokenDetailScreen');
+    await harness.controller.refresh();
+    const { tokens, listError } = harness.controller.getState();
+    if (!tokens.some(row => row.tokenId === tokenId)) throw new Error(`The Home fixture did not open the record (${listError})`);
+    beforeMount?.();
+    return renderScreen(
+        <InjectedAuthProvider credentials={credentials}>
+            <ApiTokenSettingsScope controller={harness.controller} readOnMount={false}>
+                <ApiTokenDetailScreen />
+            </ApiTokenSettingsScope>
+        </InjectedAuthProvider>,
+    );
+}
+const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
+
+describe('a key’s record', () => {
+    it.each([
+        ['ordinary', {}, 'e2ee', false, 0],
+        ['OAuth on an encrypted Account', { oauth }, 'e2ee', true, 1],
+        ['OAuth on a plain Account', { oauth }, 'plain', false, 1],
+    ] as const)('reads encryption mode only when the %s record needs it', async (_kind, grant, mode, visible, expectedReads) => {
+        const encryption = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const read = vi.spyOn(encryption, 'fetchAccountEncryptionMode');
+        try {
+            const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, ...grant }, null, {
+                mode, beforeMount: () => { read.mockClear(); },
+            });
+            const row = () => screen.findByTestId('settings-api-token-detail-encrypted-content');
+            if (visible) await vi.waitFor(() => expect(row()).not.toBeNull());
+            else expect(row()).toBeNull();
+            expect(read).toHaveBeenCalledTimes(expectedReads);
+        } finally {
+            read.mockRestore();
+        }
+    });
+
+    it('says what a read-only connection can do, and that it can still answer permission requests', async () => {
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth, approve: true, approvalProfile: { profileId: 'builtin:read_only' } },
+            null, { labelSource: 'app' });
+        const text = screen.getTextContent();
+        expect(text).toContain('settingsApiTokens.detail.readOnlyActions');
+        // Both powers in one line: reading alone would understate a connection that can let a Session act.
+        expect(text).toContain('apiTokenRecord.canAnswer');
+        expect(text).toContain(oauth.resource);
+        // The name is the app's own claim, and the page says so.
+        expect(text).toContain('apiTokenRecord.appDetail');
+        await screen.pressByTestIdAsync('settings-api-token-detail-profile');
+        expect(router.push).toHaveBeenCalledWith('/settings/actions/profiles/builtin%3Aread_only');
+    });
+
+    it('names a limited key’s Actions and shows a key’s own facts instead of a connection’s', async () => {
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
+        expect(screen.getTextContent()).toContain('actionPresentation.titles.session_list');
+        expect(screen.getTextContent()).toContain('apiTokenRecord.tokenDetail');
+        expect(screen.getTextContent()).not.toContain('apiTokenRecord.howValue');
+    });
+
+    it('sends an expired connection back to Connect, and offers an expired key no reconnection', async () => {
+        const expired = '2026-10-01T00:00:00.000Z';
+        const connection = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, expired);
+        await connection.pressByTestIdAsync('settings-api-token-detail-reconnect');
+        expect(router.push).toHaveBeenCalledWith('/settings/account/api-tokens/connect');
+        await connection.unmount();
+        const key = await openRecord(API_TOKEN_FULL_GRANT_V1, expired);
+        expect(key.findByTestId('settings-api-token-detail-expired')).not.toBeNull();
+        expect(key.findByTestId('settings-api-token-detail-reconnect')).toBeNull();
+    });
+
+    it('says who a connection’s name comes from: the app, the person after a rename, or neither when the Home has no record', async () => {
+        const detail = async (labelSource?: 'app' | 'person') => {
+            const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, null, { labelSource });
+            const shown = screen.getTextContent().match(/apiTokenRecord\.appDetail(?:Person|Unknown)?/g); await screen.unmount(); return shown;
+        };
+        expect(await detail('app')).toEqual(['apiTokenRecord.appDetail']);
+        expect(await detail('person')).toEqual(['apiTokenRecord.appDetailPerson']);
+        expect(await detail()).toEqual(['apiTokenRecord.appDetailUnknown']);
+    });
+
+    it('describes the applied grant after an unapplied profile edit and keeps the older encryption switch off', async () => {
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth,
+            actions: { families: [], ids: ['daemon.filesystem.readFile'] },
+        }, null, { mode: 'e2ee', editProfile: true });
+        expect(screen.getTextContent()).toContain('Updated elsewhere');
+        expect(screen.findByTestId('settings-api-token-detail-encrypted-content:switch')?.props.value).toBe(false);
+        expect(screen.getTextContent()).toContain('settingsApiTokens.encryptedContentConsent.reachesComputer');
+    });
+
+    it('on an encrypted Account, an older connection with the switch off says what its access reaches on the computer', async () => {
+        const row = async (grant: Partial<ApiTokenGrantV1>) => {
+            const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth, ...grant }, null, { mode: 'e2ee' });
+            await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-detail-encrypted-content')).not.toBeNull());
+            expect(screen.findByTestId('settings-api-token-detail-encrypted-content:switch')?.props.value).toBe(false);
+            const text = screen.getTextContent();
+            await screen.unmount();
+            return /\.(reachesComputer|mayReachComputer)/.exec(text)?.[1] ?? 'silent';
+        };
+        expect(await row({})).toBe('reachesComputer');
+        expect(await row({ approvalProfile: { profileId: 'builtin:read_only' } })).toBe('silent');
+        expect(await row({ actions: { families: [], ids: ['session.list', 'daemon.filesystem.readFile'] } })).toBe('reachesComputer');
+        expect(await row({ actions: { families: [], ids: ['session.list', 'session.tags.set', 'session.stop'] } })).toBe('silent');
+        // The profile's rules decide, and this Home hasn't answered with them.
+        expect(await row({ approvalProfile: { profileId: 'profile-unread', profileRevision: { headerVersion: 1, bodyVersion: 1 } } })).toBe('mayReachComputer');
+    });
+});

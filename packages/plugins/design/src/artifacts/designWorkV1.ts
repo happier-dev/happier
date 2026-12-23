@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
@@ -89,6 +90,16 @@ export type DesignPreviewV1 = z.infer<typeof DesignPreviewV1Schema>;
 export function advanceDesignFrameRevisions(work: DesignWorkV1, bodyVersion: number, affected: (frame: DesignFrameV1) => boolean): DesignWorkV1 {
     return { ...work, frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, affected(frame) ? { ...frame, frameRevision: Math.max(frame.frameRevision, bodyVersion) } : frame])) };
+}
+
+export function setDesignWorkViewports(work: DesignWorkV1, viewports: DesignWorkV1['viewports'], bodyVersion: number): DesignWorkV1 {
+    const previous = new Map(work.viewports.map(viewport => [viewport.id, viewport]));
+    const changed = new Set(viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
+        .map(viewport => viewport.id));
+    return {
+        ...advanceDesignFrameRevisions(work, bodyVersion, frame => frame.viewportId !== undefined && changed.has(frame.viewportId)),
+        viewports,
+    };
 }
 
 /** Projections of an accepted token write use the same scene revision rules as the writer. */
@@ -487,8 +498,8 @@ export function designLayerLocks(tree: DesignLayerTreeV1): ReadonlyMap<string, D
     return locks;
 }
 
-/** Effective covering lock for one layer (`full` or `content`), walking only its ancestor chain. */
-export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): DesignLayerLock | undefined {
+/** The lock covering one layer and the layer that holds it (the layer itself or a group around it). */
+export function designLayerLockHolder(tree: DesignLayerTreeV1, layerId: string): { layerId: string; lock: DesignLayerLock } | undefined {
     if (!Object.hasOwn(tree.nodes, layerId)) return undefined;
     const chain: string[] = [];
     const seen = new Set<string>();
@@ -500,15 +511,21 @@ export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): De
         if (!loc) break;
         at = loc.parentId;
     }
-    let lock: DesignLayerLock | undefined;
+    let held: { layerId: string; lock: DesignLayerLock } | undefined;
     for (let i = chain.length - 1; i >= 0; i -= 1) {
-        const layer = tree.nodes[chain[i]!];
+        const id = chain[i]!;
+        const layer = tree.nodes[id];
         if (!layer) continue;
-        const own = ownLayerLock(layer);
-        if (own === 'full') return 'full';
-        if (own) lock = own;
+        const lock = ownLayerLock(layer);
+        if (lock === 'full') return { layerId: id, lock };
+        if (lock) held = { layerId: id, lock };
     }
-    return lock;
+    return held;
+}
+
+/** Effective covering lock for one layer (`full` or `content`), walking only its ancestor chain. */
+export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): DesignLayerLock | undefined {
+    return designLayerLockHolder(tree, layerId)?.lock;
 }
 
 type DesignLayerEditOptions = { allowLocked?: boolean };
@@ -882,8 +899,9 @@ export function prepareDesignWorkAssetReplacement(work: DesignWorkV1, frameId: s
     if (!frame) invalidEdit('The selected frame is missing.');
     const edit = { op: 'set_asset', nodeId } as const;
     assertDesignLayerUnlocked(frame.layerTree, nodeId, designLayerEditChangesContent(edit));
-    return (assetId: string, assets: DesignWorkV1['assets']) =>
-        editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId }], revision, { allowLocked: true });
+    return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string>>) =>
+        editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId },
+            ...(attributes ? [{ op: 'set_attributes', nodeId, attributes } as const] : [])], revision, { allowLocked: true });
 }
 
 /** A restored scene is a new Artifact head, including any reintroduced frames. */

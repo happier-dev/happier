@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -34,8 +36,10 @@ describe('Bot template requester Artifact custody', () => {
     const requesterCredentials = credential('original-requester');
     const artifactId = randomUUID();
     const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-      content: { v: 1, identity: { name: 'Owned Bot', description: '' }, instructions: { markdown: 'Help' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+      content: { v: 1, identity: { name: 'Owned Bot', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Owned Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Owned Bot', instructions: roleInstructionsFromTextV1('Help'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
     const document = { v: 1 as const, state: 'released' as const, release };
     const input = {
       source: { kind: 'artifact', serverId: homeId, artifactId },

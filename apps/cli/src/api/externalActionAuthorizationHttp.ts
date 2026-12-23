@@ -30,7 +30,8 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   envelope: ExternalActionRequestEnvelope;
   machineId: string;
   serverHttpBaseUrl: string;
-  authorityCeiling?: 'account_automation';
+  // Null carries the original invocation without lowering it. Omission retains the terminal fallback.
+  authorityCeiling?: 'account_automation' | null;
   sessionActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin'];
   workflowActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['workflowActionOrigin'];
   executionAuthorization?: ExternalActionExecutionAuthorizationRequestV1['executionAuthorization'];
@@ -60,7 +61,8 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     const headers = input.signRequest ? await input.signRequest(path, body)
       : { Authorization: `Bearer ${input.pat}`, 'Content-Type': 'application/json',
         ...(input.authorityCeiling === 'account_automation'
-          || readAuthTokenProvenance(decodeJwtPayload(input.pat), { allowLegacyHome: false })?.provenance.kind === 'terminal'
+          || input.authorityCeiling === undefined
+            && readAuthTokenProvenance(decodeJwtPayload(input.pat), { allowLegacyHome: false })?.provenance.kind === 'terminal'
           ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
     if (!headers) return { ok: false, code: 'auth_unavailable' };
     response = await axios.post<unknown>(

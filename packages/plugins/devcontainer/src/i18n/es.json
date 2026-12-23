@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Preparar imagen de contenedor",
+  "plugins.devcontainer.actions.prepare-inspect": "Inspeccionar imagen de contenedor preparada",
+  "plugins.devcontainer.actions.prepare-destroy": "Eliminar imagen propia de contenedor preparada",
+  "plugins.devcontainer.actions.install-runtime": "Instalar entorno de ejecución de contenedores",
+  "plugins.devcontainer.actions.runtime-install-docs": "Instalar un entorno de ejecución de contenedores",
+  "plugins.devcontainer.actions.install-cli": "Instalar CLI de Dev Containers",
+  "plugins.devcontainer.actions.options": "Revisar los efectos del contenedor de desarrollo",
+  "plugins.devcontainer.actions.check": "Comprobar disponibilidad del contenedor de desarrollo",
+  "plugins.devcontainer.actions.acquire": "Aprovisionar contenedor de desarrollo secundario",
+  "plugins.devcontainer.actions.bootstrap": "Resolver transporte privado para registrar la instancia secundaria",
+  "plugins.devcontainer.actions.inspect": "Inspeccionar contenedor de desarrollo conservado",
+  "plugins.devcontainer.actions.resize": "Cambiar tamaño del contenedor",
+  "plugins.devcontainer.actions.power": "Cambiar estado de encendido del contenedor de desarrollo",
+  "plugins.devcontainer.actions.destroy": "Eliminar la instalación específica del contenedor de desarrollo",
+  "plugins.devcontainer.actions.rebuild": "Reconstruir la instalación específica del contenedor de desarrollo",
+  "plugins.devcontainer.actions.reconcile": "Seguir la sustitución del contenedor de desarrollo",
+  "plugins.devcontainer.actions.exec": "Ejecutar E/S privada de arranque de la instancia secundaria",
+  "plugins.devcontainer.actions.stream": "Abrir un canal privado con la instancia secundaria",
+  "plugins.devcontainer.actions.put-file": "Escribir datos de arranque privados de la instancia secundaria"
+}

@@ -5,11 +5,7 @@ import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/provide
 import type { ProviderConnectionId, ProviderCredentialTransportV1, ProviderErrorV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import type { TeamCredentialDirectMaterialPayloadV1 } from '@happier-dev/protocol/teams';
 
-import {
-  TeamCredentialDirectMaterialOperationError,
-  type TeamCredentialDirectMaterialOperationFailure,
-  type TeamCredentialDirectMaterialUnavailableReason,
-} from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { TeamCredentialDirectMaterialOperationError, type TeamCredentialDirectMaterialOperationFailure, type TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import {
   savedSecretOperationAdmissionReason,
   type SavedSecretCatalogResourceInputV1,
@@ -142,6 +138,8 @@ function providerErrorForTeamDirectMaterialFailure(
     case 'source_changed':
     case 'recipient_binding_changed':
       return createProviderErrorV1('provider_authorization_changed', context);
+    case 'team_seat_required':
+      throw new TeamCredentialDirectMaterialOperationError({ error: reason });
     case 'access_removed':
       return createProviderErrorV1('provider_account_grant_stale', context);
     case 'disabled':

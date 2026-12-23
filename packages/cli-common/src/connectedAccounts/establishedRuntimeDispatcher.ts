@@ -140,7 +140,10 @@ async function invokeCurrentConnectedAccountCallback(
     }
 
     async function invokeEstablishedRuntime<Context extends object, TQuota extends ConnectedAccountRuntimeQuotaBase, TOperation extends ConnectedAccountRuntimeEstablishedOperation>(
-        runtime: Partial<ConnectedAccountEstablishedRuntime<Context, TQuota>>,
+        runtime: Omit<Partial<ConnectedAccountEstablishedRuntime<Context, TQuota>>, 'recoveryCredits'> & Readonly<{
+            recoveryCredits?: Pick<NonNullable<ConnectedAccountEstablishedRuntime<Context, TQuota>['recoveryCredits']>, 'read'>
+                & Partial<Pick<NonNullable<ConnectedAccountEstablishedRuntime<Context, TQuota>['recoveryCredits']>, 'consume'>>;
+        }>,
         descriptor: PluginConnectedAccountDescriptorContributionV2,
         context: Context,
         input: ConnectedAccountRuntimeEstablishedInvocation<TOperation>,
@@ -173,10 +176,11 @@ async function invokeCurrentConnectedAccountCallback(
                 const facet = descriptor.recoveryCredits?.supported === true
                     ? runtime.recoveryCredits
                     : undefined;
-                quotaLeafUnavailable = !facet;
+                quotaLeafUnavailable = !facet || (operation.kind === 'recoveryCredits.consume' && !facet.consume);
                 return await settleCallback(async () => {
                     if (!facet) return null;
                     if (operation.kind === 'recoveryCredits.read') return await facet.read(context, options);
+                    if (!facet.consume) return null;
                     if (!operation.request.idempotencyKey.trim()) throw new Error('Recovery credit idempotency key is required');
                     const result = await facet.consume(Object.freeze({
                         idempotencyKey: operation.request.idempotencyKey.trim(),

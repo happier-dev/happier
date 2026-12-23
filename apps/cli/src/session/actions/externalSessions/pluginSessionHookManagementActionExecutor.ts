@@ -1,8 +1,9 @@
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID, PluginSessionHookInstallInputV1Schema, PluginSessionHookInstallActionInputV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookInstallationMutationInputV1Schema, PluginSessionHookInstallationMutationActionInputV1Schema, PluginSessionHookStatusActionInputV1Schema, PluginSessionHookStatusInputV1Schema, PluginSessionHookStatusResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
-import type { ActionExecuteResult, ActionExecutorContext, FeatureDecision, PluginSessionHookInstallInputV1, PluginSessionHookInstallResponseV1, PluginSessionHookInstallationMutationInputV1, PluginSessionHookStatusInputV1, PluginSessionHookStatusResponseV1, PluginSessionHookToggleResponseV1, PluginSessionHookUninstallResponseV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, FeatureDecision, PluginSessionHookInstallInputV1, PluginSessionHookInstallResponseV1, PluginSessionHookInstallationMutationInputV1, PluginSessionHookStatusInputV1, PluginSessionHookStatusResponseV1, PluginSessionHookToggleResponseV1, PluginSessionHookUninstallResponseV1 } from '@happier-dev/protocol';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 export type PluginSessionHookManagementHostOptions = Readonly<{
-  context?: ActionExecutorContext;
+  context?: RpcActionExecutorContext;
   signal?: AbortSignal;
 }>;
 

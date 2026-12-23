@@ -1,7 +1,3 @@
-import { LruMap } from '@/utils/cache/lruMap';
-
-import { readSessionListShellCacheMaxEntriesFromEnv } from '../sessionListShellCacheConfig';
-
 export type SessionRowInteractionPolicyParams = Readonly<{
     platformOs: string;
     /** The primary pointer is a finger (native, or a phone/tablet browser): rows recompose as on a phone. */
@@ -36,36 +32,15 @@ export type SessionRowInteractionPolicy = Readonly<{
     suppressNextPressOnNativeContextMenuOpen: boolean;
 }>;
 
-const SESSION_ROW_INTERACTION_POLICY_CACHE = new LruMap<string, SessionRowInteractionPolicy>({
-    maxEntries: readSessionListShellCacheMaxEntriesFromEnv(),
-});
+// The five result flags fit in one mask, so equivalent policy inputs share one object.
+const policyByMask: SessionRowInteractionPolicy[] = [];
 
 export function resolveSessionRowInteractionPolicy(
     params: SessionRowInteractionPolicyParams,
 ): SessionRowInteractionPolicy {
-    const cacheKey = JSON.stringify([
-        params.platformOs,
-        params.touchPrimaryPointer,
-        params.isActiveSession,
-        params.canStopSession,
-        params.canArchiveSession,
-        params.hasLeadingActions === true,
-        params.contextMenuItemCount,
-        params.contextMenuOpen,
-        params.contextMenuWasOpen,
-        params.dragEnabled,
-        params.organizeMode,
-    ]);
-    const cached = SESSION_ROW_INTERACTION_POLICY_CACHE.get(cacheKey);
-    if (cached) {
-        return cached;
-    }
-
     const {
         platformOs,
         touchPrimaryPointer,
-        isActiveSession,
-        canStopSession,
         canArchiveSession,
         hasLeadingActions,
         contextMenuItemCount,
@@ -77,16 +52,23 @@ export function resolveSessionRowInteractionPolicy(
 
     const isWeb = platformOs === 'web';
     const phoneOrganizing = touchPrimaryPointer && organizeMode;
-    const suppressNextPressOnNativeContextMenuOpen = contextMenuItemCount > 0 && contextMenuOpen && !contextMenuWasOpen;
+    const hasContextMenu = contextMenuItemCount > 0;
+    const swipeEnabled = !isWeb && !phoneOrganizing && (canArchiveSession || hasLeadingActions === true);
+    const wholeRowDrag = !touchPrimaryPointer && dragEnabled;
+    const showDragGrip = phoneOrganizing && dragEnabled;
+    const enableLongPressContextMenu = touchPrimaryPointer && !phoneOrganizing && hasContextMenu;
+    const suppressNextPressOnNativeContextMenuOpen = hasContextMenu && contextMenuOpen && !contextMenuWasOpen;
+    const mask = Number(swipeEnabled)
+        | (Number(wholeRowDrag) << 1)
+        | (Number(showDragGrip) << 2)
+        | (Number(enableLongPressContextMenu) << 3)
+        | (Number(suppressNextPressOnNativeContextMenuOpen) << 4);
 
-    const next = {
-        swipeEnabled: !isWeb && !phoneOrganizing && (canArchiveSession || hasLeadingActions === true),
-        wholeRowDrag: !touchPrimaryPointer && dragEnabled,
-        showDragGrip: phoneOrganizing && dragEnabled,
-        enableLongPressContextMenu: touchPrimaryPointer && !phoneOrganizing && contextMenuItemCount > 0,
+    return policyByMask[mask] ??= {
+        swipeEnabled,
+        wholeRowDrag,
+        showDragGrip,
+        enableLongPressContextMenu,
         suppressNextPressOnNativeContextMenuOpen,
     };
-
-    SESSION_ROW_INTERACTION_POLICY_CACHE.set(cacheKey, next);
-    return next;
 }

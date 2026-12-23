@@ -38,7 +38,7 @@ describe('completeAccountDeletion', () => {
   it('deletes remotely, erases exact Runner custody, then removes local credentials', async () => {
     const remote = vi.fn(async () => {
       expect(await deviceLocalStorage.readDeviceLocalStorageString(custody.keyHandle)).not.toBeNull();
-      return { status: 'deleted' as const };
+      return { status: 'deleted' as const, unconfirmedExternalSteps: [] };
     });
     const local = vi.fn(async () => {
       expect(await deviceLocalStorage.readDeviceLocalStorageString(custody.keyHandle)).toBeNull();
@@ -54,17 +54,17 @@ describe('completeAccountDeletion', () => {
     const result = await completeAccountDeletion({ target,
       readManagedResourcePreview: async () => ({ resources: [], erasureBlocked: false }),
       revokeOauthConnectedAccounts: async () => { order.push('revoke'); throw new Error('daemon offline'); },
-      deleteCurrentAccount: async () => { order.push('erase'); return { status: 'deleted' }; },
+      deleteCurrentAccount: async () => { order.push('erase'); return { status: 'deleted', unconfirmedExternalSteps: [] }; },
       replace: vi.fn(),
       logout: async (options) => { await options?.beforeMutation?.(); return { kind: 'completed' }; },
     });
     expect(order).toEqual(['revoke', 'erase']);
-    expect(result).toMatchObject({ erasure: { status: 'deleted' }, manualRevokeRequired: true });
+    expect(result).toMatchObject({ erasure: { status: 'deleted', unconfirmedExternalSteps: [] }, manualRevokeRequired: true });
   });
   it('retains the manual revoke notice when local cleanup fails after erasure', async () => {
     const failure = await completeAccountDeletion({ target,
       revokeOauthConnectedAccounts: async () => false,
-      deleteCurrentAccount: async () => ({ status: 'deleted' }),
+      deleteCurrentAccount: async () => ({ status: 'deleted', unconfirmedExternalSteps: [] }),
       replace: vi.fn(),
       logout: async (options) => { await options?.beforeMutation?.(); throw new Error('cleanup'); },
     }).then(() => null, (error: unknown) => error);
@@ -82,7 +82,7 @@ describe('completeAccountDeletion', () => {
     const actualRemove = deviceLocalStorage.removeDeviceLocalStorageString;
     const remove = vi.spyOn(deviceLocalStorage, 'removeDeviceLocalStorageString');
     remove.mockImplementationOnce(async () => { throw new Error('staged file busy'); });
-    const remote = vi.fn(async () => ({ status: 'deleted' as const }));
+    const remote = vi.fn(async () => ({ status: 'deleted' as const, unconfirmedExternalSteps: [] }));
     const failure = await completeAccountDeletion({ target, deleteCurrentAccount: remote, replace: vi.fn(), logout })
       .then(() => null, (error: unknown) => error);
     expect(failure).toBeInstanceOf(AccountDeletedLocalCleanupError);
@@ -90,10 +90,10 @@ describe('completeAccountDeletion', () => {
     expect(credentialsRemoved).toBe(false);
 
     remove.mockImplementation(actualRemove);
-    await expect((failure as AccountDeletedLocalCleanupError).retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } });
+    await expect((failure as AccountDeletedLocalCleanupError).retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(remote).toHaveBeenCalledOnce();
     expect(logout).toHaveBeenCalledTimes(2);
     expect(credentialsRemoved).toBe(true);
   });
-  it('distinguishes credential cleanup failure after confirmed deletion', async () => { await expect(completeAccountDeletion({ target, deleteCurrentAccount: async () => ({ status: 'deleted' }), replace: vi.fn(), logout: async (o) => { await o?.beforeMutation?.(); throw new Error('cleanup'); } })).rejects.toBeInstanceOf(AccountDeletedLocalCleanupError); });
+  it('distinguishes credential cleanup failure after confirmed deletion', async () => { await expect(completeAccountDeletion({ target, deleteCurrentAccount: async () => ({ status: 'deleted', unconfirmedExternalSteps: [] }), replace: vi.fn(), logout: async (o) => { await o?.beforeMutation?.(); throw new Error('cleanup'); } })).rejects.toBeInstanceOf(AccountDeletedLocalCleanupError); });
 });

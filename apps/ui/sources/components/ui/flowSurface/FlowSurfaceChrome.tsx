@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierModalHeader, type HappierModalHeaderTextRender } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { ModalCardHeader } from '@/modal/components/card/ModalCardHeader';
 
 import { WizardCardLayout } from '@/components/onboarding/ui/WizardCardLayout';
 
@@ -69,9 +69,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: 30,
         lineHeight: 36,
     },
-    titleCentred: {
-        textAlign: 'center',
-    },
     subtitle: {
         ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
@@ -87,24 +84,15 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 export function FlowSurfaceChrome(props: FlowSurfaceChromeProps) {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
     const hasHeader = props.header != null;
     const hasTitleBlock = props.titleLeading != null || props.title != null || props.subtitle != null;
     const hasFooter = props.footer != null;
     const titleAlignment = props.titleAlignment ?? 'center';
     const titleScale = props.titleScale ?? 'default';
-    // A centred title is the shared question head (`HappierModalHeader` `question`): the mark in its top slot, the
-    // title and its lead centred under it. The surface keeps its own title scale.
+    // A centred title is the flow sheet's question head, drawn by its one binding (`ModalCardHeader` `question`): the
+    // brand band, the picture in its top slot, the question and its lead centred under it in the shared rhythm.
     const centredHead = hasTitleBlock && titleAlignment === 'center';
-    const renderHeadText = React.useCallback<HappierModalHeaderTextRender>((input) => (
-        <Text
-            {...(input.role === 'title' ? { accessibilityRole: 'header' as const } : {})}
-            style={input.role === 'title'
-                ? [styles.title, titleScale === 'wizard' ? styles.titleWizard : null, styles.titleCentred]
-                : [styles.subtitle, styles.titleCentred]}
-        >{input.children}</Text>
-    ), [styles, titleScale]);
 
     return (
         <WizardCardLayout
@@ -116,14 +104,12 @@ export function FlowSurfaceChrome(props: FlowSurfaceChromeProps) {
             <View style={[styles.shell, props.shellStyle]}>
                 {hasHeader ? <View style={styles.header}>{props.header}</View> : null}
                 {centredHead ? (
-                    <HappierModalHeader
+                    <ModalCardHeader
                         presentation="question"
                         testID={props.testID ? `${props.testID}-head` : 'flow-surface-head'}
                         top={props.titleLeading}
                         title={props.title}
                         subtitle={props.subtitle}
-                        space={theme.space}
-                        renderText={renderHeadText}
                     />
                 ) : null}
                 <View style={[styles.content, centredHead ? styles.contentUnderHead : null, props.contentStyle]}>

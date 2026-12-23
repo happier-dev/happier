@@ -69,8 +69,9 @@ export function isAutonomousSessionListSurface(surface: unknown): boolean {
 
 /** Selects Home's requester Session corpus for Account-backed Agent Actions. */
 export function usesRequesterSessionCorpus(context: ActionExecutorContext): boolean {
+  // Normalizing a Session caller to the Agent surface preserves its host's corpus.
   return context.surface === 'agent' && context.actionCaller?.kind !== 'workflowRun'
-    && context.sessionListAccess !== 'current_session' && context.sessionListAccess !== 'unavailable';
+    && context.sessionListAccess === undefined;
 }
 
 /** Lifecycle Actions that retain the caller identity for Stop and Archive policy. */

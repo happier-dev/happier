@@ -1,8 +1,9 @@
 import * as React from 'react';
 import type { z } from 'zod/mini';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
-import { resolveMcpToolLoadingV1, type McpToolLoadingV1, type McpServerToolSettingsPatchV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1, type McpToolLoadingV1, type McpServerToolSettingsPatchV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -38,6 +39,7 @@ export type McpServerTools = Readonly<{
     loading: McpToolLoadingV1;
     /** The measured snapshot's every-turn baseline, also the estimate saved with on-demand loading. */
     settledTokensPerTurn: number | null;
+    effectiveTokensPerTurn: number | null;
     /** One user change = one `mcp.servers.tools.set` (D22: applied directly). Resolves with an error message on refusal. */
     set: (patch: McpServerToolSettingsPatchV1) => Promise<string | null>;
     setLoading: (loading: McpToolLoadingV1) => Promise<string | null>;
@@ -50,15 +52,14 @@ function applyPatch(list: McpServerToolsList, patch: McpServerToolSettingsPatchV
         ...list.settings,
         default: patch.default ?? list.settings.default,
     };
-    const delivery = patch.loading === undefined ? {} : {
-        loading: patch.loading,
-        effectivePromptTokens: patch.loading === 'on_demand' ? 0 : list.tokens,
-        savedPromptTokens: patch.loading === 'on_demand' ? list.tokens : 0,
+    const promptDelivery = patch.loading === undefined ? null : projectMcpToolPromptDeliveryV1(patch.loading, list.tokens);
+    const delivery = promptDelivery === null ? {} : {
+        ...promptDelivery,
         perAgent: list.perAgent.status === 'ready' ? {
             ...list.perAgent,
-            agents: list.perAgent.agents.map((agent) => patch.loading === 'on_demand'
-                ? { ...agent, approval: 'host' as const, off: 'hidden' as const, loading: 'on_demand' as const, tokens: 0 }
-                : { ...agent, loading: 'every_turn' as const, tokens: list.tokens }),
+            agents: list.perAgent.agents.map((agent) => promptDelivery.loading === 'on_demand'
+                ? { ...agent, approval: 'host' as const, off: 'hidden' as const, loading: promptDelivery.loading, tokens: promptDelivery.effectivePromptTokens }
+                : { ...agent, loading: promptDelivery.loading, tokens: promptDelivery.effectivePromptTokens }),
         } : list.perAgent,
     };
     if (!patch.tools || Object.keys(patch.tools).length === 0) return { ...list, ...delivery, settings };
@@ -86,6 +87,7 @@ function applyPatch(list: McpServerToolsList, patch: McpServerToolSettingsPatchV
  * (snapshot, settings, cost, per-Agent facts), re-read when the catalog revision moves beyond our own writes.
  */
 export function useMcpServerTools(serverId: string | null, catalogRevision: number | 'absent' | null, installedAgentIds: readonly string[] = []): McpServerTools {
+    const codeMode = useFeatureEnabled(serverId ? 'sessions.codeMode' : null);
     const activeScope = useAccountSettingsScope();
     const homeId = activeScope?.serverId;
     const accountId = activeScope?.accountId;
@@ -209,6 +211,7 @@ export function useMcpServerTools(serverId: string | null, catalogRevision: numb
     const errorCode = current.status === 'unavailable' ? state.errorCode ?? null : null;
     const loading = current.list?.loading ?? resolveMcpToolLoadingV1(undefined);
     const settledTokensPerTurn = current.status === 'ready' ? current.list?.tokens ?? null : null;
-    return React.useMemo(() => ({ status: current.status, list: current.list, errorCode, loading, settledTokensPerTurn, set, setLoading, reload }),
-        [current.list, current.status, errorCode, loading, settledTokensPerTurn, reload, set, setLoading]);
+    const effectiveTokensPerTurn = (codeMode ? current.list?.effectivePromptTokens : current.list?.tokens) ?? null;
+    return React.useMemo(() => ({ status: current.status, list: current.list, errorCode, loading, settledTokensPerTurn, effectiveTokensPerTurn, set, setLoading, reload }),
+        [current.list, current.status, errorCode, loading, settledTokensPerTurn, effectiveTokensPerTurn, reload, set, setLoading]);
 }

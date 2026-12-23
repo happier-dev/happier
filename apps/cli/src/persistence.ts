@@ -4,7 +4,8 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { projectRequesterCredentialsForDestinationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1';
+import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 /**
  * Minimal persistence functions for Happier CLI
  * 
@@ -40,6 +41,7 @@ export type { DaemonLockSnapshot } from '@happier-dev/cli-common/process';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import * as z from 'zod/mini';
 import { ProcessBirthWitnessSchema } from './processes/census/decodeHelperCensus';
 import type { ProcessBirthWitness } from './daemon/processIdentity';
@@ -169,6 +171,7 @@ export interface Settings {
     homeConnectionDescriptor?: import('@happier-dev/protocol').HomeConnectionDescriptorV1
     /** Whether the descriptor is exact or advisory; written by the server profile owner. */
     homeConnectionDescriptorAuthority?: import('@/server/serverProfiles').ServerProfile['homeConnectionDescriptorAuthority']
+    clientCertificate?: import('@/server/homeClientCertificateFiles').HomeClientCertificateFiles
   }>
   /** Opt-in startup refresh of stale runners; known active turns are skipped. */
   restartSessionRunnersOnUpdate?: boolean
@@ -321,6 +324,7 @@ export interface DaemonLocallyPersistedState {
    * fact (older daemon, or no heartbeat yet): unknown, never unhealthy.
    */
   machineControlReady?: boolean;
+  homeRoute?: DaemonHomeRouteObservation;
   sourceRuntimeReloadRequired?: import("@happier-dev/cli-common/sourceRuntimeEntries").SourceRuntimeDependencyStatus;
   daemonLogPath?: string;
   controlToken?: string;
@@ -348,6 +352,7 @@ const DaemonLocallyPersistedStateSchemaV2 = lazyZodSchema(() => z.object({
   accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   lastHeartbeatAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   machineControlReady: z.optional(z.boolean()),
+  homeRoute: z.optional(DaemonHomeRouteObservationSchema),
   sourceRuntimeReloadRequired: z.optional(z.object({
     code: z.literal('SOURCE_RUNTIME_RELOAD_REQUIRED'),
     subtype: z.nonoptional(SessionSpawnLaunchErrorV1Schema.shape.subtype),
@@ -482,7 +487,10 @@ function serializeSettingsForDisk(settings: Settings, retireDescriptors = false)
     ...rest,
     ...(rest.servers ? { servers: Object.fromEntries(Object.entries(rest.servers).map(([id, profile]) => {
       // 0.2 timestamps are imported before publication, never written back.
-      const { lastUsedAt: _lastUsedAt, ...preference } = profile as typeof profile & { lastUsedAt?: unknown };
+      const { lastUsedAt: _lastUsedAt, deliberateSignOut: _oldSignOut, ...preference } = profile as typeof profile & {
+        lastUsedAt?: unknown;
+        deliberateSignOut?: unknown;
+      };
       if (!retireDescriptors) return [id, preference];
       const { homeConnectionDescriptor: _descriptor, homeConnectionDescriptorAuthority: _authority, ...saved } = preference;
       return [id, saved];
@@ -671,6 +679,7 @@ const credentialsSchema = lazyZodSchema(() => z.object({
     publicKey: z.string().check(z.base64()),
     machineKey: z.string().check(z.base64()),
     contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
+    accountXWingPublicKey: z.optional(z.string().check(z.refine((value) => readXWingDraft11PublicKeyBase64(value) !== null))),
   })),
   rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
   /** This computer's own reclassification of its keys; absent means active. */
@@ -682,7 +691,9 @@ export type AccountEncryptionCredentials =
     type: 'legacy', secret: Uint8Array, recoveryLocator?: Uint8Array, legacyContentKey?: Uint8Array
   }
   | {
-    type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array
+    type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array,
+    /** The requester's own Account X-Wing public key, carried only where its content root is not. */
+    accountXWingPublicKey?: Uint8Array
   }
   | {
     type: 'rotatedContent', contentRoot: Uint8Array, recoveryLocator: Uint8Array
@@ -795,6 +806,8 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
     : credentials.encryption
       ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: decodeBase64(credentials.encryption.contentRoot) } : {}),
+          ...(credentials.encryption.accountXWingPublicKey
+            ? { accountXWingPublicKey: decodeBase64(credentials.encryption.accountXWingPublicKey) } : {}),
         }
       : credentials.rotatedContent
         ? { type: 'rotatedContent', contentRoot: decodeBase64(credentials.rotatedContent.contentRoot),
@@ -870,31 +883,35 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
       ? { token: credentials.token, encryption: {
           publicKey: encodeBase64(credentials.encryption.publicKey), machineKey: encodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: encodeBase64(credentials.encryption.contentRoot) } : {}),
+          ...(credentials.encryption.accountXWingPublicKey
+            ? { accountXWingPublicKey: encodeBase64(credentials.encryption.accountXWingPublicKey) } : {}),
         }, ...refresh, ...custody }
       : { token: credentials.token, ...refresh };
 }
 
 /**
- * Projects the requester bearer and predecessor content key pair. Only a
- * verified same-Account destination can receive the rotated credential.
+ * Projects the requester bearer, predecessor content key pair and its own
+ * Account X-Wing public key. The Protocol destination-owner rule decides
+ * whether the rotated credential may travel.
  */
-export function encodeRequesterCredentials(credentials: StoredCredentials, destination?: Readonly<{
+export async function encodeRequesterCredentials(credentials: StoredCredentials, destination?: Readonly<{
   requesterAccountId: string;
   targetOwnerAccountId: string | undefined;
-}>): Readonly<{
+}>): Promise<Readonly<{
   token: string;
-  encryption?: Readonly<{ publicKey: string; machineKey: string }>;
+  encryption?: Readonly<{ publicKey: string; machineKey: string; accountXWingPublicKey?: string }>;
   rotatedContent?: ReturnType<typeof encodeStoredCredentials>['rotatedContent'];
-}> {
+}>> {
   if (readAccountE2eeCustody(credentials) !== 'active') return { token: credentials.token };
   let contentKey = credentials.encryption;
   if (contentKey?.type === 'rotatedContent') {
-    if (!destination?.requesterAccountId || destination.requesterAccountId !== destination.targetOwnerAccountId) {
-      throw new PairingContentRelinkRequiredError();
-    }
     const { token, rotatedContent } = encodeStoredCredentials(credentials);
-    return { token, rotatedContent };
+    return projectRequesterCredentialsForDestinationV1({ token, rotatedContent }, destination
+      && { requesterAccountId: destination.requesterAccountId, destinationOwnerAccountId: destination.targetOwnerAccountId });
   }
+  // The receiver seals this Account's own new records (an Ask) only to the key the Home's signed proof names.
+  const { readOwnAccountXWingPublicKey } = await import('./api/encryption/resourceDataKey');
+  const accountXWingPublicKey = contentKey ? await readOwnAccountXWingPublicKey(credentials) : null;
   if (contentKey?.type === 'legacy') {
     const machineKey = resolveAccountContentSecretKey(contentKey);
     contentKey = {
@@ -908,6 +925,7 @@ export function encodeRequesterCredentials(credentials: StoredCredentials, desti
     encryption: {
       publicKey: encodeBase64(contentKey.publicKey),
       machineKey: encodeBase64(contentKey.machineKey),
+      ...(accountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(accountXWingPublicKey) } : {}),
     },
   } : { token: credentials.token };
 }
@@ -951,6 +969,7 @@ export function appendStoredEncryptionMaterial(hash: Hash, encryption: StoredCre
       append(encryption.publicKey);
       append(encryption.machineKey);
       append(encryption.contentRoot);
+      append(encryption.accountXWingPublicKey);
       break;
     case 'rotatedContent':
       hash.update('rotatedContent\0');
@@ -1373,19 +1392,69 @@ export async function replaceStoredCredentialsForServerIdIfCurrent(
 
 export async function removeStoredCredentialsForServerId(serverIdRaw: string): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
-  await withProfileCredentialMutation(serverId, async (path) => {
-    await unlink(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+  await withProfileCredentialMutation(serverId, unlinkIfPresent);
+}
+
+async function unlinkIfPresent(path: string): Promise<void> {
+  await unlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
   });
 }
 
-export async function clearCredentials(): Promise<void> {
-  const serverId = configuration.activeServerId;
+function homeSignOutMarkerPath(credentialPath: string): string {
+  return join(dirname(credentialPath), 'signed-out');
+}
+
+export async function hasDeliberateHomeSignOut(serverId: string): Promise<boolean> {
+  if (!isServerIdFilesystemSafe(serverId)) throw new Error('Invalid server credential target.');
+  return await stat(homeSignOutMarkerPath(getProfileCredentialPath(serverId))).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    },
+  );
+}
+
+export async function clearDeliberateHomeSignOut(serverId: string): Promise<void> {
+  await withProfileCredentialMutation(serverId, (path) => unlinkIfPresent(homeSignOutMarkerPath(path)),
+    getProfileCredentialPath(serverId));
+}
+
+function getProfileCredentialPath(serverId: string): string {
+  return serverId === configuration.activeServerId
+    ? configuration.privateKeyFile
+    : join(configuration.serversDir, serverId, 'access.key');
+}
+
+export async function clearCredentials(options: Readonly<{ serverId?: string; deliberateSignOut?: true }> = {}): Promise<void> {
+  const serverId = options.serverId ?? configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    if (existsSync(path)) await unlink(path).catch(() => {});
-    await removeMigratedCloudCredentials(serverId, path);
-  }, configuration.privateKeyFile);
+    if (!options.deliberateSignOut) {
+      if (existsSync(path)) await unlink(path).catch(() => {});
+      await removeMigratedCloudCredentials(serverId, path);
+      return;
+    }
+
+    // Publish deliberate intent before the credential disappears, so a new
+    // invocation cannot mistake this transition for first-time setup.
+    const markerPath = homeSignOutMarkerPath(path);
+    const createdMarker = await writeFile(markerPath, '', { flag: 'wx', mode: 0o600 }).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EEXIST') return false;
+        throw error;
+      },
+    );
+    try {
+      await removeMigratedCloudCredentials(serverId, path, { requireRemoval: true });
+      await unlinkIfPresent(path);
+    } catch (error) {
+      if (createdMarker) await unlinkIfPresent(markerPath);
+      throw error;
+    }
+  }, getProfileCredentialPath(serverId));
+  await forgetSavedHttpHomeIdentity(serverId);
 }
 
 async function withProfileCredentialMutation<T>(
@@ -1416,8 +1485,15 @@ async function writeProfileCredentialFile(
   });
 }
 
-async function removeMigratedCloudCredentials(serverId: string, path: string): Promise<void> {
-  if (serverId === 'cloud' && configuration.legacyPrivateKeyFile !== path && existsSync(configuration.legacyPrivateKeyFile)) {
+async function removeMigratedCloudCredentials(
+  serverId: string,
+  path: string,
+  options: Readonly<{ requireRemoval?: true }> = {},
+): Promise<void> {
+  if (serverId !== 'cloud' || configuration.legacyPrivateKeyFile === path) return;
+  if (options.requireRemoval) {
+    await unlinkIfPresent(configuration.legacyPrivateKeyFile);
+  } else if (existsSync(configuration.legacyPrivateKeyFile)) {
     await unlink(configuration.legacyPrivateKeyFile).catch(() => {});
   }
 }
@@ -1543,6 +1619,60 @@ export async function recordServerProfileTailscaleServe(serverId: string, localU
   await updateServerProfileObservations(current => ({
     ...current, [serverId]: { ...current[serverId], tailscaleServe: { localUrl, publicUrl } },
   }));
+}
+
+function isPlainHttpUrl(serverUrl: string): boolean {
+  return /^http:/iu.test(serverUrl.trim());
+}
+
+/**
+ * A running process keeps the Home it first read. Another process may sign out or sign in elsewhere while this one
+ * still holds the old sign-in, so only this process's own sign-in or sign-out drops it.
+ */
+const heldHttpHomeIdentities = new Map<string, string>();
+
+function heldHttpHomeKey(serverId: string): string {
+  return `${configuration.settingsFile}\0${serverId}`;
+}
+
+/**
+ * The Home saved for a plain http address that published no descriptor, or null. It is public and
+ * self-reported: comparing it notices another machine at the address and authenticates nothing.
+ */
+export function readSavedHttpHomeIdentityId(serverId: string, serverUrl: string): string | null {
+  if (!isPlainHttpUrl(serverUrl)) return null;
+  const held = heldHttpHomeIdentities.get(heldHttpHomeKey(serverId));
+  if (held) return held;
+  const observation = readSavedProfileObservations(configuration.settingsFile)?.[serverId];
+  const saved = observation?.homeConnectionDescriptor === undefined ? observation?.homeServerIdentityId : undefined;
+  if (saved) heldHttpHomeIdentities.set(heldHttpHomeKey(serverId), saved);
+  return saved ?? null;
+}
+
+/** Saves the Home that accepted this profile's sign-in. Only a new sign-in may replace a saved one. */
+export async function saveHttpHomeIdentityId(input: Readonly<{
+  serverId: string;
+  serverUrl: string;
+  homeServerIdentityId: string;
+  replace?: true;
+}>): Promise<void> {
+  if (!isPlainHttpUrl(input.serverUrl)) return;
+  await updateServerProfileObservations(current => {
+    const saved = current[input.serverId];
+    if (saved?.homeConnectionDescriptor !== undefined || (saved?.homeServerIdentityId && !input.replace)) return current;
+    return { ...current, [input.serverId]: { ...saved, homeServerIdentityId: input.homeServerIdentityId } };
+  });
+  if (input.replace) heldHttpHomeIdentities.delete(heldHttpHomeKey(input.serverId));
+}
+
+/** The saved Home belongs to the sign-in it accepted, so forgetting that sign-in forgets both. */
+async function forgetSavedHttpHomeIdentity(serverId: string): Promise<void> {
+  heldHttpHomeIdentities.delete(heldHttpHomeKey(serverId));
+  if (!readSavedProfileObservations(configuration.settingsFile)?.[serverId]?.homeServerIdentityId) return;
+  await updateServerProfileObservations(current => {
+    const { homeServerIdentityId: _forgotten, ...saved } = current[serverId] ?? {};
+    return { ...current, [serverId]: saved };
+  });
 }
 
 export async function clearServerProfileObservations(serverId: string): Promise<void> {

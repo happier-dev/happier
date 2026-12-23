@@ -6,6 +6,7 @@ import {
   type DeploymentDomainReadItemV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
 import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -435,7 +436,7 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
   const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
   const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
   const { plugin } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
-  const { savedBuiltinHealthCheckActionId } = await import('../../../../../../packages/plugins/machine-services/src/actionIds');
+  const { HEALTH_CHECK_NOW_ACTION_REF } = await import('../../../../../../packages/plugins/machine-services/src/actionIds');
   const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
   const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
   const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
@@ -479,8 +480,8 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
   } });
   const parsed = ingestPluginManifestV2(plugin.manifest);
   if (!parsed.ok) throw new Error('Expected the bundled Machine Services manifest');
-  const declaration = parsed.manifest.contributes.actions.find(action => action.id === savedBuiltinHealthCheckActionId('http'));
-  if (!declaration) throw new Error('Expected the saved HTTP Action');
+  const declaration = parsed.manifest.contributes.actions.find(action => action.id === HEALTH_CHECK_NOW_ACTION_REF.localId);
+  if (!declaration) throw new Error('Expected the saved observer Check Action');
   const { inputSchema: _input, resultSchema: _result, ...action } = declaration;
   const { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
   const qualified = buildQualifiedPluginContributionKey({ pluginId: parsed.manifest.id, localId: action.id });
@@ -528,6 +529,30 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
       input: { sourceInstanceId, checkId: 'saved-domain-http' },
     }));
   } finally { await screen.unmount(); controller.retire(); execute.mockRestore(); unpublish(); }
+});
+
+it('checks a Domain no saved check covers with its own verify when Check again is pressed', async () => {
+  const detail = createDeploymentEnvironmentDetailV1();
+  const targetLinkId = detail.environment.runtimeTargetLinkId;
+  if (!targetLinkId) throw new Error('Expected the current runtime target');
+  // A Named Tunnel route is never enrolled for a saved check, so the Environment has no health source.
+  const tunnel = domain('tunnel-domain', 'tunnel.example.test');
+  const item = { ...tunnel, domain: { ...tunnel.domain, targetLinkId } };
+  const { AutomationDefinitionDetailsResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  homes.answer(scope.serverId, 'POST /v3/automations/query', {
+    select: () => ({ body: AutomationDefinitionDetailsResponseSchema.parse({ automations: [], nextCursor: null }) }) });
+  const verify = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, domain: item.domain }));
+  const { screen, controller, settle } = await renderDomains(detail, [item], { ...domainActions(detail), previewDomainDns: verify });
+  try {
+    expect(await settle('project-deployments.environment.domains.tunnel-domain')).not.toBeNull();
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.popoverAccessibilityLabel === item.content.hostname);
+    expect(menu).toBeDefined();
+    await act(async () => { menu!.props.onSelect('verify'); });
+    expect(verify).toHaveBeenCalledTimes(1);
+    // The Domain's own check answered: the press never settles as the refusal the missing saved check used to cause.
+    expect(screen.findAllByType(DeployOutcomeBanner).filter(node => node.props.controller.outcome?.kind === 'refused')).toHaveLength(0);
+  } finally { await screen.unmount(); controller.retire(); }
 });
 
 it('keeps a failed retained Domain recovery available', async () => {
@@ -1311,6 +1336,29 @@ describe('Environment → Domains: Find zones says what it needs (JOURNEY-OPUS-8
 });
 
 describe('Environment → Domains: Add domain never looks dead (UI-DOMAIN-VIEWER-1113)', () => {
+  it('shows the outside check refusal beside a successfully saved Domain', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    const actions = { ...domainActions(detail), addDomain: vi.fn(async () => ({ ok: true as const,
+      environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+      domain: domain('new-domain', 'app.example.test').domain,
+      healthCoverage: { status: 'unavailable' as const, errorCode: 'credential_scope_denied' },
+    })) };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions);
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.host`, 'app.example.test');
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(await settle('project-deployments.environment.domains.coverage.unavailable')).not.toBeNull();
+      expect(screen.findByTestId(`${id}.host`)).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('shows a refused add at the form the person pressed, not above it out of view', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: undefined } };
@@ -1703,7 +1751,7 @@ describe('Environment → Domains: the platform\'s built-in address', () => {
     const controller = createController();
     const screen = await renderScreen(
       <DeploymentDomainsPanel controller={controller} environmentId="environment-staging"
-        environment={{ runtimeTargetLinkId: 'target-link' }} demand={shown} builtInUrls={builtInUrls} />,
+        environment={{ runtimeTargetLinkId: 'target-link', controllerMachineId: null }} demand={shown} builtInUrls={builtInUrls} />,
     );
     return { screen, controller };
   }

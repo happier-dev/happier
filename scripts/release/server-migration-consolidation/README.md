@@ -15,4 +15,5 @@ QA reconciliation uses its own backup and deployment procedure.
    Generated single-schema PostgreSQL DDL follows the deployment search path.
 
 The regression tests run with `python3 scripts/release/server-migration-consolidation/test_consolidate.py`
-from the repository root.
+from the repository root after installing the workspace dependencies. The SQLite
+case uses the server source loader and Node's SQLite runtime.

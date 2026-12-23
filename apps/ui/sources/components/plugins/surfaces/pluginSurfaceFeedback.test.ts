@@ -73,6 +73,7 @@ const { ForgeReleaseDraftPublishInputV1Schema } = await import('@happier-dev/tri
 const { createForgeReleaseV1Fixture } = await import('@happier-dev/triage-protocol/releases/testing/v1');
 const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { t } = await import('@/text');
 const { createDirectTriageActionsTransport } = await import('../../../../../../packages/plugins/triage/src/ui/actions/actionsCommand');
 const { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/actionsCatalogProtocol');
 const { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
@@ -444,6 +445,20 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         expect(confirmation?.destructive).toBe(false);
     });
 
+    it.each(['Uploads the preview to the review server.', { key: 'preview.publish.description', fallback: 'Uploads the preview to the review server.' }])(
+        'says what an Action asked about only by the person’s own setting does, as the plugin’s words (%s)', async (description) => {
+        const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'publish', occurrenceId: 'occurrence-1', title: 'Publish preview', description,
+            dangerLevel: 'safe', scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, available: true, ...extra,
+        });
+        const message = async (extra: Record<string, unknown>) =>
+            (await preparePluginActionConfirmation({ isCurrent: () => true }, { action: parse(extra), input: {} }))?.message;
+        expect(await message({})).toBe(t('approvals.fromPluginText', { text: 'Uploads the preview to the review server.' }));
+        expect(await message({ description: 'Uploads it.\n\nCost: free\n' })).toBe(t('approvals.fromPluginText', { text: 'Uploads it. Cost: free' }));
+        // A declared confirmation still speaks for itself.
+        expect(await message({ dangerLevel: 'writesLocal', confirmation: { title: 'Publish?', body: 'Your team can see it.' } })).toBe('Your team can see it.');
+    });
+
     it('does not repeat a title-only confirmation in its body above the reviewed fields', async () => {
         const action = PluginProjectedActionV2Schema.parse({
             pluginId: 'acme.preview', id: 'connect', occurrenceId: 'occurrence-1',
@@ -454,6 +469,31 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         const confirmation = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input: { label: 'Billing reports' } });
         expect(confirmation?.title).toBe('Connect this database?');
         expect(confirmation?.message).toBe('Connection name: Billing reports');
+    });
+
+    it('leaves every declared secret out of the confirmation, whether listed or a form field', async () => {
+        const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'connect', occurrenceId: 'occurrence-1',
+            title: 'Save connection', dangerLevel: 'writesLocal', scopes: ['global'], surfaces: ['ui'],
+            execution: { target: 'client', client: { artifactId: 'connections', exportName: 'activate' }, platforms: ['web'] }, available: true,
+            confirmation: { title: 'Save this connection?', inputFields: [
+                { path: 'label', title: 'Name' }, { path: 'token', title: 'Token' }, { path: 'password', title: 'Password' }, { path: 'proxy', title: 'Proxy' },
+            ] },
+            inputHints: { fields: [{ path: 'password', title: 'Password', widget: 'secret' }] }, ...extra,
+        });
+        const input = { label: 'Billing', token: 'listed-value', password: 'form-value', proxy: { host: 'proxy.test', key: 'nested-value' } };
+        const message = async (action: PluginProjectedActionV2) =>
+            (await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input }))?.message;
+
+        const listed = await message(parse({ secretInputPaths: ['token', 'proxy.key'] }));
+        expect(listed).toContain('Name: Billing');
+        expect(listed).toContain('proxy.test');
+        for (const secret of ['listed-value', 'nested-value', 'form-value']) expect(listed).not.toContain(secret);
+
+        // A computer's projection doesn't carry the listed paths. Its Actions keep their confirmation and hide form secrets.
+        const withoutList = await message(parse({}));
+        expect(withoutList).toContain('Name: Billing');
+        expect(withoutList).not.toContain('form-value');
     });
 
     it('marks a destructive or irreversible Action confirmation destructive', async () => {
@@ -657,6 +697,70 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             }
             expect(modalHarness.show).toHaveBeenCalledTimes(2);
         } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('names every declared operand: saved content by its title or a plain reason, and never leaves one out', async () => {
+        const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'draw', undefined, {
+            confirmation: { title: 'Draw again?', inputFields: [
+                { path: 'target.ref', title: 'Design' }, { path: 'engines', title: 'Engines' }, { path: 'cursor', title: 'Position' },
+            ] },
+        });
+        const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+                providerConnectionId: 'pc-router', modelId } } });
+        const storage = getStorage();
+        const original = storage.getState();
+        try {
+            storage.setState({ profileScope: { serverId: 'home', accountId: 'viewer' }, artifacts: { ...original.artifacts, 'library-home': { id: 'library-home', title: 'Library home', isDecrypted: true } as never } });
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [artifactId, name] of [['library-home', 'Library home'], ['not-shared', t('approvals.referenceNameUnavailable')]] as const) {
+                const pending = adapter.api.admitAction('draw', { target: { ref: { serverId: 'home', artifactId }, revision: { headerVersion: 1, bodyVersion: 1 } },
+                    engines: [engine('flash'), engine('pro')], cursor: { v: 1 } });
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                // `cursor` holds only a schema version: with nothing readable in it, its exact value stays.
+                expect(JSON.stringify(modalHarness.show.mock.calls.at(-1)?.[0])).toContain(
+                    JSON.stringify(`Design: ${name}\nEngines: flash, pro\nPosition: {"v":1}`).slice(1, -1));
+                previous.props.onConfirm();
+                await expect(pending).resolves.toBe(true);
+            }
+        } finally {
+            storage.setState({ profileScope: original.profileScope, artifacts: original.artifacts });
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('names a declared Session and each of several designs, never by an id', async () => {
+        const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'implement', undefined, {
+            confirmation: { title: 'Implement?', inputFields: [
+                { path: 'sessionId', title: 'Session' }, { path: 'variants.[].ref', title: 'With parts from' },
+            ] },
+        });
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const storage = getStorage();
+        const original = storage.getState();
+        const design = (id: string, title: string) => ({ [id]: { id, title, isDecrypted: true } as never });
+        try {
+            const session = createSessionFixture({ id: 'checkout-session', serverId: 'home',
+                metadata: { path: '/repo', host: 'dev', summary: { text: 'Checkout page', updatedAt: 1 } } });
+            storage.setState({ profileScope: { serverId: 'home', accountId: 'viewer' }, sessions: { [session.id]: session },
+                artifacts: { ...original.artifacts, ...design('calm', 'Calm home'), ...design('bold', 'Bold home') } });
+            const variants = ['calm', 'bold'].map(artifactId => ({ ref: { serverId: 'home', artifactId } }));
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [sessionId, name] of [[session.id, 'Checkout page'], ['unread-session', t('approvals.referenceNameUnavailable')]] as const) {
+                const pending = adapter.api.admitAction('implement', { sessionId, variants });
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                expect(previous.props.description).toBe(`Session: ${name}\nWith parts from: Calm home, Bold home`);
+                previous.props.onConfirm();
+                await expect(pending).resolves.toBe(true);
+            }
+        } finally {
+            storage.setState({ profileScope: original.profileScope, artifacts: original.artifacts, sessions: original.sessions });
             adapter.dispose();
             host.dispose?.();
         }

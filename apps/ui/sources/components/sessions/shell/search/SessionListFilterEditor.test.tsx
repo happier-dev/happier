@@ -173,7 +173,7 @@ describe('the Sessions filter menu', () => {
             filters: defaults, displayFilters: defaults, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: vi.fn(), setSearchQuery: vi.fn(),
             removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
             navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
-            corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true,
+            corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true, identityConflictHomeIds: [],
             corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,
             sourceAvailable: true, homeOptions: [{ serverId: 'home-a', label: 'Home A' }],
             viewContext: { kind: 'global' }, viewContextKey: 'global', retentionScopeKey: 'home-a',
@@ -329,7 +329,7 @@ describe('the Sessions filter menu', () => {
         expect(fromStoredSessionListFilter(saved, ['home-a', 'home-b']).tagIds).toEqual(menu.current().filters.tagIds);
     });
 
-    it('ends the phone sheet with what the list shows, and the menu with Save as view', async () => {
+    it('ends the phone sheet with what the list shows and names the space the save control creates', async () => {
         const onSaveAsSpace = vi.fn();
         const filters: SessionListViewFilters = {
             ...createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] }), attention: 'needs_my_attention',
@@ -337,6 +337,7 @@ describe('the Sessions filter menu', () => {
         const complete = await mountFilter(() => editorProps({ filters, onSaveAsSpace, result: { matchedCount: 14, coverage: 'complete' } }));
         expect(complete.filter().doneLabel).toBe(t('sessionsList.filterShowCount', { count: 14 }));
         expect(complete.filter().views?.modified).toBe(true);
+        expect(complete.filter().labels.saveAsView).toBe('Save as space');
         complete.filter().views?.onSave?.();
         expect(onSaveAsSpace).toHaveBeenCalledTimes(1);
         // A partial count is never stated as the answer.

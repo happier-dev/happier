@@ -39,8 +39,8 @@ const PHONE_REVIEW = { r11: 'workflows/rsheet-R4', size: [780, 1688] };
 const WHOLE_RUN = [880, 28, 1628, 1468];
 // Activity: header, tabs and all seven timeline rows (If, repair, three changelog lanes, review), ending on empty canvas.
 const TIMELINE = [880, 28, 1628, 988];
-// Sentence view: the title row with Edit with an agent and Run now, the trigger sentence and Step 1, ~50px all round.
-const TRIGGER = [952, 140, 1624, 1036];
+// Sentence view: the GitHub trigger, two parallel lanes, and the first Agent step.
+const TRIGGER = [600, 188, 1680, 1180];
 // Steps 1 and 2 with the If between them, stopping on the gap above Step 3.
 const REPAIR = [880, 260, 1628, 872];
 // R13: the review drawer alone (Step 2 · Changelog lane, Waiting for your review, the result's Version, Summary and
@@ -872,7 +872,7 @@ export default {
       lede: 'Toggle Pause for review on any step. Independent lanes keep moving while risky actions wait for your tap.',
       gateLabel: 'Pause for review',
       stops: [
-        { id: 'trigger', label: 'Trigger', icon: 'branch', marks: [{ mark: 'github', label: 'GitHub' }], title: 'Trigger', text: 'A pull request opens and the saved version of the Workflow starts on your Machine. A schedule, a CI job or Run now starts the same Run.', pic: { ...SENTENCE, crop: TRIGGER, alt: 'A Workflow in Sentence view: When a pull request opens in northstar/happier if base is main, on MacBook Pro in ~/code/happier, find the cause then check the fix then tell me, with Edit with an agent and Run now.' } },
+        { id: 'trigger', label: 'Trigger', icon: 'branch', marks: [{ mark: 'github', label: 'GitHub' }], title: 'Trigger', text: 'A pull request opens and the saved version of the Workflow starts on your Machine. A schedule, a CI job or Run now starts the same Run.', pic: { ...SENTENCE, crop: TRIGGER, alt: 'Workflow Sentence view showing a GitHub pull request trigger, a first review step and two parallel checks.' } },
         { id: 'check', label: 'Check the build', icon: 'terminal', marks: [{ mark: 'claude', label: 'Claude Code' }], title: 'Check the build', text: 'An Agent step runs the release checks and returns a typed result: Passed, Failures and Version. Later steps read those fields, never pasted prose.' },
         { id: 'fix', label: 'If it failed: fix it', icon: 'branch', title: 'If it failed: fix it', text: 'An If step reads Check the build · Passed. When it is No, Fix the failures gets the exact list of failures and repairs them.', pic: { ...RUN, crop: REPAIR, alt: 'Check the build returns passed, failures and version; the If step reads Check the build · Passed and Fix the failures reads Check the build · Failures.' } },
         { id: 'lanes', label: 'Side by side', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Side by side', text: 'Three changelog lanes run in parallel, each with its own agent and, if you like, its own Git worktree. Roles for this run swaps the agent behind a role for one Run.', pic: { ...ACTIVITY, crop: TIMELINE, alt: 'Prepare a release Activity: Check the build, If Passed is No then ran, Fix the failures in 5 minutes 12 seconds, three Update the changelog lanes for server, mobile and desktop, and Write the release notes waiting for your review.' } },
@@ -934,7 +934,7 @@ export default {
         { id: 'history', label: 'Every Run of a Workflow', icon: 'clock', title: 'Every Run of a Workflow, filtered by state.', text: 'Each Workflow keeps its own Runs: who or what started each one, when, how long it took, and where it is now. Filter to Working, Waiting, Finished or Flawed. <a class="ed-inline-link" href="#run-used">See what a Run used ↑</a>',
           points: ['Started by a label, a schedule, a person or CI', 'Step 2 of 3 tells you where a Run is without opening it', 'Keep history forever, or clear it'],
           pic: { ...RUNS_LIST, crop: [760, 830, 1990, 660], alt: 'Work the agent-ok queue, All runs filtered to the last 7 days: Working runs started by Issue labelled and Task ready, at Step 2 of 3 making the change and Step 3 of 3 watching CI.' } },
-        { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. A Run keeps the version it started with; your edits apply to the next one.',
+        { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. When you replay from a failed step, the Map marks visible completed prerequisites as Reused. A Run keeps the version it started with.',
           points: ['Open any step’s conversation to steer it', 'Retry one step, or run it again with another agent', 'The same Run on desktop, web and phone'],
           pic: { real: 'workflow-run.hero', crop: [700, 300, 1520, 1260], alt: 'Ship the checkout update, Running on MacBook Pro: Prepare changes with Claude completed, Review changes with Codex completed, and Deploy preview with Claude running, each with Open conversation.' } },
       ],
@@ -1006,7 +1006,7 @@ export default {
       railLabel: 'PR checks and check-first runs',
       items: [
         { id: 'pr-check', label: 'Failing PR check', icon: 'issue', title: 'Open an investigation when a check fails.',
-          text: 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. When a check fails on a watched PR head, Happier opens an investigation Run on your chosen machine or sandbox with the failing check evidence, so you can inspect the cause or hand a fix to a session.',
+          text: 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. Approve the check’s exact PR head before Happier prepares its checkout at that commit.',
           points: ['Reacts to check outcomes on the pull requests you watch', 'The Run starts with the failing job’s log and annotations', 'Run triggers on your own online machine at no platform cost, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured target when your laptop is closed</a>'],
           pic: { html: PRC_FAIL, ar: 1.25, w: 520 } },
         { id: 'check-first', label: 'Check first', icon: 'clock', title: 'Run a deterministic check before starting an agent turn.',
@@ -1026,7 +1026,7 @@ export default {
       items: [
         { id: 'repo-file', label: 'Version in Git', icon: 'file', title: 'Version Workflows alongside your code.', text: 'Keep portable Workflow definitions in your Project checkout and review changes in pull requests.',
           points: [
-            'Export a saved Workflow to a .yaml or .yml file under .happier/workflows/',
+            'Export a saved Workflow with its title and description to a .yaml or .yml file under .happier/workflows/',
             'Browse .happier/workflows in the Library and edit definitions as steps or YAML',
             'Approve new or changed file content once per Project; each Run freezes its accepted definition',
           ],
@@ -1051,7 +1051,7 @@ export default {
             'In 0.3 development, pass the failed step’s error code or typed cause into its recovery steps',
             'Retry just the failed step, run again, or hand it to a different coding agent',
             'Open the failed run in the editor, fix the step, and re-run from it while earlier steps keep their results',
-            'In 0.3 development, inspect the selected Run in Step I/O and pin an earlier output for Test step',
+            'In 0.3 development, inspect a selected Run’s captured Event fields and step outputs, then pin an output for Test step',
             'Choose a step result for the Run Report and copy the recorded value',
             'Distinguish clearly between interrupted runs and uncertain outcomes after a restart',
           ],
@@ -1180,7 +1180,7 @@ export default {
         ['What’s the difference between a saved Workflow and a one-off Workflow?', 'A saved Workflow is one you keep: it runs on schedules, repo events, Actions, chat or CI, and you can share it or version it in Git. A one-off Workflow is written by an agent for the job in front of it and runs inside the session. Both use the same steps, approvals and Machines.'],
         ['Can I choose the Agent each time I run a Workflow?', 'In 0.3 development builds, add an Agent input and select it in the step’s Agent picker. A participant input can also use an existing Session or start a fresh model. Use For each to run a step for every participant in a list.'],
         ['Can a Workflow route work without giving the model tools?', 'In 0.3 development builds, set an Agent step’s output to a yes/no decision, a choice, or a score. A later branch uses that typed result to decide what runs next.'],
-        ['Can I start a Workflow from an event I already received?', 'In 0.3 development builds, open a retained plugin Event and choose <b>Automate this event</b>. When its checkpointed or live source configuration is available, Happier opens a draft with the Machine that observed it. A Webhook draft carries the selected source into endpoint setup before you can save. A Folder Watch draft also opens in the watched directory. To configure a new watch, choose <b>Watch a folder</b> in an empty Events feed or under Services on the Machine that holds the files. Try the edited filter against the retained Event and review the steps before saving. Choose <b>History</b> next to the saved Event trigger to see its History. Use <b>Turn on</b> and save when you’re ready to enable it.'],
+        ['Can I start a Workflow from an event I already received?', 'In 0.3 development builds, open a retained plugin Event and choose <b>Automate this event</b>. When its checkpointed or live source configuration is available, Happier opens a draft with the Machine that observed it. A Webhook draft carries the selected source into endpoint setup before you can save. A Folder Watch draft also opens in the watched directory. To configure a new watch, choose <b>Watch a folder</b> in an empty Events feed or under Services on the Machine that holds the files. Try the edited filter against the retained Event and review the steps before saving. Choose <b>History</b> next to the saved Event trigger to see its History. Use <b>Turn on</b> and save when you’re ready to enable it. Confirm the change on Save when enabling Folder Watch or changing the directory of an active watch.'],
         ['How do I see what happened to a trigger?', 'In 0.3 development builds, open History on the saved trigger to see linked Runs, rejecting filter rules and observation gaps. When an Event trigger has no History yet, use <b>Test with sample</b> where available to check its saved filter without starting a Run. Open an Event’s retained payload on a device with the Account key if the Account is encrypted. The Event and its linked Run may still be visible while the payload is locked.'],
         ['What can a webhook-started Session do automatically?', 'In 0.3 development builds, external Event sources use the External / Restricted Approval Profile by default. You can choose a profile in the trigger editor. An owner can use Trust thread for one Session. Pending approvals still wait for a person and new Sessions use the configured source policy.'],
         ['Can I pause a Workflow for approval before it deploys or opens a PR?', 'Yes. Turn on <b>Pause for review</b> for a step, and later steps wait until you choose <b>Use this result</b>, <b>Edit result</b>, <b>Discuss</b>, or <b>Generate result and continue</b>. Add a <b>Wait for you</b> step to ask for a yes or a value mid-Run. Or attach a Workflow <b>before an Action</b> such as a Production deploy, so a failing check refuses it with its reason or asks a person to approve. Actions inside a Run still follow your approval rules, so anything set to <b>Ask first</b> asks you.'],

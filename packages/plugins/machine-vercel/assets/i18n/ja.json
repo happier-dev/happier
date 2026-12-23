@@ -27,5 +27,8 @@
   "machineVercel.customSize": "カスタムサイズ",
   "machineVercel.signIn": "Vercel でサインイン",
   "machineVercel.signInTeamIdDescription": "空欄のままにすると、サインイン後にチームから選択できます。",
-  "machineVercel.projectRequired": "サンドボックス用の Vercel プロジェクトを選択してください"
+  "machineVercel.projectRequired": "サンドボックス用の Vercel プロジェクトを選択してください",
+  "plugins.machine.vercel.actions.prepare-build": "Vercel の準備済みスナップショットを作成",
+  "plugins.machine.vercel.actions.prepare-inspect": "Vercel の準備済みスナップショットを確認",
+  "plugins.machine.vercel.actions.prepare-destroy": "Vercel の準備済みスナップショットを削除"
 }

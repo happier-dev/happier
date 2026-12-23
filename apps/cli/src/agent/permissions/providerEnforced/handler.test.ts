@@ -885,6 +885,25 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     expect(acknowledge).toHaveBeenCalledWith(result);
   });
 
+  it('refuses an offer whose answers share an id instead of asking with it', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], { logPrefix: '[Test]' });
+    const ask = (requestId: string, denyId: string, build: boolean) => {
+      const nativeChoices = { requirementId: requestId, source: 'native-agent', choices: [
+        { id: 'x', label: 'Always allow', scope: 'localPersistent' as const, decision: 'approved' as const, response: { approved: true } },
+        { id: denyId, label: 'Deny', scope: 'once' as const, decision: 'denied' as const, response: { approved: false } },
+      ] };
+      return handler.handleToolCall(requestId, 'mcp__docs__mutate', {}, build ? { buildNativeChoices: () => nativeChoices } : { nativeChoices });
+    };
+    await expect(ask('shared-given', 'x', false)).resolves.toMatchObject({ decision: 'denied' });
+    await expect(ask('shared-built', 'x', true)).resolves.toMatchObject({ decision: 'denied' });
+    expect(Object.keys(session.agentState.requests)).toEqual([]);
+    // The same offer with an id for each answer still reaches the person.
+    void ask('distinct', 'y', false).catch(() => undefined);
+    await vi.waitFor(() => expect(session.agentState.requests.distinct).toBeDefined(), { timeout: 5_000 });
+  });
+
   it('auto-approves the policy-gated meta tool without publishing a native prompt', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });

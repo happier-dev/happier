@@ -11,7 +11,7 @@ import {
   parseScenarioSelection,
   resolveProviderPresetIds,
 } from '../src/testkit/providers/presets/presets.mjs';
-import { terminateProcessTreeByPid } from './processTree.mjs';
+import { terminateProcessTreeByPid } from '../../../scripts/testing/process/processTree.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '../../..');

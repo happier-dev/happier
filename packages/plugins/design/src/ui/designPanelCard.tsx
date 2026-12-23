@@ -1,29 +1,34 @@
 /**
- * The Session transcript card for a generated design result (Lab 1 `card:*`): one renderer with two densities.
+ * The Session transcript card for a generated design result.
  *
- * B (newest result): a bordered card with Variant tabs, the mode switch and Open in Details on top, a fixed 420 px live
- * preview (tabs, building and failure never reflow the transcript), and Select to Mix, Regenerate, Restore turn and
- * the one filled Implement below. A (older, or open in Details): the same card border and header over a strip of
- * live thumbnails, with In Details / Open in Details and a quiet Implement. `designPanelCardDensity` decides which.
+ * B (Session transcript): a tab per design, named by its idea, with its one-line hypothesis; a fixed 420 px live preview, so
+ * drawing, failing, selecting and a Mix preview never reflow the transcript; and one foot for what the person is doing:
+ * Refine, Select parts and Implement, the two ways to use selected parts, or the Mix preview's own actions.
+ * A renders a strip of live thumbnails.
  * Previews draw through the same frame renderer as the canvas, scaled, so the card and Details show the same design.
+ * The card owns no data: every state arrives in its props, and every press is a callback.
  */
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import { DesignStylesheet } from './DesignStylesheet.js';
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { designLayerLockFor, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import {
   attachDesignFrameRenderer,
+  DESIGN_FRAME_PAPER,
   type DesignFontFace,
   type DesignFrameRenderer,
 } from '../render/renderDesignFrame.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DESIGN_EDITOR_PARTS_CSS } from './editor/designEditorParts.js';
+import { DesignMenu, DesignOverflowMenu } from './editor/DesignMenu.js';
+import { DESIGN_SWITCH_CSS, DesignSwitch } from './editor/designEffectControls.js';
 import { readDesignImageHistogram } from './editor/designHistogram.js';
-import { DesignIcon } from './editor/designIcons.js';
+import { DesignIcon, type DesignIconName } from './editor/designIcons.js';
 import {
   designMixCounts,
+  designMixPart,
   type DesignMixPart,
 } from './editor/designNavigation.js';
 import { designViewports } from './editor/designWorkProjection.js';
@@ -38,13 +43,74 @@ export type DesignPanelVariant = Readonly<{
   id: string;
   index: number;
   title: string;
+  /** The idea this design tests, in one line. */
+  hypothesis?: string;
   frameId?: string;
-  status: 'building' | 'ready' | 'failed';
-  /** Why a variant failed, as its owner said it (shown with Retry). */
+  /** `queued` hasn't started; `unopenable` was saved, but its exact revision couldn't be read. */
+  status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable';
+  /** Drawn, and saving it waits for the person's approval. */
+  awaitingApproval?: boolean;
+  /** Why a variant failed or couldn't be opened, as its owner said it. */
   error?: string;
+  /** A failed improve round that was drawn, but not reviewed. */
+  reviewFailed?: true;
   /** The model that drew it (multi-model Workflow runs only). */
   model?: string;
+  /** Set once the person has a revision of their own; `showing` says which of the two the preview draws. */
+  refinement?: Readonly<{ revision: number; changes?: number; showing: 'refined' | 'drawn' }>;
+  /** The design review of this design, when one ran. */
+  review?: DesignPanelReview;
 }> & Partial<DesignPanelPreview>;
+
+/** A note the review left on the design; `anchor` pins it to a part of the frame it judged. */
+export type DesignPanelReviewNote = Readonly<{ id: string; text: string; anchor?: Readonly<{ frameId: string; nodeId: string }> }>;
+
+export type DesignPanelReview = Readonly<{
+  /** `structure`: nothing could render the design, so the review read its markup. */
+  basis: 'rendered' | 'structure';
+  /** The Machine that had no renderer. */
+  machine?: string;
+  /** The review's choice between rounds, in its own words. */
+  verdict?: string;
+  notes: readonly DesignPanelReviewNote[];
+}>;
+
+/** A Keep improving run: one design, its rounds as the tabs. */
+export type DesignPanelRounds = Readonly<{
+  /** The design the rounds improve. */
+  name: string;
+  /** While a round runs: what it is doing, and Stop. Nothing else edits the design meanwhile. */
+  running?: Readonly<{ text: string; onStop: () => void }>;
+  /** Who started it and how, once, above the card. */
+  started?: Readonly<{ text: string; detail: string }>;
+  /** How it ended, once, under the card. */
+  ended?: Readonly<{ tone: 'done' | 'stopped' | 'failed'; text: string; detail?: string }>;
+}>;
+
+/** A Mix before anything is saved: the exact copy, drawn as its own tab. */
+export type DesignPanelMix = DesignPanelPreview & Readonly<{
+  frameId: string;
+  /** The design the parts go into. */
+  destination: string;
+  /** The parts that were copied in from the other designs. */
+  parts: readonly DesignMixPart[];
+  busy?: boolean;
+  onBack: () => void;
+  outcome?: 'applied' | 'proposed';
+  onApply?: () => void;
+  onImplement: () => void;
+}>;
+
+export type DesignPanelSelecting = Readonly<{
+  onToggle?: (part: DesignMixPart) => void;
+  onCancel: () => void;
+  onMix: () => void;
+  onExplore: () => void;
+  /** Mix checked the parts and one can't be copied exactly; the selection stays. */
+  refusal?: Readonly<{ part: string; reason: string; onRemove: () => void }>;
+}>;
+
+export type DesignPanelNotice = Readonly<{ tone: 'done' | 'waiting' | 'failed'; text: string; action?: Readonly<{ label: string; onPress: () => void }> }>;
 
 export type DesignPanelCardProps = Readonly<{
   /** A shared Work for variants authored in one document. Panel runs supply a Work per ready variant. */
@@ -52,18 +118,45 @@ export type DesignPanelCardProps = Readonly<{
   title: string;
   variants: readonly DesignPanelVariant[];
   density: 'A' | 'B';
-  inDetails: boolean;
-  /** The variant in focus (B's tab; A's ringed thumbnail while it is open in Details). */
+  /** The variant in focus on the transcript card. */
   focusVariantId: string;
   onFocusVariant: (variantId: string) => void;
   mixParts?: readonly DesignMixPart[];
   resolveAsset?: (assetId: string) => string | null;
   onOpenInDetails: (variantId: string) => void;
   onImplement: (variantId: string) => void;
-  onSelectToMix?: () => void;
+  onRefine?: (variantId: string) => void;
+  /** Starts selecting, from a part when one was pressed; `selecting` is set while the preview is a picker over `mixParts`. */
+  onSelectToMix?: (part?: DesignMixPart) => void;
+  /** Keep a part unchanged, or let it change again. */
+  onLockPart?: (variantId: string, part: DesignMixPart, locked: boolean) => void;
+  /** Opens the design's comment composer at a part, addressed to the agent or to the discussion. */
+  onFeedbackPart?: (variantId: string, part: DesignMixPart, audience: 'agent' | 'discussion') => void;
+  /** Feedback on the whole design, without a new round: the same composer, about the frame the card shows. */
+  onFeedback?: (variantId: string) => void;
+  selecting?: DesignPanelSelecting;
+  mix?: DesignPanelMix;
   onRegenerate?: () => void;
   onRestoreTurn?: () => void;
   onRetry?: (variantId: string) => void;
+  onOpenAgain?: (variantId: string) => void;
+  /** Stops a round that is still drawing. */
+  onStop?: () => void;
+  /** The round this card shows. */
+  round?: Readonly<{ number: number }>;
+  /** Keep improving the design in view: the review head's link and the first item in "…". */
+  onKeepImproving?: (variantId: string) => void;
+  /** This card is a Keep improving run; its variants are the design's rounds. */
+  rounds?: DesignPanelRounds;
+  /** Another round from here; `active` while its badge is in the composer. */
+  explore?: Readonly<{ active: boolean; onOpen: () => void }>;
+  onShowDrawn?: (variantId: string, drawn: boolean) => void;
+  /** Refine found a newer revision than the one on screen. */
+  stale?: Readonly<{ detail?: string; onRefineLatest: () => void; onCancel: () => void }>;
+  /** Nothing was drawn because the parts don't fit the round's request. */
+  tooLarge?: Readonly<{ onChangeParts: () => void }>;
+  /** What the last press did, once, under the card. */
+  notice?: DesignPanelNotice;
   /** The app's appearance: previews open in the matching mode when the work has one. */
   appearance?: 'light' | 'dark';
 }>;
@@ -119,11 +212,16 @@ export function designImageResolver(
 /** The live preview height of the B card: fixed, so nothing in the transcript moves. */
 export const DESIGN_PANEL_CARD_PREVIEW_HEIGHT = 420;
 
-function viewportOf(work: DesignWorkV1, frameId: string, viewportId?: string) {
+/** Below this width a preview is a phone's: the card recomposes and a design with a phone size of its own draws at it. */
+const NARROW_PREVIEW = 560;
+
+export function designPreviewViewport(work: DesignWorkV1, frameId: string, narrow = false, viewportId?: string) {
   const frame = work.frames[frameId];
   const viewports = designViewports(work);
   return (
     viewports.find((viewport) => viewport.id === (viewportId ?? frame?.viewportId)) ??
+    // Only a frame that follows the Work's sizes can be drawn at another one.
+    (narrow && !viewportId && !frame?.viewportId ? viewports.find((viewport) => viewport.width < 480) : undefined) ??
     viewports[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 }
   );
 }
@@ -131,14 +229,24 @@ function viewportOf(work: DesignWorkV1, frameId: string, viewportId?: string) {
 type DesignPreviewMark = Readonly<{ nodeId: string; label: string }>;
 type MarkBox = Readonly<{ label: string; left: number; top: number; width: number; height: number }>;
 
-/** One frame drawn at its viewport and scaled to the box's width; `marks` outline and number layers (a proposal's changes). */
+/** The preview as a part picker: the layer under a press, or under the arrow keys, is selected or released. */
+export type DesignPreviewPick = Readonly<{
+  /** The picker's accessible name: what a person is choosing from. */
+  label: string;
+  selected: readonly Readonly<{ layerId: string; label: string }>[];
+  onToggle: (layerId: string) => void;
+  /** The menu of the part that was pressed, opened beside it. */
+  menu?: Readonly<{ layerId: string; name: string; locked: boolean; onClose: () => void; children: (close: () => void) => ReactNode }>;
+}>;
+
+/** One frame drawn at its viewport and scaled down to the box's width, or centred at its own size in a wider box; `marks` outline and number layers (a proposal's changes). */
 export function DesignFramePreview(props: DesignPanelPreview & {
   frameId: string;
   modeId: string | null;
   height: number | '100%';
-  marks?: readonly DesignPreviewMark[];
-  /** A linked frame drawn at this viewport instead of its own (one Social format of a template). */
+  /** Another viewport of the same linked frame, as selected in Export. */
   viewportId?: string;
+  marks?: readonly DesignPreviewMark[];
   /**
    * A comparison slider covers the box left of this fraction of its width: each mark's number slides right to stay on
    * the uncovered side while its ring stays on the layer.
@@ -149,6 +257,11 @@ export function DesignFramePreview(props: DesignPanelPreview & {
    * centred in the box, at most at their own size, instead of the whole frame scaled to the box's width.
    */
   fit?: 'width' | 'content';
+  /** In a phone-sized box, draw the design at the Work's own phone size when it has one. */
+  reflow?: boolean;
+  pick?: DesignPreviewPick;
+  /** One part shown with the selection ring and its name, as a review note points at it. */
+  ring?: Readonly<{ layerId: string; label: string }>;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -156,7 +269,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   const [width, setWidth] = useState(0);
   const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
   const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
-  const viewport = viewportOf(props.work, props.frameId, props.viewportId);
+  const viewport = designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
@@ -253,15 +366,103 @@ export function DesignFramePreview(props: DesignPanelPreview & {
       return [{ label, left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height }];
     }));
   }, [marks, props.work, props.frameId, props.modeId, width]);
-  const scale = content ? content.scale : width > 0 ? width / viewport.width : 0;
+  // Picking: one layer at a time is under the pointer or the arrow keys; picked layers keep a ring and a name.
+  const { pick } = props;
+  const [atLayer, setAtLayer] = useState<string | null>(null);
+  const [pickBoxes, setPickBoxes] = useState<readonly (MarkBox & Readonly<{ id: string; picked: boolean }>)[]>([]);
+  const [keyboard, setKeyboard] = useState(false);
+  const picked = pick?.selected;
+  const { ring } = props;
+  const ringLayer = ring?.layerId;
+  const ringLabel = ring?.label;
+  // Keyed on the part, not the object: a caller's fresh object each render must not redraw the rings.
+  const ringed = useMemo(() => (ringLayer ? [...(picked ?? []), { layerId: ringLayer, label: ringLabel ?? '' }] : picked),
+    [picked, ringLayer, ringLabel]);
+  const menuLayer = pick?.menu?.layerId;
+  useLayoutEffect(() => {
+    const renderer = rendererRef.current;
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!ringed || !renderer || !box) {
+      setPickBoxes((current) => (current.length ? [] : current));
+      return;
+    }
+    const ids = new Map(ringed.map(({ layerId, label }) => [layerId, label]));
+    const drawn = [...ids];
+    for (const id of new Set([atLayer, menuLayer])) if (id && !ids.has(id)) drawn.push([id, '']);
+    setPickBoxes(drawn.flatMap(([id, label]) => {
+      const rect = renderer.layerElement(id)?.getBoundingClientRect();
+      return rect ? [{ id, label, picked: ids.has(id), left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height }] : [];
+    }));
+  }, [ringed, atLayer, menuLayer, props.work, props.frameId, props.modeId, width]);
+  // Closing a part's menu leaves the keyboard on the design it came from.
+  const hadMenu = useRef(false);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (hadMenu.current && !menuLayer && box?.ownerDocument.activeElement === box?.ownerDocument.body) box?.focus({ preventScroll: true });
+    hadMenu.current = Boolean(menuLayer);
+  }, [menuLayer]);
+  const layerTree = props.work.frames[props.frameId]?.layerTree;
+  /** Arrow keys walk the drawn layers: in and out with Down and Up, along with Right and Left. */
+  const walk = (event: KeyboardEvent) => {
+    const renderer = rendererRef.current;
+    if (!pick || !layerTree || !renderer || event.target !== event.currentTarget) return;
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      if (atLayer) pick.onToggle(atLayer);
+      return;
+    }
+    if (!event.key.startsWith('Arrow')) return;
+    event.preventDefault();
+    setKeyboard(true);
+    const shown = (ids: readonly string[]) => ids.filter((id) => renderer.layerElement(id));
+    const childrenOf = (id: string) => {
+      const layer = layerTree.nodes[id];
+      return layer?.kind === 'element' ? shown(layer.children) : [];
+    };
+    if (!atLayer || !renderer.layerElement(atLayer)) return setAtLayer(shown(layerTree.roots)[0] ?? null);
+    const parent = Object.keys(layerTree.nodes).find((id) => childrenOf(id).includes(atLayer));
+    const siblings = parent ? childrenOf(parent) : shown(layerTree.roots);
+    const next = event.key === 'ArrowUp' ? parent
+      : event.key === 'ArrowDown' ? childrenOf(atLayer)[0]
+        : siblings[siblings.indexOf(atLayer) + (event.key === 'ArrowRight' ? 1 : -1)];
+    if (next) setAtLayer(next);
+  };
+  const atName = pick && keyboard && atLayer && layerTree?.nodes[atLayer]
+    ? `${designMixPart(props.work, props.frameId, atLayer, 0).name}${picked?.some(({ layerId }) => layerId === atLayer) ? ', selected' : ''}` : '';
+  const scale = content ? content.scale : width > 0 ? Math.min(1, width / viewport.width) : 0;
+  const left = content ? 0 : Math.max(0, Math.round((width - viewport.width) / 2));
   // Structural layout is the preview's own, so it draws the same in the card, Details and a proposal review.
   return (
-    <div ref={boxRef} className="dpc-preview" style={{ position: 'relative', overflow: 'hidden', width: '100%', height: props.height }}>
+    <div
+      ref={boxRef}
+      className={`dpc-preview${pick ? ' picking' : ''}`}
+      style={{ position: 'relative', overflow: 'hidden', width: '100%', height: props.height }}
+      {...(pick ? {
+        role: 'application',
+        tabIndex: 0,
+        'aria-label': pick.label,
+        onKeyDown: walk,
+        onPointerMove: (event) => {
+          if (event.pointerType === 'touch') return;
+          setKeyboard(false);
+          setAtLayer(rendererRef.current?.layerIdAt(event.nativeEvent) ?? null);
+        },
+        onPointerLeave: () => setAtLayer(null),
+        onBlur: () => setAtLayer(null),
+        onClick: (event) => {
+          // A press inside the open part menu is the menu's own.
+          if ((event.target as Element).closest('.dpc-pick')) return;
+          event.preventDefault();
+          const layerId = rendererRef.current?.layerIdAt(event.nativeEvent);
+          if (layerId) pick.onToggle(layerId);
+        },
+      } satisfies HTMLAttributes<HTMLDivElement> : {})}
+    >
       <div
         className="dpc-stage"
         style={{
           position: 'absolute',
-          left: 0,
+          left,
           top: 0,
           transformOrigin: '0 0',
           width: viewport.width,
@@ -276,13 +477,37 @@ export function DesignFramePreview(props: DesignPanelPreview & {
           style={{ width: viewport.width, height: viewport.height }}
         />
       </div>
+      {pickBoxes.map((box) => box.id === menuLayer && pick?.menu ? (
+        <span key={`menu-${box.id}`} className="dpc-pick on" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
+          <DesignMenu label={pick.menu.name} side="right" openOnMount onClose={pick.menu.onClose} triggerClassName="dpc-part" menuClassName="dpc-pmenu"
+            trigger={<>
+              <b style={box.top < 24 ? { top: 4 } : undefined}>{pick.menu.name}</b>
+              {pick.menu.locked ? <em style={box.top < 24 ? { top: 4 } : undefined}><DesignIcon name="lock" size={11} />Kept unchanged</em> : null}
+            </>}>
+            {pick.menu.children}
+          </DesignMenu>
+        </span>
+      ) : (
+        <span key={box.id} className={box.id === ringLayer ? 'dpc-pick ring' : box.picked ? 'dpc-pick' : 'dpc-pick at'}
+          style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
+          {box.label ? (
+            <b style={box.top < (box.id === ringLayer ? 26 : 12) ? { top: 4 } : undefined}>
+              {box.id === ringLayer ? null : <DesignIcon name="check" size={11} />}<span>{box.label}</span>
+            </b>
+          ) : null}
+        </span>
+      ))}
+      {pick ? <span className="dpc-sr" aria-live="polite">{atName}</span> : null}
       {markBoxes.map((mark) => {
         const left = mark.left - 3;
-        // The 18 px number straddles the ring's corner (CSS `.dpc-mark b`): slide it until all of it clears the cover.
-        const shift = props.markFloor ? Math.round(Math.max(0, Math.min(mark.width + 6, props.markFloor * width - left + 9))) : 0;
+        const top = mark.top - 3;
+        // The 18 px number straddles the ring's corner (CSS `.dpc-mark b`); at the design's edge it moves in to stay whole.
+        const inset = { ...(left < 11 ? { left: 2 - left } : {}), ...(top < 11 ? { top: 2 - top } : {}) };
+        // Under a comparison it slides until all of it clears the cover.
+        const shift = props.markFloor ? Math.round(Math.max(0, Math.min(mark.width + 6, props.markFloor * width - left - (inset.left ?? -9)))) : 0;
         return (
-          <span key={mark.label} className="dpc-mark" style={{ left, top: mark.top - 3, width: mark.width + 6, height: mark.height + 6 }}>
-            <b style={shift ? { transform: `translateX(${shift}px)` } : undefined}>{mark.label}</b>
+          <span key={mark.label} className="dpc-mark" style={{ left, top, width: mark.width + 6, height: mark.height + 6 }}>
+            <b style={{ ...inset, ...(shift ? { transform: `translateX(${shift}px)` } : {}) }}>{mark.label}</b>
           </span>
         );
       })}
@@ -290,40 +515,112 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   );
 }
 
+const NOTHING_PICKED: DesignPreviewPick['selected'] = [];
+
+/** A note's part on the design in view, numbered in the review's order; a note on a part it doesn't draw stays a plain note. */
+function designReviewNotes(review: DesignPanelReview, work: DesignWorkV1 | undefined, variant: DesignPanelVariant) {
+  let pins = 0;
+  return review.notes.map((note) => {
+    const at = note.anchor;
+    if (!at || !work || !variant.frameId || at.frameId !== variant.frameId || !work.frames[at.frameId]?.layerTree.nodes[at.nodeId]) {
+      return { note, part: null };
+    }
+    pins += 1;
+    return { note, part: { layerId: at.nodeId, name: designMixPart(work, at.frameId, at.nodeId, variant.index).name, number: pins } };
+  });
+}
+
+const changeCount = (count: number) => (count === 1 ? '1 change' : `${count} changes`);
+
 function VariantState({
   variant,
   onRetry,
+  onOpenAgain,
+  keepFrom,
 }: {
   variant: DesignPanelVariant;
   onRetry?: DesignPanelCardProps['onRetry'];
+  onOpenAgain?: DesignPanelCardProps['onOpenAgain'];
+  /** A failed round: improving goes on from the round before it. */
+  keepFrom?: Readonly<{ title: string; onPress: () => void }>;
 }) {
+  if (variant.status === 'queued') return <div className="dpc-state"><span>This design is next</span></div>;
+  if (variant.status === 'building' && variant.awaitingApproval)
+    return <div className="dpc-state"><span role="status">This design is drawn. Approve saving it to see it here.</span></div>;
   if (variant.status === 'building')
     return (
       <div className="dpc-state building" aria-busy="true">
-        <i className="edge" />
-        <span>
-          <i className="dce-spin" />
-          Drawing #{variant.index} {variant.title}…
-        </span>
+        <span role="status"><i className="dce-spin" />Drawing…</span>
       </div>
     );
+  const saved = variant.status === 'unopenable';
+  const again = saved ? onOpenAgain : onRetry;
   return (
     <div className="dpc-state failed" role="alert">
-      <DesignIcon name="alert" size={18} />
-      <span>
-        #{variant.index} {variant.title} could not be drawn.
-        {variant.error ? ` ${variant.error}` : ''}
-      </span>
-      {onRetry ? (
-        <button
-          type="button"
-          className="dce-btn secondary sm"
-          onClick={() => onRetry(variant.id)}
-        >
-          Retry
+      <DesignIcon name="alert" size={22} />
+      <b>{saved ? `${variant.title} was saved but couldn’t be opened` : `${variant.title} couldn’t be ${variant.reviewFailed ? 'reviewed' : 'drawn'}`}</b>
+      {variant.error ? <span>{variant.error}</span> : null}
+      {keepFrom && !saved ? (
+        <button type="button" className="dce-btn secondary" onClick={keepFrom.onPress}>
+          <DesignIcon name="improve" />
+          Keep improving from {keepFrom.title.toLowerCase()}
+        </button>
+      ) : again ? (
+        <button type="button" className="dce-btn secondary" onClick={() => again(variant.id)}>
+          <DesignIcon name="refresh" />
+          {saved ? `Open ${variant.title} again` : `Try ${variant.title} again`}
         </button>
       ) : null}
     </div>
+  );
+}
+
+/** "the Header from Three plans and the Price from Dark band" */
+function mixSentence(parts: readonly DesignMixPart[], variants: readonly DesignPanelVariant[]): string {
+  const named = parts.map(({ name, variantIndex }) =>
+    `the ${name} from ${variants.find(({ index }) => index === variantIndex)?.title ?? `#${variantIndex}`}`);
+  return named.length < 2 ? named.join('') : `${named.slice(0, -1).join(', ')} and ${named.at(-1)}`;
+}
+
+function CardMenu({ items }: {
+  items: readonly (Readonly<{ icon: DesignIconName; text: string; detail?: string; onPress: () => void; narrow?: boolean }> | null)[];
+}) {
+  const shown = items.filter((item) => item !== null);
+  if (!shown.length) return null;
+  return (
+    <span className={shown.every((item) => item.narrow) ? 'dpc-narrow' : undefined}>
+      <DesignOverflowMenu items={shown.map(({ narrow, ...item }) => (narrow ? { ...item, className: 'dpc-narrow' } : item))} />
+    </span>
+  );
+}
+
+const panelCardStylesheet = () => DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_SWITCH_CSS + DESIGN_PANEL_CARD_CSS;
+
+/** The card before it has variants to show: still loading its run, or why it can't show one. */
+export function DesignPanelCardStatus(props: Readonly<{
+  title: string;
+  appearance?: 'light' | 'dark';
+  tone: 'loading' | 'failed';
+  text: string;
+  heading?: string;
+  children?: ReactNode;
+}>) {
+  return (
+    <section className="dce dpc dpc-b norun" data-appearance={props.appearance} aria-label={props.title}>
+      <DesignStylesheet css={panelCardStylesheet()} />
+      {props.tone === 'loading' ? (
+        <div className="dpc-state building" aria-busy="true">
+          <span role="status"><i className="dce-spin" />{props.text}</span>
+        </div>
+      ) : (
+        <div className="dpc-state failed" role="alert">
+          <DesignIcon name="alert" size={22} />
+          {props.heading ? <b>{props.heading}</b> : null}
+          <span>{props.text}</span>
+          {props.children}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -334,138 +631,503 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     props.variants.find((variant) => variant.id === props.focusVariantId) ??
     props.variants[0];
   const counts = designMixCounts(props.mixParts ?? []);
-  const mixing = (props.mixParts?.length ?? 0) > 0;
-  if (!focus) return null;
-  const focusWork = focus.work ?? props.work;
+  // A design that was still being drawn when the card first showed it fades in once, where its wait was.
+  const waited = useRef(new Set<string>());
+  for (const { id, status } of props.variants) if (status === 'queued' || status === 'building') waited.current.add(id);
+  const arrived = Boolean(focus?.status === 'ready' && waited.current.has(focus.id));
+  const baseId = useId();
+  const focusWork = focus?.work ?? props.work;
   const light = focusWork?.themeModes.find((mode) => mode.kind === 'light');
   const dark = focusWork?.themeModes.find((mode) => mode.kind === 'dark');
   const modeId = (work: DesignWorkV1): string | null =>
     work.themeModes.find((mode) => mode.kind === modeKind)?.id ?? work.themeModes[0]?.id ?? null;
   const selectedMode = focusWork ? modeId(focusWork) : null;
+  // Parts picked on the design in view keep their ring while the person moves between tabs.
+  const pickedHere = useMemo(() => (props.mixParts ?? [])
+    .filter((part) => part.variantIndex === focus?.index && part.frameId === focus.frameId)
+    .map((part) => ({ layerId: part.layerId, label: `${part.name} · ${focus!.title}` })), [props.mixParts, focus]);
+  // A press that swaps the foot keeps the keyboard where the person is working: the picker, the preview's tab, or back.
+  const [part, setPart] = useState<Readonly<{ variantId: string; part: DesignMixPart }> | null>(null);
+  // The review note whose part is shown, and whether a phone shows all the notes.
+  const [shownNote, setShownNote] = useState<Readonly<{ variantId: string; noteId: string }> | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const cardRef = useRef<HTMLElement>(null);
+  const phase = props.mix ? 'mix' : props.selecting ? 'selecting' : 'ready';
+  const shownPhase = useRef(phase);
+  useLayoutEffect(() => {
+    if (shownPhase.current === phase) return;
+    shownPhase.current = phase;
+    const card = cardRef.current;
+    if (!card?.ownerDocument.hasFocus()) return;
+    card.querySelector<HTMLElement>(phase === 'mix' ? '.dpc-tabs .on' : phase === 'selecting' ? '.dpc-preview' : '.dpc-acts .parts')
+      ?.focus({ preventScroll: true });
+  }, [phase]);
+  // On a phone the tabs scroll; the one in view is always the one on show.
+  const tabInView = props.mix ? 'mix' : focus?.id;
+  useLayoutEffect(() => {
+    const tab = cardRef.current?.querySelector<HTMLElement>('.dpc-tabs .on');
+    const strip = tab?.parentElement;
+    if (!tab || !strip || strip.scrollWidth <= strip.clientWidth) return;
+    const from = tab.offsetLeft - strip.offsetLeft;
+    if (from < strip.scrollLeft) strip.scrollLeft = from;
+    else if (from + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = from + tab.offsetWidth - strip.clientWidth;
+  }, [tabInView, props.mixParts]);
+  const stylesheet = <DesignStylesheet css={panelCardStylesheet()} />;
+  if (props.tooLarge) {
+    return (
+      <DesignPanelCardStatus title={props.title} appearance={props.appearance} tone="failed"
+        heading="These parts are too large to explore from" text="Nothing was drawn. Use fewer parts, or Mix them exactly in the first card.">
+        <button type="button" className="dce-btn secondary" onClick={props.tooLarge.onChangeParts}>
+          <DesignIcon name="parts" />
+          Change parts
+        </button>
+      </DesignPanelCardStatus>
+    );
+  }
+
+  if (!focus) return null;
   const count = (index: number) =>
     counts.get(index) ? (
       <em className="dce-count">{counts.get(index)}</em>
     ) : null;
 
+  const explore = props.explore;
+  const drawing = props.variants.some(({ status }) => status === 'queued' || status === 'building');
+  const restoring = [
+    props.onRegenerate && !drawing ? { icon: 'regenerate' as const, text: 'Regenerate', onPress: props.onRegenerate } : null,
+    props.onRestoreTurn ? { icon: 'restore' as const, text: 'Restore turn', onPress: props.onRestoreTurn } : null,
+  ];
+
   if (props.density === 'B') {
-    return (
-      <section className="dce dpc dpc-b" aria-label={props.title}>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_PANEL_CARD_CSS} />
-        <header className="dpc-head">
-          <div className="dpc-tabs" role="tablist" aria-label="Variants">
-            {props.variants.map((variant) => (
-              <button
-                key={variant.id}
-                type="button"
-                role="tab"
-                aria-selected={variant.id === focus.id}
-                className={variant.id === focus.id ? 'on' : ''}
-                onClick={() => props.onFocusVariant(variant.id)}
-              >
-                {variant.status === 'building' ? (
-                  <i className="dce-spin" />
-                ) : variant.status === 'failed' ? (
-                  <DesignIcon name="alert" size={13} className="bad" />
-                ) : null}
-                <span>{variant.title}</span>{' '}
-                <small>#{variant.index}</small>
-                {count(variant.index)}
+    const { mix, selecting, stale } = props;
+    // A first round has nothing to tell apart: the round reference appears from round 2 on.
+    const round = props.round && props.round.number > 1 ? props.round : undefined;
+    const ready = focus.status === 'ready';
+    const parts = props.mixParts ?? [];
+    const refinement = focus.refinement;
+    // A phone shows the whole design at its own shape, before and after it is drawn, instead of a tall box half empty.
+    const drawn = props.variants.find(({ work, frameId }) => frameId && (work ?? props.work));
+    const drawnWork = mix?.work ?? drawn?.work ?? props.work;
+    const drawnFrame = mix?.frameId ?? drawn?.frameId;
+    const shape = drawnWork && drawnFrame ? designPreviewViewport(drawnWork, drawnFrame, true) : { width: 1280, height: 720 };
+    const { rounds } = props;
+    const tabName = (variant: DesignPanelVariant) =>
+      rounds ? variant.title : variant.status === 'queued' ? 'Next' : variant.status === 'building' ? variant.awaitingApproval ? 'Drawn' : 'Drawing…' : variant.title;
+    // "Variant 2" already carries its number; only a hypothesis name gets the `#N` beside it.
+    const numbered = (variant: DesignPanelVariant) => !rounds && tabName(variant) !== `Variant ${variant.index}`;
+    const pickTab = (variantId: string) => {
+      mix?.onBack();
+      props.onFocusVariant(variantId);
+    };
+    const moveTab = (event: KeyboardEvent<HTMLDivElement>) => {
+      const last = props.variants.length - (mix ? 0 : 1);
+      const at = mix ? last : props.variants.findIndex(({ id }) => id === focus.id);
+      const next = event.key === 'ArrowRight' ? (at + 1) % (last + 1) : event.key === 'ArrowLeft' ? (at + last) % (last + 1)
+        : event.key === 'Home' ? 0 : event.key === 'End' ? last : -1;
+      const to = props.variants[next];
+      if (!to) return;
+      event.preventDefault();
+      event.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')[next]?.focus();
+      pickTab(to.id);
+    };
+    const button = (text: string, look: string, icon: DesignIconName | null, onPress: () => void, disabled = false) => (
+      <button type="button" className={`dce-btn ${look}`} disabled={disabled} onClick={onPress}>
+        {icon ? <DesignIcon name={icon} /> : null}
+        <span className="lb">{text}</span>
+      </button>
+    );
+
+    let row: ReactNode = null;
+    if (mix) {
+      row = <p className="t"><b>{mix.destination}</b> with {mixSentence(mix.parts, props.variants)}.</p>;
+    } else if (selecting?.refusal) {
+      const { part, reason, onRemove } = selecting.refusal;
+      row = (
+        <>
+          <p className="t" role="alert"><DesignIcon name="alert" size={13} className="warn" /><b>The {part} can’t be copied.</b> {reason}</p>
+          <button type="button" className="dpc-link" onClick={onRemove}>Remove {part}</button>
+        </>
+      );
+    } else if (selecting) {
+      row = counts.size === 1 ? (
+        <p className="t">Select a part of another design to <b>Mix</b> them, or <b>Explore again</b> from what you have.</p>
+      ) : parts.length ? (
+        <p className="t">
+          <b>Mix</b> copies these exact parts<span className="dpc-wide"> into one design, with a preview first</span>.{' '}
+          <b>Explore again</b> uses them as inspiration<span className="dpc-wide"> for a new round</span>.
+        </p>
+      ) : <p className="t">Select a part of any design.</p>;
+    } else {
+      const own = refinement ? (refinement.showing === 'refined' ? `Your refinement · revision ${refinement.revision}` : 'As drawn') : '';
+      row = focus.hypothesis || own || round || drawing
+        ? <p className="t" id={`${baseId}-why`}>{own ? <b className="own">{own}</b> : null}{focus.hypothesis}</p> : null;
+    }
+
+    const review = mix || selecting ? undefined : focus.review;
+    const notes = review ? designReviewNotes(review, focusWork, focus) : [];
+    const shown = shownNote?.variantId === focus.id ? notes.find(({ note, part }) => part && note.id === shownNote.noteId)?.part : undefined;
+    const keepImproving = props.onKeepImproving && !rounds?.running ? () => props.onKeepImproving!(focus.id) : undefined;
+    let reviewBlock: ReactNode = null;
+    if (review) {
+      const meta = [rounds ? focus.title.toLowerCase() : null, review.basis === 'structure' ? 'structure only' : rounds ? null
+        : notes.length === 1 ? '1 note' : notes.length ? `${notes.length} notes` : 'no notes'].filter(Boolean).join(' · ');
+      const line = review.verdict ?? (review.basis === 'structure'
+        ? `No renderer was available${review.machine ? ` on ${review.machine}` : ''}, so it read the markup, not the rendering.` : null);
+      const more = notes.length - 1;
+      reviewBlock = (
+        <div className={`dpc-rvw${notesOpen ? ' open' : ''}`} role="group" aria-label="Design review">
+          <div className="hd">
+            <DesignIcon name="comment" size={13} />
+            <b>Design review</b>
+            {meta ? <span className="m">{rounds ? <span className="dpc-narrow">{rounds.name} · </span> : null}{meta}</span> : null}
+            <span className="sp" />
+            {keepImproving ? (
+              <button type="button" className="dpc-link keep" onClick={keepImproving}>
+                <DesignIcon name="improve" size={13} />
+                {rounds ? <><span className="dpc-wide">Keep improving from here</span><span className="dpc-narrow">Keep improving</span></> : 'Keep improving'}
               </button>
-            ))}
+            ) : null}
           </div>
+          {line ? <p className="vd">{line}</p> : null}
+          {notes.length ? (
+            <ol className="ns" onKeyDown={(event) => { if (event.key === 'Escape' && shown) { event.stopPropagation(); setShownNote(null); } }}>
+              {notes.map(({ note, part: pin }, at) => {
+                const on = pin !== null && pin === shown;
+                return (
+                  <li key={note.id} className={at ? 'rest' : undefined}>
+                    {pin ? (
+                      <button type="button" className={`dpc-note pin${on ? ' on' : ''}`} aria-pressed={on} aria-label={`Show ${pin.name}: ${note.text}`}
+                        onClick={() => setShownNote(on ? null : { variantId: focus.id, noteId: note.id })}>
+                        <span className="n">{pin.number}</span>
+                        <span className="x"><b>{pin.name}</b>{note.text}</span>
+                      </button>
+                    ) : (
+                      <span className="dpc-note"><span className="n dot" /><span className="x">{note.text}</span></span>
+                    )}
+                  </li>
+                );
+              })}
+              {more > 0 ? (
+                <li className="dpc-more">
+                  <button type="button" className="dpc-link" onClick={() => setNotesOpen(true)}>{more === 1 ? '1 more note' : `${more} more notes`}</button>
+                </li>
+              ) : null}
+            </ol>
+          ) : null}
+        </div>
+      );
+    }
+
+    let foot: ReactNode;
+    if (mix) {
+      foot = (
+        <div key="mix" className="dpc-acts mix">
+          {button('Back to parts', 'ghost back', 'back', mix.onBack, mix.busy)}
           <span className="sp" />
-          {light && dark ? (
-            <div
-              className="dce-dir"
-              role="radiogroup"
-              aria-label="Preview mode"
-            >
+          {mix.onApply ? button(`Apply to ${mix.destination}`, 'secondary', null, mix.onApply, mix.busy) : null}
+          {button(mix.outcome === 'proposed' ? 'Review' : 'Implement', 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
+        </div>
+      );
+    } else if (selecting) {
+      // Mix needs two designs; when it was refused, Explore again is the way on.
+      const canMix = counts.size > 1 && !selecting.refusal;
+      foot = (
+        <div key="selecting" className={`dpc-acts selecting${selecting.refusal ? ' refused' : ''}`}>
+          <button type="button" className="dce-btn pressed" aria-pressed="true" onClick={selecting.onCancel}>
+            <DesignIcon name="parts" />
+            Select parts
+            {parts.length ? <em className="dce-count">{parts.length}</em> : null}
+          </button>
+          <span className="sp" />
+          {button('Cancel', 'ghost', null, selecting.onCancel)}
+          {button('Explore again', `${selecting.refusal ? 'primary' : 'secondary'} again`, 'compass', selecting.onExplore, !parts.length)}
+          {button('Mix', `${selecting.refusal ? 'secondary' : 'primary'} mix`, 'mix', selecting.onMix, !canMix)}
+        </div>
+      );
+    } else if (stale) {
+      foot = (
+        <div key="stale" className="dpc-acts stale">
+          <span className="why" role="status">
+            <DesignIcon name="history" size={15} />
+            <span><b>This design changed since you reviewed it</b>{stale.detail ? <em>{stale.detail}</em> : null}</span>
+          </span>
+          <span className="sp" />
+          {button('Cancel', 'ghost', null, stale.onCancel)}
+          {button('Refine latest', 'primary', 'sparkle', stale.onRefineLatest)}
+        </div>
+      );
+    } else if (rounds?.running) {
+      foot = (
+        <div className="dpc-acts">
+          <span className="count run" role="status"><i className="dce-spin" />{rounds.running.text}</span>
+          <span className="sp" />
+          {button('Stop', 'secondary', 'stop', rounds.running.onStop)}
+        </div>
+      );
+    } else if (drawing && !ready) {
+      foot = (
+        <div className="dpc-acts">
+          <span className="count" role="status">{props.variants.filter(({ status }) => status === 'ready').length} of {props.variants.length} ready</span>
+          <span className="sp" />
+          {props.onStop ? button('Stop', 'secondary', 'stop', props.onStop) : null}
+        </div>
+      );
+    } else {
+      const { onRefine } = props;
+      foot = (
+        <div className="dpc-acts">
+          {onRefine ? button('Refine', 'secondary', 'sparkle', () => onRefine(focus.id), !ready) : null}
+          {props.onSelectToMix ? button('Select parts', 'ghost parts', 'parts', () => props.onSelectToMix!(), !ready) : null}
+          <span className="sp" />
+          <CardMenu items={[
+            keepImproving ? { icon: 'improve', text: 'Keep improving…', detail: 'Judged rounds on any model, in the background', onPress: keepImproving } : null,
+            ready && props.onFeedback ? { icon: 'comment', text: 'Feedback', onPress: () => props.onFeedback!(focus.id) } : null,
+            light && dark ? {
+              icon: selectedMode === dark.id ? 'sun' : 'moon', narrow: true,
+              text: selectedMode === dark.id ? `Show ${light.name}` : `Show ${dark.name}`,
+              onPress: () => setModeKind(selectedMode === dark.id ? 'light' : 'dark'),
+            } : null,
+            drawing && props.onStop ? { icon: 'stop', text: 'Stop drawing', onPress: props.onStop } : null,
+            ...restoring,
+          ]} />
+          {rounds && ready ? <span className="dpc-sends dpc-wide">Sends {focus.title.toLowerCase()}</span> : null}
+          {button('Implement', 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
+        </div>
+      );
+    }
+
+    // A round that failed: improving goes on from the last round before it that was drawn.
+    const kept = rounds && focus.status === 'failed' && props.onKeepImproving
+      ? props.variants.slice(0, props.variants.indexOf(focus)).reverse().find(({ status }) => status === 'ready') : undefined;
+    const keepFrom = kept ? { title: kept.title, onPress: () => props.onKeepImproving!(kept.id) } : undefined;
+    const partOf = (layerId: string) =>
+      focusWork && focus.frameId ? designMixPart(focusWork, focus.frameId, layerId, focus.index) : null;
+    const { onSelectToMix, onLockPart, onFeedbackPart } = props;
+    const pressed = !selecting && part?.variantId === focus.id ? part.part : null;
+    const lockFrame = pressed ? focusWork?.frames[pressed.frameId] : undefined;
+    const locked = Boolean(lockFrame && designLayerLockFor(lockFrame.layerTree, pressed!.layerId));
+    const menuRow = (icon: DesignIconName, text: string, close: () => void, onPress: () => void) => (
+      <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onPress(); }}>
+        <DesignIcon name={icon} size={16} /><span className="t">{text}</span>
+      </button>
+    );
+    const pick = selecting ? selecting.onToggle ? {
+      label: `Parts of ${focus.title}. Arrow keys move between parts, Space selects.`,
+      selected: pickedHere,
+      onToggle: (layerId: string) => {
+        const toggled = partOf(layerId);
+        if (toggled) selecting.onToggle?.(toggled);
+      },
+    } satisfies DesignPreviewPick : undefined : onLockPart || onFeedbackPart ? {
+      label: `${focus.title}. Arrow keys move between parts, Enter opens a part’s menu.`,
+      selected: NOTHING_PICKED,
+      onToggle: (layerId: string) => {
+        const next = partOf(layerId);
+        if (next) setPart({ variantId: focus.id, part: next });
+      },
+      ...(pressed ? { menu: {
+        layerId: pressed.layerId,
+        name: pressed.name,
+        locked,
+        onClose: () => setPart(null),
+        children: (close: () => void) => (
+          <>
+            <div className="dpc-pmh"><b>{pressed.name}</b><span>{focus.title}</span></div>
+            {onFeedbackPart ? menuRow('sparkle', 'Ask the agent about this', close, () => onFeedbackPart(focus.id, pressed, 'agent')) : null}
+            {onSelectToMix ? menuRow('parts', 'Select this part', close, () => onSelectToMix(pressed)) : null}
+            {onFeedbackPart ? menuRow('comment', 'Comment', close, () => onFeedbackPart(focus.id, pressed, 'discussion')) : null}
+            {onLockPart ? (
+              <>
+                <i className="dce-hr" />
+                <div className="dpc-keep">
+                  <DesignIcon name="lock" size={16} />
+                  <span><b>Keep unchanged</b><em>Direct edits and agent proposals can’t change it. Theme and token changes still flow through it.</em></span>
+                  <DesignSwitch name="Keep unchanged" on={locked} onFlip={() => { close(); onLockPart(focus.id, pressed, !locked); }} />
+                </div>
+              </>
+            ) : null}
+          </>
+        ),
+      } } : {}),
+    } satisfies DesignPreviewPick : undefined;
+
+    return (
+      <>
+        {rounds?.started ? (
+          <div className="dce dpc-below above">
+            <DesignIcon name="improve" size={14} />
+            <span><b>{rounds.started.text}</b> · {rounds.started.detail}</span>
+          </div>
+        ) : null}
+        <section ref={cardRef} className="dce dpc dpc-b" data-appearance={props.appearance} aria-label={props.title}>
+          {stylesheet}
+          <header className="dpc-head">
+            {rounds ? <span className="dpc-name dpc-wide"><DesignIcon name="pen" size={15} /><b>{rounds.name}</b><i /></span> : null}
+            <div className="dpc-tabs" role="tablist" aria-label={rounds ? `Rounds of ${rounds.name}` : 'Designs'} onKeyDown={moveTab}>
+              {props.variants.map((variant) => {
+                const on = !mix && variant.id === focus.id;
+                return (
+                  <button
+                    key={variant.id}
+                    type="button"
+                    role="tab"
+                    id={`${baseId}-tab-${variant.id}`}
+                    aria-selected={on}
+                    aria-controls={`${baseId}-panel`}
+                    aria-label={`${tabName(variant)}${numbered(variant) ? ` #${variant.index}` : ''}${variant.status === 'failed' ? `, couldn’t be ${variant.reviewFailed ? 'reviewed' : 'drawn'}` : variant.status === 'unopenable' ? ', couldn’t be opened' : ''}${counts.get(variant.index) ? `, ${counts.get(variant.index)} selected` : ''}`}
+                    aria-describedby={on && focus.hypothesis ? `${baseId}-why` : undefined}
+                    tabIndex={on ? 0 : -1}
+                    className={`${on ? 'on' : ''}${variant.status === 'queued' ? ' next' : ''}`}
+                    onClick={() => pickTab(variant.id)}
+                  >
+                    {variant.status === 'building' && !variant.awaitingApproval ? (
+                      <i className="dce-spin" />
+                    ) : variant.status === 'failed' || variant.status === 'unopenable' ? (
+                      <DesignIcon name="alert" size={14} className="bad" />
+                    ) : null}
+                    <span title={tabName(variant)}>{tabName(variant)}</span>
+                    {numbered(variant) ? <>{' '}<small>#{variant.index}</small></> : null}
+                    {mix ? null : count(variant.index)}
+                  </button>
+                );
+              })}
+              {mix ? (
+                <button type="button" role="tab" id={`${baseId}-tab-mix`} aria-selected="true" aria-controls={`${baseId}-panel`} tabIndex={0} className="on">
+                  <DesignIcon name="mix" size={14} />
+                  <span>Mix</span>
+                  <em className="dce-count">{mix.outcome === 'applied' ? 'Applied' : 'Preview'}</em>
+                </button>
+              ) : null}
+            </div>
+            <span className="sp" />
+            {light && dark ? (
+              <div className="dce-dir dpc-wide" role="radiogroup" aria-label="Preview mode">
+                {([[light, 'sun', 'light'], [dark, 'moon', 'dark']] as const).map(([mode, icon, kind]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedMode === mode.id}
+                    aria-label={mode.name}
+                    className={selectedMode === mode.id ? 'on' : ''}
+                    onClick={() => setModeKind(kind)}
+                  >
+                    <DesignIcon name={icon} />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {mix ? null : (
               <button
                 type="button"
-                role="radio"
-                aria-checked={selectedMode === light.id}
-                aria-label={light.name}
-                className={selectedMode === light.id ? 'on' : ''}
-                onClick={() => setModeKind('light')}
+                className="dce-btn ghost details"
+                aria-label="Open in Details"
+                title="Open in Details"
+                disabled={!ready}
+                onClick={() => props.onOpenInDetails(focus.id)}
               >
-                <DesignIcon name="sun" />
+                <DesignIcon name="inspector" />
+                <span className="dpc-wide">Open in Details</span>
               </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selectedMode === dark.id}
-                aria-label={dark.name}
-                className={selectedMode === dark.id ? 'on' : ''}
-                onClick={() => setModeKind('dark')}
-              >
-                <DesignIcon name="moon" />
-              </button>
+            )}
+          </header>
+          {row || round ? (
+            <div className={`dpc-why${selecting?.refusal ? ' refusal' : ''}`}>
+              {row}
+              {round && !mix && !selecting ? (
+                <span className="round">
+                  <b>Round {round.number}</b>
+                </span>
+              ) : null}
             </div>
           ) : null}
-          <button
-            type="button"
-            className="dce-btn ghost"
-            disabled={focus.status !== 'ready'}
-            onClick={() => props.onOpenInDetails(focus.id)}
+          {reviewBlock}
+          <div
+            className="dpc-live"
+            role="tabpanel"
+            id={`${baseId}-panel`}
+            aria-labelledby={`${baseId}-tab-${mix ? 'mix' : focus.id}`}
+            style={{ height: DESIGN_PANEL_CARD_PREVIEW_HEIGHT, '--dpc-shape': shape.height / shape.width } as CSSProperties}
           >
-            <DesignIcon name="inspector" />
-            Open in Details
-          </button>
-        </header>
-        <div
-          className="dpc-live"
-          style={{ height: DESIGN_PANEL_CARD_PREVIEW_HEIGHT }}
-        >
-          {focus.status === 'ready' && focusWork && focus.frameId ? (
-            <DesignFramePreview
-              work={focusWork}
-              frameId={focus.frameId}
-              modeId={selectedMode}
-              height={DESIGN_PANEL_CARD_PREVIEW_HEIGHT}
-              resolveAsset={focus.resolveAsset ?? props.resolveAsset}
-              fonts={focus.fonts}
-            />
-          ) : (
-            <VariantState variant={focus} onRetry={props.onRetry} />
-          )}
-        </div>
-        <footer className="dpc-foot">
-          {props.onSelectToMix ? (
-            <button type="button" className="dce-btn ghost" disabled={focus.status !== 'ready'} onClick={props.onSelectToMix}>
-              <DesignIcon name="mix" />
-              {mixing ? `Mixing ${props.mixParts!.length} parts` : 'Select to Mix'}
+            {mix ? (
+              <>
+                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work)} height={DESIGN_PANEL_CARD_PREVIEW_HEIGHT} reflow
+                  resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
+                {mix.outcome ? (
+                  <span className="dpc-ribbon" role="status">
+                    <DesignIcon name={mix.outcome === 'applied' ? 'checkCircle' : 'history'} size={13} className={mix.outcome === 'applied' ? 'done' : undefined} />
+                    {mix.outcome === 'applied' ? 'Applied' : 'Awaiting acceptance'}
+                  </span>
+                ) : <span className="dpc-ribbon">Preview · not saved</span>}
+              </>
+            ) : ready && focusWork && focus.frameId ? (
+              <div className={arrived ? 'dpc-arrive' : undefined} onAnimationEnd={() => waited.current.delete(focus.id)}>
+                <DesignFramePreview
+                  work={focusWork}
+                  frameId={focus.frameId}
+                  modeId={selectedMode}
+                  height={DESIGN_PANEL_CARD_PREVIEW_HEIGHT}
+                  reflow
+                  resolveAsset={focus.resolveAsset ?? props.resolveAsset}
+                  fonts={focus.fonts}
+                  pick={pick}
+                  ring={shown ? { layerId: shown.layerId, label: shown.name } : undefined}
+                />
+              </div>
+            ) : (
+              <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom} />
+            )}
+          </div>
+          <footer className="dpc-foot">{foot}</footer>
+        </section>
+        {explore && !mix && !selecting && !drawing ? (
+          <div className={`dce dpc-below${explore.active ? ' active' : ''}`}>
+            {props.variants.length > 1 ? <span>None of these?</span> : null}
+            <button type="button" className="dpc-link" aria-pressed={explore.active} onClick={explore.onOpen}>
+              <DesignIcon name="compass" size={14} />
+              Explore other approaches
             </button>
-          ) : null}
-          {props.onRegenerate ? (
-            <button type="button" className="dce-btn ghost" onClick={props.onRegenerate}>
-              <DesignIcon name="regenerate" />
-              Regenerate
-            </button>
-          ) : null}
-          {props.onRestoreTurn ? (
-            <button type="button" className="dce-btn ghost" onClick={props.onRestoreTurn}>
-              <DesignIcon name="restore" />
-              Restore turn
-            </button>
-          ) : null}
-          <span className="sp" />
-          <button
-            type="button"
-            className="dce-btn primary"
-            disabled={focus.status !== 'ready'}
-            onClick={() => props.onImplement(focus.id)}
-          >
-            <DesignIcon name="implement" />
-            Implement #{focus.index}
-          </button>
-        </footer>
-      </section>
+          </div>
+        ) : null}
+        {refinement && !mix && !selecting ? (
+          <div className="dce dpc-below">
+            <DesignIcon name="checkCircle" size={14} className="done" />
+            <span>
+              <b>You refined {focus.title}</b> · revision {refinement.revision}
+              {refinement.changes ? ` · ${changeCount(refinement.changes)} accepted` : ''}
+            </span>
+            {props.onShowDrawn ? (
+              <button type="button" className="dpc-link end" onClick={() => props.onShowDrawn!(focus.id, refinement.showing === 'refined')}>
+                {refinement.showing === 'refined' ? 'As drawn' : 'Your refinement'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {rounds?.ended ? (
+          <div className="dce dpc-below" role="status">
+            <DesignIcon name={rounds.ended.tone === 'done' ? 'checkCircle' : rounds.ended.tone === 'stopped' ? 'stop' : 'alert'} size={14}
+              className={rounds.ended.tone === 'done' ? 'done' : rounds.ended.tone === 'failed' ? 'failed' : undefined} />
+            <span><b>{rounds.ended.text}</b>{rounds.ended.detail ? ` · ${rounds.ended.detail}` : ''}</span>
+          </div>
+        ) : null}
+        {props.notice ? (
+          <div className="dce dpc-below" role={props.notice.tone === 'failed' ? 'alert' : 'status'}>
+            {props.notice.tone !== 'waiting' ? (
+              <DesignIcon name={props.notice.tone === 'failed' ? 'alert' : 'checkCircle'} size={14} className={props.notice.tone} />
+            ) : null}
+            <span>{props.notice.text}</span>
+            {props.notice.action ? (
+              <button type="button" className="dpc-link" onClick={props.notice.action.onPress}>{props.notice.action.label}</button>
+            ) : null}
+          </div>
+        ) : null}
+      </>
     );
   }
 
   return (
-    <section className="dce dpc dpc-a" aria-label={props.title}>
-      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_PANEL_CARD_CSS} />
+    <section className="dce dpc dpc-a" data-appearance={props.appearance} aria-label={props.title}>
+      {stylesheet}
       <header className="dpc-fold">
         <DesignIcon name="component" size={15} />
         <b>{props.title}</b>
@@ -480,8 +1142,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               key={variant.id}
               type="button"
               role="listitem"
-              className={`dpc-thumb${props.inDetails && variant.id === focus.id ? ' on' : ''}`}
-              aria-label={`Open #${variant.index} ${variant.title} in Details`}
+              className="dpc-thumb"
+              aria-label={`Open ${variant.title} in Details`}
               disabled={variant.status !== 'ready'}
               onClick={() => props.onOpenInDetails(variant.id)}
             >
@@ -508,81 +1170,203 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           );
         })}
       </div>
-      <footer className="dpc-foot a">
-        <button
-          type="button"
-          className={`dce-btn ${props.inDetails ? 'pressed' : 'secondary'}`}
-          aria-pressed={props.inDetails}
-          disabled={focus.status !== 'ready'}
-          onClick={() => props.onOpenInDetails(focus.id)}
-        >
-          <DesignIcon name="inspector" />
-          {props.inDetails ? 'In Details' : 'Open in Details'}
-        </button>
-        {mixing ? (
-          <span className="dpc-mixing">
-            Mixing {props.mixParts!.length} parts
-          </span>
-        ) : (
-          <button
-            type="button"
-            className="dce-btn ghost"
-            disabled={focus.status !== 'ready'}
-            onClick={() => props.onImplement(focus.id)}
-          >
-            <DesignIcon name="implement" />
-            Implement #{focus.index}
-          </button>
-        )}
-        <span className="sp" />
-        {props.onRegenerate ? (
-          <button type="button" className="dce-ib" aria-label="Regenerate" title="Regenerate" onClick={props.onRegenerate}>
-            <DesignIcon name="regenerate" />
-          </button>
-        ) : null}
-        {props.onRestoreTurn ? (
-          <button type="button" className="dce-ib" aria-label="More" title="More" onClick={props.onRestoreTurn}>
-            <DesignIcon name="more" />
-          </button>
-        ) : null}
-      </footer>
     </section>
   );
 }
 
 export const DESIGN_PANEL_CARD_CSS = `
-.dce.dpc{height:auto;overflow:visible;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-border);background:var(--dce-base)}
+.dce.dpc{height:auto;overflow:visible;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-border);background:var(--dce-base);container-type:inline-size}
 .dpc .sp{flex:1}
-.dpc-head{display:flex;align-items:center;gap:8px;height:44px;padding:0 10px 0 8px}
-.dpc-tabs{display:flex;gap:2px}
-.dpc-tabs button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);color:var(--dce-text2)}
-.dpc-tabs small{font-size:var(--dce-micro-size);color:var(--dce-text2)}
+.dpc-narrow{display:none}
+.dpc-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dpc-head{display:flex;align-items:center;gap:8px;height:44px;padding:0 8px 0 6px}
+.dpc-tabs{display:flex;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.dpc-tabs button{position:relative;display:inline-flex;flex:none;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-body-size);line-height:var(--dce-body-line);font-weight:var(--dce-medium);color:var(--dce-text2);white-space:nowrap}
+.dpc-tabs button>span{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dpc-tabs small{margin-left:-3px;font-size:var(--dce-micro-size);font-weight:var(--dce-regular);color:var(--dce-text2);font-variant-numeric:tabular-nums}
 .dpc-tabs button:hover{color:var(--dce-text)}
 .dpc-tabs button.on{background:var(--dce-row-sel);color:var(--dce-text);font-weight:var(--dce-semi)}
-.dpc-tabs .bad{color:var(--happier-plugin-color-danger,#E5484D)}
-.dpc-head .dce-btn{height:30px;padding:0 8px}
-.dpc-live{position:relative;overflow:hidden;background:var(--dce-canvas);border-top:1px solid var(--dce-divider);border-bottom:1px solid var(--dce-divider)}
+.dpc-tabs button.next{color:var(--dce-text3)}
+.dpc-tabs button:focus-visible{outline-offset:-2px}
+.dpc-tabs .dce-count{margin-left:0}
+.dpc .bad,.dpc-below .failed{color:var(--happier-plugin-color-danger,#E5484D)}
+.dpc .dce-btn{font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
+.dpc-head .dce-btn{position:relative;flex:none;height:30px;padding:0 8px;color:var(--dce-text2)}
+.dpc-head .dce-dir{flex:none}
+.dpc-why{display:flex;align-items:baseline;gap:12px;min-height:26px;padding:0 14px 10px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dpc-why .t{flex:1;min-width:0;margin:0;text-wrap:pretty}
+.dpc-why .t b{color:var(--dce-text);font-weight:var(--dce-medium)}
+.dpc-why .own{margin-right:10px}
+.dpc-why .review b{display:block}
+.dpc-why .t svg{display:inline-block;vertical-align:-2px;margin-right:6px}
+.dpc .warn{color:var(--happier-plugin-color-attention,#C77700)}
+.dpc-why.refusal .dpc-link{flex:none}
+.dpc-why .round{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dpc-why .round b{color:var(--dce-text2);font-weight:var(--dce-medium)}
+.dpc-why .round i{font-style:normal}
+.dpc-name{display:inline-flex;flex:none;align-items:center;gap:6px;padding:0 0 0 8px;white-space:nowrap}
+.dpc-name svg{color:var(--dce-text2)}
+.dpc-name b{font-size:var(--dce-body-size);font-weight:var(--dce-semi);color:var(--dce-text)}
+.dpc-name i{width:1px;height:16px;margin:0 4px 0 6px;background:var(--dce-divider)}
+.dpc-rvw{display:flex;flex-direction:column;gap:4px;padding:0 14px 12px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dpc-rvw .hd{display:flex;align-items:center;gap:6px;min-height:20px}
+.dpc-rvw .hd>svg{flex:none}
+.dpc-rvw .hd b{color:var(--dce-text);font-weight:var(--dce-medium)}
+.dpc-rvw .hd .m{color:var(--dce-text3);font-variant-numeric:tabular-nums}
+.dpc-rvw .hd .m::before{content:'·';margin-right:6px}
+.dpc-rvw .keep{white-space:nowrap}
+.dpc-rvw .vd{margin:0;color:var(--dce-text);text-wrap:pretty}
+.dpc-rvw .ns{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.dpc-note{display:flex;align-items:flex-start;gap:8px;box-sizing:border-box;width:calc(100% + 12px);margin:0 -6px;padding:2px 6px;border-radius:6px;font:inherit;color:inherit;text-align:left;text-wrap:pretty}
+.dpc-note.pin{cursor:pointer}
+.dpc-note.pin:hover{background:var(--dce-row-sel)}
+.dpc-note.on{background:color-mix(in srgb,var(--dce-sel) 12%,transparent)}
+.dpc-note .n{flex:none;display:grid;place-items:center;width:16px;height:16px;margin-top:1px;border-radius:8px;background:var(--dce-text);color:var(--dce-base);font-size:var(--dce-micro-size);line-height:16px;font-weight:var(--dce-semi);font-variant-numeric:tabular-nums}
+.dpc-note.on .n{background:var(--dce-sel);color:var(--dce-on-accent)}
+.dpc-note .n.dot{background:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 26%,transparent)}
+.dpc-note .x{flex:1;min-width:0}
+.dpc-note .x b{margin-right:6px;color:var(--dce-text);font-weight:var(--dce-medium)}
+.dpc-more{display:none;padding:2px 0 0 24px}
+.dpc-sends{flex:none;margin:0 6px 0 4px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap}
+.dpc-acts .count.run{display:inline-flex;align-items:center;gap:8px}
+.dce.dpc-below.above{margin:0 0 6px}
+.dpc-link{position:relative;display:inline-flex;flex:none;align-items:center;gap:4px;border-radius:4px;color:var(--dce-text);font-size:inherit;font-weight:var(--dce-medium);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--dce-text) 28%,transparent);text-underline-offset:3px}
+.dpc-link:hover{text-decoration-color:currentColor}
+.dpc-link svg{color:var(--dce-text2)}
+.round .dpc-link{color:var(--dce-text2);font-weight:var(--dce-regular)}
+.dpc-live{position:relative;margin:0 1px;overflow:hidden;background:var(--dce-base);border-top:1px solid var(--dce-divider);border-bottom:1px solid var(--dce-divider)}
 .dpc-preview{position:relative;overflow:hidden;width:100%}
+.dpc-preview.picking{cursor:pointer;outline:none}
+.dpc-preview.picking:focus-visible{box-shadow:inset 0 0 0 2px var(--happier-plugin-color-focus,var(--dce-sel))}
 .dpc-stage{position:absolute;left:0;top:0;transform-origin:0 0}
-.dpc-host{display:block}
-.dpc-state{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;padding:16px;color:var(--dce-text2);font-size:var(--dce-body-size);text-align:center}
-.dpc-state span{display:inline-flex;align-items:center;gap:8px}
-.dpc-state.building .edge{position:absolute;left:0;right:0;top:38%;height:1px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--dce-text) 30%,transparent),transparent)}
-.dpc-state.failed svg{color:var(--happier-plugin-color-danger,#E5484D);flex:none}
-.dpc-foot{display:flex;align-items:center;gap:2px;height:52px;padding:0 10px 0 6px}
-.dpc-foot .dce-btn{height:32px;padding:0 10px}
-.dpc-foot .dce-btn.primary{padding:0 12px}
-.dpc-foot .dce-btn:disabled{opacity:.45;cursor:default}
+/* The preview draws a frame on the same paper as the editor canvas, in either appearance. */
+.dpc-host{display:block;background:${DESIGN_FRAME_PAPER};box-shadow:0 0 0 1px var(--dce-divider)}
+.dpc-pick{position:absolute;pointer-events:none;border-radius:6px;box-shadow:0 0 0 1.5px var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 6%,transparent)}
+.dpc-pick.at{background:none;box-shadow:0 0 0 1.5px color-mix(in srgb,var(--dce-sel) 45%,transparent)}
+.dpc-pick>b{position:absolute;right:12px;top:-9px;max-width:calc(100vw - 24px);height:18px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;border-radius:5px;background:color-mix(in srgb,var(--dce-sel) 14%,var(--dce-base));box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-sel) 40%,transparent);color:var(--dce-sel);font-size:var(--dce-micro-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap}
+.dpc-pick>b>svg{flex:none}
+.dpc-pick>b>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dpc-pick.on{pointer-events:auto;background:none;box-shadow:0 0 0 2px var(--dce-sel)}
+/* A review note's part: the part menu's ring and solid name tag, without the menu. */
+.dpc-pick.ring{background:none;box-shadow:0 0 0 2px var(--dce-sel)}
+.dpc-pick.ring>b{left:0;right:auto;top:-26px;background:var(--dce-sel);box-shadow:none;color:#fff}
+.dpc-pick.on>.dce-crumbw{position:absolute;inset:0}
+.dpc-part{position:absolute;inset:0;border-radius:inherit;outline-offset:3px}
+.dpc-pick.on .dpc-part b,.dpc-part em{position:absolute;top:-26px;height:18px;display:inline-flex;align-items:center;gap:4px;max-width:60%;padding:0 7px;border-radius:5px;background:var(--dce-sel);box-shadow:none;color:#fff;font-size:var(--dce-micro-size);line-height:18px;font-weight:var(--dce-semi);font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dpc-pick.on .dpc-part b{left:0;right:auto}
+.dpc-part em{right:0;border-radius:9px;background:var(--dce-text);color:var(--dce-base)}
+.dpc .dpc-pmenu{width:300px;max-width:calc(100vw - 16px);padding:6px}
+.dpc-pmenu .dce-mi2{height:34px;gap:10px;padding:0 8px;font-size:var(--dce-body-size)}
+.dpc-pmenu .dce-mi2 svg{color:var(--dce-text2)}
+.dpc-pmh{display:flex;align-items:baseline;gap:6px;min-width:0;padding:6px 8px 8px}
+/* The part's name is the menu's subject: the design's title gives way to it in a narrow Board column. */
+.dpc-pmh b{flex:none;max-width:100%;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dpc-pmh span{min-width:0;font-size:var(--dce-meta-size);color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dpc-keep{overflow:hidden;display:flex;align-items:flex-start;gap:10px;padding:8px;border-radius:8px;background:var(--dce-row-sel)}
+.dpc-keep>svg{flex:none;margin-top:2px}
+.dpc-keep>span{flex:1;display:flex;flex-direction:column;gap:2px}
+.dpc-keep b{font-weight:var(--dce-medium)}
+.dpc-keep em{font-style:normal;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);text-wrap:pretty}
+.dpc-keep .dce-switch::after{content:'';position:absolute;inset:-120px -320px}
+.dpc-ribbon{position:absolute;left:12px;bottom:12px;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:12px;background:var(--dce-float);box-shadow:var(--dce-rim);font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dpc-ribbon .done{color:var(--happier-plugin-color-success,#2F9E62)}
+.dpc-arrive{animation:dpc-arrive 180ms var(--dce-ease)}
+@keyframes dpc-arrive{from{opacity:0}}
+.dpc-state{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:0 32px;background:var(--dce-base);color:var(--dce-text2);font-size:var(--dce-body-size);line-height:var(--dce-body-line);text-align:center;text-wrap:balance}
+.dpc-state.building span{display:inline-flex;align-items:center;gap:8px}
+.dpc-state.failed>svg{color:var(--happier-plugin-color-danger,#E5484D);margin-bottom:2px}
+.dpc-state b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);color:var(--dce-text)}
+.dpc-state>span{max-width:360px}
+.dpc-state .dce-btn{height:32px;margin-top:8px}
+.dpc.norun .dpc-state{position:relative;height:200px;border-radius:inherit}
+.dpc.norun .dpc-state>svg{color:var(--happier-plugin-color-attention,#C77700)}
+.dpc-foot{padding:8px 10px 8px 8px}
+.dpc-acts{display:flex;align-items:center;gap:4px;min-height:32px}
+.dpc-acts .dce-btn{position:relative;height:32px;padding:0 10px}
+.dpc-acts .dce-btn.ghost{color:var(--dce-text2)}
+.dpc-acts .dce-btn.ghost:hover{color:var(--dce-text)}
+.dpc-acts .dce-btn.primary{padding:0 12px}
+.dpc-acts .dce-btn.secondary{margin-right:2px}
+.dpc-acts .dce-ib{width:32px;height:32px}
+.dpc-acts .dce-btn .dce-count{margin-left:2px}
+.dpc-acts .count{padding-left:6px;color:var(--dce-text2);font-variant-numeric:tabular-nums}
+.dpc-acts .why{display:inline-flex;align-items:flex-start;gap:8px;min-width:0;padding-left:6px}
+.dpc-acts .why>svg{flex:none;margin-top:2px;color:var(--happier-plugin-color-attention,#C77700)}
+.dpc-acts .why>span{display:flex;flex-direction:column;min-width:0}
+.dpc-acts .why b{font-weight:var(--dce-medium);color:var(--dce-text)}
+.dpc-acts .why em{font-style:normal;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-btn.pressed{background:var(--dce-row-sel)}
+.dce.dpc-below{flex-direction:row;width:auto;align-items:center;gap:6px;height:auto;min-height:24px;overflow:visible;margin-top:6px;padding:0 6px;background:none;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3)}
+.dpc-below>svg{flex:none}
+.dpc-below .done{color:var(--happier-plugin-color-success,#2F9E62)}
+.dpc-below:has(>svg){color:var(--dce-text2)}
+.dpc-below b{color:var(--dce-text);font-weight:var(--dce-medium)}
+.dpc-below .end{margin-left:auto}
+.dpc-below.active .dpc-link{background:var(--dce-row-sel);box-shadow:0 0 0 4px var(--dce-row-sel);text-decoration:none}
 .dpc-fold{display:flex;align-items:center;gap:10px;height:44px;padding:0 14px 0 16px;border-bottom:1px solid var(--dce-divider);color:var(--dce-text2)}
 .dpc-fold b{color:var(--dce-text);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
 .dpc-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 10px 4px}
 .dpc-thumb{display:flex;flex-direction:column;gap:6px;text-align:left;min-width:0}
 .dpc-thumb .pic{position:relative;display:block;height:64px;border-radius:6px;overflow:hidden;background:var(--dce-canvas);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dpc-thumb .pic .dpc-preview{border-radius:6px}
-.dpc-thumb.on .pic{box-shadow:0 0 0 2px var(--dce-text)}
+.dpc-thumb .dpc-state{padding:0 6px;font-size:var(--dce-meta-size)}
+.dpc-thumb .dpc-state>svg,.dpc-thumb .dpc-state>b{display:none}
 .dpc-thumb .lab{display:flex;align-items:center;gap:6px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);white-space:nowrap;overflow:hidden}
 .dpc-thumb .lab i{font-style:normal;width:18px;height:18px;border-radius:9px;display:grid;place-items:center;font-size:var(--dce-micro-size);color:var(--dce-text2);box-shadow:inset 0 0 0 1px var(--dce-border);flex:none}
-.dpc-foot.a{height:48px;padding:0 8px 4px 10px}
-.dpc-mixing{color:var(--dce-text2);font-size:var(--dce-body-size);padding:0 8px}
+@media (pointer:coarse){
+.dpc-pmenu .dce-mi2{height:44px}
+.dpc-tabs button::after,.dpc-head .dce-btn::after,.dpc-acts .dce-btn::after,.dpc-link::after{content:'';position:absolute;inset:-7px 0}
+.dpc-link::after{inset:-12px 0}
+}
+/* The same card at a transcript's or Board column's width. */
+@container (width < ${NARROW_PREVIEW}px){
+.dpc .dpc-wide{display:none}
+.dpc .dpc-narrow{display:inline}
+.dpc .dce-mi2.dpc-narrow{display:flex}
+.dpc-head{padding:0 4px}
+.dpc-tabs{gap:0}
+.dpc-tabs button{padding:0 8px}
+.dpc-head .dce-btn.details{width:30px;padding:0;justify-content:center}
+.dpc-why{flex-wrap:wrap;row-gap:4px;padding:0 10px 10px}
+.dpc-why .t{flex-basis:100%}
+.dpc-rvw{padding:0 10px 10px}
+.dpc-rvw:not(.open) .rest{display:none}
+.dpc-rvw:not(.open) .dpc-more{display:list-item}
+.dpc-live{max-height:max(200px,calc(100cqw * var(--dpc-shape)))}
+.dpc-foot{padding:8px}
+.dpc-acts{gap:0}
+.dpc-acts .dce-btn.primary{padding:0 10px}
+.dpc-acts .dce-btn.ghost{padding:0 8px}
+.dpc-acts.selecting,.dpc-acts.mix,.dpc-acts.stale{flex-wrap:wrap;gap:8px}
+}
+/* One line while it fits: a long design name shortens inside Apply, never pushing Implement down. */
+@container (width >= 440px){
+.dpc-acts.mix{flex-wrap:nowrap}
+.dpc-acts.mix .dce-btn.secondary{flex:0 1 auto;min-width:0}
+.dpc-acts.mix .dce-btn.secondary .lb{overflow:hidden;text-overflow:ellipsis}
+}
+/* Too narrow for one line: the actions that use a selection stack full width, the main one on top. */
+@container (width < 440px){
+.dpc-acts.mix .sp,.dpc-acts.stale .sp{display:none}
+.dpc-acts.mix .dce-btn,.dpc-acts.stale .dce-btn,.dpc-acts.selecting :is(.again,.mix){flex:1 0 100%;height:44px;margin:0;justify-content:center;border-radius:12px}
+.dpc-acts.mix .primary,.dpc-acts.stale .why{order:-2}
+.dpc-acts.mix .secondary,.dpc-acts.stale .primary{order:-1}
+.dpc-acts.selecting .again{order:2}
+.dpc-acts.selecting .mix{order:1}
+.dpc-acts.refused .again{order:1}
+.dpc-acts.refused .mix{order:2}
+}
+/* A phone's Board widget (about 330 px): the foot keeps its actions on one line; Refine and Implement drop their glyphs. */
+@container (width < 360px){
+.dpc-acts:not(.selecting,.mix,.stale) .dce-btn:is(.secondary,.primary)>svg{display:none}
+.dpc-head{gap:4px;padding:0 4px}
+.dpc-tabs button{gap:4px;padding:0 7px}
+.dpc-tabs small{display:none}
+}
+/* A desktop Board column (about 310 px) is narrower still: Select parts shows only its glyph and keeps its name for assistive tech. */
+@container (width < 340px){
+.dpc-acts .dce-btn.ghost.parts{width:32px;padding:0;justify-content:center}
+.dpc-acts .dce-btn.parts .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+@media (prefers-reduced-motion:reduce){.dpc-arrive{animation:none}}
 `;

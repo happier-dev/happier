@@ -1,8 +1,36 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { commandWords, gitCommand, shellCommands, shellScopeState } from './shellCommands.mjs';
+
+export function evaluateAddFileOverwrite(event) {
+  const input = event.tool_input ?? event.args ?? {};
+  const patch = typeof input === 'string' ? input : input.patch ?? input.command ?? input.input;
+  if (typeof patch !== 'string') return '';
+  const cwd = input.cwd ?? event.cwd ?? process.cwd();
+  let inUpdate = false;
+  for (const line of patch.split(/\r?\n/)) {
+    // apply_patch trims hunk headers, but leading spaces in an Update are context.
+    const header = /^\*\*\* (Add|Delete|Update) File: (.+)$/.exec(inUpdate ? line.trimEnd() : line.trim());
+    if (!header) continue;
+    const [, operation, file] = header;
+    inUpdate = operation === 'Update';
+    if (operation !== 'Add') continue;
+
+    // apply_patch treats Add File as a write even when the file already exists.
+    let target;
+    try { target = realpathSync.native(path.resolve(cwd, file)); }
+    catch { continue; }
+    const tracked = spawnSync('git', [
+      '--literal-pathspecs', '-C', path.dirname(target), 'ls-files', '--error-unmatch', '--', path.basename(target),
+    ], { stdio: 'ignore' });
+    if (tracked.status === 0) {
+      return `BLOCKED: Add File would overwrite the tracked file ${JSON.stringify(file)}. Read the current file and use Update File with matching context.\n`;
+    }
+  }
+  return '';
+}
 
 export function evaluateStaleWriteGuard(commands) {
   const writesGitTree = (script) => /\[\s*['"]git['"]\s*,\s*['"]read-tree['"]\s*,\s*(?:['"]--reset['"]\s*,\s*)?['"][0-9a-f]{7,40}['"]\s*\]/.test(script)

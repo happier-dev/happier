@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { doesExternalSessionDestructiveQuiescencePermitAdmissionV1, ExternalSessionDestructiveQuiescenceResultV1Schema } from '@happier-dev/protocol/sessions/external/takeoverV1';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { doesExternalSessionDestructiveQuiescencePermitAdmissionV1, ExternalSessionDestructiveQuiescenceResultV1Schema, type ExternalSessionDestructiveQuiescenceEvidenceV1 } from '@happier-dev/protocol/sessions/external/takeoverV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionDestructiveQuiescenceStatusV1, ExternalSessionTakeoverResultV1 } from '@happier-dev/protocol';
 
 import {
@@ -13,6 +15,8 @@ import {
   listSessionMarkers,
   type DaemonSessionMarker,
 } from '@/daemon/sessionRegistry';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 
 import { findTrustedExternalSessionOwners } from './findTrustedExternalSessionOwners';
 import type { LoadedLinkedExternalSession } from './loadLinkedExternalSession';
@@ -36,12 +40,35 @@ export type ExternalSessionDestructiveQuiescenceInspection = Readonly<{
   observedAtMs: number;
 }>;
 
+function readStoppedNativeWriter(
+  linked: DestructiveQuiescenceLinkedSession,
+  linkedSessionId: string,
+) {
+  const { metadata } = linked;
+  if (metadata.lifecycleState !== 'stopped') return null;
+  const terminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
+  const retirement = terminal.data?.controlServiceabilityV1;
+  if (retirement?.retired !== true) return null;
+  const managedWriter = retirement.nativeWriterSessionEndV1;
+  const writer = managedWriter ?? retirement.nativeWriterExitV1;
+  if (!writer
+    || writer.sessionId !== linkedSessionId
+    || writer.address.machineId !== linked.machineId
+    || writer.address.remoteSessionId !== linked.remoteSessionId
+    || !areSameAgentRoutingIdentity(writer.agentId, linked.agentId)
+    || !preservesExternalSessionSourceIdentity(writer.address.source, linked.source)
+    || writer.pid !== metadata.hostPid
+    || writer.startedAtMs !== metadata.hostProcessStartTimeMs) return null;
+  return { pid: writer.pid, startedAtMs: writer.startedAtMs, managedKind: managedWriter?.kind };
+}
+
 export async function inspectExternalSessionDestructiveQuiescence(params: Readonly<{
   linked: DestructiveQuiescenceLinkedSession;
   linkedSessionId: string;
   machineId: string;
   observedAtMs?: number;
   retainedQuiescence?: ExternalSessionDestructiveQuiescenceResultV1;
+  provisionalTargetTrackingKey?: SessionTrackingKey;
   listSessionMarkersFn?: typeof listSessionMarkers;
   verifySessionMarkerProcessLivenessFn?: (
     marker: DaemonSessionMarker,
@@ -66,8 +93,12 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
 
   const markers = await (params.listSessionMarkersFn ?? listSessionMarkers)({ requireComplete: true }).catch(() => null);
   if (!markers) return unknown(null);
+  const { provisionalTargetTrackingKey } = params;
   const ownerMarkers = findTrustedExternalSessionOwners({
-    markers,
+    markers: provisionalTargetTrackingKey
+      ? markers.filter((marker) => marker.trackingKey !== provisionalTargetTrackingKey
+        || marker.happySessionId !== params.linkedSessionId)
+      : markers,
     agentId: params.linked.agentId,
     remoteSessionId: params.linked.remoteSessionId,
   });
@@ -79,6 +110,34 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
     sourceKey,
     qualifiedIdentity: persistedLink.qualifiedIdentity,
   };
+  const inspectionFromEvidence = (
+    ownerMarker: DaemonSessionMarker | null,
+    kind: ExternalSessionDestructiveQuiescenceEvidenceV1['kind'],
+    status: ExternalSessionDestructiveQuiescenceStatusV1,
+    pid: number,
+    startedAtMs: number,
+  ): ExternalSessionDestructiveQuiescenceInspection => {
+    const processIdentity = { machineId: params.machineId, pid, startedAtMs };
+    const parsed = ExternalSessionDestructiveQuiescenceResultV1Schema.safeParse({
+      status, sourceIdentity, processIdentity,
+      evidence: { kind, processState: status, observedAtMs, sourceIdentity, processIdentity },
+    });
+    return parsed.success ? {
+      status: parsed.data.status,
+      permitsAdmission: doesExternalSessionDestructiveQuiescencePermitAdmissionV1(parsed.data),
+      protocolResult: parsed.data,
+      ownerMarker,
+      observedAtMs,
+    } : unknown(ownerMarker);
+  };
+
+  // Current native owners take precedence. With no current owner, only the
+  // exact private Stop record can establish that a shared host ended its
+  // Session. The host can still be running other Sessions at this PID.
+  const writer = ownerMarkers.length === 0 ? readStoppedNativeWriter(params.linked, params.linkedSessionId) : null;
+  if (writer?.managedKind) {
+    return inspectionFromEvidence(null, writer.managedKind, 'verified_stopped', writer.pid, writer.startedAtMs);
+  }
   const retained = ExternalSessionDestructiveQuiescenceResultV1Schema.safeParse(
     params.retainedQuiescence,
   );
@@ -88,9 +147,10 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   const retainedIdentity = ownerMarkers.length === 0
     && retained.success
     && retained.data.status === 'verified_stopped'
+    && retained.data.evidence.kind === 'operating_system_process_state'
     && isDeepStrictEqual(retained.data.sourceIdentity, sourceIdentity)
       ? retained.data.processIdentity
-      : null;
+      : writer;
   if (ownerMarkers.length === 0 && !retainedIdentity) return unknown(null);
   let admitted: ExternalSessionDestructiveQuiescenceInspection | null = null;
   // Several Happier processes can resume the same provider Session. Every
@@ -118,32 +178,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
     if (!liveness || liveness.pid !== pid || liveness.processStartTimeMs !== startedAtMs) {
       return unknown(ownerMarker);
     }
-    const processIdentity = {
-      machineId: params.machineId,
-      pid,
-      startedAtMs,
-    };
-    const parsed = ExternalSessionDestructiveQuiescenceResultV1Schema.safeParse({
-      status: liveness.status,
-      sourceIdentity,
-      processIdentity,
-      evidence: {
-        kind: 'operating_system_process_state',
-        processState: liveness.status,
-        observedAtMs,
-        sourceIdentity,
-        processIdentity,
-      },
-    });
-    if (!parsed.success) return unknown(ownerMarker);
-
-    const inspection: ExternalSessionDestructiveQuiescenceInspection = {
-      status: parsed.data.status,
-      permitsAdmission: doesExternalSessionDestructiveQuiescencePermitAdmissionV1(parsed.data),
-      protocolResult: parsed.data,
-      ownerMarker,
-      observedAtMs,
-    };
+    const inspection = inspectionFromEvidence(ownerMarker, 'operating_system_process_state', liveness.status, pid, startedAtMs);
     if (!inspection.permitsAdmission) return inspection;
     admitted ??= inspection;
   }

@@ -1,3 +1,14 @@
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema, AcpCatalogRowMutationV1Schema,
     AcpCatalogRowMutationResponseV1Schema, AcpCatalogRecordV1Schema, openAcpCatalogContentV1, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, sealAcpCatalogContentV1,
     readFreshAcpCatalogSourceV1, listAcpCatalogSavedSecretRefsV1, rewriteAcpCatalogSavedSecretRefsV1,
@@ -53,19 +64,100 @@ function failure(error: unknown, signal?: AbortSignal): AcpCatalogProjection {
     return { catalog: { status: 'unavailable', reason: reason === 'unreachable' && error instanceof AcpCatalogOperationError
         ? error.code : reason } };
 }
+const ACP_CATALOG_CACHE_NAMESPACE = 'acp-catalog-v1';
+
+function resolveAcpCatalogConditionalScope(params: Readonly<{
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+    request?: object;
+}>): ResolvedHttpConditionalScope | null {
+    const token = params.token ?? params.credentials?.token;
+    const accountId = params.accountId;
+    if (!token && !accountId) return null;
+    return resolveHttpConditionalScope({
+        namespace: ACP_CATALOG_CACHE_NAMESPACE,
+        token,
+        credentials: params.credentials,
+        accountId,
+        serverId: params.serverId,
+        endpointUrl: params.endpointUrl,
+        request: params.request,
+    });
+}
+
 /** Captured row transport preserves absent versus tombstone for complete reference censuses. */
-export async function readAcpCatalogRow(input: Readonly<{ request: ServerFetch; assertCurrent: () => void; signal?: AbortSignal }>) {
+export async function readAcpCatalogRow(input: Readonly<{
+    request: ServerFetch;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    accountId?: string;
+    serverId?: string | null;
+    token?: string;
+    credentials?: AuthCredentials;
+    endpointUrl?: string | null;
+}>) {
     input.assertCurrent();
-    const response = await input.request(ACP_CATALOG_ROWS_ROUTE_V1, { method: 'GET', signal: input.signal }, { retry: 'none' });
-    input.assertCurrent();
-    if (!response.ok) throw new AcpCatalogOperationError(response.status === 401 ? 'unauthorized'
-        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-    const row = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
+    const scope = resolveAcpCatalogConditionalScope(input);
+    if (!scope) {
+        const response = await input.request(ACP_CATALOG_ROWS_ROUTE_V1, { method: 'GET', signal: input.signal }, { retry: 'none' });
+        input.assertCurrent();
+        if (!response.ok) throw new AcpCatalogOperationError(response.status === 401 ? 'unauthorized'
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+        const row = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
+        input.assertCurrent();
+        return row;
+    }
+    const cacheKey = buildHttpConditionalCacheKey(scope, ACP_CATALOG_ROWS_ROUTE_V1);
+    const row = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isRequestCurrent) => {
+        const cached = readConditionalHttpCache<ReturnType<typeof AcpCatalogRowReadResponseV1Schema.parse>>(cacheKey);
+        const response = await input.request(ACP_CATALOG_ROWS_ROUTE_V1, {
+            method: 'GET',
+            ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+            signal: sharedSignal,
+        }, { retry: 'none' });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isRequestCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new AcpCatalogOperationError('unreachable');
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isRequestCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            throw new AcpCatalogOperationError(response.status === 401 ? 'unauthorized'
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+        }
+        const parsed = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
+        if (isRequestCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+        }
+        return parsed;
+    }, input.signal);
     input.assertCurrent();
     return row;
 }
 export function readAcpCatalogRowInContext(context: AcpCatalogAccountContext, signal?: AbortSignal) {
-    return readAcpCatalogRow({ request: context.request, assertCurrent: context.assertCurrent, signal });
+    return readAcpCatalogRow({
+        request: context.request,
+        assertCurrent: context.assertCurrent,
+        signal,
+        accountId: context.accountId,
+        serverId: context.serverId,
+        credentials: context.credentials,
+        endpointUrl: context.endpointUrl,
+    });
 }
 /** Reads never write: characterized predecessor data is a captured projection, not destination authority. */
 export async function readAcpCatalogInContext(context: AcpCatalogAccountContext, signal?: AbortSignal,
@@ -202,6 +294,14 @@ export function prepareAcpCatalogMutationInContext(context: AcpCatalogAccountCon
 async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext,
     mutation: ReturnType<typeof AcpCatalogRowMutationV1Schema.parse>, record: AcpCatalogRecordV1, signal?: AbortSignal): Promise<AcpCatalogRowMutationResponseV1> {
     context.assertCurrent();
+    const cacheScope = resolveAcpCatalogConditionalScope({
+        accountId: context.accountId,
+        serverId: context.serverId,
+        credentials: context.credentials,
+        endpointUrl: context.endpointUrl,
+        request: context.request,
+    });
+    if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
     let response: Response;
     try {
         response = await context.request(ACP_CATALOG_ROWS_ROUTE_V1, {
@@ -209,6 +309,8 @@ async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext
         }, { retry: 'none' });
     } catch (error) {
         throw new AcpCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error);
+    } finally {
+        if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope);
     }
     const body: unknown = await response.json().catch(() => null);
     const rollback = readHomeDomainConfirmedRollbackV1(response.status, body);

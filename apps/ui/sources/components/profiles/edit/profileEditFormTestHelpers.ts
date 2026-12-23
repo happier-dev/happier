@@ -187,12 +187,6 @@ vi.mock('@/sync/domains/permissions/permissionTypes', () => ({
     normalizeProfileDefaultPermissionMode: <T,>(value: T) => value,
 }));
 
-vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
-    getPermissionModeLabelForAgentType: () => '',
-    getPermissionModeOptionsForAgentType: () => [],
-    normalizePermissionModeForAgentType: <T,>(value: T) => value,
-}));
-
 vi.mock('@/components/ui/layout/layout', () => ({
     layout: { maxWidth: 900 },
     useLayoutMaxWidth: () => 900,

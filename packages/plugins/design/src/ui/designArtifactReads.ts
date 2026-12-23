@@ -14,6 +14,7 @@ import {
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 
+import { readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
 import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
@@ -34,7 +35,7 @@ export type DesignArtifactBinary = Pick<
 export function listDesignArtifacts(
   execute: DesignArtifactExecute,
   kind: string,
-  page: Readonly<{ projectKey?: string; cursor?: string }>,
+  page: Readonly<{ projectKey?: string; cursor?: string; limit?: number; includeBinaryBodyPresence?: true }>,
   options: ReadOptions,
 ) {
   return execute(
@@ -43,6 +44,8 @@ export function listDesignArtifacts(
       kind,
       ...(page.projectKey ? { projectKey: page.projectKey } : {}),
       ...(page.cursor ? { cursor: page.cursor } : {}),
+      ...(page.limit === undefined ? {} : { limit: page.limit }),
+      ...(page.includeBinaryBodyPresence ? { includeBinaryBodyPresence: true } : {}),
     },
     options,
   );
@@ -119,16 +122,23 @@ export async function readDesignWorkDocument(
     projectSourceId?: string;
     revision?: ArtifactRevisionV1;
     admitPreview?: boolean;
+    discussionServerId?: string;
     includeAssets?: boolean;
     breakpoints?: Parameters<typeof readOpenedDesignBreakpoints>[1];
   }>,
   options: ReadOptions,
 ) {
   const artifact = await openArtifact(execute, artifactId, scope, options);
-  const breakpoints = artifact.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? scope.breakpoints : undefined;
+  const isWork = artifact.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
+  const breakpoints = isWork ? scope.breakpoints : undefined;
+  const initialDiscussions = isWork && scope.discussionServerId
+    ? readDesignCanvasDiscussions(execute, { serverId: scope.discussionServerId, artifactId },
+      { state: 'active', cursor: null }, options.signal)
+    : undefined;
   const preferences = breakpoints?.readPreferences();
   // The package may fail first. Keep its failure and let the normal projection carry a preferences failure.
   void preferences?.catch(() => undefined);
+  void initialDiscussions?.catch(() => undefined);
   const bytes = await readDocumentBytes(artifact, binary, options);
   const decoded = decodeDesignWorkContent(artifact, bytes, {
     admit: scope.admitPreview ? 'work-or-preview' : 'work',
@@ -139,7 +149,7 @@ export async function readDesignWorkDocument(
     : undefined;
   // The page can render the opened Work before its optional breakpoint context settles.
   void breakpointProjection?.catch(() => undefined);
-  return { ...decoded, breakpointProjection, storeCopy: readStoreCopy(artifact) };
+  return { ...decoded, breakpointProjection, initialDiscussions, storeCopy: readStoreCopy(artifact) };
 }
 
 /** A saved design system, from a JSON body or a Design package. */

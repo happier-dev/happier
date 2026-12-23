@@ -157,15 +157,19 @@ describe('frozen invocation structure owner', () => {
       ] }] : [{ kind: 'loop', id: 'fanout', repetition: { kind: 'items', items: { kind: 'literal', value: ['first'] },
         execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [{ kind: 'step', id: 'work', document, result: { kind: 'text' } }] }]),
     ] });
-    const rows = [row(0, null, '0', 'root', '$root'), row(1, 0, '0', 'workflow', 'nested'),
+    const workspace = (directory: string) => ({ descriptor: { machineId: 'machine-a', directory, checkoutRootPath: directory } });
+    const childWorkspace = workspace('/repo/child');
+    const rows = [row(0, null, '0', 'root', '$root', { workspace: workspace('/repo') }),
+      row(1, 0, '0', 'workflow', 'nested', { workspace: childWorkspace }),
       row(2, 1, '0', kind, 'fanout'),
-      row(3, 2, '0', kind, 'fanout', { frame: { ownerBlockId: 'fanout', source: kind === 'parallel'
+      row(3, 2, '0', kind, 'fanout', { workspace: workspace('/repo/member'), frame: { ownerBlockId: 'fanout', source: kind === 'parallel'
         ? { kind: 'branch', branchId: 'branch' } : { kind: 'item', index: '0' } } }), row(4, 3, '0', 'step', 'work')];
     if (target !== 4) await expect(resolve(definition, rows.slice(0, target + 1), { 'builtin:child': child })).resolves.toBeUndefined();
     await expect(resolveWorkflowInvocationStructureV1({ definition, frozenChildren: { 'builtin:child': child },
       invocation: rows[target]!, readInvocation: async id => rows.find(candidate => candidate.index.id === id),
       keyOfInvocation: value => value.index.id, includeStructuralFrames: true })).resolves.toMatchObject({
-      sourceKey: 'builtin:child', rootConversationOwnerRecordId: ids[1], inheritedConversationOwnerRecordId: target === 2 ? ids[1] : ids[3],
+      sourceKey: 'builtin:child', rootConversationOwnerRecordId: ids[1], rootConversationOwnerWorkspace: childWorkspace,
+      inheritedConversationOwnerRecordId: target === 2 ? ids[1] : ids[3],
     });
   });
 });

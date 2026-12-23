@@ -1,9 +1,10 @@
 import { RegistryAppMappingV1Schema } from './registryAppMappingV1.js';
 import { REGISTRY_ACTION_IDS_V1 } from './registryActionIdsV1.js';
-export { REGISTRY_ACTION_IDS_V1 } from './registryActionIdsV1.js';
+export { REGISTRY_ACTION_IDS_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from './registryActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { RegistryKindV1Schema, RegistrySourceDescriptorV1Schema, RegistryFormatV1Schema, RegistrySourceTokenV1Schema } from './registrySourcesV1.js';
+import { COMMUNITY_ARTIFACT_KINDS_V1, RegistryKindV1Schema, RegistrySourceDescriptorV1Schema, RegistryFormatV1Schema, RegistrySourceTokenV1Schema } from './registrySourcesV1.js';
+import { RegistryItemPointerV1Schema } from './registryContentRefV1.js';
 import { RegistryItemV1Schema } from './registryItemsV1.js';
 import { RegistryListPageV1Schema, RegistryContributionFamilyV1Schema } from './registryListV1.js';
 import { RegistryUpdateCheckResultV1Schema } from './registryUpstreamV1.js';
@@ -28,13 +29,16 @@ export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
     npmRegistryProfileId:z.optional(z.nullable(id()))})),
   'registries.sources.delete':lazyZodSchema(()=>z.strictObject({sourceId:id()})),
   'registries.items.list':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceIds:z.optional(z.array(id())),contributionFamily:z.optional(RegistryContributionFamilyV1Schema),query:z.optional(z.string()),cursor:z.optional(z.nullable(z.string())),refresh:z.optional(z.boolean())})),
-  'registries.items.read':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceId:id(),itemId:z.string(),version:z.optional(id()),appMappingCorrection:z.optional(RegistryAppMappingV1Schema)})),
+  'registries.items.read':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceId:id(),itemId:z.string(),version:z.optional(id()),creatorProfile:z.optional(z.literal(true)),listingDetails:z.optional(z.literal(true)),appMappingCorrection:z.optional(RegistryAppMappingV1Schema)})),
   'registries.updates.check':lazyZodSchema(()=>z.union([
+    z.strictObject({ kind: z.enum(COMMUNITY_ARTIFACT_KINDS_V1), source: RegistryItemPointerV1Schema }),
     z.strictObject({ kind: z.literal('app'), environments: z.array(RegistryAppUpdateDemandV1Schema) }),
     z.strictObject({kind:z.optional(z.enum(RegistryKindV1Schema.options.filter(kind => kind !== 'app'))),keys:z.optional(z.array(id()))}),
   ])),
 };
 export type RegistryUpdateCheckInputV1 = z.infer<typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check']>;
+/** The existing installed/App checker has no Store-copy operand. */
+export type RegistryInstalledUpdateCheckInputV1 = Exclude<RegistryUpdateCheckInputV1, { source: unknown }>;
 export const RegistryDetectedSourceV1Schema=lazyZodSchema(()=>z.union([
   z.strictObject({format:RegistryFormatV1Schema,kinds:z.array(RegistryKindV1Schema).check(z.minLength(1)),title:id(),itemCount:z.optional(z.number().check(z.int(), z.nonnegative()))}),
   z.strictObject({unsupported:z.enum(['organisation','unknown_format','needs_token','unreachable'])}),

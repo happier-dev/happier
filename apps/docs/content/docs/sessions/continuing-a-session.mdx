@@ -122,6 +122,30 @@ This never bypasses Direct-session ownership. Direct and other external sessions
 remain unavailable for takeover while their machine is offline and continue to
 use their existing safeguards when it returns.
 
+## What a session is using
+
+In 0.3 development builds, a session on one of your machines shows the CPU and
+memory of its own processes in its **Resources** tab and under **Info → About**. A
+session in a vendor's cloud shows **Not applicable** there. See
+[what one session is using](/accounts/processes#see-what-one-session-is-using).
+
+### Compare resource use across sessions
+
+In the 0.3 development app's **Sessions** table, open **View → Columns** and turn
+on **CPU** and **Memory**. Both columns start hidden and appear where the table
+has room. On a phone, use **Info → About** to see a session's readings.
+
+**CPU** and **Memory** show what the session's own processes are using on its
+machine now. **Usage** shows the session's recorded tokens so far and any
+available cost. A dash (—) means there is no available reading, including when a
+machine is offline or the session runs in a vendor's cloud. **0%** is a measured
+value. **Partial** means the total covers the processes Happier could measure.
+
+Select a column header to sort by the available readings. The first sort puts the
+highest readings first. Unavailable readings go last within each group in either
+direction. The cells keep updating as you look at them. Select the header again to
+sort using the readings available at that point.
+
 ## What each agent supports
 
 - **Codex** — browsing covers your normal Codex home plus supported

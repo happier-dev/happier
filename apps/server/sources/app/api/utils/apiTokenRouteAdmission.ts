@@ -34,7 +34,7 @@ import {
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { readStoredSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -71,11 +71,11 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
  * that names this one Session, with no body. Every other signed request is verified as sent.
  */
 export function readRestrictedMachineSessionSignedRequest(request: AuthenticatedRouteRequest & Readonly<{ method: string; url: string }>,
-    route: RestrictedMachineSessionRoute | undefined): Readonly<{ method: string; path: string; body: unknown }> {
+    route: RestrictedMachineSessionRoute | undefined, logicalBody: unknown): Readonly<{ method: string; path: string; body: unknown }> {
     const sessionId = readRecord(request.params)?.sessionId;
     return route === "runtime-call" && typeof sessionId === "string"
         ? { method: "GET", path: bindRestrictedSessionSocketSigningPathV1(sessionId), body: undefined }
-        : { method: request.method, path: request.url, body: request.body };
+        : { method: request.method, path: request.url, body: logicalBody };
 }
 
 // A fresh originless birth can write its own content. Relation, placement and
@@ -361,7 +361,7 @@ export async function readRestrictedMachineSessionPlacementInTx(
             publisherGeneration: true, encryptionMode: true },
     });
     if (!session) return undefined;
-    const target = readStoredCommittedSessionInputMachineTarget(session);
+    const target = readStoredSessionMachineBinding(session);
     if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
         || target.installationId !== scope.installationId) return undefined;
     const bindingState = await readSessionMachineBindingStateInTx(tx, {
@@ -372,7 +372,8 @@ export async function readRestrictedMachineSessionPlacementInTx(
     return bindingState === "available" ? session : undefined;
 }
 
-type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";
+type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
+    | "invocations.record_admission" | "invocations.read_admission";
 
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
@@ -385,7 +386,8 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
-    return operation === "accepted-snapshot.resolve" || operation === "initialize" ? operation : undefined;
+    return operation === "accepted-snapshot.resolve" || operation === "initialize"
+        || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
 }
 
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
@@ -412,17 +414,16 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         if (body.scope !== "workflow" || body.machineId !== scope.machineId) return undefined;
     } else if (!grant || body.publisherMachineId !== scope.machineId || body.runId !== grant.runId) {
         return undefined;
-    } else if (route === "initialize") {
-        if (body.parentAttempt !== 1) return undefined;
-    } else {
-        const envelopes = body.recipientKeyEnvelopes;
-        if (body.automationId !== grant.automationId || body.expectedAttempt !== 1
+    } else if (route === "accepted-snapshot.resolve") {
+        if (body.automationId !== grant.automationId
             || body.originSessionId !== undefined || body.resultDelivery !== undefined
-            || body.sourceArtifactId != null || body.visibleTeamId != null
-            || (Array.isArray(envelopes) && envelopes.some(entry => readRecord(entry)?.recipientAccountId !== request.userId))) {
+            || body.sourceArtifactId != null || body.visibleTeamId != null) {
             return undefined;
         }
     }
+    const envelopes = body.recipientKeyEnvelopes;
+    if ((route === "accepted-snapshot.resolve" || route === "invocations.record_admission")
+        && Array.isArray(envelopes) && envelopes.some(entry => readRecord(entry)?.recipientAccountId !== request.userId)) return undefined;
     const publisher = await resolveExactAutomationWorkerPublisher({
         dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
         accountId: request.userId,

@@ -99,23 +99,23 @@ export function projectPendingDeliveryRecovery(status: PendingDeliveryStatusV1, 
         && !progress.acceptedTurnId && !progress.workflow && !progress.sourceSession && !progress.discussion };
 }
 
+export function readPendingMessageActionAndDeliveryStatus(
+    row: Pick<PendingMessageRowRaw, "status" | "requestedAction" | "deliveryState" | "deliveryBlockedReason" | "deliveryFailure" | "discardedReason">,
+) {
+    const requestedAction = row.requestedAction == null
+        ? DEFAULT_PENDING_REQUESTED_ACTION_V1 : getStoredRequestedActionSchema().safeParse(row.requestedAction).data;
+    const storedDeliveryStatus = normalizePendingDeliveryStatusV1(row);
+    const deliveryStatus: PendingDeliveryStatusV1 = requestedAction === undefined && row.status !== "discarded"
+        ? { status: "blocked", reason: "unsupported_action" } : storedDeliveryStatus;
+    return { requestedAction, storedDeliveryStatus, deliveryStatus };
+}
+
 export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null): PendingMessageRow {
-    let requestedAction: PendingRequestedActionV1 | undefined;
-    let requestedActionMalformed = false;
-    if (row.requestedAction == null) {
-        requestedAction = DEFAULT_PENDING_REQUESTED_ACTION_V1;
-    } else {
-        const parsedRequestedAction = getStoredRequestedActionSchema().safeParse(row.requestedAction);
-        if (parsedRequestedAction.success) {
-            requestedAction = parsedRequestedAction.data;
-        } else {
-            requestedActionMalformed = true;
-        }
-    }
+    const { requestedAction, storedDeliveryStatus, deliveryStatus } = readPendingMessageActionAndDeliveryStatus(row);
+    const requestedActionMalformed = requestedAction === undefined;
     const deliveryState = typeof row.deliveryState === "string" && row.deliveryState.length > 0 ? row.deliveryState : null;
     const deliveryBlockedReason =
         typeof row.deliveryBlockedReason === "string" && row.deliveryBlockedReason.length > 0 ? row.deliveryBlockedReason : null;
-    const deliveryStatus = normalizePendingDeliveryStatusV1(row);
     const receipt = row.inputAdmissionReceipt == null
         ? undefined
         : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
@@ -139,10 +139,8 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         status: row.status,
         deliveryState,
         deliveryBlockedReason,
-        recovery: projectPendingDeliveryRecovery(deliveryStatus, row.replyProgress),
-        deliveryStatus: requestedActionMalformed && row.status !== "discarded"
-            ? { status: "blocked", reason: "unsupported_action" }
-            : deliveryStatus,
+        recovery: projectPendingDeliveryRecovery(storedDeliveryStatus, row.replyProgress),
+        deliveryStatus,
         position: row.position,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

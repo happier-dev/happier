@@ -4,11 +4,13 @@ import type { SelectionListOption, SelectionListSectionDescriptor } from '@happi
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
-import { showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { presentSharedFolderFailure, useSharedFolderKeyPreparationNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -29,7 +31,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
 
 function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
   switch (access) {
-    case 'view': return t('shareSheet.folders.levels.canView');
+    case 'view': return t('shareSheet.levels.canView');
     case 'comment': return t('shareSheet.folders.levels.canComment');
     case 'edit': return t('shareSheet.folders.levels.canEdit');
     case 'admin': return t('shareSheet.folders.levels.admin');
@@ -53,45 +55,60 @@ export function useDocumentSharedFolderSections(
   const [loaded, setLoaded] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
   const [currentFolder, setCurrentFolder] = React.useState<ArtifactSharedFolderV1 | null>(null);
-  const [folders, setFolders] = React.useState<readonly ArtifactSharedFolderV1[]>([]);
+  const [folders, setFolders] = React.useState<readonly ArtifactSharedFolderV1[] | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [undoFolderId, setUndoFolderId] = React.useState<string | null | undefined>(undefined);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
+  const noticeKey = `document-shared-folder:${JSON.stringify([serverId, accountId, artifactId])}`;
+  const activeNoticeKey = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    activeNoticeKey.current = noticeKey;
+    return () => {
+      activeNoticeKey.current = null;
+      retirePresentationNotice(noticeKey);
+    };
+  }, [noticeKey]);
 
   React.useEffect(() => {
     const requestScope: ServerAccountScope = { serverId, accountId };
     const controller = new AbortController();
-    let cancelled = false;
     setLoaded(false);
     setErrorMessage(null);
-    void Promise.all([
-      readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal),
-      editable ? listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal) : Promise.resolve(null),
-    ]).then(([placement, listed]) => {
-      if (cancelled) return;
+    showKeyPreparation();
+    void readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal).then((placement) => {
+      if (controller.signal.aborted) return;
       if (!placement.ok) {
         if (placement.code === 'unavailable' || placement.code === 'artifact_folder_not_found') {
           setAvailable(false);
         } else {
-          setErrorMessage(t('common.error'));
+          setErrorMessage(presentSharedFolderFailure(placement.code).message);
         }
         setLoaded(true);
         return;
       }
       setAvailable(true);
       setCurrentFolder(placement.value.folder);
-      if (listed?.ok) setFolders(listed.value);
       setLoaded(true);
     });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [accountId, artifactId, editable, projectKey, serverId]);
+    return () => controller.abort();
+  }, [accountId, artifactId, serverId, showKeyPreparation]);
+
+  React.useEffect(() => {
+    setFolders(null);
+    if (!editable) return;
+    const requestScope: ServerAccountScope = { serverId, accountId };
+    const controller = new AbortController();
+    void listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal).then((listed) => {
+      if (controller.signal.aborted) return;
+      setFolders(listed.ok ? listed.value : []);
+    });
+    return () => controller.abort();
+  }, [accountId, editable, projectKey, serverId]);
 
   const moveTo = React.useCallback(
-    async (targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) => {
+    async function move(targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) {
       if (busy) return;
+      retirePresentationNotice(noticeKey);
       setBusy(true);
       setErrorMessage(null);
       const previousFolderId = currentFolder?.id ?? null;
@@ -99,7 +116,7 @@ export function useDocumentSharedFolderSections(
         if (!options?.skipPreview) {
           const preview = await previewArtifactSharedFolderPlacement(scope, artifactId, targetFolderId);
           if (!preview.ok) {
-            setErrorMessage(t('common.error'));
+            setErrorMessage(presentSharedFolderFailure(preview.code).message);
             return;
           }
           const affectedPeople = [
@@ -111,6 +128,7 @@ export function useDocumentSharedFolderSections(
           ];
           if (affectedPeople.length > 0) {
             const names = affectedPeople.join(', ');
+            const retainedPeople = (preview.value.accessRetained ?? []).map((person) => person.displayName?.trim() || person.accountId);
             const confirmed = await Modal.confirm(
               currentFolder
                 ? t('shareSheet.folders.moveOut.title', { name: currentFolder.name })
@@ -119,7 +137,10 @@ export function useDocumentSharedFolderSections(
               {
                 destructive: true,
                 confirmText: t('shareSheet.folders.moveOut.confirm'),
-                facts: [{ label: t('shareSheet.folders.moveOut.loses'), value: names }],
+                facts: [
+                  { label: t('shareSheet.folders.moveOut.loses'), value: names },
+                  ...(retainedPeople.length > 0 ? [{ label: t('shareSheet.folders.moveOut.retains'), value: retainedPeople.join(', ') }] : []),
+                ],
               },
             );
             if (!confirmed) return;
@@ -127,19 +148,27 @@ export function useDocumentSharedFolderSections(
         }
         const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId);
         if (!placed.ok) {
-          setErrorMessage(t('common.error'));
+          setErrorMessage(presentSharedFolderFailure(placed.code).message);
           return;
         }
-        setCurrentFolder(placed.value.folder);
-        setUndoFolderId(options?.skipPreview ? undefined : previousFolderId);
-        if (placed.value.keyPreparation.failedArtifactIds.length > 0) {
-          setErrorMessage(t('common.error'));
+        const destination = placed.value.folder;
+        setCurrentFolder(destination);
+        showKeyPreparation(placed.value.keyPreparation);
+        if (!options?.skipPreview && activeNoticeKey.current === noticeKey) {
+          const subject = destination ?? currentFolder;
+          if (subject) publishPresentationNotice({
+            key: noticeKey,
+            severity: 'info',
+            message: t(destination ? 'shareSheet.folders.movedInto' : 'shareSheet.folders.movedOut', { name: subject.name }),
+            emphasis: subject.name,
+            undo: { label: t('common.undo'), run: () => void move(previousFolderId, { skipPreview: true }) },
+          });
         }
       } finally {
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, scope],
+    [artifactId, busy, currentFolder, noticeKey, scope, showKeyPreparation],
   );
 
   const createFolder = React.useCallback(async () => {
@@ -154,10 +183,10 @@ export function useDocumentSharedFolderSections(
     const created = await createArtifactSharedFolder(scope, { name, ...(projectKey ? { projectKey } : {}) });
     setBusy(false);
     if (!created.ok) {
-      setErrorMessage(t('shareSheet.folders.errors.failed'));
+      setErrorMessage(presentSharedFolderFailure(created.code).message);
       return;
     }
-    setFolders((previous) => [...previous, created.value]);
+    setFolders((previous) => [...(previous ?? []), created.value]);
     await moveTo(created.value.id);
   }, [busy, moveTo, projectKey, scope]);
 
@@ -176,6 +205,8 @@ export function useDocumentSharedFolderSections(
   const sharedFolderTitle = t('shareSheet.folders.section');
   const folderMark = React.useCallback(() => <Icon name="folder" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,
     [theme.colors.text.secondary]);
+  const createFolderMark = React.useCallback(() => <Icon name="folder-plus" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,
+    [theme.colors.text.secondary]);
   return React.useMemo((): readonly SelectionListSectionDescriptor[] => {
     if (!loaded || !available) return NO_SECTIONS;
     if (!editable) {
@@ -183,6 +214,7 @@ export function useDocumentSharedFolderSections(
       return [{ kind: 'static', id: 'shared-folder', options: [{ id: 'shared-folder-via', testID: 'document-shared-folder.via',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }] }];
     }
+    if (folders === null) return NO_SECTIONS;
     const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
     const options: SelectionListOption[] = [
       ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
@@ -190,20 +222,22 @@ export function useDocumentSharedFolderSections(
         rightAccessory: () => <RoundButton display="inverted" size="small" title={t('common.remove')}
           testID="document-shared-folder.remove" disabled={busy} onPress={() => void moveTo(null)} /> }] : []),
       ...destinations.map((folder): SelectionListOption => ({ id: `shared-folder-option:${folder.id}`,
-        testID: `document-shared-folder.option.${folder.id}`, label: folder.name, disabled: busy, onSelect: () => void moveTo(folder.id) })),
-      { id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
-        disabled: busy, onSelect: () => void createFolder() },
-      ...(undoFolderId !== undefined ? [{ id: 'shared-folder-undo', testID: 'document-shared-folder.undo', label: t('common.undo'),
-        disabled: busy, onSelect: () => void moveTo(undoFolderId, { skipPreview: true }) }] : []),
+        testID: `document-shared-folder.option.${folder.id}`, label: folder.name, icon: folderMark,
+        disabled: busy, onSelect: () => void moveTo(folder.id) })),
+      ...(!currentFolder ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
+        icon: createFolderMark, disabled: busy, onSelect: () => void createFolder() }] : []),
       ...(errorMessage ? [{ id: 'shared-folder-error', label: errorMessage, disabled: true,
         content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={errorMessage} /> }] : []),
+      ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
+        keyPreparationNotice, 'document-shared-folder.keys-pending',
+      )] : []),
     ];
     return [{ kind: 'static', id: 'shared-folder', title: sharedFolderTitle, options,
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: () => openCurrentFolderSharing() } } : {}) }];
-  }, [available, busy, canManageCurrent, createFolder, currentFolder, editable, errorMessage, folderMark, folders, loaded, moveTo,
-    openCurrentFolderSharing, sharedFolderTitle, undoFolderId]);
+  }, [available, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo,
+    openCurrentFolderSharing, sharedFolderTitle]);
 }
 
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);

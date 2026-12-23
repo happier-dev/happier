@@ -6,6 +6,11 @@ import type { AgentMessage } from '../../core';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createFxConfigOptionsFixture } from '../testkit/fxConfigOptionsFixture';
 import { applyAcpRuntimeSessionConfigOption, applyAcpRuntimeSessionModel } from '../runtime/sessionControls/applySessionControls';
+import { createPublicAcpSessionCatalogs } from '../runtime/publicSession/publicAcpSessionCatalogs';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { applySessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 function writeFakeAcpAgentScript(params: { dir: string; capturedConfig?: boolean; nativeModels?: boolean }): string {
   const src = `
@@ -137,6 +142,63 @@ function writeFakeAcpAgentScript(params: { dir: string; capturedConfig?: boolean
 }
 
 describe('AcpBackend session configOptions', () => {
+  it.each(['runner', 'protected daemon'] as const)('preserves the retained config catalog on equal reseed through the %s writer', async writer => {
+    await withTempDir('happier-acp-config-reseed-', async dir => {
+      const script = writeFakeAcpAgentScript({ dir });
+      let metadata = createTestMetadata({ flavor: 'opencode' });
+      let publications = Promise.resolve();
+      for (const openedAt of [1, 2]) {
+        const backend = new AcpBackend({ agentName: 'test', cwd: dir, command: process.execPath, args: [script] });
+        const binding = { bind: () => ({ dispose() {} }) };
+        const sessionId = 'retained-config';
+        let sequence = 0;
+        let notify: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        const session: AgentSessionRuntime = {
+          async send() { return { status: 'admitted' }; },
+          watch(listener) { notify = listener; return { dispose() {} }; },
+          async dispose() {},
+        };
+        const catalogs = createPublicAcpSessionCatalogs({ backend, models: binding, modes: binding,
+          publish(event) { notify?.({ ...event, sessionId, sequence: ++sequence, emittedAtMs: openedAt * 10 + sequence }); },
+        });
+        const native = createNativeAgentSessionOperations(session, sessionId, undefined, undefined,
+          undefined, undefined, undefined, {
+            context: { agent: { id: 'opencode' } } as AgentSessionRuntimeContext,
+            cwd: dir, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+          }, undefined, [], {
+            onTurnTerminal: () => undefined,
+            updateMetadata: update => { metadata = update(metadata); },
+            canWriteOwnerMetadata: () => writer === 'runner',
+            publishOwnerRuntimeFacts: facts => {
+              publications = publications.then(() => { metadata = applySessionOwnerRuntimeFacts(metadata, facts); });
+              return publications;
+            },
+          },
+        );
+        native.subscribeRuntimeEvents(() => {});
+        backend.onMessage(message => catalogs.observe(message));
+        try {
+          const started = await backend.startSession();
+          catalogs.open();
+          await publications;
+          expect(metadata.sessionConfigOptionsV1).toMatchObject({ updatedAt: 11, configOptions: expect.arrayContaining([
+            expect.objectContaining({ id: 'telemetry', currentValue: 'false' }),
+          ]) });
+          if (openedAt === 2) {
+            await backend.setSessionConfigOption(started.sessionId, 'clear', '1');
+            await publications;
+            expect(metadata.sessionConfigOptionsV1).toMatchObject({ updatedAt: 22, configOptions: [] });
+          }
+        } finally {
+          await native.resetOrDisposeRuntime();
+          await catalogs.dispose();
+          await backend.dispose();
+        }
+      }
+    });
+  });
+
   it('retains an independent native model catalog when a config selector is withdrawn', async () => {
     await withTempDir('happier-acp-native-models-config-clear-', async (dir) => {
       const backend = new AcpBackend({ agentName: 'test', cwd: dir, command: process.execPath, args: [writeFakeAcpAgentScript({ dir, capturedConfig: true, nativeModels: true })] });

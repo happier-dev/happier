@@ -1,6 +1,7 @@
 import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as platformCrypto from 'rn-encryption';
+import { requireNativeModule } from 'expo-modules-core';
+import type { happierCryptoWorkerStub } from '@/dev/happierCryptoWorkerStub';
 import { createDeferred } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
@@ -65,10 +66,11 @@ describe('fetchAndApplyMessages (updatedAt dedupe)', () => {
     function delayPlatformDecryption() {
         const started = createDeferred<void>();
         const release = createDeferred<void>();
-        const originalDecrypt = platformCrypto.decryptAsyncAES;
-        // Delay real crypto at its native SDK completion boundary, not the internal decoder.
-        vi.spyOn(platformCrypto, 'decryptAsyncAES').mockImplementationOnce(async (...args) => {
-            const plaintext = await originalDecrypt(...args);
+        // Message bodies open in the device's native crypto module. Delay its answer, not our decoder.
+        const nativeCrypto = requireNativeModule<typeof happierCryptoWorkerStub>('HappierCryptoWorker');
+        const openContent = nativeCrypto.openAesGcmContentBatch;
+        vi.spyOn(nativeCrypto, 'openAesGcmContentBatch').mockImplementationOnce(async items => {
+            const plaintext = await openContent(items);
             started.resolve();
             await release.promise;
             return plaintext;

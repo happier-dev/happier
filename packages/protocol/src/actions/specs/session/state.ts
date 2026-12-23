@@ -26,6 +26,7 @@ import { ActionIdSchema } from '../../actionIds.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
+import { PERMISSION_INTENT_LIMITS_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
@@ -152,17 +153,20 @@ function createSessionStateActionSpecs() {
   return Object.freeze([
   {
     id: 'session.approval_profile.set', approval: { result: 'none' }, permissionChanging: true, approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'voice'] },
-    title: 'Set session approval profile',
+    title: 'Set Session approval profile',
     description: 'Attach or detach a reusable Action approval profile against the reviewed Session metadata revision.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_approval_profile_set', voiceClientToolName: 'session_approval_profile_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Choose the approval profile for the selected Session.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
       { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json', required: true },
     ] },
+    // The reviewer reads the profile by name; a detach returns the Session to the person's Account settings.
+    approvalPresentation: { referenceForField: (path, value) => path === 'approvalProfileId' && (value === null || typeof value === 'string' && value.trim())
+      ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined },
     inputSchema: SessionApprovalProfileSetInputV1Schema, outputSchema: StrictJsonValueSchema,
     invocationServerIdForInput: actionInputServerId(SessionApprovalProfileSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'approval-profile', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
@@ -176,7 +180,7 @@ function createSessionStateActionSpecs() {
     bindings: { mcpToolName: 'session_coordinator_enable', voiceClientToolName: 'makeSessionCoordinator' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     examples: { voice: { argsExample: '{"sessionId":"session_123","roleId":"orchestrator","keep":"none","ruleSuggestions":[]}' } },
-    inputHints: { fields: [
+    inputHints: { description: 'Configure this session through existing role, list pin, manager and Important Follow rule Actions; returns each effect separately.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'text', required: true },
       { path: 'roleId', title: 'Role', widget: 'text', required: true },
       { path: 'keep', title: 'Where to keep it', widget: 'select', required: true, options: [
@@ -192,25 +196,25 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.status.set_reason', approval: { result: 'none' },
-    title: 'Explain session status',
+    title: 'Explain Session status',
     description: 'Set or clear an explanation for the current session without changing its runtime status.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_set_reason', voiceClientToolName: 'setSessionStatusReason' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     examples: { voice: { argsExample: '{"reason":"Waiting for the local build"}' } },
-    inputHints: { fields: [{ path: 'reason', title: 'Explanation, or null to clear', widget: 'json', required: true }] },
+    inputHints: { description: 'Save a reason for the selected Session’s status.', fields: [{ path: 'reason', title: 'Explanation, or null to clear', widget: 'json', required: true }] },
     inputSchema: SessionStatusReasonSetInputSchema,
     outputSchema: SessionStatusReasonSetResultSchema,
     cli: { commands: [{ path: ['session', 'set-status-reason'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, approval: { result: 'none' },
-    title: 'Set session progress',
+    title: 'Set Session progress',
     description: 'Publish completed and total work units for a session, or clear the explicit count with null.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_set_progress', voiceClientToolName: 'setSessionStatusProgress' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Publish completed and total work units for a session, or clear the explicit count with null.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text' },
       { path: 'progress', title: 'Completed and total units, or null', widget: 'json', required: true },
     ] },
@@ -225,7 +229,7 @@ function createSessionStateActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_clear', voiceClientToolName: 'clearSessionStatus' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text' }] },
+    inputHints: { description: 'Clear the session status note and explicit progress.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text' }] },
     inputSchema: SessionStatusClearInputSchema,
     outputSchema: SessionStatusProgressSetResultSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'clear-status'], positionals: ['sessionId'], visibility: 'canonical' }] },
@@ -233,7 +237,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.title.set', approval: {result: 'none'},
     sideEffectClass: 'write',
-    title: 'Set session title',
+    title: 'Set Session title',
     description: 'Set the title (summary text) shown for a session.',
     safety: 'safe',
     executionPlacement: 'account',
@@ -273,7 +277,7 @@ function createSessionStateActionSpecs() {
       if (pausedAt === undefined) return null;
       return pausedAt === null ? 'Resume new work for this Bot' : 'Pause new work for this Bot';
     } },
-    title: 'Make a session a bot or a regular session',
+    title: 'Make a Session a bot or a regular Session',
     description: 'Set the reversible Bot marker, or pause or resume new work for an existing Bot. To change only the pause, send both bot and expectedBot as {kind:"bot"}. Use the current Unix timestamp in milliseconds to pause and null to resume. Making a Bot a regular Session also clears its pause. Agent and MCP requests that change the pause ask for approval by default.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_bot_set', voiceClientToolName: 'setSessionBot' },
@@ -303,7 +307,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'bot', 'face', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.memory.set', approval: {result: 'none'}, title: 'Use memory in this session',
+    id: 'session.memory.set', approval: {result: 'none'}, titleKey: "memoryContext.session.useMemory", title: 'Use memory in this Session',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     description: 'Save the Session memory choice without creating or editing documents.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
@@ -320,7 +324,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'memory', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.voice.preference.set', approval: {result: 'none'}, title: 'Set session voice preference',
+    id: 'session.voice.preference.set', approval: {result: 'none'}, title: 'Set Session voice preference',
     description: 'Select one declared voice setting without changing provider or Account settings; null inherits Account settings.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_voice_preference_set', voiceClientToolName: 'setSessionVoicePreference' },
@@ -336,7 +340,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'voice', 'preference', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.context.update', approval: {result: 'none'}, title: 'Update session context',
+    id: 'session.context.update', approval: {result: 'none'}, title: 'Update Session context',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     description: 'Apply one context-entry, inherited-entry switch or Plan Doc selection intent against its reviewed metadata revision.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
@@ -353,7 +357,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'context', 'update'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.instructions.set', approval: {result: 'none'}, title: 'Set session instructions',
+    id: 'session.instructions.set', approval: {result: 'none'}, title: 'Set Session instructions',
     description: 'Select or detach the reserved Session instruction entry; the document remains in the library.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_instructions_set', voiceClientToolName: 'setSessionInstructions' },
@@ -369,7 +373,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'instructions', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Set session tool-call visibility',
+    id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Set Session tool-call visibility',
     approvalPolicy: { deciderRequirementForInput: () => 'person' },
     description: 'Set the Session transcript view. Null restores the default. Agent requests require a person’s approval each time.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
@@ -391,8 +395,8 @@ function createSessionStateActionSpecs() {
     sideEffectClass: 'write',
     executionPlacements: ['session', 'client'],
     executionPlacementForInput: (input: unknown) => readRecord(input).applyTiming === 'next_prompt' ? 'client' : 'session',
-    title: 'Set session permission mode',
-    description: `Update the permission intent (${SESSION_PERMISSION_INTENT_INPUTS.join('/')}) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted.`,
+    title: 'Set Session permission mode',
+    description: `Update the permission intent (${SESSION_PERMISSION_INTENT_INPUTS.join('/')}) for the specified session immediately, or use applyTiming next_prompt to stage it in the Session draft without sending input. Staging requires a connected Happier client. Compatible aliases are accepted. ${PERMISSION_INTENT_LIMITS_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: { mcpToolName: 'session_permission_mode_set', rpcMethod: 'session.permission_mode.set' },
@@ -427,7 +431,7 @@ function createSessionStateActionSpecs() {
     id: 'session.model.set', executionPlacement: 'session', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     sideEffectClass: 'write',
-    title: 'Set session model',
+    title: 'Set Session model',
     description: 'Set the model override for the specified session.',
     safety: 'safe',
     placements: [],
@@ -461,7 +465,8 @@ function createSessionStateActionSpecs() {
     id: 'session.archive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    title: 'Archive session',
+    titleKey: "sessionInfo.archiveSession",
+    title: 'Archive Session',
     description: 'Archive the specified session, optionally also archiving its unarchived direct reports. Each report retains its own rights and approval requirements; results include partial outcomes.',
     safety: 'safe',
     placements: [],
@@ -501,7 +506,8 @@ function createSessionStateActionSpecs() {
       ] : [];
     },
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
-    title: 'Delete session',
+    titleKey: "sessionInfo.deleteSession",
+    title: 'Delete Session',
     description: 'Permanently delete a session or stopped detached conversation history. Session deletion removes managed folders through the durable lifecycle; detached deletion removes Happier history and leaves provider history untouched.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
     executionPlacements: ['account', 'machine'],
@@ -524,12 +530,16 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.folder.set', approval: {result: 'none'},
-    title: 'Assign session folder',
+    title: 'Assign Session folder',
     description: 'File sessions or a workflow in a folder. Use null to clear the assignment. Project folders accept sessions from their own Project.',
     safety: 'safe', sideEffectClass: 'external', executionPlacement: 'account', placements: [],
-    bindings: { mcpToolName: 'session_folder_set' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'session_folder_set', voiceClientToolName: 'session_folder_set' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'folder' },
+    requesterAccountContentDemandForInput: input => {
+      const request = readRecord(input);
+      return 'sessionIds' in request && typeof request.folderId === 'string' ? 'own-account' : false;
+    },
     inputSchema: lazyZodSchema(() => SessionSectionSetInputV1Schema),
     outputSchema: lazyZodSchema(() => SessionSectionSetResultV1Schema),
     inputHints: { description: 'Move sessions to a folder, or clear their folder assignment.', title: 'Assign session folder', fields: [
@@ -540,7 +550,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.tags.set', executionPlacement: 'account', approval: {result: 'none'},
-    title: 'Assign session tags',
+    title: 'Assign Session tags',
     description: 'For each listed session, replace assignments with tagIds (an empty list clears them), or change only addTagIds and removeTagIds while preserving other assignments. Each session reports its own result.',
     safety: 'safe', sideEffectClass: 'external', placements: [],
     bindings: { mcpToolName: 'session_tags_set', voiceClientToolName: 'session_tags_set' },
@@ -579,7 +589,7 @@ function createSessionStateActionSpecs() {
     id: 'session.unarchive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    title: 'Unarchive session',
+    title: 'Unarchive Session',
     description: 'Unarchive the specified session.',
     safety: 'safe',
     placements: [],
@@ -606,7 +616,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.targets.resolve', sideEffectClass: 'read', approval: { result: 'none' },
-    title: 'Preview session targets',
+    title: 'Preview Session targets',
     description: 'Inspect the complete authorized target selection for a host or installed contributed Action without executing it. Final invocation prepares its own current selection.',
     safety: 'safe', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_targets_resolve', voiceClientToolName: 'session_targets_resolve', rpcMethod: 'session.targets.resolve' },
@@ -614,7 +624,7 @@ function createSessionStateActionSpecs() {
     inputSchema: SessionTargetsResolveInputV1Schema,
     outputSchema: SessionTargetPreviewV1Schema,
     examples: { voice: { argsExample: '{"target":{"selector":"workers"},"actionId":"session.message.send"}' } },
-    inputHints: { title: 'Preview session targets', fields: [
+    inputHints: { description: 'Preview the authorized targets for a built-in or installed Action without running it.', title: 'Preview session targets', fields: [
       { path: 'target', title: 'Session target', widget: 'json', required: true },
       { path: 'actionId', title: 'Action', description: 'Host Action id or canonical contributed Action id (<pluginId>/actions/<localId>) from discovery.', widget: 'text', required: true },
     ] },
@@ -624,7 +634,7 @@ function createSessionStateActionSpecs() {
     id: SESSION_STATUS_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    title: 'Get session status',
+    title: 'Get Session status',
     description: 'Get Session status and its content-free Connected selection. In Voice, omit sessionId to inspect the bound coding Session. For a child you just created, read session.latestTurnStatus and lastRuntimeIssue for its observed work outcome. Use sessionId:"self" to read your own selection for reuse in child starts. Set includeAcceptedWorkspace:true to obtain result.acceptedWorkspace.checkout, the exact accepted Machine or managed checkout address. Project Actions such as projects.inspect accept Machine addresses. If absent, the accepted checkout identity is unavailable. Optionally refresh live agent state or inspect current execution prerequisites.',
     prompting: { voiceHotPath: true },
     safety: 'safe',
@@ -661,7 +671,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.work_state.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
-    title: 'Get session work state',
+    title: 'Get Session work state',
     description: 'Get the normalized current goal, task, and todo snapshot for a session.',
     safety: 'safe',
     placements: [],
@@ -689,7 +699,7 @@ function createSessionStateActionSpecs() {
     id: 'session.goal.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    title: 'Get session goal',
+    title: 'Get Session goal',
     description: 'Get the editable session goal when the provider supports native goals.',
     safety: 'safe',
         placements: [],
@@ -718,7 +728,7 @@ function createSessionStateActionSpecs() {
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    title: 'Set session goal',
+    title: 'Set Session goal',
     description: 'Set or update the native session goal.',
     safety: 'safe',
         placements: [],
@@ -757,7 +767,7 @@ function createSessionStateActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', placements: [],
     bindings: { mcpToolName: 'session_tasks_set' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: false },
-    inputHints: { fields: [{ path: 'items', title: 'Tasks', widget: 'json', required: true }] },
+    inputHints: { description: 'Replace the Session’s checklist with the supplied list, or clear it.', fields: [{ path: 'items', title: 'Tasks', widget: 'json', required: true }] },
     inputSchema: SessionTasksSetInputV1Schema,
     outputSchema: StrictJsonValueSchema,
   } satisfies PreNormalizedActionSpec,
@@ -766,7 +776,7 @@ function createSessionStateActionSpecs() {
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    title: 'Clear session goal',
+    title: 'Clear Session goal',
     description: 'Clear the native session goal.',
     safety: 'safe',
         placements: [],
@@ -807,7 +817,7 @@ function createSessionModelUnarmActionSpecs() {
     bindings: { mcpToolName: 'session_model_unarm' },
     inputSchema: lazyZodSchema(() => z.strictObject({ sessionId: z.string().check(z.minLength(1)) })),
     outputSchema: SessionModelTransitionResultV1Schema,
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }] },
+    inputHints: { description: 'Return to the Agent and model already applied to the running Session for the next message.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }] },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'model', 'unarm'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
 ] as const);

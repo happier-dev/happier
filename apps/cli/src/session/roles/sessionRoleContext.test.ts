@@ -1,3 +1,4 @@
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1, accountSettingsParse, buildBackendTargetKeyV2, renderSessionRoleBlockV1, type SessionMetadata, type V2SessionByIdResponse } from '@happier-dev/protocol';
@@ -90,7 +91,7 @@ describe('session role prompt-plan context', () => {
     expect(boundary.costs).toEqual({ pages: 0, bodies: bodiesPerPrompt });
     expect(() => owner.readResolvedRoles()).toThrow('role_source_incomplete');
     boundary.revise();
-    if (roleId === 'builder') settingsOverrides = { builder: { roleId, instructionsOverride: 'SELECTED_SECOND_REVISION' } };
+    if (roleId === 'builder') settingsOverrides = { builder: { roleId, instructionsOverride: roleInstructionsFromTextV1('SELECTED_SECOND_REVISION') } };
     const updated = renderSessionRoleBlockV1((await owner.resolvePromptContext())!);
     expect(updated).toContain('SELECTED_SECOND_REVISION');
     expect(updated).not.toContain('SELECTED_FIRST_REVISION');
@@ -144,7 +145,7 @@ describe('session role prompt-plan context', () => {
     expect(() => owner.readResolvedRoles()).toThrow('role_source_incomplete');
     const roles = await owner.resolveRoles(snapshotInputs);
     const snapshot = snapshotSessionRolesAtSpawnV1({ leadSessionId: 'lead', roles });
-    expect(snapshot.sessionRoles['unrelated-role-1000']?.instructions).toBe('SELECTED_FIRST_REVISION');
+    expect(snapshot.sessionRoles['unrelated-role-1000']?.instructions).toEqual(roleInstructionsFromTextV1('SELECTED_FIRST_REVISION'));
     expect(snapshot.sessionRoles[roleId]?.canDelegateToOtherRoles).toBe(false);
     expect(owner.readResolvedRoles()).toEqual(roles);
     expect(boundary.costs).toEqual({ pages: 6, bodies: 2_004 });
@@ -330,19 +331,19 @@ describe('session role prompt-plan context', () => {
     const concurrentRoles = owner.resolveRoles(snapshotInputs);
     const prompt = owner.resolvePromptContext();
     release();
-    expect((await roles)['user-role']?.instructions).toBe('FIRST_ARTIFACT');
-    expect((await concurrentRoles)['user-role']?.instructions).toBe('FIRST_ARTIFACT');
-    expect((await prompt)?.role?.instructions).toBe('FIRST_ARTIFACT');
+    expect((await roles)['user-role']?.instructions).toEqual(roleInstructionsFromTextV1('FIRST_ARTIFACT'));
+    expect((await concurrentRoles)['user-role']?.instructions).toEqual(roleInstructionsFromTextV1('FIRST_ARTIFACT'));
+    expect((await prompt)?.role?.instructions).toEqual(roleInstructionsFromTextV1('FIRST_ARTIFACT'));
     expect(reads).toBe(1);
     instructions = 'EDITED_ARTIFACT';
-    expect((await owner.resolvePromptContext())?.role?.instructions).toBe('EDITED_ARTIFACT');
+    expect((await owner.resolvePromptContext())?.role?.instructions).toEqual(roleInstructionsFromTextV1('EDITED_ARTIFACT'));
     expect(reads).toBe(1);
     expect(selectedReads).toBe(2);
   });
   it('resolves conversational Role facts without fabricating a coding engine', async () => {
     // The conversational caller has no coding engine; the Role owner must not require one.
     const owner = createSessionRoleContext({ readMetadata: () => ({ work: { sessionRolesV1: {
-      roleId: 'builder', overrides: { builder: { roleId: 'builder', instructionsOverride: 'VOICE_ROLE' } }, sessionRoles: {}, notes: 'VOICE_NOTES',
+      roleId: 'builder', overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('VOICE_ROLE') } }, sessionRoles: {}, notes: 'VOICE_NOTES',
     } } }), readOrganization: async () => ({}), readRoleSources: async () => ({ status: 'ready', entries: [], diagnostics: [] }),
       readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
     });
@@ -371,7 +372,7 @@ describe('session role prompt-plan context', () => {
         : path === '/v1/account/entity-rows/prompt-library'
           ? { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 7,
               content: { t: 'plain', v: key === 'role-overrides' ? { key, value: { v: 1, overrides: {
-                builder: { roleId: 'builder', instructionsOverride: 'CURRENT_ROW', workspaceWrites: 'deny' },
+                builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('CURRENT_ROW'), workspaceWrites: 'deny' },
               } } } : emptyPromptLibraryRecordV1(key) } })) }
           : (() => { throw new Error(`Unexpected HTTP path: ${path}`); })();
       if (retireDuringRead && path === '/v1/account/entity-rows/prompt-library') {
@@ -407,7 +408,7 @@ describe('session role prompt-plan context', () => {
     const bound = { scopeKey: 'scope-a', lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
     const catalog = (instructionsOverride: string) => ({ status: 'ready' as const, tombstones: [], diagnostics: [], rows: [{ revision: instructionsOverride === 'FIRST' ? 0 : 1,
       record: { key: 'role-overrides' as const, value: { v: 1 as const, overrides: {
-        builder: { roleId: 'builder', workspaceWrites: 'deny' as const, instructionsOverride },
+        builder: { roleId: 'builder', workspaceWrites: 'deny' as const, instructionsOverride: roleInstructionsFromTextV1(instructionsOverride) },
       } } },
     }] });
     commitActivePromptLibraryCatalog({ ...bound, catalog: catalog('FIRST') });
@@ -447,7 +448,7 @@ describe('session role prompt-plan context', () => {
   });
   it('uses current typed override admission and refuses unavailable catalogs instead of widening deny', async () => {
     let current: AccountRoleOverridesReadV1 = { status: 'ready', overrides: {
-        builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'CURRENT_CATALOG' },
+        builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('CURRENT_CATALOG') },
       } };
     const owner = createSessionRoleContext({ readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: '' } } }),
       readOrganization: async () => ({}), readRoleSources: async () => ({ status: 'ready', entries: [], diagnostics: [] }),
@@ -463,10 +464,10 @@ describe('session role prompt-plan context', () => {
   it('retains a complete inherited Role snapshot when Account catalog authority is unavailable', async () => {
     const boundary = createPromptRoleInventoryBoundary();
     const inherited = { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', engine: defaultEngine,
-      instructions: 'FROZEN_ROLE', workspaceWrites: 'allow' as const, canDelegateToOtherRoles: true };
+      instructions: roleInstructionsFromTextV1('FROZEN_ROLE'), workspaceWrites: 'allow' as const, canDelegateToOtherRoles: true };
     const owner = createSessionRoleContext({ readMetadata: () => ({ work: { sessionRolesV1: {
       roleId: 'builder', inheritedFrom: 'lead', overrides: {}, sessionRoles: { builder: inherited,
-        'plugin:external-roles/builder': { ...BUILT_IN_ROLES_V1.builder, roleId: 'plugin:external-roles/builder', instructions: 'FROZEN_PLUGIN_ROLE' },
+        'plugin:external-roles/builder': { ...BUILT_IN_ROLES_V1.builder, roleId: 'plugin:external-roles/builder', instructions: roleInstructionsFromTextV1('FROZEN_PLUGIN_ROLE') },
       }, notes: '',
     } } }), readOrganization: async () => ({ manager: { sessionId: 'lead' } }),
       readRoleSources: boundary.read, readDefaultEngine: () => defaultEngine,
@@ -475,7 +476,7 @@ describe('session role prompt-plan context', () => {
     const prompt = await owner.resolvePromptContext();
     expect(renderSessionRoleBlockV1(prompt!)).toContain('FROZEN_ROLE');
     expect(renderSessionRoleBlockV1(prompt!)).toContain('session.spawn_new {"roleId":"plugin:external-roles/builder"}');
-    expect(prompt?.availableRoles?.find(role => role.roleId === 'plugin:external-roles/builder')?.instructions).toBe('FROZEN_PLUGIN_ROLE');
+    expect(prompt?.availableRoles?.find(role => role.roleId === 'plugin:external-roles/builder')?.instructions).toEqual(roleInstructionsFromTextV1('FROZEN_PLUGIN_ROLE'));
     expect(boundary.costs).toEqual({ pages: 0, bodies: 0 });
     expect(owner.readWorkspaceWrites()).toBe('allow');
   });
@@ -515,8 +516,8 @@ describe('session role prompt-plan context', () => {
       readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }), readDefaultEngine: () => defaultEngine,
     });
     const first = await owner.resolvePromptContext();
-    expect(renderSessionRoleBlockV1(first!)).toContain(BUILT_IN_ROLES_V1.builder.instructions);
-    metadata = { work: { sessionRolesV1: { roleId: 'builder', overrides: { builder: { roleId: 'builder', instructionsOverride: 'CHANGED_ROLE' } }, sessionRoles: {}, notes: 'CURRENT_NOTES' } } };
+    expect(renderSessionRoleBlockV1(first!)).toContain(readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.builder.instructions));
+    metadata = { work: { sessionRolesV1: { roleId: 'builder', overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('CHANGED_ROLE') } }, sessionRoles: {}, notes: 'CURRENT_NOTES' } } };
     expect(renderSessionRoleBlockV1((await owner.resolvePromptContext())!)).toContain('CHANGED_ROLE');
   });
 

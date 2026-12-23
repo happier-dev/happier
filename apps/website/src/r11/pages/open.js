@@ -8,7 +8,7 @@ import { boot, $, $$, q, stateBar, mountPlanetStage, avatar } from '../engines/s
 import { paintCoverMark, prep } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { segmentWords } from '../../i18n/segmentWords';
-import { FINANCES_PUBLISHED, parseFinances } from '../engines/publicFinances.js';
+import { parseFinances } from '../engines/publicFinances.js';
 import { isDark, reduced } from '../engines/lab-shim.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters } from '../engines/publicWalls.ts';
 
@@ -53,7 +53,7 @@ const pos = (v) => Math.max(0, v);
 const GOAL_NAME = { servers: copy.servers, ai: copy.aiTools, everything: copy.everything };
 
 let finances = null;
-let chart = null; // { shown, future, scale } while figures are on the page
+let chart = null; // { columns, scale } while figures are on the page
 
 /* Only an approved, whole finances.json puts figures in the section; the hero names the numbers only then. */
 function renderMoney() {
@@ -64,8 +64,15 @@ function renderMoney() {
   line.textContent = substitute(copy.financeScope, { date: dayLong(F.asOf), currency: currencyName(cur), scope: F.scope, lead: copy.financeLead });
   const shown = F.months.slice(-COLUMNS); const future = [];
   for (let cursor = shown[shown.length - 1].month; shown.length + future.length < COLUMNS;) { cursor = nextMonth(cursor); future.push(cursor); }
-  const scale = Math.max(1, ...shown.map((m) => Math.max(m.costsTotal, pos(m.costs.ai) + pos(m.costs.servers), m.incomeReceived))) * 1.08;
-  chart = { shown, future, scale };
+  const columns = shown.map(({ costs, costsTotal, incomeReceived }) => ({
+    servers: pos(costs.servers),
+    ai: pos(costs.ai),
+    other: pos(costsTotal - costs.ai - costs.servers),
+    incomeReceived,
+  }));
+  const scale = Math.max(1, ...columns.map(({ servers, ai, other, incomeReceived }) =>
+    Math.max(servers + ai + other, incomeReceived))) * 1.08;
+  chart = { columns, scale };
   const last = shown[shown.length - 1];
   const everything = F.goals.find((g) => g.id === 'everything');
   const srvN = F.goals.find((g) => g.id === 'servers')?.plusMembersToCover ?? null; const allN = everything?.plusMembersToCover ?? null;
@@ -94,15 +101,14 @@ function renderMoney() {
   </div>`;
   paintChart(); paintCover();
 }
-/* The page asks for finances.json only once a month is published (FINANCES_PUBLISHED in engines/publicFinances.js); a missing
-   or malformed file keeps the figures out. */
-if (FINANCES_PUBLISHED) fetchPublicStat('finances.json', parseFinances).then((file) => { if (!file) return; finances = file; renderMoney(); });
+/* The published page includes the money section. A missing or malformed file keeps the figures out. */
+if ($('[data-money]')) fetchPublicStat('finances.json', parseFinances).then((file) => { if (!file) return; finances = file; renderMoney(); });
 
 /* ── Supporters: the /supporters planet, one dot per supporter number. The caption carries the live count; with no
    readable file the planet stays unlit and the caption says what a supporter gets. ── */
 const canHover = matchMedia('(hover: hover)').matches;
 const planetCaption = (file) => {
-  if (!file.read) return copy.planetUnknown;
+  if (!file) return copy.planetUnknown;
   if (file.total === 0) return copy.planetEmpty;
   return [
     substitute(plurals.select(file.total) === 'one' ? copy.planetOne : copy.planetOther, { count: number.format(file.total) }),
@@ -110,7 +116,7 @@ const planetCaption = (file) => {
   ].filter(Boolean).join(' ');
 };
 const planet = mountSupporterPlanet($('#supporters [data-supporter-planet]'), { caption: planetCaption, supporterLabel: (value) => substitute(copy.supporterNumber, { number: number.format(value) }) });
-fetchPublicStat('supporters.json', parseSupporters).then((file) => planet.show(file ? { ...file, read: true } : { total: 0, entries: [], read: false }));
+fetchPublicStat('supporters.json', parseSupporters).then((file) => planet.show(file));
 
 /* Published months: costs stacked true to scale, income as a gold rule at its height. Months ahead: a dotted column with
    no height of its own, so nothing reads as a value. */
@@ -120,7 +126,7 @@ function paintChart() {
   const col = (name) => css.getPropertyValue(name).trim() || (dark ? '#888' : '#666');
   $$('[data-chart] canvas').forEach((cv, i) => {
     const W = cv.clientWidth, H = cv.clientHeight; if (!W) return; const c = prep(cv, W, H, { css: false });
-    const m = chart.shown[i];
+    const m = chart.columns[i];
     if (!m) {
       const p = W < 40 ? 3.5 : 4.5; const nx = Math.floor(W / p);
       const stepX = W / nx;
@@ -142,8 +148,8 @@ function paintChart() {
       }
       return;
     }
-    const h = (v) => (pos(v) / chart.scale) * H; let y = H;
-    for (const [v, name] of [[m.costs.servers, '--azure'], [m.costs.ai, '--fg-3'], [m.costsTotal - pos(m.costs.ai) - pos(m.costs.servers), '--fg-4']]) {
+    const h = (v) => (v / chart.scale) * H; let y = H;
+    for (const [v, name] of [[m.servers, '--azure'], [m.ai, '--fg-3'], [m.other, '--fg-4']]) {
       const bh = h(v); if (bh <= 0) continue; c.fillStyle = col(name); c.fillRect(0, y - bh, W, bh); y -= bh;
     }
     if (m.incomeReceived > 0) { c.fillStyle = col('--gold'); c.fillRect(0, H - Math.max(2, h(m.incomeReceived)), W, 2); }

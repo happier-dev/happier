@@ -19,17 +19,16 @@ import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
-import { isRequesterProjectExecutionActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isProjectWorkerCopyInspectActionIdV1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isMachineAgentInventoryReadActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isScopedSessionStartActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
-import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { isProviderActionIdV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
@@ -71,7 +70,14 @@ export interface MachineAccessFacts {
 }
 const refusal = (code: MachineAccessRefusalCode): MachineAccessRefusalV1 => ({ kind: 'refused', code });
 
-const MACHINE_OPENING_HOST_FACTS_SELECT = {
+const MACHINE_OPENING_LEAN_MANAGED_RESOURCE_SELECT = {
+    select: {
+        id: true,
+        homeId: true,
+        ...MACHINE_RESOURCE_FACTS_SELECT.managedResource.select,
+    },
+} as const;
+const MACHINE_OPENING_ACCESS_SELECT = {
     id: true,
     kind: true,
     accountId: true,
@@ -85,11 +91,15 @@ const MACHINE_OPENING_HOST_FACTS_SELECT = {
     revokedAt: true,
     replacedAt: true,
     replacedByMachineId: true,
-    managedResource: true,
+    managedResource: MACHINE_OPENING_LEAN_MANAGED_RESOURCE_SELECT,
     account: MACHINE_RESOURCE_FACTS_SELECT.account,
 } as const;
+const MACHINE_OPENING_HOST_FACTS_SELECT = {
+    ...MACHINE_OPENING_ACCESS_SELECT,
+    managedResource: true,
+} as const;
 const MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT = {
-    ...MACHINE_OPENING_HOST_FACTS_SELECT,
+    ...MACHINE_OPENING_ACCESS_SELECT,
     runnerContentKeyBinding: true,
 } as const;
 const MACHINE_OPENING_BASE_SELECT = {
@@ -138,9 +148,10 @@ type MachineOpeningBaseRow = Omit<Prisma.MachineGetPayload<{ select: typeof MACH
         installationBinding?: Prisma.JsonValue | null;
         installationKeySelfBindingV1?: Uint8Array | null;
     }>;
+type MachineOpeningAccessRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_ACCESS_SELECT }>;
 type MachineOpeningHostFactsRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_HOST_FACTS_SELECT }>;
 type MachineOpeningApiTokenBootstrapRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT }>;
-type MachineOpeningQueryRow = (MachineOpeningBaseRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow) & MachineStoredContentBytesFields;
+type MachineOpeningQueryRow = (MachineOpeningBaseRow | MachineOpeningAccessRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow) & MachineStoredContentBytesFields;
 type MachineOpeningStorageRow = MachineOpeningQueryRow & Pick<MachineAdmissionFacts, 'grants'>;
 type MachineOpeningRow = MachineOpeningStorageRow & ReturnType<typeof projectResourceGrantRows<MachineOpeningStorageRow['grants'][number]>>;
 
@@ -181,9 +192,10 @@ export function isPostQuantumAccount(account: Prisma.AccountGetPayload<{ select:
 }
 
 /**
- * Whether a person's Session starts on this Machine without their Account credentials.
- * The signed start and the Machine read share this answer, so a sender seals the format
- * Home will sign. `readRestrictedTargetForAccountCustody` keeps deciding every other Action.
+ * Placement for the requester's direct Session Start or explicitly reviewed Workflow Start.
+ * Direct Sessions retain the installed scoped codec. A reviewed Workflow can use signed Full placement.
+ * A Restricted installation in its custodian's own Account (a hosted guest, funded or Home-native) holds
+ * no Account content keys and serves only its admitted Run: its custodian's direct start is `run_only`.
  */
 export function readSessionStartOnMachine(input: Readonly<{
     requesterAccountId: string;
@@ -191,8 +203,16 @@ export function readSessionStartOnMachine(input: Readonly<{
     effectiveAccessClass: MachineAccessClassV1 | null;
     installationAccessClass: MachineAccessClassV1 | null | undefined;
     postQuantumRequester: boolean;
-}>): 'scoped' | undefined {
-    if (input.requesterAccountId === input.custodianAccountId) return undefined;
+    reviewedWorkflow?: boolean;
+}>): 'full' | 'scoped' | 'run_only' | undefined {
+    if (input.requesterAccountId === input.custodianAccountId) {
+        return input.installationAccessClass === 'restricted' ? 'run_only' : undefined;
+    }
+    // A post-quantum requester's Account content can't be opened on another person's installation:
+    // a reviewed Workflow falls through to 'scoped', and admission then returns the typed
+    // pq_account_foreign_machine refusal before any mint.
+    if (input.reviewedWorkflow && !input.postQuantumRequester
+        && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
     return input.effectiveAccessClass === 'restricted' || input.installationAccessClass === 'restricted'
         || input.postQuantumRequester ? 'scoped' : undefined;
 }
@@ -287,9 +307,20 @@ export async function resolveMachinePrincipalAccessForMachinesInTx(tx: Tx, input
     const roles = projectMachineTeamRoles(await readMachineRoleGraphInTx(tx, rows, []), principal.teamId);
     return new Map(input.machineIds.map(id => [id, roles.get(id) ?? null]));
 }
+/** The current structural audience per Machine includes each original custodian, irrespective of key delivery. */
+export async function resolveCurrentMachinesRecipientAccountIdsInTx(
+    tx: Tx,
+    machineIds: readonly string[],
+): Promise<ReadonlyMap<string, string[]>> {
+    return readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
+}
+
 /** The current structural audience includes the original custodian, irrespective of key delivery. */
 export async function resolveCurrentMachineRecipientAccountIdsInTx(tx: Tx, machineId: string, custodianAccountId?: string): Promise<string[]> {
-    return readMachineAudienceAccountIdsInTx(tx, machineId, custodianAccountId);
+    if (custodianAccountId !== undefined) {
+        return readMachineAudienceAccountIdsInTx(tx, machineId, custodianAccountId);
+    }
+    return (await resolveCurrentMachinesRecipientAccountIdsInTx(tx, [machineId])).get(machineId) ?? [];
 }
 export async function listMachineCandidatesInTx(
     tx: Tx,
@@ -299,28 +330,30 @@ export async function listMachineCandidatesInTx(
     if (options.sharedWithTeamId) {
         return [...(await listScopedTeamMachineCandidatesInTx(tx, actorAccountId, options.sharedWithTeamId)).keys()];
     }
-    const [owned, direct, memberships, groupMemberships] = await Promise.all([
-        tx.machine.findMany({ where: { accountId: actorAccountId, ...(options.includeRevokedOwned ? {} : { revokedAt: null }) }, select: { id: true } }),
-        tx.machineGrant.findMany({ where: { principalKind: 'account', accountId: actorAccountId }, select: { machineId: true } }),
-        tx.teamMembership.findMany({ where: { accountId: actorAccountId }, select: { teamId: true } }),
-        tx.teamGroupMembership.findMany({ where: { teamMembership: { accountId: actorAccountId } }, select: { teamGroupId: true } }),
-    ]);
-    const [teams, groups] = await Promise.all([
-        (async () => {
-            const out: { machineId: string }[] = [];
-            for (const ids of portableQueryChunks({ values: memberships.map(member => member.teamId), bindingsPerValue: 1, fixedBindings: 1 })) {
-                out.push(...await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...ids] } }, select: { machineId: true } }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: { machineId: string }[] = [];
-            for (const ids of portableQueryChunks({ values: groupMemberships.map(member => member.teamGroupId), bindingsPerValue: 1, fixedBindings: 1 })) {
-                out.push(...await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } }));
-            }
-            return out;
-        })(),
-    ]);
+    const owned = await tx.machine.findMany({
+        where: { accountId: actorAccountId, ...(options.includeRevokedOwned ? {} : { revokedAt: null }) },
+        select: { id: true },
+    });
+    const direct = await tx.machineGrant.findMany({
+        where: { principalKind: 'account', accountId: actorAccountId },
+        select: { machineId: true },
+    });
+    const memberships = await tx.teamMembership.findMany({
+        where: { accountId: actorAccountId },
+        select: { teamId: true },
+    });
+    const groupMemberships = await tx.teamGroupMembership.findMany({
+        where: { teamMembership: { accountId: actorAccountId } },
+        select: { teamGroupId: true },
+    });
+    const teams: { machineId: string }[] = [];
+    for (const ids of portableQueryChunks({ values: memberships.map(member => member.teamId), bindingsPerValue: 1, fixedBindings: 1 })) {
+        teams.push(...await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...ids] } }, select: { machineId: true } }));
+    }
+    const groups: { machineId: string }[] = [];
+    for (const ids of portableQueryChunks({ values: groupMemberships.map(member => member.teamGroupId), bindingsPerValue: 1, fixedBindings: 1 })) {
+        groups.push(...await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } }));
+    }
     return expandMachineIdsWithManagedGuestsInTx(tx,
         [...owned.map(row => row.id), ...direct.map(row => row.machineId), ...teams.map(row => row.machineId), ...groups.map(row => row.machineId)]);
 }
@@ -594,7 +627,7 @@ export async function resolveMachineAccess(input: MachineActor) { return inReadS
 export async function readAccessibleMachineAccessInTx(tx: Tx, input: MachineActor): Promise<AccessibleMachineAccessV1 | null> {
     const openings = await readAccessibleMachineOpeningsInTx(tx, {
         actorAccountId: input.actorAccountId, machineIds: [input.machineId],
-        contentProjection: 'hostFacts', includeManagedWakeAvailability: false,
+        contentProjection: 'accessOnly', includeManagedWakeAvailability: false,
     });
     return openings.get(input.machineId)?.access ?? null;
 }
@@ -602,11 +635,21 @@ export async function readAccessibleMachineAccessInTx(tx: Tx, input: MachineActo
 export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActor): Promise<Uint8Array<ArrayBuffer> | null> {
     const openings = await readAccessibleMachineOpeningsInTx(tx, {
         actorAccountId: input.actorAccountId, machineIds: [input.machineId],
-        contentProjection: 'hostFacts', includeManagedWakeAvailability: false,
+        contentProjection: 'accessOnly', includeManagedWakeAvailability: false,
     });
     const opening = openings.get(input.machineId);
     return opening?.access.accessState === 'ready' ? opening.callerDataEncryptionKey : null;
 }
+type RequesterStartSelection = Readonly<{
+    placement: ReturnType<typeof readSessionStartOnMachine>;
+    effectiveAccessClass: MachineAccessClassV1 | null;
+}>;
+type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
+
+type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' }>
+    | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
+    | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
+
 export interface MachineAdmissionInput extends MachineActor, Partial<MachineOperationRequesterContext> {
     /** Provided only by a verified ingress on a new Machine-driving admission. */
     driveCallerMachineId?: string | null;
@@ -619,8 +662,8 @@ export interface MachineAdmissionInput extends MachineActor, Partial<MachineOper
     operationRpcMethod?: string;
     actionId?: string;
     sessionSpawnAdmission?: ApiTokenSessionSpawnAdmissionV1;
-    /** The signing Home proved this spawn is one a person starts directly, so it carries no Account credentials. */
-    scopedSessionStart?: true;
+    /** Trusted ingress evidence. The effective class for fresh work is decided here. */
+    requesterStart?: RequesterStartInput;
     /** Forwarded only by verified signed Action ingress from its public source scope. */
     externalSessionCloud?: true;
 }
@@ -633,10 +676,10 @@ export type WorkflowMachineAdmission = Exclude<MachineAdmission, { kind: 'admitt
         installationId: string | null;
         availability: 'available' | 'replaced';
     });
-type WorkflowMachineAdmissionInput = MachineActor & Readonly<{ purpose: 'workflow' }>;
+type WorkflowMachineAdmissionInput = MachineActor & Pick<MachineAdmissionInput, 'requesterStart'> & Readonly<{ purpose: 'workflow' }>;
 export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
-export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<MachineAdmission>;
-export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<RequesterStartAdmission>;
+export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, { ...input, machineIds: [input.machineId] });
     return admissions.get(input.machineId)!;
 }
@@ -701,6 +744,7 @@ interface AccessibleMachineOpening<TMachine = MachineOpeningBaseRow> {
     access: AccessibleMachineAccessV1;
     owned: boolean;
     callerDataEncryptionKey: Uint8Array<ArrayBuffer> | null;
+    accessClass?: MachineAccessClassV1;
     recipientWorkPending?: boolean;
     recipientWorkCursor?: number;
 }
@@ -733,6 +777,7 @@ type ReadAccessibleMachineOpeningsCommonInput = Readonly<{
     includeInstallationRecipient?: true;
     includeInstallationKeySelfBinding?: true;
     includePresenceTransitions?: boolean;
+    includeAccessClass?: boolean;
     compactRevoked?: boolean;
     daemonStateScope?: 'active';
     discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
@@ -749,6 +794,9 @@ function callerDataEncryptionKeyFromFacts(row: Pick<MachineFacts, 'id' | 'dataEn
     return key ? new Uint8Array(key) : null;
 }
 export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
+    contentProjection: 'accessOnly';
+}>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningAccessRow>>>;
+export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
     contentProjection: 'hostFacts';
 }>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningHostFactsRow>>>;
 export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
@@ -758,8 +806,8 @@ export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleM
     contentProjection?: 'full' | 'actionBootstrap' | 'none';
 }>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow>>>;
 export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
-    contentProjection?: 'full' | 'hostFacts' | 'apiTokenBootstrap' | 'actionBootstrap' | 'none';
-}>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>> {
+    contentProjection?: 'full' | 'accessOnly' | 'hostFacts' | 'apiTokenBootstrap' | 'actionBootstrap' | 'none';
+}>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningAccessRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>> {
     const result = new Map<string, AccessibleMachineOpening<MachineOpeningQueryRow>>();
     if (input.machineIds.length === 0) return result;
     const discoveryWhere = input.discovery ? {
@@ -767,15 +815,17 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
         ...(input.discovery.persistentOnly ? persistentMachineWhere : {}),
     } : {};
     const projection = input.contentProjection ?? 'full';
-    const baseSelect = projection === 'hostFacts'
-        ? MACHINE_OPENING_HOST_FACTS_SELECT
-        : projection === 'apiTokenBootstrap'
-            ? MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT
-            : projection === 'actionBootstrap'
-                ? MACHINE_OPENING_ACTION_BOOTSTRAP_SELECT
-                : input.includePresenceTransitions === false
-                    ? MACHINE_OPENING_WITHOUT_PRESENCE_SELECT
-                    : MACHINE_OPENING_BASE_SELECT;
+    const baseSelect = projection === 'accessOnly'
+        ? MACHINE_OPENING_ACCESS_SELECT
+        : projection === 'hostFacts'
+            ? MACHINE_OPENING_HOST_FACTS_SELECT
+            : projection === 'apiTokenBootstrap'
+                ? MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT
+                : projection === 'actionBootstrap'
+                    ? MACHINE_OPENING_ACTION_BOOTSTRAP_SELECT
+                    : input.includePresenceTransitions === false
+                        ? MACHINE_OPENING_WITHOUT_PRESENCE_SELECT
+                        : MACHINE_OPENING_BASE_SELECT;
     // An owner's grants cannot change their role; read base Machine rows first
     // and load grants only for foreign Machines when role resolution is needed.
     const machineSelect = { ...baseSelect,
@@ -830,7 +880,14 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
     const foreignEncryptedIds = rows.filter(row => row.accountId !== input.actorAccountId && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
-    const roles = input.admission ? undefined : await machineRolesInTx(tx, rows, [input.actorAccountId]);
+    const graph = input.admission ? undefined : await readMachineRoleGraphInTx(tx, rows, [input.actorAccountId]);
+    const sources = graph && input.includeAccessClass
+        ? new Map([...graph].map(([id, row]) => [id, contributions(row)]))
+        : undefined;
+    const roles = graph ? projectMachineRoles(graph, [input.actorAccountId], sources) : undefined;
+    const accessClasses = graph && roles && sources
+        ? projectEffectiveMachineAccessClasses(graph, roles, sources)
+        : undefined;
     for (const row of rows) {
         const admission = input.admission;
         if (admission && (admission.actorAccountId !== input.actorAccountId || admission.machineId !== row.id
@@ -840,6 +897,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
             admission?.role ?? roles?.get(row.id)?.get(input.actorAccountId) ?? null);
         if (!facts) continue;
         const key = callerDataEncryptionKeyFromFacts(row, facts, material);
+        const accessClass = accessClasses?.get(row.id)?.get(input.actorAccountId);
         result.set(row.id, {
             machine: row,
             access: { custodian: { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' },
@@ -847,6 +905,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
                 ...(facts.accessState !== 'ready' && facts.reason ? { reason: facts.reason } : {}) },
             owned: facts.owned,
             callerDataEncryptionKey: key,
+            ...(accessClass ? { accessClass } : {}),
         });
     }
     if (input.includeManagedWakeAvailability !== false) {
@@ -878,7 +937,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
             && !(input.daemonStateScope === 'active' && !row.active && !opening.recipientWorkPending);
         opening.machine = finalizeOpeningMachineContent(row, decodeMetadata, decodeDaemonState);
     }
-    return result as ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>;
+    return result as ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningAccessRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>;
 }
 
 type MachineAdmissionsInput = Omit<MachineAdmissionInput, 'machineId'> & Readonly<{ machineIds: readonly string[] }>;
@@ -927,7 +986,7 @@ export type MachineAdmissionWithIrohEndpoint = Readonly<{
 /** Set-oriented default-use admission; point and batch readers share every policy decision. */
 export function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose: 'workflow' }>): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
 export function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput): Promise<ReadonlyMap<string, MachineAdmission>>;
-export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, MachineAdmission | WorkflowMachineAdmission>> {
+export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
     const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, input);
     return admissions;
 }
@@ -1058,7 +1117,7 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
     byId: ReadonlyMap<string, MachineFacts>,
     machineIds: readonly string[],
     input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
-): Promise<Map<string, MachineAdmission | WorkflowMachineAdmission>> {
+): Promise<Map<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
     const driveCallerMachineId = input.driveCallerMachineId;
     const driveReach = driveCallerMachineId === undefined ? undefined
         : await readEffectiveMachineDriveReachInTx(tx, driveCallerMachineId);
@@ -1069,7 +1128,7 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
         && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
-    const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
+    const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
     for (const machineId of machineIds) {
         const reachDenial = driveReach && driveCallerMachineId !== undefined
             ? projectMachineDriveReachDenial(driveReach, driveCallerMachineId, machineId, restrictedTargets) : null;
@@ -1083,7 +1142,7 @@ async function resolveMachineAdmissionsCoreInTx(
     tx: Tx,
     input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
 ): Promise<Readonly<{
-    admissions: Map<string, MachineAdmission | WorkflowMachineAdmission>;
+    admissions: Map<string, RequesterStartAdmission | WorkflowMachineAdmission>;
     byId: Map<string, MachineFacts>;
 }>> {
     const machineIds = [...new Set(input.machineIds)];
@@ -1096,16 +1155,99 @@ async function resolveMachineAdmissionsCoreInTx(
 
 export function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose: 'workflow' }>): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
 export function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput): Promise<ReadonlyMap<string, MachineAdmission>>;
-export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, MachineAdmission | WorkflowMachineAdmission>> {
+export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
     const machineIds = [...new Set(input.machineIds)];
     if (machineIds.length === 0) return new Map();
     const byId = new Map(rows.map(row => [row.id, { ...row, ...projectResourceGrantRows(row.grants) }] as const));
     return resolveMachineAdmissionsFromFactsByIdInTx(tx, byId, machineIds, input);
 }
 
+type MachineAdmissionsForActorsInput = Omit<MachineAdmissionInput, 'actorAccountId'> & Readonly<{
+    actorAccountIds: readonly string[];
+}>;
+
+/** Share one Machine/grant graph, recipient key read, and PQ account read across multiple actors. */
+export function resolveMachineAdmissionsForActorsFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    input: MachineAdmissionsForActorsInput & Readonly<{ purpose: 'workflow' }>,
+): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
+export function resolveMachineAdmissionsForActorsFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    input: MachineAdmissionsForActorsInput,
+): Promise<ReadonlyMap<string, RequesterStartAdmission>>;
+export async function resolveMachineAdmissionsForActorsFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    input: MachineAdmissionsForActorsInput & Readonly<{ purpose?: 'workflow' }>,
+): Promise<ReadonlyMap<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
+    const actorAccountIds = [...new Set(input.actorAccountIds)];
+    if (actorAccountIds.length === 0) return new Map();
+    if (input.driveCallerMachineId !== undefined) {
+        const denied = await readMachineDriveRefusalInTx(tx, {
+            callerMachineId: input.driveCallerMachineId,
+            targetMachineId: input.machineId,
+        });
+        if (denied) return new Map(actorAccountIds.map(actorAccountId => [actorAccountId, denied]));
+    }
+    if (!row) {
+        return new Map(actorAccountIds.map(actorAccountId => [actorAccountId, { kind: 'denied', code: 'access_denied' }]));
+    }
+    const facts: MachineFacts = { ...row, ...projectResourceGrantRows(row.grants) };
+    const roles = (await machineRolesInTx(tx, [facts], actorAccountIds)).get(facts.id);
+    const foreignRoleActors = actorAccountIds.filter(actorAccountId => actorAccountId !== facts.accountId && roles?.get(actorAccountId));
+    const storedContentMatchesByMachine = new Map<MachineAccessFactInput, boolean>();
+    let materials: Awaited<ReturnType<typeof readRecipientAccessMaterialsInTx>> | undefined;
+    let postQuantumAccountsById: Map<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>> | undefined;
+    const encryptionMode = resourceMode(facts);
+    if (foreignRoleActors.length > 0 && classifyMachineAvailabilityState(facts) === 'available' && encryptionMode !== null) {
+        const contentMatches = resourceContentMatchesMode(facts, encryptionMode);
+        storedContentMatchesByMachine.set(facts, contentMatches);
+        if (contentMatches) {
+            if (encryptionMode === 'e2ee') {
+                materials = await readRecipientAccessMaterialsInTx(
+                    tx,
+                    foreignRoleActors.map(actorAccountId => ({ actorAccountId, machineId: facts.id })),
+                );
+            }
+            if (
+                facts.installationId
+                && (input.purpose === 'workflow'
+                    || input.actionId !== undefined
+                    || input.rpcMethod !== undefined
+                    || input.operationRpcMethod !== undefined
+                    || input.requesterStart !== undefined)
+            ) {
+                postQuantumAccountsById = new Map();
+                for (const ids of portableQueryChunks({ values: foreignRoleActors, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    const accounts = await tx.account.findMany({
+                        where: { id: { in: [...ids] } },
+                        select: { id: true, ...postQuantumAccountSelect },
+                    });
+                    for (const account of accounts) postQuantumAccountsById.set(account.id, account);
+                }
+            }
+        }
+    }
+    const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
+    for (const actorAccountId of actorAccountIds) {
+        admissions.set(actorAccountId, await machineAdmissionFromFactsWithRoleInTx(
+            tx,
+            facts,
+            { ...input, actorAccountId },
+            roles?.get(actorAccountId) ?? null,
+            materials?.get(actorAccountId),
+            storedContentMatchesByMachine,
+            postQuantumAccountsById,
+        ));
+    }
+    return admissions;
+}
+
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput): Promise<MachineAdmission>;
-export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     if (input.driveCallerMachineId !== undefined) {
         const denied = await readMachineDriveRefusalInTx(tx, {
             callerMachineId: input.driveCallerMachineId, targetMachineId: input.machineId,
@@ -1117,15 +1259,18 @@ export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineA
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: never }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAdmission>;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission>;
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAdmission | WorkflowMachineAdmission>;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
 async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const access = row && await accessFromFactsInTx(tx, row, input.actorAccountId, material, role, storedContentMatchesByMachine);
     if (!row || !access) return { kind: 'denied', code: 'access_denied' };
     if (input.purpose === 'workflow' && access.owned) {
@@ -1149,15 +1294,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     // Keep its signed root while consuming the existing spawn role/isolation policy.
     const operationActionId = input.actionId === 'template.instantiate' ? 'session.spawn_new' : input.actionId;
     const spawnSetup = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && input.sessionSpawnAdmission?.machineSetupRequested === true;
-    const requesterCopyPreview = !input.rpcMethod && isProjectWorkerCopyInspectActionIdV1(input.actionId);
     let requiredRole = spawnSetup ? 'manage' : input.requiredRole ?? 'use';
-    if (requesterCopyPreview) requiredRole = 'manage';
     const runtimeAction = RuntimeActionIdV1Schema.safeParse(input.actionId);
     const browserAction = runtimeAction.success && isBrowserRuntimeActionId(runtimeAction.data);
     if (input.actionId && requiredMachineRoleForBrowserAction(input.actionId) === 'manage') requiredRole = 'manage';
     let method = input.rpcMethod;
-    const requesterProviderRole = method ? undefined : readRequesterProviderMachineActionRoleV1(input.actionId);
-    if (requesterProviderRole === 'manage') requiredRole = 'manage';
     // A signed requester own-work Action (its spec declares it: Session create/open/fork/message,
     // the requester's own MCP server Test) is admitted with Use under the owner ruling of
     // 2026-11-23 ~15:10Z; its domain owner and the receiving daemon's placement owner decide
@@ -1167,13 +1308,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     const declaredAdmission = operationAction?.success === true
         ? getActionSpec(operationAction.data).originalExecution?.machineAdmission : undefined;
     if (declaredAdmission === 'custodian_only' && !access.owned) return { kind: 'denied', code: 'custodian_only' };
-    const requesterOwnWork = declaredAdmission === 'requester_own_work'
-        || !method && input.externalSessionCloud === true;
-    // Requester own work (Project definitions included, by their spec declaration), worker status
-    // and copy review use signed Account admission and native requester custody. Their raw RPCs
-    // stay custodian-only.
-    const requesterActionIngress = requesterOwnWork || requesterCopyPreview || requesterProviderRole !== undefined
-        || input.actionId === PROJECT_WORKER_STATUS_ACTION_ID_V1;
+    const requesterActionIngress = declaredAdmission === 'requester_own_work'
+        || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
+            || input.externalSessionCloud === true);
+    if (!method && declaredAdmission === 'requester_manage') requiredRole = 'manage';
     if (input.actionId && !method) {
         const actionId = SignedRootActionIdSchema.safeParse(input.actionId);
         const spec = actionId.success ? getActionSpec(actionId.data) : null;
@@ -1190,14 +1328,13 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
             : requesterActionIngress ? undefined : isProviderActionIdV1(input.actionId)
             ? resolveProviderActionRpcRouteV1(input.actionId)?.method
             : spec?.bindings?.rpcMethod ?? readProjectExecutionOutputMachineAdmissionMethodV1(input.actionId)
-                ?? readSessionOperationGetRpcMethodV1(input.actionId, input.sessionActionOrigin);
+                ?? readSessionOperationGetRpcMethodV1(input.actionId, input.sessionActionOrigin)
+                ?? readRetainedSessionActionRpcMethodV1(input.actionId);
         // Runtime Browser Actions use the signed Action executor rather than a
         // raw RPC binding. Its role owner above and the receiver's profile owner
         // govern guest access; absence of a raw binding is not a custody refusal.
-        // Agent inventory roots also use signed Action ingress, with no private RPC binding.
         const deploymentRoot = isDeploymentActionIdV1(input.actionId);
-        if (!method && !access.owned && !requesterActionIngress && !browserAction && !isRequesterProjectExecutionActionV1(input.actionId)
-            && !isMachineAgentInventoryReadActionIdV1(input.actionId) && !deploymentRoot) {
+        if (!method && !access.owned && !requesterActionIngress && !browserAction && !deploymentRoot) {
             return { kind: 'denied', code: 'unsupported_operation' };
         }
         // A grantee runs deployment roots with Manage. Use keeps only a stored,
@@ -1217,12 +1354,46 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
                 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
-    const scopedSessionStart = input.scopedSessionStart === true && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && custodyMethod === undefined;
-    if (!access.owned && requesterCustody && !scopedSessionStart) {
-        const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
-        const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
-            custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
-        if (denied) return { kind: 'denied', code: denied.errorCode };
+    const start = input.requesterStart;
+    // A person's own direct start on their Restricted installation is refused here, before any credential or spawn work.
+    if (access.owned && start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined
+        && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId,
+            effectiveAccessClass: null, installationAccessClass: row.accessClass, postQuantumRequester: false }) === 'run_only') {
+        return { kind: 'denied', code: 'unsupported_operation',
+            diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
+    }
+    let requesterStart: RequesterStartAdmission['requesterStart'];
+    const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
+        && start.installationId === row.installationId ? start : undefined;
+    // Only an Account sign-in can be placed on another person's installation; a paired terminal keeps custody checks.
+    const accountSessionStart = start?.kind === 'session' && start.signIn === 'account';
+    if (!access.owned && !signedStart && (requesterCustody || accountSessionStart)) {
+        const directSessionStart = accountSessionStart && isScopedSessionStartActionIdV1(input.actionId)
+            && custodyMethod === undefined;
+        const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
+            && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+        if (directSessionStart || reviewedWorkflow) {
+            const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
+                machineId: row.id, actorAccountId: input.actorAccountId,
+            });
+            const account = postQuantumAccountsById?.get(input.actorAccountId)
+                ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
+            requesterStart = { effectiveAccessClass, placement: readSessionStartOnMachine({
+                requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow,
+            }) };
+            if (reviewedWorkflow && requesterStart.placement !== 'full') {
+                const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
+                    custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
+                if (denied) return { kind: 'denied', code: denied.errorCode };
+            }
+        } else {
+            const account = postQuantumAccountsById?.get(input.actorAccountId)
+                ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
+            const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
+                custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
+            if (denied) return { kind: 'denied', code: denied.errorCode };
+        }
     }
     if (method) {
         const rpcRole = resolveMachineRpcRequiredRole({ method, owned: access.owned, requiredRole, actionId: operationActionId });
@@ -1250,6 +1421,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         : input.retainDisconnectedDiagnostic ? disconnectedDiagnostic : undefined;
     return { kind: 'admitted', actorAccountId: input.actorAccountId, custodianAccountId: row.accountId,
         machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
+        ...(requesterStart ? { requesterStart } : {}),
         ...(input.purpose === 'workflow' ? { availability: 'available' as const } : {}),
         ...(admittedDisconnection ? { disconnectedDiagnostic: admittedDisconnection } : {}) };
 }
@@ -1270,13 +1442,15 @@ export function isMachineAdmissionDenialAfterAccess(denial: Extract<MachineAdmis
 export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & Readonly<{
     includeAccessClass?: boolean;
     includeGrantAccessClass?: boolean;
+    requesterAccountIds?: readonly string[];
 }>): Promise<MachineAccessGrantsListResultV1> {
     const row = await readFactsInTx(tx, input.machineId);
     if (!row) return refusal('access_denied');
     const graph = await readMachineRoleGraphInTx(tx, [row], []);
     const graphSources = new Map([...graph].map(([id, machine]) => [id, contributions(machine)]));
-    const candidates = [...new Set([input.actorAccountId, ...[...graph.values()].flatMap(machine =>
-        [machine.accountId, ...(graphSources.get(machine.id) ?? []).flatMap(source => source.accountIds)])])];
+    const scoped = input.requesterAccountIds !== undefined;
+    const candidates = [...new Set([input.actorAccountId, ...(input.requesterAccountIds ?? [...graph.values()].flatMap(machine =>
+        [machine.accountId, ...(graphSources.get(machine.id) ?? []).flatMap(source => source.accountIds)]))])];
     const roles = projectMachineRoles(graph, candidates, graphSources);
     const classes = input.includeAccessClass || input.includeGrantAccessClass
         ? projectEffectiveMachineAccessClasses(graph, roles, graphSources).get(row.id) : undefined;
@@ -1296,9 +1470,10 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     // safe display projection for the custodian/Manage roster, never Session
     // content or another grant/summary audience decision.
     const currentRequesterAccountIds = canManage
-        ? candidates.filter(accountId => roles.get(row.id)?.get(accountId) !== null)
+        ? (input.requesterAccountIds ? [...new Set(input.requesterAccountIds)] : candidates)
+            .filter(accountId => roles.get(row.id)?.get(accountId) != null)
         : [];
-    const rosterRecipients = canManage
+    const rosterRecipients = canManage && !scoped
         ? [...new Set(sources.flatMap(source => source.accountIds))].filter(accountId =>
             accountId !== row.accountId && accountId !== input.actorAccountId)
         : [];
@@ -1386,7 +1561,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
             roles.get(row.id)?.get(accountId) ?? null, storedContentMatches));
     }
     rosterStates.set(input.actorAccountId, access);
-    if (canManage) for (const source of sources) {
+    if (canManage && !scoped) for (const source of sources) {
         const accountIds = source.accountIds.filter(accountId => accountId !== row.accountId);
         const states = accountIds.map(accountId => rosterStates.get(accountId) ?? null);
         const afterRemoval = projectMachineRoles(graph, source.accountIds, new Map([[row.id, sources.filter(candidate => candidate !== source)]]));
@@ -1404,11 +1579,11 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     }
     return { machineId: row.id, custodian, ...(classes ? { machineAccessClass: row.accessClass } : {}), access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
         ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
-        ...(sessionStart ? { sessionStart } : {}),
+        ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { sessionStart } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
-        ...(currentRequesterDisplayIdentities ? { currentRequesterDisplayIdentities } : {}),
-        ownAccessSources: sources.filter(source => source.accountIds.includes(input.actorAccountId)).map(source => {
+        ...(currentRequesterDisplayIdentities && (!scoped || access.accessState === 'ready') ? { currentRequesterDisplayIdentities } : {}),
+        ownAccessSources: scoped ? [] : sources.filter(source => source.accountIds.includes(input.actorAccountId)).map(source => {
             const groupName = projectGroupName(source);
             return { principal: source.principal, displayName: source.displayName, ...(groupName ? { groupName } : {}),
                 ...(includeSourceClass(source) ? { accessClass: source.accessClass,

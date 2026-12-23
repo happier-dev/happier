@@ -6,6 +6,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -43,4 +44,32 @@ it('preserves transcript state when Discussion Account scope becomes available a
     expect(screen.findByTestId('transcript')!.props.query).toBe('coastal sapphire');
     await screen.update(frame(null));
     expect(screen.findByTestId('transcript')!.props.query).toBe('coastal sapphire');
+});
+
+it('reads anchored Discussions only for a transcript with app navigation', async () => {
+    const serverUrl = 'https://discussion-source-navigation.test';
+    const accountId = 'account-a';
+    const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl, accountId });
+    homes.answer(serverId, 'GET /v1/discussions', { body: { discussions: [], nextCursor: null } });
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId, request: homes.request });
+    onTestFinished(() => connection.dispose());
+
+    const embedded = createTestSessionTranscriptSource({ sessionId: 'session-embedded', serverId });
+    const ordinary = createTestSessionTranscriptSource({ sessionId: 'session-ordinary', serverId, navigate: () => {} });
+    const transcript = (sessionId: string) => <SessionDiscussionSourceLinksProvider sessionId={sessionId} serverId={serverId}>
+        {React.createElement('TranscriptProbe', { testID: sessionId })}
+    </SessionDiscussionSourceLinksProvider>;
+    const anchoredReads = (sessionId: string) => homes.requests.filter(request => {
+        const url = new URL(request.path, serverUrl);
+        return request.method === 'GET' && url.pathname === '/v1/discussions' && url.searchParams.get('anchorSessionId') === sessionId;
+    });
+
+    const screen = await renderScreen(<>
+        {wrapWithSessionTranscriptSource(transcript(embedded.sessionId), embedded)}
+        {wrapWithSessionTranscriptSource(transcript(ordinary.sessionId), ordinary)}
+    </>);
+
+    await vi.waitFor(() => expect(anchoredReads(ordinary.sessionId)).not.toHaveLength(0));
+    expect(screen.findByTestId(embedded.sessionId)).not.toBeNull();
+    expect(anchoredReads(embedded.sessionId)).toHaveLength(0);
 });

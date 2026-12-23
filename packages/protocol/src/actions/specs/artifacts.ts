@@ -7,6 +7,7 @@ import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_A
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { PublicShareCommentModeV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 
 
 export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly<{
@@ -28,7 +29,15 @@ export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & R
   bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
   surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },
   inputSchema: ArtifactAccessActionInputSchemasV1[id], outputSchema: ArtifactAccessActionOutputSchemasV1[id],
-  inputHints: { title: 'Document sharing', fields: [] },
+  inputHints: {
+    title: 'Document sharing',
+    description: {
+      'artifact.access.grants.list': 'See who has access to a document and what they can do.',
+      'artifact.access.grants.set': 'Share a document with a chosen person or group and select what they can do.',
+      'artifact.access.grants.remove': 'Remove the selected document sharing grant.',
+    }[id],
+    fields: [],
+  },
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
 })));
 
@@ -62,28 +71,28 @@ export function projectPublicLinkCreationObservation(value: unknown): unknown {
 
 // What a person reads in Settings, approvals and the form. Agents read `description`.
 export const ARTIFACT_ACTION_COPY = {
-  'artifact.create': ['Create document', 'Save a new document to your account.'],
-  'artifact.get': ['Read document', 'Open one document and read what is in it.'],
+  'artifact.create': ['Create document', 'Save a new document to your account.', { titleKey: 'workflows.actionTitles.artifactCreate' }],
+  'artifact.get': ['Read document', 'Open one document and read what is in it.', { titleKey: 'workflows.actionTitles.artifactGet' }],
   'artifact.export': ['Export document file', 'Save a binary document into the invoking session’s workspace, or download a binary or Markdown document on the answering client. Prompt Library documents download as .md files. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.'],
-  'artifact.list': ['List documents', 'See the documents saved in your account.'],
-  'artifact.update': ['Update document', 'Save a new version of a document. Earlier versions are kept.'],
-  'artifact.delete': ['Delete document', 'Remove a document from your account. People it was shared with lose it too.'],
+  'artifact.list': ['List documents', 'See the documents saved in your account.', { titleKey: 'workflows.actionTitles.artifactList' }],
+  'artifact.update': ['Update document', 'Save a new version of a document. Earlier versions are kept.', { titleKey: 'workflows.actionTitles.artifactUpdate' }],
+  'artifact.delete': ['Delete document', 'Remove a document from your account. People it was shared with lose it too.', { titleKey: 'workflows.actionTitles.artifactDelete' }],
   'artifact.publish_from_file': ['Save a file as a document', 'Turn a file on a machine into a document in your account.'],
-  'artifact.revisions.list': ['List document versions', 'See the earlier versions of a document.'],
-  'artifact.revisions.restore': ['Restore document version', 'Make an earlier version of a document the current one.'],
+  'artifact.revisions.list': ['List document versions', 'See the earlier versions of a document.', { titleKey: 'workflows.actionTitles.artifactRevisions' }],
+  'artifact.revisions.restore': ['Restore document version', 'Make an earlier version of a document the current one.', { titleKey: 'workflows.actionTitles.artifactRestore' }],
   'artifact.revisions.trim': ['Clear old document versions', 'Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.'],
-  [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.'],
-  'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.'],
+  [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.', { titleKey: 'workflows.actionTitles.artifactUsage' }],
+  'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.', { titleKey: 'workflows.actionTitles.artifactShare' }],
   'artifact.public_link.update': ['Update document link', 'Change the comment settings on an existing public link.'],
   'artifact.public_link.comments.list': ['Read link comments', 'See guest comments on a public document link, with their owner-only email.'],
   'artifact.public_link.comments.set_hidden': ['Change comment visibility', 'Hide or show a comment on a public document link.'],
   'artifact.public_link.comments.delete': ['Delete link comment', 'Remove a comment from a public document link.'],
   'artifact.public_link.comments.reply': ['Reply to link comment', 'Reply as the owner of the document.'],
-  'artifact.public_link.list': ['List document links', 'See a document’s links for the selected audience.'],
-  'artifact.public_link.revoke': ['Turn off document public link', 'People who have it can no longer open the document.'],
-  'artifact.public_link.audit': ['Read document public link activity', 'See when a document\'s public link was opened.'],
+  'artifact.public_link.list': ['List document links', 'See a document’s links for the selected audience.', { titleKey: 'workflows.actionTitles.artifactLinks' }],
+  'artifact.public_link.revoke': ['Turn off document public link', 'People who have it can no longer open the document.', { titleKey: 'workflows.actionTitles.artifactRevoke' }],
+  'artifact.public_link.audit': ['Read document public link activity', 'See when a document\'s public link was opened.', { titleKey: 'workflows.actionTitles.artifactAudit' }],
   'artifact.public_link.join': ['Open signed-in document link', 'Join a signed-in document link with Can copy access.'],
-} as const satisfies Record<ArtifactActionIdV1, readonly [title: string, summary: string]>;
+} as const satisfies Record<ArtifactActionIdV1, readonly [title: string, summary: string, localization?: Readonly<{ titleKey: string }>]>;
 
 const ARTIFACT_SORT_LABELS = {
   updated_desc: 'Recently updated', created_desc: 'Recently created', title_asc: 'Title', size_desc: 'Largest first',
@@ -151,7 +160,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
-    title: ARTIFACT_ACTION_COPY[id][0], description: ARTIFACT_ACTION_COPY[id][1],
+    title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2], description: ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
     // Agent issuance uses the answering App; a person at the CLI uses Account placement.
     requiredAuthority: 'account_automation', executionPlacement:
@@ -174,8 +183,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
         { value: 'anonymous', label: 'Anyone with the link', labelKey: 'approvals.publicLinkFields.anonymous' },
         { value: 'signed_in', label: 'Signed-in viewers', labelKey: 'approvals.publicLinkFields.signedIn' },
       ] },
-      { path: 'expiresAt', title: 'sharing.expiresOn', widget: 'number' },
-      { path: 'maxUses', title: 'sharing.maxUsesLabel', widget: 'number' },
+      { path: 'expiresAt', title: 'session.sharing.expiresOn', widget: 'number' },
+      { path: 'maxUses', title: 'session.sharing.maxUsesLabel', widget: 'number' },
       { path: 'isConsentRequired', title: 'approvals.publicLinkFields.consent', widget: 'boolean' },
       { path: 'networkOff', title: 'approvals.publicLinkFields.networkOff', widget: 'boolean' },
       { path: 'preserveExisting', title: 'approvals.publicLinkFields.preserveExisting', widget: 'boolean' },
@@ -194,6 +203,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       { path: 'path', title: 'Workspace path', widget: 'text', description: 'Workspace-relative destination for the existing Session workspace export.' },
       { path: 'overwrite', title: 'Overwrite', widget: 'boolean', description: 'Allow replacing an existing workspace file.' },
       { path: 'portable', title: 'Portable document', widget: 'json', description: 'Role or Launch-profile document to save on the answering client.' },
+    ] : id === 'artifact.public_link.update' ? [
+      { path: 'artifactId', title: 'Artifact id', widget: 'text', required: true },
+      { path: 'commentMode', title: 'Comment mode', widget: 'select',
+        options: PublicShareCommentModeV1Schema.options.map(value => ({ value, label: value })) },
     ] : id === 'artifact.list' ? [{ path: 'sort', title: 'Sort', widget: 'select',
       options: ARTIFACT_LIST_SORTS_V1.map(value => ({ value, label: ARTIFACT_SORT_LABELS[value],
         labelKey: `artifacts.browser.sort.${value}` })),

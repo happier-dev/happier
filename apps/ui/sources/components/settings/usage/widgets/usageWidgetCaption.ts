@@ -73,7 +73,7 @@ export function isUsageWidgetCaptionNamed(kind: UsageWidgetCaptionKind, scopeSai
  * Home, boards and a share mount none, so their cards keep naming their scope.
  */
 export type UsagePageCaptionFacts = Readonly<{ layoutId: string | null; allowance?: UsageRouteAllowance | null; periodKey: string | null; session: string | null;
-  metric: UsageAccountingMetric | null; basisSaid: boolean; costBasisKind: string | null }>;
+  metric: UsageAccountingMetric | null; basisSaid: boolean }>;
 export const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts | null>(null);
 
 /**

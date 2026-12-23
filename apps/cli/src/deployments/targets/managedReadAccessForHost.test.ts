@@ -92,6 +92,44 @@ describe('managed read-access setup', () => {
             'postgresql://happier_ro_example.parent-ref:fixture-generated@db.example.test/app', plan.role);
     });
 
+    it('offers setup for a retained reader at the selected branch’s superseded address', async () => {
+        const { access, ports } = fixture();
+        const selected = { connectionString: 'postgresql://pool.example.test/app', loginUsernameSuffix: '.parent-ref', ca: 'provider-ca',
+            readSupersededConnectionString: async () => 'postgresql://db.parent-ref.supabase.co/app' };
+        ports.readEndpoint.mockResolvedValue(selected);
+        const login = (host: string, database = 'app') => `postgresql://reader:fixture-password@${host}/${database}`;
+        ports.prepareBinding.mockReturnValueOnce(async () => login('db.parent-ref.supabase.co'));
+        await expect(access.openRead()).rejects.toMatchObject({ code: 'read_role_setup_required' });
+        ports.prepareBinding.mockReturnValueOnce(async () => login('db.other-ref.supabase.co'));
+        await expect(access.openRead()).rejects.toMatchObject({ code: 'target_mismatch' });
+        ports.prepareBinding.mockReturnValueOnce(async () => login('db.parent-ref.supabase.co', 'other'));
+        await expect(access.openRead()).rejects.toMatchObject({ code: 'target_mismatch' });
+        expect(ports.open).not.toHaveBeenCalled();
+
+        ports.readSavedSecret.mockResolvedValueOnce('postgresql://reader.parent-ref:fixture-password@pool.example.test/app');
+        await expect(access.attach(secretRef)).resolves.toMatchObject({ status: 'configured' });
+        expect(ports.setBinding).toHaveBeenCalledWith(secretRef);
+    });
+
+    type ManagedAccess = ReturnType<typeof createManagedReadAccessForHost>;
+    it.each([
+        ['Workbench writes', (access: ManagedAccess) => access.openWrite()],
+        ['read-role preview', (access: ManagedAccess) => access.create({ mode: 'preview' })],
+        ['read-role creation', (access: ManagedAccess) => access.create({ mode: 'apply', role: plan.role, statements: plan.statements })],
+    ] as const)('offers writer setup for %s when the saved login uses the superseded address', async (_operation, invoke) => {
+        const { access, ports } = fixture();
+        ports.readEndpoint.mockResolvedValue({ ...endpoint, connectionString: 'postgresql://pool.example.test/app',
+            loginUsernameSuffix: '.parent-ref', readSupersededConnectionString: async () => 'postgresql://db.parent-ref.supabase.co/app' });
+        ports.prepareBinding.mockReturnValueOnce(async () => 'postgresql://writer:fixture-writer@db.parent-ref.supabase.co/app');
+        await expect(invoke(access)).rejects.toMatchObject({ code: 'write_connection_setup_required' });
+
+        ports.prepareBinding.mockReturnValueOnce(async () => 'postgresql://writer:fixture-writer@db.other-ref.supabase.co/app');
+        await expect(invoke(access)).rejects.toMatchObject({ code: 'target_mismatch' });
+        expect(ports.open).not.toHaveBeenCalled();
+        expect(ports.saveSecret).not.toHaveBeenCalled();
+        expect(ports.setBinding).not.toHaveBeenCalled();
+    });
+
     it('previews, refuses changed SQL and executes the unchanged plan without projecting the generated secret', async () => {
         const { access, connection, ports } = fixture();
         await expect(access.create({ mode: 'preview' })).resolves.toEqual({ ok: true, status: 'review',

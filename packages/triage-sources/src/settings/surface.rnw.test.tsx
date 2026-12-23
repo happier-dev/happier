@@ -12,6 +12,7 @@ import {
   TriageSourceAdministrationActionInputV1Schema,
   TriageListScopeUnitsInputV1Schema,
   TriageSourceInstanceDraftV1Schema,
+  TriageSourceScopeSelectionV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -86,6 +87,7 @@ function configuredRecord(
   scope: string,
   lifecycle: 'active' | 'retired',
   accountId = 'account-1',
+  configurationToken = `source:${scope}`,
 ): JsonValue {
   return {
     v: 1,
@@ -98,7 +100,7 @@ function configuredRecord(
       },
       binding: binding(accountId),
       localInstanceKey: scope,
-      configuration: { v: 1, token: `source:${scope}` },
+      configuration: { v: 1, token: configurationToken },
       locator: { v: 1, displayLabel: scope, displayPath: scope },
     },
   };
@@ -433,6 +435,46 @@ describe('the mounted PRs & Issues source settings page', () => {
       localInstanceKey: 'Other workspace', binding: binding('account-1'),
     } }]);
   });
+
+  it('waits for the configured scope before letting a discovered account open an editor', async () => {
+    let settleConfigured!: (result: JsonValue) => void;
+    const configured = new Promise<JsonValue>(resolve => { settleConfigured = resolve; });
+    const repository = 'example/retained-repository';
+    const selection = { kind: 'selected', unitIds: [repository] } as const;
+    const surface = createTriageSourceSettingsSurface({
+      pluginId: PLUGIN_ID, sourceLocalId: SOURCE_LOCAL_ID,
+      listInstancesLocalActionId: LIST_INSTANCES_LOCAL_ACTION_ID,
+      connectedAccountServiceLocalId: CONNECTED_ACCOUNT_SERVICE_LOCAL_ID,
+      connectedAccountPurpose: PURPOSE, sourceDisplayName: SOURCE_DISPLAY_NAME,
+      scopeSelection: {
+        unitLabel: 'repositories', listScopeUnitsLocalActionId: 'author/list-units',
+        readSelection: draft => draft.configuration.token === 'source:Workspace'
+          ? { kind: 'all' } : TriageSourceScopeSelectionV1Schema.parse(JSON.parse(draft.configuration.token)),
+        writeSelection: (draft, next) => ({ ...draft, configuration: { v: 1, token: JSON.stringify(next) } }),
+      },
+    });
+    const harness = createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('Workspace')], failures: [] },
+      configured: () => configured,
+      scopeUnits: { kind: 'page', status: 'complete', selection, units: [] },
+    });
+    const page = await mountSettings(harness, {}, surface);
+    try {
+      await expect(page.getByText('Workspace')).resolves.toBeDefined();
+      const add = await page.queryByRole('button', { name: 'Add Workspace to PRs & Issues' });
+      expect(add !== undefined && add.state?.disabled !== true).toBe(false);
+    } finally {
+      await act(async () => { settleConfigured({
+        kind: 'read', status: 'complete',
+        instances: [configuredRecord('Workspace', 'active', 'account-1', JSON.stringify(selection))],
+      }); });
+    }
+
+    await pressControl(page, 'Update Workspace from the provider');
+    await expect(page.getByRole('checkbox', { name: repository, state: { checked: true } })).resolves.toBeDefined();
+    expect(harness.administrations()).toEqual([]);
+  });
+
   it('says why a selection cannot be saved, and keeps listed units in place while the next page loads', async () => {
     let releaseNextPage!: (value: JsonValue) => void;
     const nextPage = new Promise<JsonValue>((resolve) => { releaseNextPage = resolve; });

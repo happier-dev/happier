@@ -1,6 +1,7 @@
 import { type ConnectTarget, localizedText, sameService, exactServiceCommandId, legacyServiceIdFor, projectConnectTargets, printConnectHelp } from './connect/help';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccountDescriptorContributionV2, PluginContributionIdentityV1, PluginJsonValueV2, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import {
@@ -441,9 +442,15 @@ async function replaceRequiredConfiguration(params: Readonly<{
   return committed.configuration.revision ?? undefined;
 }
 
-function describeFailure(response: AttemptResponse): string {
-  if ('code' in response) return response.code;
-  return `connected_account_${response.status}`;
+function describeAuthenticationFailure(response: AttemptResponse): string {
+  const code = 'code' in response ? response.code : `connected_account_${response.status}`;
+  const summary = `Connected-account authentication failed (${code}).`;
+  if ((response.status !== 'rejected' && response.status !== 'unavailable') || code.startsWith('connected_account_')) {
+    return summary;
+  }
+  const diagnostic = PluginDiagnosticDataV1Schema.safeParse(response.diagnostic);
+  const message = diagnostic.success && diagnostic.data.code === code ? diagnostic.data.message?.trim() ?? '' : '';
+  return message && message !== code ? `${summary} ${message}` : summary;
 }
 
 function controlFailureCode(response: ControlResponse): string {
@@ -667,9 +674,7 @@ export async function continueConnectedAccountAuthentication(params: Readonly<{
         case 'rejected':
         case 'unavailable':
         case 'conflict':
-          throw new Error(
-            `Connected-account authentication failed (${describeFailure(response)}).`,
-          );
+          throw new Error(describeAuthenticationFailure(response));
       }
     }
     throw new Error('Connected-account authentication exceeded its operation bound.');

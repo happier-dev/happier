@@ -31,6 +31,7 @@ export function createUiConnectedAccountContent(account: LazyActionAccountContex
         return result;
     }
     return {
+        readStorage,
         async resolveAccountMode(usage: 'identity' | 'fresh-authority' = 'identity'): Promise<AccountMode> {
             return (await readStorage(usage)).mode;
         },

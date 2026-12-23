@@ -1,5 +1,5 @@
 import type { Socket } from 'socket.io-client';
-import { createHappierSocket } from '@happier-dev/sync-client';
+import { createHomeSocket } from '@/api/client/createHomeSocket';
 
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
@@ -8,7 +8,6 @@ import type { MachineInstallationProofV1 } from '@happier-dev/protocol';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from '@/api/machine/socketTypes';
 import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
-import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
 import { MACHINE_ACCOUNT_CHANGE_KINDS } from '@/api/machine/machineAccountChangePages';
 
 export function createMachineSocketTransport(params: Readonly<{
@@ -32,8 +31,7 @@ export function createMachineSocketTransport(params: Readonly<{
   transport: ManagedConnectionTransport;
 }> {
   const transports = params.transports ?? ['websocket', 'polling'];
-  const proxyOptions = getSocketIoProxyOptions({ targetUrl: params.serverUrl, env: params.env });
-  const { socket, transport } = createHappierSocket({
+  const { socket, transport } = createHomeSocket({
     endpoint: params.serverUrl,
     token: params.token,
     clientType: 'machine-scoped',
@@ -48,10 +46,9 @@ export function createMachineSocketTransport(params: Readonly<{
     },
     withCredentials: true,
     engineOptions: {
-      ...proxyOptions,
       ...(transports.length > 1 ? { tryAllTransports: true } : null),
     },
-  });
+  }, () => params.env);
 
   return {
     socket: socket as Socket<ServerToDaemonEvents, DaemonToServerEvents>,

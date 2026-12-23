@@ -447,6 +447,7 @@ it('retains authenticated Session origin as automation authority and requires it
 
 it.each([
   SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable,
+  SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel,
   SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow,
 ])('accepts a signed %s request to address the affected Session', (actionId) => {
   const requestId = 'recover-quota';
@@ -471,10 +472,9 @@ it.each([
   const addressedSession = { kind: 'session', sessionId: 'affected-session' } as const;
   const request = signedRequest(addressedSession);
   const routed = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1;
-  const cancel = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel;
   const machineRequest = signedRequest({ kind: 'machine', machineId });
   expect(routed(actionId).parse(machineRequest)).toEqual(machineRequest);
-  expect(routed(cancel).safeParse(signedRequest(addressedSession, cancel)).success).toBe(false);
+  expect(routed('session.stop').safeParse(signedRequest(addressedSession, 'session.stop')).success).toBe(false);
   expect(routed(actionId).safeParse({ ...request, installationProof: undefined }).success).toBe(false);
   expect(routed(actionId).parse(request)).toEqual(request);
 });
@@ -831,8 +831,9 @@ describe('External Action API envelope v1', () => {
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use' as const,
         resourceMode: 'e2ee' as const, accessState: 'ready' as const } };
     expect(ExternalActionMachineBootstrapListV1Schema.parse([row])[0]).toMatchObject(row);
-    expect(ExternalActionMachineBootstrapListV1Schema.safeParse([{ ...row,
-      access: { ...row.access, actorAccountId: 'forged-authority' } }]).success).toBe(false);
+    // Newer Homes may add access fields; an unknown one is dropped, never retained as authority.
+    expect(ExternalActionMachineBootstrapListV1Schema.parse([{ ...row,
+      access: { ...row.access, actorAccountId: 'forged-authority' } }])[0]?.access).toEqual(row.access);
   });
 
   it('accepts only the public target and input envelope fields', () => {

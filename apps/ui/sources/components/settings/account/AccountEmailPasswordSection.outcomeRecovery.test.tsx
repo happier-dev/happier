@@ -97,6 +97,18 @@ function readFormError(): unknown {
     return screen?.findByTestId('settings-account-password-form-error')?.props.children ?? null;
 }
 
+it('completes the approved password change through the existing Account Security form', async () => {
+    const onComplete = vi.fn();
+    await renderSection({ passwordApproval: { operation: 'change', onComplete, onCancel: vi.fn(), onUnavailable: vi.fn() } });
+    await vi.waitFor(() => expect(screen?.findByTestId('settings-account-change-password-form')).not.toBeNull());
+    expect(homes.requestsFor(ACCOUNT_PASSWORD_CHANGE_PATH_V1)).toHaveLength(0);
+    await fillPasswords();
+    await screen!.pressByTestIdAsync('settings-account-change-password-submit');
+    await vi.waitFor(() => expect(onComplete).toHaveBeenCalledWith('updated'));
+    expect(homes.requestsFor(ACCOUNT_PASSWORD_CHANGE_PATH_V1).map(row => AccountPasswordChangeRequestV1Schema.parse(row.input)))
+        .toMatchObject([{ kind: 'plain', expectedCredentialRevision: 4, newPassword: 'a-long-enough-new-password' }]);
+});
+
 it('reports an unconfirmed outcome instead of blaming the credential when the dispatched change loses its verdict', async () => {
     homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_CHANGE_PATH_V1}`, { dispatchThenFail: true });
     await openChangePasswordForm();

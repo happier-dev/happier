@@ -1,10 +1,17 @@
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import {
+    findWorkflowBlock,
+    resolvePreviousResultInputForInsertion,
+    updateWorkflowBlock,
+    type WorkflowBlockListRef,
+} from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { listWorkflowProducerOptions } from '@/sync/domains/workflows/workflowAuthoring';
-import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { insertWorkflowEditorBlock, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 /**
  * Notify me's "Only if the agent reported something" (PLAN D7): an offer over the step's own
@@ -28,8 +35,6 @@ export type WorkflowNotifyReportOffer = Readonly<{
     /** Whether the offer can change anything (turn on through `canonical`, or turn off). */
     available: boolean;
 }>;
-
-export const WORKFLOW_NOTIFY_ME_ACTION_ID = 'notifications.notify_me';
 
 function isEarlierAgentResult(draft: WorkflowEditorDraft, consumerBlockId: string, value: unknown): boolean {
     if (typeof value !== 'object' || value === null) return false;
@@ -59,7 +64,7 @@ function canonicalReportCondition(draft: WorkflowEditorDraft, block: WorkflowAct
     const message = block.input.message;
     if (message?.kind !== 'result' || message.path.length !== 0) return null;
     const source = findWorkflowBlock(draft, message.producer.blockId);
-    if (source?.kind !== 'step' || source.result.kind !== 'text') return null;
+    if (source?.kind !== 'step' || resolveWorkflowStepResultContractV1(source).kind !== 'text') return null;
     if (!isEarlierAgentResult(draft, block.id, message)) return null;
     return { kind: 'compare', operator: 'neq', left: message, right: { kind: 'literal', value: '' } };
 }
@@ -86,4 +91,22 @@ export function setWorkflowNotifyReportOffer(draft: WorkflowEditorDraft, block: 
     const remaining = condition.conditions.filter(part => !isReportConjunct(draft, block.id, part));
     return remaining.length === condition.conditions.length ? condition
         : remaining.length === 0 ? undefined : remaining.length === 1 ? remaining[0] : { ...condition, conditions: remaining };
+}
+
+/** Agent Settings inserts the same Action and enables the same condition as its ordinary editor. */
+export function insertWorkflowNotifyAfterAgent(
+    draft: WorkflowEditorDraft,
+    position: Readonly<{ list: WorkflowBlockListRef; afterBlockId: string }>,
+): WorkflowEditorDraft {
+    const message = resolvePreviousResultInputForInsertion(draft, position);
+    if (message === null) return draft;
+    const insertion = insertWorkflowEditorBlock(draft, {
+        ...position,
+        request: { kind: 'action', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID },
+    });
+    if (insertion.draft === draft || insertion.block.kind !== 'action') return draft;
+    const notify = { ...insertion.block, input: { message } };
+    const onlyWhen = setWorkflowNotifyReportOffer(insertion.draft, notify, true);
+    if (onlyWhen === undefined) return draft;
+    return updateWorkflowBlock(insertion.draft, notify.id, () => ({ ...notify, onlyWhen }));
 }

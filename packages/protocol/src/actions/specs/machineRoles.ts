@@ -38,7 +38,7 @@ function createMachineRolesActionSpecs() {
       inputSchema: MachineRolesGetInputV1Schema, outputSchema: MachineRolesListResultV1Schema,
       invocationServerIdForInput: actionInputServerId(MachineRolesGetInputV1Schema, input => input.serverId),
       cli: { acceptsServerId: true, commands: [{ path: ['machines', 'roles', 'list'], visibility: 'canonical' }] },
-      inputHints: { fields },
+      inputHints: { description: 'The roles a machine can run and which are on, also while it is offline.', fields },
     },
     {
       id: 'machines.roles.get', approval: { result: 'required' }, title: 'Read machine roles',
@@ -50,7 +50,7 @@ function createMachineRolesActionSpecs() {
       inputSchema: MachineRolesGetInputV1Schema, outputSchema: MachineRolesGetResultV1Schema,
       invocationServerIdForInput: actionInputServerId(MachineRolesGetInputV1Schema, input => input.serverId),
       cli: { acceptsServerId: true, commands: [{ path: ['machines', 'roles', 'get'], visibility: 'canonical' }] },
-      inputHints: { fields },
+      inputHints: { description: 'A machine’s saved role set, also while it is offline.', fields },
     },
     {
       id: 'machines.roles.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: { result: 'required' },
@@ -63,7 +63,7 @@ function createMachineRolesActionSpecs() {
       inputSchema: MachineRolesSetInputV1Schema, outputSchema: MachineRolesMutationResultV1Schema,
       invocationServerIdForInput: actionInputServerId(MachineRolesSetInputV1Schema, input => input.serverId),
       cli: { acceptsServerId: true, commands: [{ path: ['machines', 'roles', 'set'], visibility: 'canonical' }] },
-      inputHints: { fields: [...fields,
+      inputHints: { description: 'Choose what work this Machine accepts. Running Sessions can finish.', fields: [...fields,
         { path: 'expectedMetadataVersion', title: 'Expected metadata version', widget: 'number', required: true },
         { path: 'expectedPolicy', title: 'Roles you read', widget: 'json', required: true },
         { path: 'policy', title: 'New roles', widget: 'json', required: true },

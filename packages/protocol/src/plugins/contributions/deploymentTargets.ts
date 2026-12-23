@@ -2,7 +2,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { containsPriceTextV1, ProviderAmountV1Schema } from '../../common/providerAmountV1.js';
 import { deploymentTargetFitFieldsV1 } from '../../deployments/deployShapeV1.js';
-import { WorkflowActionFieldBindingV1Schema } from '../../workflows/workflowLeafV1.js';
+import { DeploymentDataParentBranchRefV1Schema } from '../../deployments/deploymentDataParentBranchReferenceV1.js';
+export { DeploymentDataParentBranchRefV1Schema, DeploymentDataParentBranchRefV1ProtocolSchema,
+    type DeploymentDataParentBranchRefV1 } from '../../deployments/deploymentDataParentBranchReferenceV1.js';
+import { WorkflowActionFieldBindingV1Schema } from '../../workflows/workflowActionFieldBindingV1.js';
 import { InputPathSchema, InputPrimitiveSchema } from '../../inputs/inputPredicates.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqual } from '../actions/protocolComposableSchema.js';
@@ -15,6 +18,7 @@ import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../de
 import type { PluginResourceContributionV2 } from './v2.js';
 import { DeploymentTargetRoleInputProtocolSchemasV1,
     DeploymentTargetDataRemovalResultV1ProtocolSchema,
+    DeploymentTargetFindPreviewResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetLogsResultV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema,
     DeploymentTargetVariablesReadResultV1ProtocolSchema, DeploymentTargetVariablesSyncResultV1ProtocolSchema,
     DeploymentTargetPreparationBaseV1ProtocolSchema } from './deploymentTargetRolesV1.js';
@@ -37,20 +41,13 @@ export function createDeploymentTargetRuntimeActionsV1Schema<TSchema extends z.Z
     return z.strictObject({
         inspect: action, link: action, deploy: action, observe: action, create: z.optional(action),
         uploadDeploy: z.optional(action), cancel: z.optional(action), rollback: z.optional(action),
-        promote: z.optional(action), teardown: z.optional(action),
+        promote: z.optional(action), teardown: z.optional(action), findPreview: z.optional(action),
         variables: z.optional(z.strictObject({ read: z.optional(action), sync: z.optional(action) })),
         domains: z.optional(z.strictObject({ read: z.optional(action), add: z.optional(action), verify: z.optional(action), remove: z.optional(action) })),
         previews: z.optional(z.strictObject({ read: z.optional(action), remove: z.optional(action) })),
         logs: z.optional(z.strictObject({ build: z.optional(action), runtime: z.optional(action) })),
     });
 }
-
-/** Provider-returned identity within the selected data link; not a display name or grant. */
-export const DeploymentDataParentBranchRefV1Schema = lazyZodSchema(() => z.strictObject({
-    providerProjectId: z.string(), branchId: z.string(),
-}));
-export type DeploymentDataParentBranchRefV1 = z.infer<typeof DeploymentDataParentBranchRefV1Schema>;
-export const DeploymentDataParentBranchRefV1ProtocolSchema = projectZodProtocolSchema(DeploymentDataParentBranchRefV1Schema);
 
 /** Name-only choices on the selected link's exact parent. */
 export const DeploymentDataPreviewParentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -218,7 +215,7 @@ export type DeploymentTargetReferenceRoleV1 = Readonly<{
 /** Role grammar decides read-only classification for declaration and host admission. */
 export function isDeploymentTargetRoleReadOnlyV1(role: string): boolean {
     const [group, operation] = role.split('.');
-    return operation === undefined ? group === 'inspect' || group === 'observe'
+    return operation === undefined ? group === 'inspect' || group === 'observe' || group === 'findPreview'
         : operation === 'list' || operation === 'provisionOptions' || operation === 'link' || operation === 'observe'
             || operation === 'read' || operation === 'verify' || role === 'connectionSecret.reference' || group === 'logs'
             || role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
@@ -263,26 +260,97 @@ type DeploymentTargetContributions = Readonly<{
 type DeploymentRoleIssue = { code: 'custom'; path: (string | number)[]; message: string };
 
 /** Declaration admission grants no invocation authority; installation and role custody remain host-owned. */
+const MAX_CACHED_SELECTORS_PER_ROLE_SCHEMA = 64;
+const normalizedRoleWithSelectorCache = new WeakMap<
+    PluginJsonSchemaV2,
+    Map<string, PluginJsonSchemaV2>
+>();
+
+function normalizedDeploymentTargetRoleWithNativeSelectorV1(
+    base: PluginJsonSchemaV2,
+    normalizedSelection: PluginJsonSchemaV2,
+    createNameRule?: z.infer<typeof DeploymentTargetCreateNameRuleV1Schema>,
+): PluginJsonSchemaV2 {
+    const cacheKey = JSON.stringify([normalizedSelection, createNameRule ?? null]);
+    let byKey = normalizedRoleWithSelectorCache.get(base);
+    if (!byKey) {
+        byKey = new Map();
+        normalizedRoleWithSelectorCache.set(base, byKey);
+    }
+    let cached = byKey.get(cacheKey);
+    if (!cached) {
+        cached = normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(base, normalizedSelection, createNameRule));
+        if (byKey.size >= MAX_CACHED_SELECTORS_PER_ROLE_SCHEMA) {
+            const oldestKey = byKey.keys().next().value;
+            if (oldestKey !== undefined) byKey.delete(oldestKey);
+        }
+        byKey.set(cacheKey, cached);
+    }
+    return cached;
+}
+
 export function* checkDeploymentTargetContributionsV1(
     value: DeploymentTargetContributions,
     context: { addIssue(issue: DeploymentRoleIssue): void },
 ): Generator<void> {
+    if (value.deploymentTargets.length === 0) return;
+    const resourcesById = new Map<string, PluginResourceContributionV2>();
+    for (const candidate of value.resources) {
+        if (!resourcesById.has(candidate.id)) resourcesById.set(candidate.id, candidate);
+    }
+    const actionsById = new Map<string, PluginActionContributionV2>();
+    for (const candidate of value.actions) {
+        if (!actionsById.has(candidate.id)) actionsById.set(candidate.id, candidate);
+    }
     const ids = new Set<string>();
     for (const [index, descriptor] of value.deploymentTargets.entries()) {
         if (ids.has(descriptor.id)) context.addIssue({ code: 'custom', path: ['deploymentTargets', index, 'id'], message: 'Duplicate deployment target id.' });
         ids.add(descriptor.id);
+        let normalizedNativeSelector: PluginJsonSchemaV2 | undefined;
+        let nativeSelectorError: unknown;
+        let nativeSelectorResolved = false;
+        const readNormalizedNativeSelector = (): PluginJsonSchemaV2 => {
+            if (!nativeSelectorResolved) {
+                nativeSelectorResolved = true;
+                try {
+                    normalizedNativeSelector = normalizePluginJsonSchema(descriptor.nativeSelectorSchema);
+                } catch (error) {
+                    nativeSelectorError = error;
+                }
+            }
+            if (nativeSelectorError !== undefined) throw nativeSelectorError;
+            return normalizedNativeSelector!;
+        };
+        let normalizedCreateNativeSelector: PluginJsonSchemaV2 | undefined;
+        let createNativeSelectorError: unknown;
+        let createNativeSelectorResolved = false;
+        const readNormalizedCreateNativeSelector = (): PluginJsonSchemaV2 => {
+            if (descriptor.role !== 'runtime' || !descriptor.createNativeSelectorSchema) {
+                return readNormalizedNativeSelector();
+            }
+            if (!createNativeSelectorResolved) {
+                createNativeSelectorResolved = true;
+                try {
+                    normalizedCreateNativeSelector = normalizePluginJsonSchema(descriptor.createNativeSelectorSchema);
+                } catch (error) {
+                    createNativeSelectorError = error;
+                }
+            }
+            if (createNativeSelectorError !== undefined) throw createNativeSelectorError;
+            return normalizedCreateNativeSelector!;
+        };
         for (const binding of readDeploymentTargetReferenceRolesV1(descriptor)) {
             yield;
             // Zod prefixes issue paths in place, so each issue below owns a copy.
             const path = ['deploymentTargets', index, ...binding.path];
             if (binding.targetFamily === 'resources') {
-                const resource = value.resources.find(candidate => candidate.id === binding.reference);
+                const resource = resourcesById.get(binding.reference);
                 if (!resource || resource.source !== 'dynamic') {
                     context.addIssue({ code: 'custom', path: [...path], message: 'Deployment data reads require declared same-plugin dynamic Resources.' });
                 }
                 continue;
             }
-            const action = value.actions.find(candidate => candidate.id === binding.reference);
+            const action = actionsById.get(binding.reference);
             if (!action) {
                 context.addIssue({ code: 'custom', path: [...path], message: 'Deployment target roles require declared same-plugin Actions.' });
                 continue;
@@ -298,10 +366,14 @@ export function* checkDeploymentTargetContributionsV1(
                 || !isRecursivelyClosedPluginJsonSchemaV2(action.resultSchema)) {
                 context.addIssue({ code: 'custom', path: [...path], message: 'Deployment target roles require explicit recursively closed input and result schemas.' });
             }
+            let normalizedActionResult: PluginJsonSchemaV2 | undefined;
+            const readNormalizedActionResult = () => (
+                normalizedActionResult ??= normalizePluginJsonSchema(action.resultSchema!)
+            );
             if ((binding.role === 'projects.delete' || binding.role === 'projects.observe') && (!action.resultSchema
-                || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.resultSchema),
+                || !pluginJsonValuesEqual(readNormalizedActionResult(),
                     normalizePluginJsonSchema(DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema))
-                    && !(binding.role === 'projects.delete' && pluginJsonValuesEqual(normalizePluginJsonSchema(action.resultSchema),
+                    && !(binding.role === 'projects.delete' && pluginJsonValuesEqual(readNormalizedActionResult(),
                         normalizePluginJsonSchema(DeploymentTargetDataRemovalResultV1ProtocolSchema.jsonSchema))))) {
                 context.addIssue({ code: 'custom', path: [...path], message: 'Data project deletion and recovery require the canonical absence observation.' });
             }
@@ -313,18 +385,23 @@ export function* checkDeploymentTargetContributionsV1(
                         ? DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema
                         : DeploymentTargetRoleInputProtocolSchemasV1[role]).jsonSchema;
                     const result = (role === 'create' ? DeploymentTargetLinkProviderContentV1ProtocolSchema
+                        : role === 'findPreview' ? DeploymentTargetFindPreviewResultV1ProtocolSchema
                         : binding.role.startsWith('domains.') ? DeploymentTargetDomainResultV1ProtocolSchema
                         : binding.role.startsWith('logs.') ? DeploymentTargetLogsResultV1ProtocolSchema
                         : role === 'variables.read' ? DeploymentTargetVariablesReadResultV1ProtocolSchema
                         : role === 'variables.sync' ? DeploymentTargetVariablesSyncResultV1ProtocolSchema
                         : DeploymentTargetRoleResultV1ProtocolSchema).jsonSchema;
+                    const expectedInput = normalizedDeploymentTargetRoleWithNativeSelectorV1(
+                        input,
+                        role === 'create' ? readNormalizedCreateNativeSelector() : readNormalizedNativeSelector(),
+                        role === 'create' ? descriptor.createResourceField?.nameRule : undefined,
+                    );
+                    const expectedResult = role === 'create'
+                        ? normalizedDeploymentTargetRoleWithNativeSelectorV1(result, readNormalizedNativeSelector())
+                        : normalizePluginJsonSchema(result);
                     if (!action.inputSchema || !action.resultSchema
-                        || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.inputSchema),
-                            normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(input,
-                                (role === 'create' ? descriptor.createNativeSelectorSchema : undefined) ?? descriptor.nativeSelectorSchema,
-                                role === 'create' ? descriptor.createResourceField?.nameRule : undefined)))
-                        || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.resultSchema),
-                            normalizePluginJsonSchema(role === 'create' ? deploymentTargetRoleWithNativeSelectorV1(result, descriptor.nativeSelectorSchema) : result))) {
+                        || !pluginJsonValuesEqual(normalizePluginJsonSchema(action.inputSchema), expectedInput)
+                        || !pluginJsonValuesEqual(readNormalizedActionResult(), expectedResult)) {
                         context.addIssue({ code: 'custom', path: [...path], message: 'Deployment lifecycle roles require their exact canonical input and observation schemas.' });
                     }
                 } catch {
@@ -335,9 +412,9 @@ export function* checkDeploymentTargetContributionsV1(
                 try {
                     const declared = action.inputSchema && normalizePluginJsonSchema(action.inputSchema);
                     const role = binding.role as keyof typeof DeploymentTargetRoleInputProtocolSchemasV1;
-                    const base = normalizePluginJsonSchema(deploymentTargetRoleWithNativeSelectorV1(descriptor.role === 'data'
+                    const base = normalizedDeploymentTargetRoleWithNativeSelectorV1(descriptor.role === 'data'
                         ? DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema
-                        : DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, descriptor.nativeSelectorSchema));
+                        : DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, readNormalizedNativeSelector());
                     const valid = declared?.type === 'object' && (base.required ?? []).every(key =>
                         declared.required?.includes(key) && declared.properties?.[key] !== undefined
                         && pluginJsonValuesEqual(declared.properties[key], base.properties?.[key]))

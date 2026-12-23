@@ -244,4 +244,4 @@ it('P01.F1 health failure opens diagnose Session', async () => {
   expect(await runs(exact)).toHaveLength(1);
   expect(new Set(diagnosisSessionIds.values()).size).toBe(3);
   expect(await retainedCheck(foreignSource.sourceInstanceId, 'down', 0, foreign, foreignMachine)).toBe(true);
-}, 0);
+});

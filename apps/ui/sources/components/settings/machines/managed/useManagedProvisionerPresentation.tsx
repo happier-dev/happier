@@ -13,6 +13,7 @@ import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plug
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -205,13 +206,18 @@ export function useManagedProvisionerPresentation(input: Readonly<{
     const controllerInstallationId = useServerScopedMachine(input.serverId, input.controller?.machineId ?? '', selectInstallationId);
     const controllerAdmitted = !!input.controller && controllerInstallationId === input.controller.installationId;
     const { binding: controllerAccountLifetime } = useServerCredentialAccountScopeBinding(controllerAdmitted ? input.serverId : null);
+    const sections = React.useMemo(() => {
+        if (input.purpose === 'mark' || input.purpose === 'offer') {
+            const rowSections = input.purpose === 'mark' ? MARK_SECTIONS : OFFER_SECTIONS;
+            return pluginId ? slicePluginSections(rowSections, pluginId) : rowSections;
+        }
+        if (input.purpose === 'receipt') return RECEIPT_SECTIONS;
+        if (input.purpose === 'picker') return PICKER_SECTIONS;
+        return PRESENTATION_SECTIONS;
+    }, [input.purpose, pluginId]);
     const projection = useDaemonMergedProjectionInputs({ serverId: input.serverId, machineId: controllerAdmitted ? input.controller?.machineId : undefined, enabled: controllerAdmitted,
         accountLifetime: controllerAccountLifetime,
-        sections: input.purpose === 'mark' ? MARK_SECTIONS
-            : input.purpose === 'offer' ? OFFER_SECTIONS
-            : input.purpose === 'receipt' ? RECEIPT_SECTIONS
-            : input.purpose === 'picker' ? PICKER_SECTIONS
-            : PRESENTATION_SECTIONS,
+        sections,
         ...(input.refreshKey === undefined ? {} : { refreshKey: input.refreshKey }) });
     const uiProjection = input.controller ? projection.inputs?.pluginUiProjection ?? EMPTY_PLUGIN_UI_PROJECTION
         : accountReader?.readAccountUiProjection() ?? EMPTY_PLUGIN_UI_PROJECTION;
@@ -359,9 +365,10 @@ export function ManagedPresetMark(props: Readonly<{
     accountScope?: ServerAccountScope | null;
     preset: ManagedPresetMarkSource;
     size: number;
+    includeOfferFacts?: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const { creation, presentation } = useManagedPresetMarkPresentation(props);
+    const { creation, presentation } = useManagedPresetMarkPresentation(props, props.includeOfferFacts ? 'offer' : 'mark');
     return creation ? presentation.markAt(props.size)
         : <Icon name={'kind' in props.preset && props.preset.kind === 'private_content_unavailable' ? MANAGED_PRESET_GLYPH : MACHINE_SETUP_PRESET_GLYPH}
             size={props.size} color={theme.colors.text.secondary} />;

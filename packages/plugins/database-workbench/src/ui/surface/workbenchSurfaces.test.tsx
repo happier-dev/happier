@@ -2,7 +2,7 @@
 
 import { createServer } from 'node:net';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, DatabaseTargetsListInputV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
@@ -55,6 +55,7 @@ import {
   createPluginTestkit,
   createPluginUiTestkit,
   createSurfaceContextFixture,
+  type PluginUiTestkit,
   type PluginUiTestkitExecuteActionInput,
   type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
@@ -89,7 +90,7 @@ import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
-import { encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
+import { encodeWorkbenchPageSubPath, encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 
 /**
@@ -196,6 +197,18 @@ const scope =
 const invoices = { schema: 'public', name: 'invoices' };
 const savedDatabasePath = `target/${encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(descriptor.target))), 'base64url')}`;
 
+function renderWindowWorkbench(context: RenderContext, readBackLocation: () => string | undefined) {
+  return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+    renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+    pageChrome: { showsTitle: false, showsBack: false, renderBack: null },
+    databaseWorkbench: {
+      readBackLocation,
+      activityResource() { throw new Error('The table did not open Activity'); },
+      lastLook() { throw new Error('The table did not open a statistics comparison'); },
+    },
+  }}>{renderPage(context)}</PluginUiHostPresentationScope>;
+}
+
 /** The mounted Resource transport supplies the selected connection's admitted snapshot. */
 function connectionResourceHandlers(connected = descriptor) {
   const text = JSON.stringify({ descriptor: connected, ownWriteRevision: 0, relationRevisions: [] });
@@ -282,6 +295,167 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
       expect(write.state?.disabled).toBe(true);
     }
   } finally { await page.dispose(); }
+});
+
+it('says an empty schema has no tables instead of leaving its name bare', async () => {
+  const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+    deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'app' } as const;
+  const connected: DatabaseDescriptorV1 = { ...descriptor, target, label: 'app' };
+  const daemon = daemonAnswers([connected]);
+  const executeAction = vi.fn<typeof daemon>(request => {
+    if (request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) {
+      return Promise.resolve({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
+    }
+    return daemon(request);
+  });
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'environment-empty-schema', mountNonce: 'environment-empty-schema' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath(undefined, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+      target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(connected), executeAction },
+  });
+  try {
+    await settle(20);
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1),
+    }));
+    expect(await page.queryByText('No tables in this schema')).toBeTruthy();
+  } finally { await page.dispose(); }
+});
+
+it('keeps the active Console page available when the next contributed SQL page fails', async () => {
+  const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'contributed' } as const;
+  const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'clickhouse',
+    access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true }] };
+  const sql = "SELECT number, 'a;b' FROM numbers(51)";
+  const firstDemand = { rows: WORKBENCH_DISPLAY_PAGE_ROWS };
+  const secondDemand = { ...firstDemand, window: { kind: 'rows' as const, offset: WORKBENCH_DISPLAY_PAGE_ROWS } };
+  let refuseNext = true;
+  const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+    const later = (request.input as { demand?: { window?: unknown } })?.demand?.window !== undefined;
+    if (later && refuseNext) {
+      refuseNext = false;
+      return { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '395', message: 'Page unavailable' } } };
+    }
+    const result = DatabaseOperationResultV1Schema.parse({ ok: true, operation: 'statement.run', results: [{
+      columns: [{ name: 'value', nativeType: 'UInt64', semanticType: 'integer' }],
+      rows: [{ cells: [{ type: 'integer', value: later ? '201' : '101' }] }],
+      completeness: later ? { complete: true } : { complete: false, reason: 'page', continuation: {
+        kind: 'rerun', snapshot: false, input: 'original', demand: secondDemand,
+      } },
+    }] });
+    return { ok: true, result: projectNativeJsonValueForTransport(result) };
+  });
+  const control = createPluginUiActionControlTestHost(dispatched);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'contributed-console', mountNonce: 'contributed-console' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath({ mode: 'console' }, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(selected), executeAction: daemonAnswers([selected]), actionControl: control.handler,
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  try {
+    await settle(20);
+    await act(async () => control.press('Run'));
+    const action = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const input = { operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] }, subscriptionId: expect.any(String) };
+    expect(dispatched).toHaveBeenNthCalledWith(1, expect.objectContaining({ action, input: { ...input, demand: firstDemand } }));
+    expect(await page.getByText('101')).toBeTruthy();
+    await act(async () => control.press('Next page'));
+    expect(dispatched).toHaveBeenNthCalledWith(2, expect.objectContaining({ action, input: { ...input, demand: secondDemand } }));
+    expect(await page.getByText('Page unavailable')).toBeTruthy();
+    expect(await page.getByText('101')).toBeTruthy();
+    await act(async () => control.press('Next page'));
+    expect(dispatched).toHaveBeenNthCalledWith(3, expect.objectContaining({ action, input: { ...input, demand: secondDemand } }));
+    expect(await page.getByText('201')).toBeTruthy();
+    expect(await page.queryByText('101')).toBeUndefined();
+  } finally { await page.dispose(); }
+});
+
+it('shows provider estimates and billed cost and reports when waiting stops', async () => {
+  const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'priced' } as const;
+  const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'bigquery',
+    access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }] };
+  const sql = 'SELECT 42 AS value';
+  const estimatedBytes = '17179869184';
+  const billedBytes = '21474836480';
+  const estimatedUsd = 0.09765625;
+  const preview = 'provider-issued-preview';
+  const cancellation = 'BigQuery accepted the cancellation request. The job may still be running.';
+  let runs = 0;
+  const pendingExecution = Promise.withResolvers<AbortSignal>();
+  const finishCancellation = Promise.withResolvers<void>();
+  const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+    const pricing = (request.input as { pricing?: { kind?: string } })?.pricing;
+    if (pricing?.kind === 'estimate') return { ok: true, result: {
+      ok: true, operation: 'statement.run', results: [], cost: { estimatedBytes, estimatedUsd, preview },
+    } };
+    if (++runs === 1) return { ok: true, result: { ok: true, operation: 'statement.run', cost: {
+      estimatedBytes, billedBytes, billedUsd: 0.1220703125,
+    }, results: [{ columns: [{ name: 'value', nativeType: 'INT64', semanticType: 'integer' }],
+      rows: [{ cells: [{ type: 'integer', value: '42' }] }], completeness: { complete: true } }] } };
+    pendingExecution.resolve(request.signal);
+    if (!request.signal.aborted) {
+      const stop = () => finishCancellation.resolve();
+      request.signal.addEventListener('abort', stop, { once: true });
+      try { await finishCancellation.promise; }
+      finally { request.signal.removeEventListener('abort', stop); }
+    }
+    return { ok: true, result: { ok: false, status: 'cancelled', code: 'database_cancelled', reason: cancellation } };
+  });
+  const control = createPluginUiActionControlTestHost(dispatched);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'priced-console', mountNonce: 'priced-console' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath({ mode: 'console' }, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(selected), executeAction: daemonAnswers([selected]), actionControl: control.handler,
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  try {
+    await settle(20);
+    expect(control.presentation('Estimate bytes')).toBeDefined();
+    await act(async () => control.press('Estimate bytes'));
+    expect(await page.getByText('Estimated bytes: ' + estimatedBytes)).toBeTruthy();
+    expect(await page.getByText('Estimated cost: $0.0977')).toBeTruthy();
+    expect(document.querySelector('input[aria-label="Maximum billed bytes"]')).toBeNull();
+    await act(async () => control.press('Run'));
+    const action = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    expect(dispatched).toHaveBeenNthCalledWith(2, expect.objectContaining({ action, input: expect.objectContaining({
+      operation: 'statement.run', mode: 'read', target,
+    }) }));
+    expect(await page.getByText('Billed bytes: ' + billedBytes)).toBeTruthy();
+    expect(await page.getByText('Billed cost: $0.12')).toBeTruthy();
+    let run: Promise<void> | undefined;
+    await act(async () => {
+      run = control.press('Run');
+      await pendingExecution.promise;
+    });
+    const executionSignal = await pendingExecution.promise;
+    expect(executionSignal.aborted).toBe(false);
+    await page.press(await page.getByRole('button', { name: 'Stop' }));
+    expect(executionSignal.aborted).toBe(true);
+    await act(async () => { await run; });
+    expect(await page.getByText('Stopped waiting. This query may still finish on ' + selected.origin.label + '.')).toBeTruthy();
+    expect(await page.queryByText(cancellation)).toBeUndefined();
+  } finally {
+    finishCancellation.resolve();
+    await page.dispose();
+  }
 });
 
 function createMountedTestScope(): PluginEphemeralSharedScope {
@@ -509,7 +683,7 @@ function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextRef
 
 
 /** The Browse row actions in the header's "…" (lab dbBrowse/grid): their names, or one pressed. */
-async function rowActions(fixture: Awaited<ReturnType<typeof createPluginUiTestkit>>): Promise<readonly (string | undefined)[]> {
+async function rowActions(fixture: PluginUiTestkit): Promise<readonly (string | undefined)[]> {
   const more = await fixture.queryByRole('button', { name: 'More' });
   if (!more) return [];
   await fixture.press(more);
@@ -518,7 +692,7 @@ async function rowActions(fixture: Awaited<ReturnType<typeof createPluginUiTestk
   await fixture.press(await fixture.getByRole('button', { name: 'More' }));
   return names;
 }
-async function pressRowAction(fixture: Awaited<ReturnType<typeof createPluginUiTestkit>>, name: 'New row' | 'Export…') {
+async function pressRowAction(fixture: PluginUiTestkit, name: 'New row' | 'Export…') {
   await fixture.press(await fixture.findByRole('button', { name: 'More' }));
   await fixture.press(await fixture.findByRole('menuitem', { name }));
 }
@@ -529,6 +703,59 @@ async function settle(rounds = 10) {
 }
 
 describe('Database workbench surfaces', () => {
+  it.each([
+    { title: 'shows the typed failure of a refused catalogue migration', refuses: true },
+    { title: 'refreshes the catalogue after a successful migration', refuses: false },
+  ])('settles the catalogue migration correctly: $title', async ({ refuses }) => {
+    const code = 'plugin_action_current_intent_unavailable';
+    const reason = 'The migration could not open its confirmation';
+    const presented = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async ({ failure }) => ({
+      reason: failure.errorCode === code ? reason : 'Unexpected failure',
+      nextStep: null,
+      technicalDetails: [],
+    }));
+    const connection = {
+      ...descriptor, label: 'Migrated connection',
+      target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'migrated' },
+    };
+    let migrated = false;
+    const control = createPluginUiActionControlTestHost(async () => {
+      if (refuses) return { ok: false, errorCode: code, error: code, effectAttempted: false };
+      migrated = true;
+      return { ok: true, result: { migrated: 1 } };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'catalogue-migration', mountNonce: 'catalogue-migration' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: async request => request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)
+          ? projectNativeJsonValueForTransport({ targets: migrated ? [connection] : [], completeness: { complete: true } })
+          : { teams: [], queries: [] },
+        actionControl: control.handler,
+        presentActionFailure: presented,
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('No saved connections')).toBeTruthy();
+      await act(async () => control.press('Migrate saved connections from this Machine'));
+      await settle();
+      if (refuses) {
+        expect(presented).toHaveBeenCalledWith(expect.objectContaining({
+          failure: expect.objectContaining({ errorCode: code, effectAttempted: false }),
+        }));
+        expect(await fixture.getByText(reason)).toBeTruthy();
+      } else {
+        expect(await fixture.getByText(connection.label)).toBeTruthy();
+      }
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([false, true])('uses target write access for editable relations (canWrite: %s)', async canWrite => {
     const target = canWrite ? descriptor.target
       : { ...scope, source: { kind: 'sqlite_file' as const, path: 'data/preview.sqlite', readOnly: true as const } };
@@ -707,7 +934,8 @@ describe('Database workbench surfaces', () => {
       const exportSelected = toolbar?.querySelector<HTMLElement>('[aria-label="Export selected…"]');
       expect(exportSelected).toBeTruthy();
       await act(async () => { exportSelected?.click(); });
-      expect(await fixture.getByText('1 selected rows · every column')).toBeTruthy();
+      // One row reads in the singular, in every locale (Visual Check p311).
+      expect(await fixture.getByText('1 selected row · every column')).toBeTruthy();
       expect(sheetFooterButtons('Export rows')).toEqual(['Copy', 'Save file…']);
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
@@ -734,6 +962,73 @@ describe('Database workbench surfaces', () => {
         { cells: [{ value: '48212' }, { value: 'INV-2026-04812' }, { value: description }] },
         { cells: [{ value: '48213' }, { value: 'INV-2026-04813' }, { value: 'paid' }] },
       ] });
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    ['guides a refused managed read through the selected Environment’s provider read recovery', false],
+    ['guides a mounted managed read through provider recovery when reconnect is refused', true],
+  ] as const)('%s', async (_description, reconnect) => {
+    const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'preview', projectSourceId: 'source' },
+      targetLinkId: 'preview-link', contribution: { pluginId: 'happier.deploy.supabase', contributionId: 'postgresql' },
+      platformProjectId: 'production-ref', branchId: 'branch:preview-ref', database: 'postgres' } as const;
+    const connected = { ...descriptor, target };
+    const resources = connectionResourceHandlers(connected);
+    let configured = reconnect;
+    let refuseReconnect: (() => void) | undefined;
+    const watchResource = vi.fn(async () => {
+      if (!configured) throw new PluginError({ code: 'read_role_invalid', details: { reason: 'provider_read_available' } });
+      return await resources.watchResource();
+    });
+    const watchMount: PluginUiHostApi['watchResource'] = async (resource, publish, options) => {
+      const handle = await mountedHost.watchResource(resource, publish, options);
+      if (resource === DATABASE_CONNECTION_RESOURCE_ID_V1) {
+        refuseReconnect = () => {
+          configured = false;
+          publish({ version: 1, subscriptionId: handle.subscriptionId, kind: 'error', code: 'unavailable',
+            diagnostics: ['read_role_invalid', 'provider_read_available'] });
+        };
+      }
+      return handle;
+    };
+    let mountedHost: PluginUiHostApi;
+    const databaseWorkbench = {
+      activityResource: () => { throw new Error('Unexpected Activity demand'); },
+      lastLook: () => { throw new Error('Unexpected Last Look demand'); },
+      renderProviderReadSetup: (input: { target: unknown; onConfigured(): void }) => {
+        expect(input.target).toEqual(target);
+        return <Button title="Use provider read-only access" onPress={() => {
+          configured = true;
+          input.onConfigured();
+        }} />;
+      },
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'managed-provider-read', mountNonce: 'managed-provider-read' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => {
+        mountedHost = context.hostApi;
+        return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, databaseWorkbench }}>
+          {renderPage(reconnect ? { ...context, hostApi: { ...context.hostApi, watchResource: watchMount } } : context)}
+        </PluginUiHostPresentationScope>;
+      },
+      subPath: encodeWorkbenchRootSubPath(target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resources, watchResource, executeAction: daemonAnswers([connected]) },
+    });
+    try {
+      if (reconnect) {
+        await fixture.findByRole('button', { name: 'invoices' });
+        expect(refuseReconnect).toBeTypeOf('function');
+        await act(async () => { refuseReconnect!(); });
+      }
+      await vi.waitFor(async () => expect(await fixture.queryByText('The saved login could not be verified as read-only.')).toBeTruthy());
+      expect(await fixture.queryByRole('button', { name: 'invoices' })).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Use provider read-only access' }));
+      await fixture.findByRole('button', { name: 'invoices' });
     } finally { await fixture.dispose(); }
   });
 
@@ -909,7 +1204,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('48212')).toBeTruthy();
       expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText(`Code: ${code}`)).toBeTruthy();
+      expect(await fixture.getByText(code)).toBeTruthy();
 
       readable = true;
       executeAction.mockClear();
@@ -955,7 +1250,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: target_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('target_unavailable')).toBeTruthy();
       expect(await fixture.getByText('48212')).toBeTruthy();
       expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
       expect(watchResource).toHaveBeenCalledTimes(2);
@@ -1318,7 +1613,7 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await fixture.getByText('invoices')).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('database_machine_unavailable')).toBeTruthy();
       executeAction.mockClear();
       catalogueError = undefined;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
@@ -1431,6 +1726,44 @@ describe('Database workbench surfaces', () => {
       renderGrid.mockRestore();
       renderInsights.mockRestore();
     }
+  });
+
+  it.each([
+    { localId: 'database-session-rail', target: { kind: 'session', sessionId: 'session-access' } },
+    { localId: 'insights-project-rail', target: { kind: 'project', projectKey: 'project-access' } },
+  ] as const)('opens the selected database access from $localId', async ({ localId, target }) => {
+    const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
+    const daemon = daemonAnswers([descriptor]);
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action !== readAccess) return daemon(request);
+      return projectNativeJsonValueForTransport({
+        setBy: 'machine', agentAccess: 'read', access: descriptor.access,
+      });
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: localId, mountNonce: localId },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => phoneSheet(input, 240),
+        }}
+      >{renderRail(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId }, container: 'rightSidebarTab' }, target }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'Choose a database' });
+      await fixture.press(await fixture.getByRole('button', { name: 'Read only' }));
+      expect(await fixture.getByText('Agents')).toBeTruthy();
+      expect(executeAction).toHaveBeenCalledWith(
+        expect.objectContaining({ action: readAccess, input: { target: descriptor.target } }),
+      );
+    } finally { await fixture.dispose(); }
   });
 
   it('searches all schemas in one paged catalog request on the first keystroke', async () => {
@@ -1659,8 +1992,13 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('binds a declared enum choice as a text comparison, including the empty string', async () => {
-    const onChange = vi.fn();
+  it('applies the declared enum values a person checks together, including the empty string, and says them on one token', async () => {
+    const onChange = vi.fn<(next: DatabaseFilterV1 | undefined) => void>();
+    const equal = (value: string): DatabaseFilterV1 => ({ kind: 'comparison', column: 'status', operator: 'eq', value: { type: 'text', value } });
+    function Filters() {
+      const [conditions, setConditions] = useState<DatabaseFilterV1 | undefined>();
+      return <RowFilters columns={columns} conditions={conditions} onChange={next => { onChange(next); setConditions(next); }} />;
+    }
     const columns = [{ name: 'status', typeLabel: 'invoice_status', kind: 'text', allowedValues: ['open', '', 'uncollectible'] }] as const;
     const observeMenu = vi.fn<PluginUiPresentationHost['renderPopover']>(() => null);
     const fixture = await createPluginUiTestkit({
@@ -1670,21 +2008,42 @@ describe('Database workbench surfaces', () => {
         environment={projectHappierUiEnvironment(context.surface)}
         presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null,
           renderMarkdown: () => null, renderPopover: observeMenu }}>
-        <RowFilters columns={columns} conditions={undefined} onChange={onChange} />
+        <Filters />
       </PluginUiHostPresentationScope>),
       surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     });
+    const valueStep = () => {
+      const menu = [...observeMenu.mock.calls].reverse().find(([input]) => input.open)?.[0].menu;
+      const step = menu?.items?.find(item => item.label === 'status')?.submenu?.items.find(item => item.label === 'is…')?.submenu;
+      if (!menu || !step) throw new Error('Expected the shared enum value step');
+      return { items: step.items, select: async (label: string) => {
+        const item = step.items.find(choice => choice.label === label);
+        if (!item) throw new Error(`Missing ${label}`);
+        await act(async () => menu.onSelect(item.id));
+      } };
+    };
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
-      const menu = observeMenu.mock.calls.findLast(([input]) => input.open)?.[0].menu;
-      const column = menu?.items?.find(item => item.label === 'status');
-      const equal = column?.submenu?.items.find(item => item.label === 'is…');
-      const choices = equal?.submenu?.items ?? [];
-      expect(choices.map(item => item.label)).toEqual(['open', 'Empty string', 'uncollectible']);
-      const empty = choices.find(item => item.label === 'Empty string');
-      if (!menu || !empty) throw new Error('Expected the shared enum value step');
-      await act(async () => menu.onSelect(empty.id));
-      expect(onChange).toHaveBeenCalledWith({ kind: 'comparison', column: 'status', operator: 'eq', value: { type: 'text', value: '' } });
+      expect(valueStep().items.map(item => [item.label, item.disabled === true])).toEqual([
+        ['open', false], ['Empty string', false], ['uncollectible', false], ['Add filter', true]]);
+      await valueStep().select('uncollectible');
+      await valueStep().select('open');
+      await valueStep().select('Empty string');
+      await valueStep().select('open');
+      expect(onChange).not.toHaveBeenCalled();
+      // The host closes the menu first, then hands over the row that ended it.
+      const apply = valueStep().items.find(item => item.label === 'Add filter')!;
+      const { menu, onRequestClose } = observeMenu.mock.lastCall![0];
+      await act(async () => onRequestClose());
+      await act(async () => menu!.onSelect(apply.id));
+      expect(onChange).toHaveBeenLastCalledWith({ kind: 'or', filters: [equal(''), equal('uncollectible')] });
+      expect(document.body.textContent).toContain('Empty string, uncollectible');
+
+      await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
+      await valueStep().select('open');
+      await valueStep().select('Add filter');
+      expect(onChange).toHaveBeenLastCalledWith({ kind: 'and', filters: [
+        { kind: 'or', filters: [equal(''), equal('uncollectible')] }, equal('open')] });
     } finally { await fixture.dispose(); }
   });
 
@@ -1853,7 +2212,7 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(refused).toBe(true);
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText(`Code: ${code}`)).toBeTruthy();
+      expect(await fixture.getByText(code)).toBeTruthy();
       expect(await fixture.getByText('The provider is throttling catalogue reads.')).toBeTruthy();
       allowRead = true;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
@@ -2876,6 +3235,37 @@ describe('Database workbench surfaces', () => {
     }
   });
 
+  it('offers a mounted table row with its database root as the native window Back location', async () => {
+    const destinations: Parameters<NonNullable<PluginUiPresentationHost['renderDestinationRow']>>[0][] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'mounted-table-window-back', mountNonce: 'mounted-table-window-back' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+          renderDestinationRow: input => { destinations.push(input); return input.children; },
+        }}
+      >
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      const root = encodeWorkbenchPageSubPath(descriptor);
+      expect(destinations).toContainEqual(expect.objectContaining({
+        destination: WORKBENCH_PAGE_VIEW_ID,
+        subPath: `${root}/data/public/invoices`,
+        backLocation: root,
+      }));
+    } finally { await fixture.dispose(); }
+  });
+
   it('names the database in the phone navigation bar while only the rail is visible', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const published: Array<string | undefined> = [];
@@ -2971,6 +3361,28 @@ describe('Database workbench surfaces', () => {
       expect(replacePageLocation).not.toHaveBeenCalled();
       expect(await fixture.findByRole('button', { name: '48212' })).toBeTruthy();
     } finally { await fixture.dispose(); }
+  });
+
+  it('keeps the addressed table when the compact Window already goes back to its database', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'compact-window-table', mountNonce: 'compact-window-table' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderWindowWorkbench(context, () => savedDatabasePath),
+      subPath: `${savedDatabasePath}/data/public/invoices`,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation },
+    });
+    try {
+      await fixture.findByRole('button', { name: '48212' });
+      expect(replacePageLocation).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+      width.mockRestore();
+    }
   });
 
   it('opens a table picked at the root, and writes nothing but that place', async () => {
@@ -3102,7 +3514,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
-  it('opens a cold place from the root it has reached, then follows the host back to it', async () => {
+  it.each(['no predecessor', 'another database'] as const)('opens a cold place with %s from its own root, then follows Back', async (predecessor) => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
     let delivering = false;
@@ -3111,9 +3523,13 @@ describe('Database workbench surfaces', () => {
       if (delivering) queueMicrotask(() => { void deliver(subPath); });
       return subPath;
     });
+    const previous = predecessor === 'another database' ? encodeWorkbenchRootSubPath({
+      ...scope, source: { kind: 'service', serviceId: 'web', variable: 'ARCHIVE_DATABASE_URL' },
+    }) : undefined;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'cold-back', mountNonce: 'cold-back' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderWindowWorkbench(context, () => previous),
       subPath: `${savedDatabasePath}/data/public/invoices`,
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -3354,7 +3770,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each(['database_editing_off', 'database_not_an_editor'] as const)('leads a %s Review refusal with its access recovery until the Environment access update lets the person edit', async code => {
+  it.each(['database_editing_off', 'database_not_an_editor'] as const)('leads a %s Review refusal with its access recovery until the selected access reply lets the person edit', async code => {
     const environment = { serverId: 'home', environmentId: 'env', projectSourceId: 'source' } as const;
     const target = { kind: 'deployment_service', environment, targetLinkId: 'link', database: 'billing_dev', deploymentId: 'deployment', serviceId: 'postgres' } as const;
     const connected = { ...descriptor, target, origin: { label: 'Staging' }, access: { canRead: true, canWrite: true } };
@@ -3363,6 +3779,7 @@ describe('Database workbench surfaces', () => {
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const reason = 'Database editing is off for this Environment.';
     let canEdit = false;
+    let environmentCanEdit = false;
     let notifyAccessChanged: (() => void) | undefined;
     const policyListeners = new Set<() => void>();
     const subscribe = (listener: () => void) => {
@@ -3370,7 +3787,7 @@ describe('Database workbench surfaces', () => {
       return () => { policyListeners.delete(listener); };
     };
     function EnvironmentAccess({ onEditingAllowed }: { onEditingAllowed?: () => void }) {
-      const currentCanEdit = useSyncExternalStore(subscribe, () => canEdit);
+      const currentCanEdit = useSyncExternalStore(subscribe, () => environmentCanEdit);
       useEffect(() => {
         if (currentCanEdit) onEditingAllowed?.();
       }, [currentCanEdit, onEditingAllowed]);
@@ -3437,11 +3854,17 @@ describe('Database workbench surfaces', () => {
       expect(control.presentation('Apply 1 change')?.disabled).toBe(true);
       const accessReads = () => executeAction.mock.calls.filter(([request]) => request.action === readAccess).length;
       const readsBeforeSave = accessReads();
-      // Settings publishes the saved capability to the same Review while the earlier Action result stays held.
+      // The settings summary can grant edit while selected access still denies it.
+      await act(async () => {
+        environmentCanEdit = true;
+        for (const listener of policyListeners) listener();
+      });
+      expect(await fixture.queryByText(reason)).toBeDefined();
+      expect(control.presentation('Apply 1 change')?.disabled).toBe(true);
+      // The selected Home reply is the recovery signal.
       await act(async () => {
         canEdit = true;
         notifyAccessChanged?.();
-        for (const listener of policyListeners) listener();
       });
       expect(await fixture.queryByText(reason)).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Open Environment settings' })).toBeUndefined();
@@ -3764,7 +4187,9 @@ describe('Database workbench surfaces', () => {
         const focusedRow = document.activeElement?.closest('[data-testid="database-workbench-review-row"]');
         expect(focusedRow?.textContent, 'Apply brings focus to the marked Review row').toContain('invoice 1');
       }
-      if (!conflict) {
+      if (conflict) {
+        expect(control.presentation('Apply 3 changes')?.disabled).toBe(true);
+      } else {
         await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
         expect(document.body.textContent, 'Details contains the engine sentence even without an identified row').toContain(message);
       }
@@ -3772,6 +4197,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Take back invoice 1' }));
       expect(await fixture.getByRole('heading', { name: 'Review 2 changes' })).toBeTruthy();
       expect(document.body.textContent).not.toContain(notice);
+      expect(control.presentation('Apply 2 changes')?.disabled).toBe(false);
     } finally { await fixture.dispose(); }
   });
 
@@ -4106,6 +4532,7 @@ describe('Database workbench surfaces', () => {
           renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
           renderPopover: input => input.open ? phoneSheet(input, 240) : null,
           renderActionControl: ({ presentation }) => <Button title={presentation.title} onPress={() => {}} />,
+          useModalCardPhoneSheet: () => true,
         }}><HappierPageChromeProvider chrome={phoneChrome}>{renderPage(context)}</HappierPageChromeProvider></PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
@@ -4126,7 +4553,8 @@ describe('Database workbench surfaces', () => {
       // The header's "…" opens the same Export sheet as the selection bar, its actions pinned under the choices.
       await fixture.press(await fixture.findByRole('button', { name: 'Export…' }));
       expect(await fixture.getByRole('radio', { name: 'CSV' })).toBeTruthy();
-      expect(sheetFooterButtons('Export rows')).toEqual(['Copy', 'Save file…']);
+      // The shared phone footer stacks them full width, the main action on top (Visual Check p311).
+      expect(sheetFooterButtons('Export rows')).toEqual(['Save file…', 'Copy']);
     } finally { await fixture.dispose(); }
   });
   it('keeps the staged row and reads the table before another Apply when settlement is unknown', async () => {
@@ -4353,6 +4781,94 @@ describe('Database workbench surfaces', () => {
       expect({ unchanged, changed: renderParameters.mock.calls.length - unchanged }).toEqual({ unchanged: 0, changed: 1 });
     } finally { await fixture.dispose(); }
   });
+  it.each([390, 1440])('discloses and copies only the selected returned Console value at %d px', async width => {
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+    const sql = 'SELECT row_id, payload FROM invoices';
+    const prefix = 'Console value starts here ';
+    const suffix = 'stored Console value ends here  ';
+    const otherSuffix = 'other Console row ends here';
+    const value = prefix + 'x'.repeat(1024 * 1024) + suffix;
+    const other = prefix + 'y'.repeat(1024) + otherSuffix;
+    const copied: string[] = [];
+    const actions = createPluginUiActionControlTestHost(async request => {
+      expect(request.input).toMatchObject({ operation: 'statement.run', mode: 'read', statement: { sql } });
+      return { ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [
+          { name: 'row_id', nativeType: 'int8', semanticType: 'integer' },
+          { name: 'payload', nativeType: 'text', semanticType: 'text' },
+        ],
+        rows: [
+          { cells: [{ type: 'integer', value: '173' }, { type: 'text', value }] },
+          { cells: [{ type: 'integer', value: '249' }, { type: 'text', value: other }] },
+        ],
+        command: 'SELECT',
+        durationMs: 42,
+        completeness: { complete: true },
+      }] } };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'wide-console-result', mountNonce: 'wide-console-result' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: ({ code }) => <span>{code}</span>,
+          renderIcon: () => null,
+          renderMarkdown: () => null,
+          renderPopover: () => null,
+          renderActionControl: ({ control, presentation }) =>
+            <Button title={presentation.title} disabled={!control || presentation.disabled}
+              onPress={() => actions.press(presentation.title)} />,
+        }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        executeAction: daemonAnswers([descriptor]),
+        replacePageLocation: async ({ subPath }) => subPath,
+        actionControl: actions.handler,
+        deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql, history: [] } : null }),
+        writeClipboard: ({ value }) => { copied.push(value); },
+      },
+    });
+    const hasText = (text: string) => document.body.textContent?.includes(text) === true;
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'Run' }));
+      await vi.waitFor(() => expect(hasText(prefix)).toBe(true));
+      expect(hasText(suffix.trimEnd())).toBe(false);
+      expect(hasText(otherSuffix)).toBe(false);
+
+      const row = await fixture.queryByRole('button', { name: '173' });
+      expect(row, 'a clipped Console result row can be opened').toBeDefined();
+      await fixture.press(row!);
+      expect(hasText(suffix.trimEnd())).toBe(false);
+      expect(hasText(otherSuffix)).toBe(false);
+
+      const disclose = await vi.waitFor(async () => {
+        const target = await fixture.queryByRole('button', { name: 'Show full value for payload' });
+        expect(target, 'the selected result offers the shared full-value disclosure').toBeDefined();
+        return target!;
+      });
+      await fixture.press(disclose);
+      await vi.waitFor(() => expect(hasText(suffix.trimEnd())).toBe(true));
+      expect(hasText(otherSuffix)).toBe(false);
+      await fixture.press(await fixture.findByRole('button', { name: 'Copy value' }));
+      await vi.waitFor(() => expect(copied.length).toBe(1));
+      expect(copied[0] === value, 'Copy preserves the exact returned value and trailing spaces').toBe(true);
+
+      await fixture.press(await fixture.findByRole('button', { name: 'Hide full value for payload' }));
+      expect(hasText(suffix.trimEnd())).toBe(false);
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
   it('lets the Console run bar wrap so Run and Explain stay reachable at large text', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'console-run-bar', mountNonce: 'console-run-bar' },
@@ -4380,7 +4896,7 @@ describe('Database workbench surfaces', () => {
   it('opens the scoped History menu from the phone run bar and disables it when cleared', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const actions = createPluginUiActionControlTestHost(async () => ({ ok: true, result: null }));
-    let saved: unknown = { sql: '', history: [{ sql: 'SELECT 1 AS first' }] };
+    const device = createPluginDeviceStorageFixture();
     const phoneChrome = { showsTitle: true, publishTitle: () => {},
       renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
     const fixture = await createPluginUiTestkit({
@@ -4406,8 +4922,13 @@ describe('Database workbench surfaces', () => {
         confirm: async () => true,
         deviceState: request => {
           if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
-          if (request.operation === 'write') saved = request.value;
-          return { status: 'ready', value: saved };
+          const result = device.request(request);
+          if (request.operation === 'read' && result.status === 'ready' && result.value === null) {
+            const draft = { sql: '', history: [{ sql: 'SELECT 1 AS first' }] };
+            device.request({ ...request, operation: 'write', value: draft });
+            return { status: 'ready', value: draft };
+          }
+          return result;
         } },
     });
     const header = () => document.querySelector('[data-testid="phone-navigation-actions"]')?.textContent ?? '';
@@ -4458,13 +4979,23 @@ describe('Database workbench surfaces', () => {
     const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>()
       .mockResolvedValueOnce(false).mockResolvedValue(true);
     let storageUnavailable = false;
+    let dispatched = false;
+    const nextStatement = 'SELECT 907';
+    const actions = createPluginUiActionControlTestHost(async request => {
+      expect(request.input).toMatchObject({ operation: 'statement.run', mode: 'read', statement: { sql: nextStatement } });
+      dispatched = true;
+      return { ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'code', nativeType: 'int8', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '907' }] }],
+        command: 'SELECT',
+        durationMs: 42,
+        completeness: { complete: true },
+      }] } };
+    });
     const open = async (environmentId: string, instanceId: string) => {
       const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId, projectSourceId: 'source' },
         deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
       const connected: DatabaseDescriptorV1 = { ...descriptor, target };
-      const actions = createPluginUiActionControlTestHost(async () => ({ ok: false,
-        errorCode: 'plugin_surface_contributed_action_unavailable', error: 'The mounted Action is unavailable in this Environment.',
-      }));
       return createPluginUiTestkit({
         identity: { instanceId, mountNonce: instanceId },
         authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -4525,7 +5056,28 @@ describe('Database workbench surfaces', () => {
     try {
       await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe('SELECT 42'));
       expect(await reopened.queryByRole('button', { name: 'History' })).toBeFalsy();
+      const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, nextStatement);
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => { await actions.press('Run'); });
+      expect(dispatched).toBe(true);
+      await settle(20);
+      expect(await reopened.getByText('907')).toBeTruthy();
+      await reopened.press(await reopened.getByRole('button', { name: 'History' }));
+      const historyItems = await reopened.getAllByRole('menuitem');
+      expect(historyItems.filter(item => item.name?.startsWith(nextStatement))).toHaveLength(1);
+      expect(await reopened.queryByRole('menuitem', { name: "SELECT 'env-a'" })).toBeFalsy();
+      await reopened.press(await reopened.getByRole('menuitem', { name: 'Clear history' }));
+      await settle(20);
+      expect(await reopened.queryByRole('button', { name: 'History' })).toBeFalsy();
     } finally { await reopened.dispose(); }
+    const clearedAgain = await open('env-a', 'history-a-cleared-again');
+    try {
+      await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(nextStatement));
+      expect(await clearedAgain.queryByRole('button', { name: 'History' })).toBeFalsy();
+    } finally { await clearedAgain.dispose(); }
     const otherReopened = await open('env-b', 'history-b-reloaded');
     try {
       await settle(20);
@@ -4674,8 +5226,13 @@ describe('Database workbench surfaces', () => {
       // One duration format: no decimals that come and go between runs (DESIGN-ACCEPT-DBW-1214 round 4, 16).
       expect(await fixture.queryByText('1 row · 301 ms')).toBeDefined();
       expect(renderResult).toHaveBeenCalled();
-      // The perf journey dbw-console-run waits on a result row.
-      expect(document.querySelector('[data-testid^="database-result-row:"]')).not.toBeNull();
+      // An ordinary result retains its resting grid and does not announce a selection when focused by a press.
+      const ordinaryResult = await fixture.getByRole('button', { name: '1001' });
+      const row = Array.from(document.querySelectorAll<HTMLElement>('[role="row"]'))
+        .find(node => node.textContent?.includes('2002 · 3003 · 4,004'));
+      expect(row?.getAttribute('aria-selected')).toBe('false');
+      await fixture.press(ordinaryResult);
+      expect(row?.getAttribute('aria-selected'), 'ordinary Console results stay unselected when pressed').toBe('false');
       renderResult.mockClear();
       renderHeader.mockClear();
       deviceState.mockClear();
@@ -4859,7 +5416,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => onBindingsChange?.());
       expect(await fixture.getByText('billing_dev')).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('database_machine_unavailable')).toBeTruthy();
       catalogueError = undefined;
       catalogue = refreshed;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
@@ -4956,9 +5513,11 @@ describe('Database workbench surfaces', () => {
   });
 
   it.each([
-    ['servicesPanel', false], ['rightSidebarTab', false],
-    ['servicesPanel', true], ['rightSidebarTab', true],
-  ] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s (partial: %s)', async (container, partial) => {
+    ['servicesPanel', 'checked'], ['rightSidebarTab', 'checked'],
+    ['servicesPanel', 'skipped'], ['rightSidebarTab', 'skipped'],
+    ['servicesPanel', 'partial'], ['rightSidebarTab', 'partial'],
+    ['servicesPanel', 'legacy'], ['rightSidebarTab', 'legacy'],
+  ] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s (%s)', async (container, discovery) => {
     const refusal = new PluginError({ code: 'database_machine_unavailable', message: 'The selected machine could not list databases.' });
     let reachable = false;
     const render = container === 'servicesPanel' ? renderPanel : renderRail;
@@ -4978,23 +5537,30 @@ describe('Database workbench surfaces', () => {
         pluginId: 'happier.database', localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
       }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { executeAction: async (): Promise<JsonValue> => {
+      handlers: { executeAction: async (call): Promise<JsonValue> => {
         if (!reachable) throw refusal;
-        if (partial) return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
+        const input = DatabaseTargetsListInputV1Schema.parse(call.input);
+        // A daemon before 0a61e21d9db has a closed input: it refuses the question, never the list.
+        if (discovery === 'legacy' && input.include) throw new PluginError({ code: 'invalid_input', message: 'Unrecognized key: "include"' });
+        const asked = input.include === 'dotenvDiscovery';
+        if (discovery === 'partial') return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
           completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
             code: 'project_environment_binding_unavailable',
             details: { file: '.env.local', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' },
           }] };
-        return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true } };
+        if (discovery === 'skipped') return { targets: [], completeness: { complete: true },
+          ...(asked ? { dotenvDiscovery: { kind: 'skipped', reason: 'no_declared_config' } } : {}) };
+        return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true },
+          ...(asked ? { dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } } : {}) };
       } },
     });
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('database_machine_unavailable')).toBeTruthy();
       expect(await fixture.getByText(refusal.message)).toBeTruthy();
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
-      if (partial) {
+      if (discovery === 'partial') {
         expect(await fixture.getByText(descriptor.label)).toBeTruthy();
         await fixture.press(await fixture.findByRole('button', { name: 'Unavailable database bindings, 1' }));
         expect(await fixture.getByText('.env.local · BROKEN_DATABASE_URL')).toBeTruthy();
@@ -5002,10 +5568,20 @@ describe('Database workbench surfaces', () => {
         expect(await fixture.getByText('unresolved_dotenv_reference')).toBeTruthy();
         return;
       }
-      // The fold says how many places it read (lab dbFind/notFound), its count named apart from its title.
-      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked, 1' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked' }));
+      await settle();
+      if (discovery === 'skipped') {
+        expect(await fixture.getByText('Happier checks .env files only for variables this project’s setup declares as config, and it declares none')).toBeTruthy();
+        return;
+      }
       expect(await fixture.getByText('.env.local')).toBeTruthy();
       expect(await fixture.getByText('No database address')).toBeTruthy();
+      if (discovery === 'checked') {
+        expect(await fixture.getByText('.env')).toBeTruthy();
+        expect(await fixture.getByText('No file')).toBeTruthy();
+      } else {
+        expect(await fixture.queryByText('No file')).toBeUndefined();
+      }
     } finally { await fixture.dispose(); }
   });
 
@@ -5415,10 +5991,172 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
-  it.each([false, true])('opens a compact partial row and reads its full value only with an identity (%s)', async identified => {
-    const payload = 'x'.repeat(1_000);
+  it.each([390, 1440])('projects large database text only as a Browse preview at %d px', async width => {
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+    const daemon = daemonAnswers([descriptor], false, true);
+    const prefix = 'large row value ';
+    const suffix = 'stored value ends here';
+    const value = prefix + 'x'.repeat(1024 * 1024) + suffix;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'wide-browse-row', mountNonce: 'wide-browse-row' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        async executeAction(request) {
+          const answer = await daemon(request);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+          const result = DatabaseOperationResultV1Schema.parse(answer);
+          if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected Browse rows');
+          const row = result.result.rows[0]!;
+          const { cells } = row;
+          return projectNativeJsonValueForTransport({
+            ...result, result: { ...result.result, rows: [{ ...row, cells: [cells[0]!, { type: 'text', value }, cells[2]!] }] },
+          });
+        },
+      },
+    });
+    try {
+      const row = await vi.waitFor(() => {
+        const element = document.querySelector<HTMLElement>('[data-testid^="database-data-row:"]:not([data-testid$=":cell"])');
+        expect(element).not.toBeNull();
+        return element!;
+      });
+      const shown = row.textContent ?? '';
+      const name = row.getAttribute('aria-label') ?? '';
+      expect(shown.includes(prefix)).toBe(true);
+      expect(name.includes(prefix)).toBe(true);
+      expect(shown.includes(suffix), 'Browse text should end at the preview').toBe(false);
+      expect(name.includes(suffix), 'Spoken row name should end at the preview').toBe(false);
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
+  it.each([
+    { editable: false, switchRows: false, size: 1024 * 1024, scenario: 'read-only' },
+    { editable: true, switchRows: false, size: 150_000, scenario: 'editable' },
+    { editable: true, switchRows: true, size: 150_000, scenario: 'switch rows while editing' },
+    { editable: true, switchRows: false, size: 1024 * 1024, scenario: 'too long for a field' },
+  ])('keeps large assembled text out of Row Detail before opening it ($scenario)', async ({ editable, switchRows, size, scenario }) => {
+    const makeValue = (label: string) => label + ' start ' + 'x'.repeat(size) + ' ' + label + ' end';
+    const complete = makeValue('Description');
+    const partial = makeValue('Comments');
+    const fullComments = partial + ' complete';
+    const next = switchRows ? makeValue('Next description') : '';
+    const nextKey = [{ column: 'id', value: { type: 'integer', value: '48213' } }];
     const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
-    const readCell = vi.fn(async () => projectNativeJsonValueForTransport({
+    const copied = vi.fn((_value: string) => {});
+    const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
+      ok: true, operation: 'cell.read', value: { type: 'text', value: fullComments },
+      completeness: { complete: true },
+    }));
+    const target = { ...descriptor, access: { canRead: true, canWrite: editable } };
+    const execute = daemonAnswers([target], editable);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'wide-row-detail', mountNonce: 'wide-row-detail' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: target }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(switchRows ? { detailsPane: { available: true } } : undefined),
+      handlers: {
+        ...connectionResourceHandlers(target),
+        writeClipboard: ({ value }) => { copied(value); },
+        async executeAction(request) {
+          if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) return readCell(request.input);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
+          return projectNativeJsonValueForTransport({
+            ok: true,
+            operation: 'rows.read',
+            result: {
+              columns: [
+                { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
+                { name: 'description', nativeType: 'text', semanticType: 'text', nullable: scenario === 'too long for a field' },
+                { name: 'comments', nativeType: 'text', semanticType: 'text', nullable: false },
+              ],
+              rows: [{ identity: { key }, cells: [
+                { type: 'integer', value: '48212' },
+                { type: 'text', value: complete },
+                { type: 'partial', valueType: 'text', value: partial, encoding: 'utf8',
+                  range: { offset: 0, length: partial.length, total: fullComments.length, unit: 'utf8_bytes' } },
+              ] }, ...(switchRows ? [{ identity: { key: nextKey }, cells: [
+                { type: 'integer', value: '48213' },
+                { type: 'text', value: next },
+                { type: 'text', value: 'Second comments' },
+              ] }] : [])],
+              completeness: { complete: true },
+            },
+          });
+        },
+      },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: '48212' }));
+      const openComments = await fixture.findByRole('button', { name: 'Show full value for comments' });
+      const hasDetailsText = (marker: string) => {
+        const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+          if (node.textContent?.includes(marker) && !node.parentElement?.closest('[data-testid^="database-data-row:"]')) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const editor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="description"]');
+      expect(editor()).toBeNull();
+      expect(hasDetailsText('Description end')).toBe(false);
+      expect(hasDetailsText('Comments end')).toBe(false);
+      expect(readCell).not.toHaveBeenCalled();
+
+      await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
+      if (scenario === 'too long for a field') {
+        // The page would freeze on every keystroke: the value is read and copied here, and the row says why.
+        expect(document.querySelectorAll('textarea')).toHaveLength(0);
+        expect(document.body.textContent).toContain('Too long to edit here, use the Console');
+        await fixture.press(await fixture.getByRole('button', { name: 'Copy value' }));
+        expect(copied).toHaveBeenCalledOnce();
+        expect(copied.mock.calls[0]?.[0] === complete).toBe(true);
+        // Only typing in it is slow, so the row can still clear it.
+        await fixture.press(await fixture.getByRole('button', { name: 'Set description to NULL' }));
+        expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
+        expect(document.body.textContent).toContain('Edited');
+        expect(document.body.textContent).not.toContain('Too long to edit here');
+        return;
+      } else if (editable) expect(editor()?.value === complete).toBe(true);
+      else expect(hasDetailsText('Description end')).toBe(true);
+      expect(readCell).not.toHaveBeenCalled();
+      expect(hasDetailsText('Comments end')).toBe(false);
+
+      if (switchRows) {
+        await fixture.press(await fixture.getByRole('button', { name: '48213' }));
+        expect(await fixture.getByRole('heading', { name: 'id 48213' })).toBeTruthy();
+        expect(editor() === null, 'The next row must start with its own closed editor').toBe(true);
+        await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
+        expect(editor()?.value === next).toBe(true);
+        expect(readCell).not.toHaveBeenCalled();
+        return;
+      }
+
+      await fixture.press(openComments);
+      await vi.waitFor(() => expect(hasDetailsText('Comments end complete')).toBe(true));
+      expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'comments' }));
+    } finally { await fixture.dispose(); }
+  });
+  it.each([false, true])('shows compact row previews and reads only the explicitly opened cell with identity (%s)', async identified => {
+    const payload = 'x'.repeat(1_000);
+    const notesPreview = 'y'.repeat(120);
+    const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
+    const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
       ok: true, operation: 'cell.read', value: { type: 'text', value: `${payload}!` }, completeness: { complete: true },
     }));
     const execute = daemonAnswers([descriptor]);
@@ -5436,8 +6174,7 @@ describe('Database workbench surfaces', () => {
         ...connectionResourceHandlers(),
         async executeAction(request) {
           if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) {
-            expect(request.input).toMatchObject({ key, column: 'status' });
-            return readCell();
+            return readCell(request.input);
           }
           if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
           return projectNativeJsonValueForTransport({
@@ -5448,12 +6185,15 @@ describe('Database workbench surfaces', () => {
                 { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
                 { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false },
                 { name: 'status', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'notes', nativeType: 'text', semanticType: 'text', nullable: false },
               ],
               rows: [{ ...(identified ? { identity: { key } } : {}), cells: [
                 { type: 'integer', value: '48212' },
                 { type: 'text', value: 'INV-2026-04812' },
                 { type: 'partial', valueType: 'text', value: payload, encoding: 'utf8',
                   range: { offset: 0, length: payload.length, total: payload.length + 1, unit: 'utf8_bytes' } },
+                { type: 'partial', valueType: 'text', value: notesPreview, encoding: 'utf8',
+                  range: { offset: 0, length: notesPreview.length, total: notesPreview.length + 1, unit: 'utf8_bytes' } },
               ] }],
               completeness: { complete: true },
             },
@@ -5467,8 +6207,23 @@ describe('Database workbench surfaces', () => {
       expect(readCell).not.toHaveBeenCalled();
       expect(await fixture.getByText('INV-2026-04812')).toBeTruthy();
       await fixture.press(row);
-      await vi.waitFor(async () => expect(await fixture.getByText(identified ? `${payload}!` : `${payload}…`)).toBeTruthy());
-      expect(readCell).toHaveBeenCalledTimes(identified ? 1 : 0);
+      await settle();
+      expect(readCell).not.toHaveBeenCalled();
+      expect(await fixture.getByText(`${payload}…`)).toBeTruthy();
+      expect(await fixture.getByText(`${notesPreview}…`)).toBeTruthy();
+      expect(await fixture.getByText('Partial · 121 B')).toBeTruthy();
+      const openStatus = await fixture.queryByRole('button', { name: 'Show full value for status' });
+      if (!identified) {
+        expect(openStatus).toBeUndefined();
+        return;
+      }
+      expect(openStatus).toBeTruthy();
+      await fixture.press(openStatus!);
+      await vi.waitFor(async () => expect(await fixture.getByText(`${payload}!`)).toBeTruthy());
+      expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'status',
+        range: expect.objectContaining({ offset: 0, length: payload.length + 1 }),
+      }));
+      expect(await fixture.getByText(`${notesPreview}…`)).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
   it('says above an unkeyed table\u2019s rows that they cannot be changed and names an open row by its first value (lab dbBrowse/noPk)', async () => {
@@ -5786,10 +6541,9 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       // Nothing is open until a press; the list names the tables of the first database.
-      // Controls in order: the database picker, Console, the public schema, then its tables (invoices first).
-      const controls = await fixture.getAllByRole('button');
-      expect(controls).toHaveLength(5);
-      await act(async () => { await fixture.press(controls[3]!); });
+      expect(openSurface).not.toHaveBeenCalled();
+      const invoices = (await fixture.getAllByRole('button')).find(control => control.name?.startsWith('invoices'));
+      await act(async () => { await fixture.press(invoices!); });
       expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
         view: expect.objectContaining({ localId: 'database-session-details' }), instanceKey: expect.any(String),
         input: expect.objectContaining({ place: 'data/public/invoices', descriptor: expect.objectContaining({ label: 'billing_dev' }) }) }));

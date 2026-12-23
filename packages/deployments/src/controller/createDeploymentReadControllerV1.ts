@@ -35,6 +35,7 @@ type Resource = Readonly<{
     previewPullRequestIds?: ReadonlySet<string>;
     deploymentId?: string;
     previousPage?: boolean;
+    unfilteredAttemptsFirstPage?: boolean;
     read(signal: AbortSignal, publishInitial: (value: unknown) => void): Promise<DeploymentReadResultV1<unknown>>;
     admit(value: unknown): unknown;
 }>;
@@ -71,17 +72,17 @@ function collectionReadPosition(query: DeploymentCollectionQueryV1) {
         previewPullRequestIds: suppliedPreviewPullRequestIds, ...filters } = query;
     const environmentIds = suppliedEnvironmentIds === undefined ? undefined : [...new Set(suppliedEnvironmentIds)].sort();
     const previewPullRequestIds = suppliedPreviewPullRequestIds === undefined ? undefined : [...new Set(suppliedPreviewPullRequestIds)].sort();
-    const previewScopeKey = previewPullRequestIds !== undefined && filters.allPages === true && !filters.includeTotal
+    const previewScopeKey = previewPullRequestIds !== undefined && filters.allPages === true && !filters.includeTotal && filters.findPreview === undefined
         ? JSON.stringify(['collection-preview', filters.machineId ?? null, environmentIds ?? null,
             filters.previewRepositoryId ?? null, filters.previewTemplateEnvironmentId ?? null,
             filters.previewRepository ?? null, filters.limit ?? null, filters.includeDeleted ?? false,
-            filters.includeDatabaseMoveCandidates ?? false, filters.namesOnly ?? false])
+            filters.includeDatabaseMoveCandidates ?? false, filters.namesOnly ?? false, filters.includeNativePreviewAvailability ?? false])
         : undefined;
     const key = (cursor: string | undefined, option?: 'includeTotal') => JSON.stringify(['collection', cursor ?? null,
         filters.machineId ?? null, environmentIds ?? null, filters.previewRepositoryId ?? null, previewPullRequestIds ?? null,
         filters.previewTemplateEnvironmentId ?? null, filters.previewRepository ?? null, filters.allPages ?? false, filters.limit ?? null,
         filters.includeDeleted ?? false, filters.includeTotal ?? option ?? false, filters.includeDatabaseMoveCandidates ?? false,
-        filters.namesOnly ?? false]);
+        filters.namesOnly ?? false, filters.includeNativePreviewAvailability ?? false, filters.findPreview ?? null]);
     return { initialCursor, filters, environmentIds, previewPullRequestIds, previewScopeKey, key };
 }
 
@@ -89,7 +90,7 @@ const attemptsOnly = { attemptsOnly: true } as const;
 function historyKey(environmentId: string, query: Omit<DeploymentHistoryQueryV1, 'cursor'>, cursor?: string): string {
     return JSON.stringify(['history', environmentId, query.state ?? null, query.actorAccountId ?? null,
         query.operation ?? null, query.requestedAtFromMs ?? null, query.requestedAtToMs ?? null,
-        query.attemptsOnly ?? null, cursor ?? null]);
+        query.attemptsOnly ?? null, query.limit ?? null, cursor ?? null]);
 }
 
 /** One authenticated Home/Account, optionally narrowed to a Source; no persistence or timer owner. */
@@ -150,21 +151,23 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             && first?.id === deploymentId && inProgressStates.includes(first.state) ? { page, first } : null;
     }
     function receiveLatestAttemptObservation(environmentId: string, deploymentId: string, detail: DeploymentObservedReceiptV1 | null) {
-        const entry = entries.get(historyKey(environmentId, attemptsOnly));
-        if (!entry) return;
-        const tracked = latestRunningAttempt(entry, deploymentId);
-        if (!tracked) return;
-        if (detail && detail.deployment.revision <= tracked.first.revision) return;
-        const title = detail?.collectionReceipt?.title;
-        if (!detail?.content || title === undefined || detail.deployment.state !== tracked.first.state) {
-            entry.dirty = true;
-            void revalidate(entry);
-            return;
+        for (const entry of entries.values()) {
+            if (entry.resource.kind !== 'history' || entry.resource.environmentId !== environmentId
+                || entry.resource.unfilteredAttemptsFirstPage !== true) continue;
+            const tracked = latestRunningAttempt(entry, deploymentId);
+            if (!tracked) continue;
+            if (detail && detail.deployment.revision <= tracked.first.revision) continue;
+            const title = detail?.collectionReceipt?.title;
+            if (!detail?.content || title === undefined || detail.deployment.state !== tracked.first.state) {
+                entry.dirty = true;
+                void revalidate(entry);
+                continue;
+            }
+            const { deployment, content } = detail;
+            const row = projectOpenedDeploymentHistoryEntryV1({ deployment, content }, title);
+            const { page } = tracked;
+            entry.projection.publish({ status: 'ready', failure: null, value: { ...page, items: [row, ...page.items.slice(1)] } });
         }
-        const { deployment, content } = detail;
-        const row = projectOpenedDeploymentHistoryEntryV1({ deployment, content }, title);
-        const { page } = tracked;
-        entry.projection.publish({ status: 'ready', failure: null, value: { ...page, items: [row, ...page.items.slice(1)] } });
     }
     function publishReceiptObservation(entry: Entry, detail: DeploymentObservedReceiptV1 | null) {
         const environmentId = entry.resource.environmentId!;
@@ -593,11 +596,15 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     }
     function historyPages(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1) {
         const { cursor: initialCursor, ...filters } = query;
+        const unfilteredAttempts = filters.attemptsOnly === true && filters.state === undefined
+            && filters.actorAccountId === undefined && filters.operation === undefined
+            && filters.requestedAtFromMs === undefined && filters.requestedAtToMs === undefined;
         const key = (cursor: string | undefined) => historyKey(environmentId, filters, cursor);
         return { initialCursor, demand,
             nextCursor: (cursor: string | undefined) => entries.get(key(cursor))?.nextCursor ?? null,
             acquire: (cursor: string | undefined, pageDemand: DeploymentReadDemandV1) => acquire<DeploymentHistoryPageV1>({
                 key: key(cursor), kind: 'history', environmentId, previousPage: cursor !== undefined,
+                ...(cursor === undefined && unfilteredAttempts ? { unfilteredAttemptsFirstPage: true } : {}),
                 read: signal => transport.listHistory(scope, environmentId,
                     { ...filters, ...(cursor === undefined ? {} : { cursor }) }, { signal }),
                 admit(value) {
@@ -777,9 +784,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                         || !detail.targetLinks.every(link => link.targetLink.environmentId === environmentId)) throw new Error('Foreign Environment');
                     const aggregate = detail.healthAggregate;
                     if (aggregate && (aggregate.environmentId !== detail.environment.id
-                        || aggregate.targetLinkId !== detail.environment.runtimeTargetLinkId
+                        || aggregate.targetLinkId !== (detail.environment.runtimeTargetLinkId ?? null)
                         || aggregate.protection !== detail.environment.protection
-                        || !detail.targetLinks.some(link => link.targetLink.id === aggregate.targetLinkId))) throw new Error('Foreign health aggregate');
+                        || (aggregate.targetLinkId !== null && !detail.targetLinks.some(link => link.targetLink.id === aggregate.targetLinkId)))) throw new Error('Foreign health aggregate');
                     return detail;
                 },
             }, demand, options?.health);
@@ -834,7 +841,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             };
             // Only the admitted first attempt of the unfiltered first page can borrow exact progress.
             const exactReceiptSuppliesAttempt = (entry: Entry, environmentId: string, deploymentId: string) =>
-                entry.resource.key === historyKey(environmentId, attemptsOnly)
+                entry.resource.kind === 'history' && entry.resource.environmentId === environmentId
+                && entry.resource.unfilteredAttemptsFirstPage === true
                 && hasActiveReceipt(environmentId, deploymentId) && latestRunningAttempt(entry, deploymentId) !== null;
             for (const entry of entries.values()) {
                 const resource = entry.resource;

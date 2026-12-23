@@ -73,6 +73,39 @@ describe("resolveAuthEntry managed Home providers (SQLite integration)", () => {
         v: 1, scope: { kind: "home" }, email,
     }, { env: workosEnv, principal: { accountId: "existing-account" }, emailDeliveryReady: false });
 
+    it("projects an automatic start only for an offered Home provider and only without a current session", async () => {
+        const { provider } = await createHomeWorkos("Managed automatic sign-in");
+        await db.homeGovernancePolicy.create({
+            data: { id: "home", authenticationPolicy: { v: 1, admission: "self_service" } },
+        });
+        const env = {
+            ...workosEnv,
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: provider.id,
+        };
+        const request = { v: 1, scope: { kind: "home" } } as const;
+
+        const entry = await resolveAuthEntry(request, { env, emailDeliveryReady: false });
+        if (entry.state !== "ready") throw new Error("expected ready Home entry");
+        const offered = entry.actions.find((action) =>
+            action.methodId === provider.id && action.action === "provision");
+        expect(offered).toBeDefined();
+        expect(entry.autoRedirect).toEqual({ methodId: provider.id, action: offered?.action, mode: offered?.mode });
+
+        const account = await db.account.create({ data: { publicKey: "auto-sign-in-return" } });
+        await expect(resolveAuthEntry(request, {
+            env, principal: { accountId: account.id }, emailDeliveryReady: false,
+        })).resolves.toMatchObject({ state: "ready", autoRedirect: null });
+
+        await db.teamIdentityConnection.updateMany({
+            where: { providerInstanceId: provider.id },
+            data: { enabled: false },
+        });
+        await expect(resolveAuthEntry(request, { env, emailDeliveryReady: false }))
+            .resolves.toMatchObject({ state: "ready", autoRedirect: null });
+    });
+
     it("routes only a unique live verified domain to its exact Home connection and keeps ambiguity explicit", async () => {
         const first = await createHomeWorkos("First company");
         const second = await createHomeWorkos("Second company");

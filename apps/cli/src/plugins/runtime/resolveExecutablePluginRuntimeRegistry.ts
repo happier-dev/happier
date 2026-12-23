@@ -27,7 +27,7 @@ import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOper
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { createCommittedContributedActionDefinitionLister, listRuntimeContributedActionDefinitions } from './invocation/actions/createCommittedContributedActionDeps';
+import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from './invocation/actions/createCommittedContributedActionDeps';
 import type { PluginReloadController } from './reload/controller';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
@@ -52,7 +52,8 @@ import type { SharedManagedProviderGatewayBinding } from './invocation/services/
 import type { ManagedServicesInvocationOwner } from './invocation/services/managedServicesAdapter';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import {
@@ -83,7 +84,8 @@ import {
 } from './composition/connectedAccountAssembly';
 import { createMcpSignInConnectedAccountRegistration } from '@/mcp/oauth/mcpSignInRuntime';
 import { assembleAutomationRuntime } from './composition/automationAssembly';
-import { createCliHealthCheckSourceSnapshotReader } from '@/session/actions/workflowTriggers';
+import { createCliHealthCheckSourceSnapshotReader, createCliSavedEnvironmentHealthCheckDefinitionsReader } from '@/session/actions/workflowTriggers';
+import { readSavedEnvironmentHealthResults } from '@happier-dev/plugins-machine-services/health-results';
 import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -112,7 +114,7 @@ import { createMergedContributionRegistry, createResolvedContributionRegistry } 
 import { resolveMergedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentAcpCatalogPreflight, projectManifestAgentContribution } from '../projection/registry/projectManifestAgentContribution';
 import { projectNativeAgentCliRuntimeDescriptor } from '../projection/registry/agentCliMetadata';
-import { resolveAgentContributionQualifiedId } from '../projection/registry/agentRoutingIdentity';
+import { resolveAgentContributionQualifiedId, resolveAgentRoutingId } from '../projection/registry/agentRoutingIdentity';
 import {
     projectAgentCliAuthCatalogEntry,
     projectAgentCliSessionCommandCatalogEntry,
@@ -154,8 +156,7 @@ import { createPluginNativeNotificationDelivery } from '@/notifications/activity
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createDeploymentTelemetryHost } from '@/deployments/telemetry/collectorHost';
-import { projectCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
-import { DATABASE_FINDING_EVENT_REF } from '@happier-dev/database-protocol';
+import { createCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
 import { readInstalledCollectorCaddy } from '@/deployments/telemetry/collectorDomainBridge';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -238,6 +239,7 @@ import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsPr
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isEnvironmentIssuesReadAdmissionV1, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { DatabaseAccessReadResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -572,6 +574,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** Source and lifetime of the authenticated invoking Account process. */
         accountExecution?: Pick<AccountPluginActivationSourcesInput, 'credentials' | 'serverUrl' | 'isCurrent' | 'isCredentialCurrent'>
             & Readonly<{ machineId?: string; explicitMachineId?: string; serverId?: string; serverIdentityId?: string;
+                /** Actual process custody, distinct from a selected remote Machine. */
+                hostMachineId?: string;
                 savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
                 /** This Account's own Home features (its web app and advertised public OAuth clients). */
                 readHomeFeatures?: () => Promise<CliServerFeaturesSnapshot | undefined> }>;
@@ -604,6 +608,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** Existing daemon-local transfer carrier for host-authored media bytes. */
         resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
         openWorktreeCheckout?: OpenWorktreeCheckout;
+        worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
             signal?: AbortSignal,
@@ -825,6 +830,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             machineEnabledById: (await (await import('@/plugins/store/registry/currentState'))
                 .readCurrentPluginRegistryEnablement(pluginStorePaths))?.bundledPluginEnabledById,
             resolveBundledActivationSource,
+            ...(scopedCandidatePluginIds ? { pluginIds: [...scopedCandidatePluginIds] } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
         }) : null;
     if (accountActivationSources) contributes = accountActivationSources.contributes;
@@ -1122,6 +1128,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         captureActivatedPluginConsumerPreparation: pluginId => captureActivatedPluginConsumerPreparation?.(pluginId),
         readDeploymentTelemetryAssignmentHomeId: () => deploymentTelemetry ? collectorAssignmentHomeId : undefined,
+        ...(!scopedActionRuntime && !params?.accountExecution ? {
+            readBackgroundServiceRequester: () => readDaemonManagedServiceRequester(),
+        } : {}),
         invocationServices: {
             resolveCurrentPluginMaterializationRef(pluginId) {
                 return resolveCurrentPluginMaterializationRef(pluginId);
@@ -1812,6 +1821,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const actionIds = [...new Set((target.manifest.contributes.events ?? []).flatMap(event =>
             event.kind === 'event' && event.automation?.completionOutcome !== undefined
                 ? event.automation.completesActionIds ?? [] : []))];
+        const readAfterActionDemand = async (credentials: StoredCredentials): Promise<boolean> =>
+            actionIds.length > 0 && await readCliHasAfterActionAutomationsV1({
+                token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+            }, actionIds);
         await awaitActiveAutomationCatalogRefresh(signal);
         signal.throwIfAborted();
         if (isObservedAccountEventCatalogEmpty(accountLifetime)) {
@@ -1822,9 +1835,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
                     throw new Error('automation_event_source_demand_unavailable');
                 }
-                return await readCliHasAfterActionAutomationsV1({
-                    token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-                }, actionIds);
+                return await readAfterActionDemand(credentials);
             }
             return false;
         }
@@ -1838,6 +1849,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const credentials = await readSessionCredentials();
         signal.throwIfAborted();
         if (!credentials) throw new Error('automation_event_source_demand_unavailable');
+        // An adopted catalog may have refreshed while this probe was waiting for publication.
+        if (isObservedAccountEventCatalogEmpty(accountLifetime)) {
+            if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
+                throw new Error('automation_event_source_demand_unavailable');
+            }
+            return await readAfterActionDemand(credentials);
+        }
         const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
             credentials,
             revalidateCaller: async () => {
@@ -1893,12 +1911,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         } finally {
             remainingReads.abort();
         }
-        if (actionIds.length > 0) {
-            return await readCliHasAfterActionAutomationsV1({
-                token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-            }, actionIds);
-        }
-        return false;
+        return await readAfterActionDemand(credentials);
     }
     const resolveCurrentMediatorContributionMaterializationRef = (
         mediator: Readonly<{
@@ -2359,15 +2372,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const quiesceDaemonDatabases = async (
         pluginIds: readonly string[],
     ): Promise<PluginDaemonDatabaseQuiescence> => await daemonDatabaseHost.quiesce(pluginIds);
+    const collectorDatabaseDemand = createCollectorDatabaseFindingDemand(pluginId => {
+        const materialization = resolveCurrentPluginMaterializationRef(pluginId);
+        const occurrence = readCurrentPluginOccurrenceId(pluginId);
+        return materialization && occurrence
+            ? resolveAutomationEventAdoptedDefinitionSet(materialization, occurrence, { kind: 'checkpointedPull' })
+            : null;
+    });
     const fencePluginConsumers = (pluginIds: readonly string[]): void => {
         consumerAssembly.fencePlugins(pluginIds);
-        if (pluginIds.includes(DATABASE_FINDING_EVENT_REF.pluginId)) notifyCollectorDatabaseDemand();
+        collectorDatabaseDemand.notifyChanged(pluginIds);
         targetedAdmission.refresh();
         uiResourceWatches?.retirePlugins(pluginIds);
     };
     const retirePluginConsumers = async (pluginIds: readonly string[]) => {
         const retirement = consumerAssembly.retirePlugins(pluginIds);
-        if (pluginIds.includes(DATABASE_FINDING_EVENT_REF.pluginId)) notifyCollectorDatabaseDemand();
+        collectorDatabaseDemand.notifyChanged(pluginIds);
         targetedAdmission.refresh();
         await Promise.all([
             retirement,
@@ -2435,8 +2455,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const notificationServerUrl = params?.accountExecution?.serverUrl ?? configuration.serverUrl;
     const notificationServerHttpBaseUrl = params?.accountExecution?.serverUrl ?? resolveServerHttpBaseUrl();
     const sessionCredentials = await readSessionCredentials();
-    // Only explicitly daemon-owned probes and admitted shared Provider bindings
-    // use this Account. Absence of a Session never supplies requester evidence.
+    // Daemon-owned background services and probes run with the installed
+    // Account's custody. Shared Provider bindings must also match their admitted Account.
     const readDaemonManagedServiceRequester = (): RequesterWorkAttributionV1 | undefined => {
         try {
             if (!sessionCredentials || configuration.activeServerId !== sessionCredentialsServerId) return undefined;
@@ -3492,12 +3512,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
     // Initial adoption precedes the health consumers; later adoptions reconcile
     // synchronously after the canonical source snapshot has been replaced.
     let reconcileAdoptedHealthChecks: (() => void) | undefined;
-    const collectorDatabaseDemandListeners = new Set<() => void>();
-    let suppressingCollectorDatabaseDemandReset = 0;
-    function notifyCollectorDatabaseDemand() {
-        if (suppressingCollectorDatabaseDemandReset > 0) return;
-        for (const listener of collectorDatabaseDemandListeners) listener();
-    }
     // Demand-driven SEP-3415 MCP Events transport map: zero work until a connected
     // MCP server registers or an MCP event trigger is discovered/reconciled.
     const registeredMcpEventTransports = new Map<
@@ -3605,7 +3619,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         onAdopted(pluginId) {
             reconcileAdoptedHealthChecks?.();
-            if (pluginId === DATABASE_FINDING_EVENT_REF.pluginId) notifyCollectorDatabaseDemand();
+            collectorDatabaseDemand.notifyChanged([pluginId]);
         },
     });
     const resolveAutomationEventAdoptedDefinitionSet =
@@ -3700,6 +3714,54 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     || !pluginSourceCustodyEqual(callerSourceCustody, request.caller.sourceCustody)) return {
                     status: 'unavailable' as const, code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
                     actionHandlerInvocation: 'notStarted' as const };
+                const context = request.approvalContext;
+                if (context?.admittedReadOnlyContributedAction) {
+                    const actionId = formatQualifiedPluginActionId(request.action);
+                    if (machineId !== params.accountExecution.hostMachineId) return {
+                        status: 'unavailable', code: 'credential_scope_denied', message: 'credential_scope_denied',
+                        actionHandlerInvocation: 'notStarted', data: { details: { reason: 'target_not_granted', actionId } },
+                    };
+                    if (!await accountActivationSources!.revalidate(request.caller.pluginId, request.signal)) return {
+                        status: 'unavailable', code: 'plugin_action_generation_retired',
+                        message: 'The Account caller is retired', actionHandlerInvocation: 'notStarted',
+                    };
+                    // The signed root already reached this daemon. Spend that admission in its committed
+                    // registry, without creating an unrelated RPC invocation under the installed bearer.
+                    const invoke = createCommittedContributedActionInvoker({ inheritedInvocation: {
+                        caller: request.caller, operationRequestId: request.requestId, requiredReadOnly: true,
+                    } });
+                    return projectContributedActionExecuteResult(await invoke({
+                        action: request.action, input: request.input, context, signal: request.signal,
+                        requiredDangerLevel: request.requiredDangerLevel,
+                    }));
+                }
+                const invocation = { action: request.action, input: request.input };
+                const issueRead = explicitTarget && !request.readObservation && !request.admittedTargetedOperation
+                    && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
+                    && request.expectedContributorOccurrenceId === undefined && request.caller.pluginId === request.action.pluginId
+                    && isEnvironmentIssuesReadAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, invocation));
+                if (issueRead) {
+                    // The Account source was admitted locally. Home and the collector admit the
+                    // finite Environment read under that same Account, with no mounted-caller custody.
+                    const account = params.accountExecution;
+                    if (!await accountActivationSources!.revalidate(request.caller.pluginId, request.signal)) return {
+                        status: 'unavailable', code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
+                        actionHandlerInvocation: 'notStarted',
+                    };
+                    await request.beforeHandlerInvocation?.();
+                    const { dispatchOriginalAccountAction } = await import('@/api/externalActionExecutionAuthorization');
+                    const result = await dispatchOriginalAccountAction({
+                        actionId: ACTION_INVOKE_ACTION_ID_V1, input: invocation, requestId: request.requestId ?? randomUUID(),
+                        target: { kind: 'machine', machineId }, credentials: account.credentials,
+                        serverIdentityId: account.serverIdentityId, serverHttpBaseUrl: account.serverUrl,
+                        authority: 'account_automation', signal: request.signal,
+                        isCurrent: async () => await account.isCredentialCurrent?.() !== false && account.isCurrent(),
+                        invocation: { caller: { kind: 'host' },
+                            surface: request.originSurface === 'agent' || request.originSurface === 'mcp' ? request.originSurface : 'cli',
+                            authority: 'account_automation' },
+                    });
+                    return projectContributedActionExecuteResult(result);
+                }
                 const { declarations: sources } = await readAccountMachineSourceDeclarations!({ machineId,
                     targetPluginId: request.caller.pluginId, sourcePluginId: request.action.pluginId, signal: request.signal,
                     ...(explicitTarget?.availability === 'current' ? { requireOnlineIfKnown: true } : {}) });
@@ -3721,10 +3783,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const accountTarget = typeof definition?.execution === 'object' && definition.execution !== null
             && 'target' in definition.execution && definition.execution.target === 'account';
         // SDK children consume the requester already admitted at ingress or reopened for Run replay.
+        const carriedRequester = accountTarget ? readPluginInvocationRequester(request.approvalContext).carried : null;
         const requester = request.requesterAccount ?? (accountTarget
-            ? readRequesterAccountActionContext(
-                request.approvalContext?.externalActionExecutionAuthorization ?? request.approvalContext?.callerInputAuthorization,
-            )?.savedSecretOperationContext ?? request.approvalContext?.requesterSessionBootstrap?.savedSecretOperationContext
+            ? (carriedRequester && 'savedSecretOperationContext' in carriedRequester ? carriedRequester.savedSecretOperationContext : undefined)
+                ?? request.approvalContext?.requesterSessionBootstrap?.savedSecretOperationContext
             : undefined);
         // Only this runtime's own Account may borrow its credentials: local
         // ingress, or a current custodian Machine admission. A guest admission,
@@ -3734,8 +3796,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
             && await canUseLocalRuntimeAccount({ ...request.approvalContext, signal: request.signal },
                 readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId)
             ? sessionCredentials : null;
-        const accountCredentials = requester?.credentials ?? localAccountCredentials;
+        // An admitted API-token root carries no Account credential; ask the same Account executor that direct
+        // ingress uses and let it admit or refuse (host Account, Home identity and current projection), so the
+        // installed credentials are offered only to that owner and never used for the token's own Home effects.
+        const tokenRootAuthorization = accountTarget && !requester && !localAccountCredentials && !params?.accountExecution && sessionCredentials
+            ? readPluginInvocationRequester(request.approvalContext).authorization : undefined;
+        const tokenRootAdmitted = tokenRootAuthorization !== undefined && 'credentialId' in tokenRootAuthorization.binding
+            && tokenRootAuthorization.requesterHttpProjection !== undefined;
+        const accountCredentials = requester?.credentials ?? localAccountCredentials ?? (tokenRootAdmitted ? sessionCredentials : null);
+
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
+        if (definition && requester?.prepareSettings) await requester.prepareSettings(request.signal);
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
         const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
             && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
@@ -3755,15 +3826,20 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 deps: (await import('@/session/actions/createCliActionDeps')).createCliActionDeps({
                     token: accountCredentials.token,
                     credentials: accountCredentials,
-                    sessionId: request.sessionId ?? '',
+                    // The Account host has no bound Session. The routing Session
+                    // stays a contextual default, not this executor's own Session.
+                    sessionId: '',
                     ...resolveSessionMetadataCryptoFromCredentials(accountCredentials),
                     serverId: accountServerId,
+                    // The Home this runtime talks to, from the host: the signed root is spent only there.
+                    ...(tokenRootAdmitted && sessionCredentialsHomeServerIdentityId ? { serverIdentityId: sessionCredentialsHomeServerIdentityId } : {}),
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation } : {}),
                 }),
                 actionId: formatQualifiedPluginActionId(request.action),
                 input: request.input,
                 context: { ...request.approvalContext, serverId: accountServerId, surface: 'plugin', authority: 'account_automation',
+                    ...(tokenRootAdmitted && tokenRootAuthorization ? { externalActionExecutionAuthorization: tokenRootAuthorization } : {}),
                     expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId,
                     actionCaller: request.initiatingActionCaller,
                     ...(request.sessionId ? { defaultSessionId: request.sessionId } : {}), signal: request.signal },
@@ -4055,34 +4131,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 async read(environmentId, signal) {
                     const home = collectorDatabaseBindingHome;
                     if (!home) return [];
-                    const pluginId = DATABASE_FINDING_EVENT_REF.pluginId;
-                    const materialization = resolveCurrentPluginMaterializationRef(pluginId);
-                    const occurrence = readCurrentPluginOccurrenceId(pluginId);
-                    const owner = materialization && occurrence
-                        ? resolveAutomationEventAdoptedDefinitionSet(materialization, occurrence, { kind: 'checkpointedPull' })
-                        : null;
-                    if (!owner) return [];
-                    let adopted = owner.readPublicProjection();
-                    if (adopted.kind === 'initializing') {
-                        suppressingCollectorDatabaseDemandReset += 1;
-                        try {
-                            await owner.reconcileCatalog(signal);
-                        } finally {
-                            suppressingCollectorDatabaseDemandReset -= 1;
-                        }
-                        adopted = owner.readPublicProjection();
-                    }
-                    if (adopted.kind !== 'available') return [];
-                    const demand = projectCollectorDatabaseFindingDemand(adopted.definitions, home, telemetryMachineId);
+                    const demand = await collectorDatabaseDemand.read(home, telemetryMachineId, signal);
                     if (demand !== true && !demand.size) return [];
                     return readAssignedCollectorDatabaseBindings(environmentId, signal, demand);
                 },
                 subscribeChanged(listener) {
                     let environmentAccessAvailable = false;
-                    const invalidate = () => {
+                    const unsubscribeDemand = collectorDatabaseDemand.subscribeChanged(() => {
                         if (environmentAccessAvailable) listener({ kind: 'reset' });
-                    };
-                    collectorDatabaseDemandListeners.add(invalidate);
+                    });
                     const accountChanges = acquireRequesterAccountEncryptionCurrentness({ accountId: collectorAccountId,
                         token: collectorCredentials.token, serverBaseUrl: collectorServerHttpBaseUrl });
                     const unsubscribe = accountChanges.subscribeEnvironmentAccess(change => {
@@ -4090,7 +4147,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         listener(change);
                     });
                     return () => {
-                        collectorDatabaseDemandListeners.delete(invalidate);
+                        unsubscribeDemand();
                         unsubscribe();
                         void accountChanges.dispose();
                     };
@@ -4167,6 +4224,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
             })),
             resolveSourceOwner: resolveHealthCheckSourceOwner,
             readSavedSource: sourceInstanceId => automationAssembly.readHealthAlertSource(sourceInstanceId),
+            async readEnvironmentSavedResults(request, seed, signal) {
+                const credentials = await readHealthCheckCredentials();
+                const owner = resolveHealthCheckSourceOwner();
+                if (!credentials || !owner) throw new PluginError({ code: 'target_unavailable', retryable: true });
+                // This is the observer's private checkpoint port. The requester and its signed admission
+                // remain bound to the enclosing Action, and only the closed member projection can leave.
+                const storage = accountStorageHost.bind({ pluginId: owner.caller.pluginId, occurrenceId: owner.occurrenceId, signal,
+                    isOccurrenceCurrent: () => seed.isOccurrenceCurrent() && isCurrentPluginOccurrence(owner.caller.pluginId, owner.occurrenceId) });
+                if (!storage) throw new PluginError({ code: 'target_unavailable', retryable: true });
+                const readDefinitions = createCliSavedEnvironmentHealthCheckDefinitionsReader({ credentials,
+                    serverHttpBaseUrl: notificationServerHttpBaseUrl, signal });
+                const definitions = await readDefinitions(request);
+                if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
+                return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions }, signal);
+            },
             readCollectorTelemetry: async request => {
                 const credentials = await readHealthCheckCredentials();
                 if (!credentials || readAccountIdFromToken(credentials.token) !== request.accountId) {
@@ -4198,15 +4270,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
             manageHeartbeat: heartbeatClient.manage,
             onDomainResult: value => currentDomainEdgeObservation.publish(value),
             onServiceResult: value => publishSavedServiceHealthResult(projectManagedServicesOwner, value),
-            openDomainArtifact: async (artifactId, signal) => {
+            openDomainArtifacts: async (artifactIds, signal) => {
+                if (artifactIds.length === 0) return [];
                 const current = await readHealthCheckCredentials();
-                if (!current) return null;
-                const artifact = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl,
-                    () => createCredentialedAccountArtifactStore(current).read(artifactId,
-                        { signal, prepareRecipients: false, includeSharedAudience: false }));
-                return artifact && typeof artifact.body === 'string'
-                    ? { artifactId: artifact.artifactId, header: artifact.header, body: artifact.body, revision: artifact.revision }
-                    : null;
+                if (!current) return artifactIds.map(() => ({ status: 'fulfilled' as const, value: null }));
+                const settled = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl,
+                    () => createCredentialedAccountArtifactStore(current).readArtifactContents(artifactIds, { signal }));
+                return settled.map(result => result.status === 'rejected' ? result : {
+                    status: 'fulfilled' as const,
+                    value: result.value && typeof result.value.body === 'string'
+                        ? { artifactId: result.value.artifactId, header: result.value.header,
+                            body: result.value.body, revision: result.value.revision }
+                        : null,
+                });
             },
             readObserver: () => {
                 const machineId = params?.resolveCurrentMachineId?.();
@@ -4258,17 +4334,31 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     // Session reads use the admitted requester's custody. Only work for this
                     // runtime's own Account may borrow its ambient credential (same owner as
                     // the contributed Session read set); another person's root reads nothing.
-                    const requesterCredentials = seed.requesterAccount?.credentials;
+                    const { carried, authorization: requesterAuthorization } = readPluginInvocationRequester(
+                        seed.approvalContext, seed.externalActionContext?.externalActionExecutionAuthorization,
+                    );
+                    const requester = carried ?? seed.requesterAccount;
+                    // An API-token root has no Account credential: it reads its exact Session through its own signed projection.
+                    const tokenReads = requester ? null : createPluginTokenSessionReadPorts(requesterAuthorization, seed.signal);
+                    const requesterCredentials = requester?.credentials;
                     const ambientAuthority = { ...seed.approvalContext,
                         ...(seed.approvalContext?.externalActionExecutionAuthorization
                             || !seed.externalActionContext?.externalActionExecutionAuthorization ? {}
                             : { externalActionExecutionAuthorization: seed.externalActionContext.externalActionExecutionAuthorization }),
                         signal: seed.signal };
-                    const isOwnRuntimeAccountWork = async () => Boolean(scopedActionRuntime || params?.accountExecution)
-                        || await canUseLocalRuntimeAccount(ambientAuthority,
-                            readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId);
-                    const readInventoryCredentials = requesterCredentials
-                        ? async () => await seed.requesterAccount!.isCurrent(seed.signal) ? requesterCredentials : null
+                    const isOwnRuntimeAccountWork = async () => {
+                        if (seed.requireAdmittedSessionInventoryRequester && !seed.requesterAccount?.credentials) return false;
+                        const installedAccountId = readAccountIdFromToken(sessionCredentials.token);
+                        if (seed.requireAdmittedSessionInventoryRequester) {
+                            return seed.admittedRequesterAccountId === installedAccountId
+                                && await canUseLocalRuntimeAccount(ambientAuthority, installedAccountId, sessionCredentialsServerId);
+                        }
+                        return Boolean(scopedActionRuntime || params?.accountExecution)
+                            || await canUseLocalRuntimeAccount(ambientAuthority, installedAccountId, sessionCredentialsServerId);
+                    };
+                    const readInventoryCredentials = requester
+                        ? async () => await requester.isCurrent(seed.signal) ? requester.credentials : null
+                        : tokenReads ? tokenReads.readCredentials!
                         : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
                     return createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
@@ -4311,7 +4401,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         credentials: requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
                         readCredentials: readInventoryCredentials,
-                        serverUrl: notificationServerUrl,
+                        ...(tokenReads ? { fetchById: tokenReads.fetchById, fetchPage: tokenReads.fetchPage, fetchByIds: tokenReads.fetchByIds,
+                            readAccountEncryptionCurrentness: tokenReads.readAccountEncryptionCurrentness } : {}),
+                        serverUrl: requester?.serverHttpBaseUrl ?? tokenReads?.serverUrl ?? notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
                         currentSessionId: seed.session?.id ?? null,
                         sessionScopes: binding.sessionScopes ?? Object.freeze([]),
@@ -5302,6 +5394,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         };
         return {
             ...(admitCheckout ? { admitCheckout } : {}),
+            ...(params?.worktreeReadTransfers && seed.approvalContext ? {
+                readTransfer: (input: Parameters<NonNullable<import('@happier-dev/plugin-sdk').WorktreeEnvironmentServiceV1['readTransfer']>>[0]) => {
+                    seed.signal.throwIfAborted();
+                    return params.worktreeReadTransfers!.read(seed.approvalContext!, input);
+                },
+                closeTransfer: (input: Readonly<{ id: string }>) => params.worktreeReadTransfers!.close(seed.approvalContext!, input),
+            } : {}),
             async readDotenv(input) {
                 const selected = await readDeclaredDotenv(input, input.variable);
                 if (!selected?.refusal && selected?.sources.some(source => source.name === input.variable && source.file === input.path)) {
@@ -5315,6 +5414,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return selected ? {
                     candidates: selected.sources.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })),
                     filesRead: selected.filesRead,
+                    discovery: selected.discovery,
                     ...(refusal ? { unavailable: refusal.diagnostics.map(details => ({
                         code: refusal.code, details,
                     })) } : {}),
@@ -5415,11 +5515,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     : undefined;
             return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
                 readCheckpointedSourceAutomation,
+                requesterAccount: seed.requesterAccount ?? accountExecution?.savedSecretOperationContext,
                 growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,
+                homeMediaReadFeatures: accountExecution?.readHomeFeatures,
                 localInference: localInference ? {
                     status: localInference.status,
-                    run: (input, options) => {
+                    run: async (input, options) => {
                         const signal = options?.signal ? AbortSignal.any([seed.signal, options.signal]) : seed.signal;
+                        if (seed.requesterAccount?.prepareSettings) await seed.requesterAccount.prepareSettings(signal);
                         return localInference.run(input, { ...options, signal }, {
                             approvalContext: { ...seed.approvalContext, signal,
                                 externalActionExecutionAuthorization: seed.approvalContext?.externalActionExecutionAuthorization
@@ -5858,7 +5961,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     // fenced component cannot serve a successor, so retaining its cleanup and
     // runtime-disposable custody until whole-registry shutdown has no owner.
     async function fenceTerminalActivationFailure(pluginId: string): Promise<void> {
-        refreshPluginDiagnostics(pluginId, readCurrentScmBackendDiagnostics());
+        refreshPluginDiagnostics(pluginId, readCurrentScmBackendDiagnostics([pluginId]));
         const activationComponentLeases = retainedActivationRegistryLeases.filter((lease) => (
             lease.pluginIds.size === 1 && lease.pluginIds.has(pluginId)
         ));
@@ -6041,7 +6144,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         // `plugin_agent_cli_system_tool_unavailable`, which would fail the whole
         // current-global service closed for every caller.
         await refreshCurrentGlobalExternalSessionsAuthor();
-        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics();
+        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics(results.map((result) => result.pluginId));
         for (const result of results) {
             refreshPluginDiagnostics(result.pluginId, scmDiagnosticsByPluginId);
         }
@@ -6103,7 +6206,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         // `plugin_agent_cli_system_tool_unavailable`, which would fail the whole
         // current-global service closed for every caller.
         await refreshCurrentGlobalExternalSessionsAuthor();
-        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics();
+        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics(results.map((result) => result.pluginId));
         for (const result of results) {
             refreshPluginDiagnostics(result.pluginId, scmDiagnosticsByPluginId);
         }
@@ -7596,6 +7699,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     }
 
     const resolvedRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
+        withManagedDataEndpoint: createCapturedPluginInvocationServices.withManagedDataEndpoint,
         ...(params?.agentIsolation ? { scmCommandRunner: createHostScmCommandRunner({
             agentIsolation: params.agentIsolation, isCurrent: () => consumerAssembly.isOccurrenceCurrent(),
         }), scmAgentIsolation: params.agentIsolation } : {}),
@@ -7686,6 +7790,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ? [declaration.runtimeMaterialization]
                     : []
             ))),
+        async prepareDevelopmentCollectionMigration(pluginId) {
+            const binding = resolveReleaseLessDeclarationBinding(pluginId);
+            return binding ? await accountStorageHost.prepareReleaseLessCollectionMigration(binding) : undefined;
+        },
         async claimReleaseLessDeclarations(): Promise<void> {
             daemonDeclarationTransportReady = true;
             daemonDeclarationPublication?.transportReady.resolve();
@@ -7816,6 +7924,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 registry: {
                     activateContributionsOnDemand,
                     get targetRegistrations() { return activatedRegistry.targetRegistrations; },
+                    get failedActivationPluginIds() { return activatedRegistry.failedActivationPluginIds; },
                     readPluginOccurrenceId: readCurrentPluginOccurrenceId,
                     isPluginOccurrenceCurrent: isCurrentPluginOccurrence,
                 },
@@ -8922,8 +9031,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             },
         } : {}),
         async resolvePromptAssetBlocks(promptParams) {
+            const routingId = resolveAgentRoutingId(promptParams.agentId, authoritativeContributes.agents);
+            if (routingId === null) return Object.freeze([]);
             const agents = authoritativeContributes.agents.filter((agent) => (
-                agent.id === promptParams.agentId && agent.pluginId
+                agent.id === routingId && agent.pluginId
             ));
             if (agents.length === 0) return Object.freeze([]);
             if (agents.length !== 1) {
@@ -8955,7 +9066,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 facts: {
                     'plugin.enabled': true,
                     'session.exists': Boolean(promptParams.sessionId),
-                    'session.agentId': promptParams.agentId,
+                    'session.agentId': routingId,
                     'project.exists': Boolean(promptParams.projectId),
                     'browser.exists': false,
                     'host.platform': 'desktop',

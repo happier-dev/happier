@@ -307,16 +307,11 @@ export function createProductAnalyticsFixture(
       ],
     },
     live: {
-      activeVisitors: 142,
-      eventsPerMinute: 1_160,
-      minutes: Array.from({ length: 30 }, (_, index) =>
-        Math.round(
-          118 +
-            Math.sin(index / 3) * 14 +
-            (index % 4) * 3 +
-            (index === 29 ? 18 : 0),
-        ),
-      ),
+      minutes: Array.from({ length: 30 }, (_, index) => ({
+        at: Math.floor(PRODUCT_ANALYTICS_NOW / MINUTE) * MINUTE - (29 - index) * MINUTE,
+        visitors: index === 29 ? 142 : Math.round(118 + Math.sin(index / 3) * 14 + (index % 4) * 3),
+        events: index === 29 ? 1_160 : 960 + index * 6,
+      })),
       activePages: [
         { key: '/', value: 51 },
         { key: '/pricing', value: 38 },
@@ -390,6 +385,7 @@ export function createProductImpactFixture(
     before: { version: 'v1.4.1', commit: 'c8d1a42' },
     after: { version: 'v1.4.2', commit: '8a3f9c1', at: boundary },
     windowMs: 14 * MINUTE,
+    windows: { before: { since: boundary - 14 * MINUTE, until: boundary }, after: { since: boundary, until: now } },
     metrics: [
       { id: 'conversionRate', before: 0.048, after: 0.039 },
       { id: 'visitors', before: 1_204, after: 1_187 },

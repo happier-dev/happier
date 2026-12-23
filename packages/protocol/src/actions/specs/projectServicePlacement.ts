@@ -53,7 +53,9 @@ function createProjectServicePlacementActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     cli: { commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-    inputHints: { title, fields: inputFields[id] }, inputSchema: ProjectServicePlacementActionInputSchemasV1[id],
+    inputHints: { title, description: read
+      ? 'See where a service is currently running and where it is set to start next.'
+      : 'Choose a destination and fallback for the next service start. The current service stays where it is.', fields: inputFields[id] }, inputSchema: ProjectServicePlacementActionInputSchemasV1[id],
     examples: { voice: { argsExample: JSON.stringify(voiceInputs[id]) } },
     outputSchema: ProjectServicePlacementActionOutputSchemasV1[id],
   };

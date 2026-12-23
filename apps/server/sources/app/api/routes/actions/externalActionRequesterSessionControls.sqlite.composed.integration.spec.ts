@@ -214,7 +214,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                         // Retain the guest's real bootstrap under Home's verified admission.
                         const verifyCurrent = () => verify({ authorization, effectActionId: actionId, target: body.envelope.target });
                         admitted = await admitRequesterSessionBootstrap({
-                            bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(guestCredentials) },
+                            bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(guestCredentials) },
                             boundary: { serverId: server.homeId, serverHttpBaseUrl: server.baseUrl, happyHomeDir: homeDir },
                             existingSessionId: session.id,
                             context: { signal: new AbortController().signal, callerInputAuthorization: authorization,

@@ -186,7 +186,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
                     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                         binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: run.runId }, acceptedSnapshot: accepted.snapshot }));
-                    await db.automationRun.create({ data: { id: run.runId, accountId: account.id,
+                    await db.automationRun.create({ data: { id: run.runId, accountId: account.id, linkedAccountId: account.id,
                         originKind: 'direct', causeKind: null, originSessionId, scheduledAt: new Date(), dueAt: new Date(),
                         workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
                         state: 'running', workflowCustodyState: 'pending', claimedByMachineId: machineId, assignments: { create: {
@@ -267,14 +267,33 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                         } });
                     }
                     attack = 'none';
+                    const assignment = { runId_machineId: { runId: run.runId, machineId } };
+                    const decide = { reviewId, workspace: { machineId, path: '/repo' }, commentId: stored.id, expectedState: 'proposed' as const,
+                        expectedServerRevision: 1, toState: 'dismissed' as const, reason: 'The current guard covers it.',
+                        clientMutationId: 'native-verifier-decision' };
+                    const principal = { actor: { kind: 'workflow' as const, runId: run.runId } };
+                    if (!sharedMachine) {
+                        await db.automationRunAssignment.update({ where: assignment,
+                            data: { admittedMachineInstallationId: randomUUID() } });
+                        await expect(execute('reviews.comments.transition', decide, { principal }))
+                            .resolves.toMatchObject({ comment: { id: stored.id, state: 'dismissed', serverRevision: 2 } });
+                    }
                     if (sharedMachine) {
-                        const assignment = { runId_machineId: { runId: run.runId, machineId } };
                         await db.automationRunAssignment.update({ where: assignment,
                             data: { admittedMachineInstallationId: randomUUID() } });
                         expect(await materializeSession('stale-installation')).toMatchObject({ kind: 'completed', result: {
                             commentIds: [], perEngineOutcome: [{ materialization: { kind: 'failed', errorCode: 'review_comment_permission_denied' } }],
                         } });
                         await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: installationId } });
+                        await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: randomUUID() } });
+                        await expect(execute('reviews.comments.transition', decide, { principal }))
+                            .rejects.toMatchObject({ code: 'review_comment_permission_denied' });
+                        expect(await db.reviewComment.findFirstOrThrow({ where: { reviewId } })).toEqual(stored);
+                        await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: installationId } });
+                        await expect(execute('reviews.comments.transition', decide, { principal }))
+                            .resolves.toMatchObject({ comment: { id: stored.id, state: 'dismissed', serverRevision: 2 } });
+                        await expect(execute('reviews.comments.list', { reviewId, includeHistory: true }))
+                            .resolves.toMatchObject({ items: [{ id: stored.id, accountId: account.id, state: 'dismissed', serverRevision: 2 }] });
                         const installedRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
                             createCredentialedAccountArtifactStore({ token: outsiderToken, encryption: null })));
                         const { reviewRound: privateRound } = await installedRecords.start({ reviewId: randomUUID(), title: 'Installed Account Review',
@@ -520,7 +539,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                     ...runSealMode, binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId }, acceptedSnapshot: accepted.snapshot,
                 }));
-                await db.automationRun.create({ data: { id: runId, accountId: account.id, originKind: 'direct', causeKind: null,
+                await db.automationRun.create({ data: { id: runId, accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null,
                     ...(origin !== 'originless' ? { originSessionId: originId } : {}), scheduledAt: new Date(), dueAt: new Date(),
                     workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: envelope, assignments: { create: { machineId } },
                     workflowDataKeyEnvelopes: { create: runKeys.recipientKeyEnvelopes.map(entry => ({

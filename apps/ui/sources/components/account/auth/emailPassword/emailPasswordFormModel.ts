@@ -9,6 +9,7 @@ import {
 } from '@/auth/flows/authenticationFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isAbortError } from '@/sync/http/abortError';
 
 /**
  * The email/password journeys this surface can run. `provision` and `recover`
@@ -106,6 +107,8 @@ export function validateEmailPasswordDraft(input: Readonly<{
 
 function readErrorCode(error: unknown): string | null {
     if (error instanceof HappyError && typeof error.code === 'string') return error.code;
+    // The comparison of who answers refuses with its typed code on a plain Error.
+    if (error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE) return HOME_IDENTITY_MISMATCH_AUTH_CODE;
     return null;
 }
 
@@ -127,7 +130,7 @@ export function describeEmailPasswordFailure(
         credentialField?: 'password' | 'currentPassword' | 'accountKey';
     }> = {},
 ): EmailPasswordProblem {
-    if (error instanceof Error && error.name === 'AbortError') {
+    if (isAbortError(error)) {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.cancelled' };
     }
     if (isAccountModeDowngradeUnverifiedError(error)) {

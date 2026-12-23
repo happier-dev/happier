@@ -10,6 +10,7 @@ import { HappierListDetailLayout } from '../presentation/collection/ListDetailLa
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
+import { Icon } from './Icon.js';
 import { NavigationList } from './NavigationList.js';
 import { PluginUiProviderInternal } from './PluginUiProvider.js';
 
@@ -38,13 +39,13 @@ const PALETTE = {
   navigationHover: '#654321',
 } satisfies HappierUiPalette;
 
-function mount(children: ReactNode) {
-  const context = createSurfaceContext();
+function mount(children: ReactNode, options: Readonly<{ textScale?: number; renderIcon?: PluginUiPresentationHost['renderIcon'] }> = {}) {
+  const context = createSurfaceContext(options.textScale === undefined ? {} : { textScale: options.textScale });
   const presentationHost = {
     palette: PALETTE,
     renderMarkdown: () => null,
     renderPopover: () => null,
-    renderIcon: () => null,
+    renderIcon: options.renderIcon ?? (() => null),
   } as unknown as PluginUiPresentationHost;
   return mountThroughReactNativeWeb(
     <PluginUiProviderInternal hostApi={createHostApiStub(context)} context={context} presentationHost={presentationHost}>
@@ -115,6 +116,34 @@ describe('NavigationList (public plugin column anatomy)', () => {
       expect(view.container.textContent).toContain('Studio Mac');
       expect(view.container.textContent).toContain('· e3b5 · Offline');
     } finally { view.unmount(); }
+  });
+
+  it("draws a row's icon at 1x, 1.5x and 2x its resting size, its column growing with it", () => {
+    // Live at 2x (App 81ada56e583): the Database rail's names doubled beside icons at their resting size.
+    const iconAt = (textScale: number) => {
+      const view = mount(<NavigationList title="Database"><NavigationList.Row title="customers" icon="file" onPress={() => {}} /></NavigationList>,
+        { textScale, renderIcon: input => <i data-testid={`row-icon:${input.size}`} /> });
+      try {
+        const icon = view.container.querySelector<HTMLElement>('[data-testid^="row-icon:"]')!;
+        return { px: Number(icon.dataset.testid!.slice('row-icon:'.length)), column: Number.parseFloat(getComputedStyle(icon.parentElement!).width) };
+      } finally { view.unmount(); }
+    };
+    const resting = iconAt(1);
+    for (const textScale of [1.5, 2]) {
+      expect(iconAt(textScale)).toEqual({ px: resting.px * textScale, column: resting.column * textScale });
+    }
+  });
+
+  it('grows the mark of the thing that names the column with its name', () => {
+    const markAt = (textScale: number) => {
+      const view = mount(<NavigationList titleControl={<Icon name="database" />}><NavigationList.Row title="customers" onPress={() => {}} /></NavigationList>,
+        { textScale, renderIcon: input => <i data-testid={`mark:${input.size}`} /> });
+      try {
+        return Number(view.container.querySelector<HTMLElement>('[data-testid^="mark:"]')!.dataset.testid!.slice('mark:'.length));
+      } finally { view.unmount(); }
+    };
+    const resting = markAt(1);
+    expect(markAt(2)).toBe(resting * 2);
   });
 
   it('fits a mark, readable title and trailing glyph below the standard rail default', () => {

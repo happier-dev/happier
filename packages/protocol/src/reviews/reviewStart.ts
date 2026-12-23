@@ -16,7 +16,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { defineProtocolJsonValue } from '../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
-import { ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
@@ -24,6 +24,8 @@ import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
 
 /**
  * Canonical, cross-surface input contract for starting reviews.
@@ -69,6 +71,7 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   profileSourceCustody: ExecutionRunStartRequestBaseSchema.shape.profileSourceCustody,
   connectedServices: z.optional(ReviewJsonInputSchema),
   secretReferenceOverlay: ExecutionRunStartRequestBaseSchema.shape.secretReferenceOverlay,
+  requiredMachineSecretNames: ExecutionRunStartRequestBaseSchema.shape.requiredMachineSecretNames,
   teamCredentialModel: ExecutionRunStartRequestBaseSchema.shape.teamCredentialModel,
   teamCredentialSessionBindingConsent: ExecutionRunStartRequestBaseSchema.shape.teamCredentialSessionBindingConsent,
   sessionConfigOptionOverrides: ExecutionRunStartRequestBaseSchema.shape.sessionConfigOptionOverrides,
@@ -94,6 +97,7 @@ export const ReviewReviewerSelectionV1Schema = lazyZodSchema(() => asProtocolZod
   ReviewEngineReviewerSelectionV1Schema,
   z.extend(ExecutableSessionParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
   z.extend(ExecutableModelParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
+  z.extend(AuthoredAgentParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
   z.strictObject({ kind: z.literal('person'), ...ReviewRequestedReviewerInputV1Schema.shape }),
 ]))));
 export type ReviewReviewerSelectionV1 = z.infer<typeof ReviewReviewerSelectionV1Schema>;
@@ -137,7 +141,7 @@ export function reviewReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'revie
 export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
   readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,
   readSessionIdentity?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'session' }>) => Readonly<{ displayName?: string; agentId?: string }> | undefined,
-  readModelLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'model' }>) => string | undefined,
+  readStartedLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'model' | 'agent' }>) => string | undefined,
 ): Readonly<{
   reviewerDisplayNames: Readonly<Record<string, string>>;
   reviewerAgentIds: Readonly<Record<string, string>>;
@@ -157,9 +161,9 @@ export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput,
       : undefined;
     const agentId = agentTarget ? buildQualifiedPluginContributionKey(agentTarget.identity) : sessionIdentity?.agentId;
     const name = reviewer.kind === 'engine' ? readEngineLabel?.(reviewer, id)
-      : reviewer.kind === 'model' ? readModelLabel?.(reviewer)
+      : reviewer.kind === 'model' ? readStartedLabel?.(reviewer)
       : reviewer.kind === 'session' ? sessionIdentity?.displayName
-      : undefined;
+      : reviewer.choice.kind === 'preset' ? reviewer.choice.presetName : readStartedLabel?.(reviewer);
     if (name) reviewerDisplayNames[id] = name;
     if (agentId) reviewerAgentIds[id] = agentId;
     if (reviewer.kind === 'engine') reviewerEngineIds[id] = reviewer.engineId;
@@ -192,9 +196,8 @@ export function decodeLegacyReviewStartInput(value: unknown): unknown {
 export function readReviewEngineOptionsV1(input: Pick<ReviewStartInput, 'reviewers' | 'engines'>, fallbackEngineId?: string): ReviewEngineInput | undefined;
 export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: string): unknown;
 export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: string): unknown {
-  const decoded = decodeLegacyReviewStartInput(input);
-  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return undefined;
-  const record = decoded as Record<string, unknown>;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const record = input as Record<string, unknown>;
   const selected: unknown = Array.isArray(record.reviewers) && record.reviewers.length === 1 ? record.reviewers[0] : undefined;
   const selection = selected && typeof selected === 'object' && !Array.isArray(selected)
     ? selected as Record<string, unknown> : undefined;
@@ -204,11 +207,6 @@ export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: str
   const engines = record.engines;
   return engineId !== undefined && engines && typeof engines === 'object' && !Array.isArray(engines)
     ? (engines as Record<string, unknown>)[engineId] : undefined;
-}
-
-/** Static Workflow validation has no value yet for a historical bound engines field. */
-export function reviewStartDeferredFieldsV1(fields: ReadonlySet<string>): ReadonlySet<string> {
-  return fields.has('engineIds') ? new Set([...fields, 'reviewers']) : fields;
 }
 
 /** Shared by public start validation and direct execution-run scope admission. */
@@ -269,6 +267,9 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     teamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
     teamCredentialSessionBindingConsent: zMini.optional(ExecutionRunTeamCredentialSessionBindingConsentV1Schema),
   }).check(z.superRefine((value, ctx) => {
+    if ('engineIds' in value) {
+      ctx.addIssue({ code: 'custom', path: ['engineIds'], message: 'Choose the review roster through reviewers' });
+    }
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });
     }
@@ -313,13 +314,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
   // Intentionally no engine-specific requirements here: this is a generalized,
   // cross-surface intent input. Engines may interpret optional `engines.*` blocks.
   ;
-/** All start boundaries, including historical accepted graphs, spend this one decoder. */
-export const ReviewStartInputSchema = lazyZodSchema(() => z.pipe(
-  // Public authoring stays canonical; historical runtime values are decoded
-  // before the same fields schema validates them.
-  z.transform<z.input<typeof ReviewStartInputFieldsSchema>, unknown>(decodeLegacyReviewStartInput),
-  ReviewStartInputFieldsSchema,
-));
+export const ReviewStartInputSchema = ReviewStartInputFieldsSchema;
 export type ReviewStartInput = z.infer<typeof ReviewStartInputSchema>;
 
 const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
@@ -329,7 +324,7 @@ const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
 
 /** Read the Session corpus consumed by the selected roster, including its opted-in transcript. */
 export function readReviewSessionScopeAddressesV1(value: unknown): z.infer<typeof ActionSessionAddressV1Schema>[] | null {
-  const parsed = ReviewSessionRosterV1Schema.safeParse(decodeLegacyReviewStartInput(value));
+  const parsed = ReviewSessionRosterV1Schema.safeParse(value);
   if (!parsed.success) return null;
   const reviewers = (parsed.data.steps ?? [{ reviewers: parsed.data.reviewers }]).flatMap(step => step.reviewers);
   return [...reviewers.flatMap(reviewer => reviewer.kind === 'session' ? [reviewer.session] : []),
@@ -344,4 +339,11 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
   const reviewers = Array.isArray(input.reviewers) ? input.reviewers : undefined;
   return !input.reviewRound && (input.steps !== undefined || input.then === 'fix'
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
+}
+
+/** The already admitted native detached Start spends one Review identity for its original signed invocation. */
+export function deriveAdmittedDetachedReviewIdV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
+  return deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,
+    binding.machineId, binding.installationId, binding.requestId, binding.requestEnvelopeDigest]);
 }

@@ -93,5 +93,7 @@ export function resolveRetainedExecutionRunStartOptions(run: ExecutionRunState) 
     ...start,
     ...selection,
     ...(projectContext ? { retainedProjectContext: projectContext } : {}),
+    ...(run.launch?.codingPromptBehaviorOverrides !== undefined
+      ? { admittedRunPromptBehaviorOverrides: run.launch.codingPromptBehaviorOverrides } : {}),
   };
 }

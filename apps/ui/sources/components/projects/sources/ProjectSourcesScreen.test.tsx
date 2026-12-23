@@ -684,8 +684,7 @@ describe('Projects › Sources', () => {
       managedId: 'guest', controller: { machineId: 'm1', installationId: 'controller-installation' },
     } as const;
     const { useProjectsSourcesComposition } = await import('../useProjectsSourcesComposition');
-    const openedSourceIds = new Set<string>();
-    const composition = await renderHook(() => useProjectsSourcesComposition(openedSourceIds));
+    const composition = await renderHook(() => useProjectsSourcesComposition());
     try {
       await act(async () => {
         const outcome = await composition.getCurrent().saveAsSource(checkout, {

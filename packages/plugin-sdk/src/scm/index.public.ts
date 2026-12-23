@@ -84,6 +84,8 @@ export { ScmOperationOutcomeSchema } from './projections.js';
 export type { ScmOperationReconciliation } from './projections.js';
 export type { ScmOperationRepositoryState } from './projections.js';
 export type { ScmOperationState } from './projections.js';
+export { ScmPullRequestChangedFilesPageV1ProtocolSchema, ScmPullRequestHeadEvidenceV1ProtocolSchema } from './projections.js';
+export type { ScmPullRequestChangedFilesPageV1 } from './projections.js';
 export type { ScmPullRequestAuthState } from './projections.js';
 export type { ScmPullRequestCheckoutRequest } from './projections.js';
 export type { ScmPullRequestCheckoutResponse } from './projections.js';

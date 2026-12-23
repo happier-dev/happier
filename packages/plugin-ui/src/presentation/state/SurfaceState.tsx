@@ -618,6 +618,12 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   };
   const detailsToggle = details ? bindings.renderDetailsToggle
     ? bindings.renderDetailsToggle(toggleProps) : <HappierDisclosureToggle {...toggleProps} /> : null;
+  const openedDetails = details && detailsOpen ? bindings.renderDetailsCode?.(details, 'start') ?? (
+    <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable>{details}</HappierText>
+  ) : null;
+  // Beside a lone disclosure toggle, the diagnostic uses the space already allocated to that row.
+  const hasActions = actions.some(Boolean);
+  const detailsBesideToggle = openedDetails && !hasActions && !props.actionSlot;
   const roundAction = !cause && props.lineActionGlyph && props.action && !details && bindings.renderRoundAction
     ? bindings.renderRoundAction({
       action: props.action,
@@ -625,12 +631,13 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
       testID: props.action.testID ?? (props.testID ? `${props.testID}-action` : undefined),
     })
     : null;
-  const lineActions = roundAction ?? (actions.some(Boolean) || detailsToggle ? (
+  const lineActions = roundAction ?? (hasActions || detailsToggle ? (
     <View
       // A narrow column (a field inside a step card) wraps the recoveries rather than run them past its edge.
       style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: LINE_ACTION_LABEL_GAP_PX }}
     >
       {detailsToggle}
+      {detailsBesideToggle ? <View style={{ flex: 1, minWidth: 0 }}>{openedDetails}</View> : null}
       {actions.map((action, index) =>
         action ? (
           <HappierPressable
@@ -688,9 +695,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
           {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
           {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
           {lineActions}
-          {details && detailsOpen ? bindings.renderDetailsCode?.(details, 'start') ?? (
-            <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable>{details}</HappierText>
-          ) : null}
+          {detailsBesideToggle ? null : openedDetails}
         </View>
         {details ? null : diagnosticMarker}
       </View>
@@ -714,9 +719,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
           actionPlacement={details ? 'below' : roundAction ? 'end' : props.lineActionPlacement ?? 'trailing'}
           textLineHeightPx={textMetrics.lineHeight}
           density={props.lineDensity}
-          below={details && detailsOpen ? bindings.renderDetailsCode?.(details, 'start') ?? (
-            <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable>{details}</HappierText>
-          ) : undefined}
+          below={detailsBesideToggle ? undefined : openedDetails}
         >
           {props.lineSubtitle != null ? (
             <View>

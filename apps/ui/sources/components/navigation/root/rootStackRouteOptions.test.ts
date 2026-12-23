@@ -17,6 +17,28 @@ describe('root route identity ownership', () => {
     it.each(['share/[token]', 'mtls'] as const)('draws no outer bar over the connect family frame of %s', (name) => {
         expect(createRootStackRouteOptions('auto')[name]).toMatchObject({ headerShown: false });
     });
+    // The root stack applies a route's options only to a screen it registers; an unregistered route
+    // takes the stack's default bar, which then sits over a page that heads itself.
+    it('registers every root route whose bar it hides on the root stack', async () => {
+        const [{ readFileSync }, { resolve }, { PROJECT_PAGE_ROUTE_NAMES }] = await Promise.all([
+            import('node:fs'),
+            import('node:path'),
+            import('@/components/workspaceCockpit/project/projectPages'),
+        ]);
+        const layout = readFileSync(resolve(__dirname, '../../../app/(app)/_layout.tsx'), 'utf8');
+        const registered = new Set<string>([
+            ...[...layout.matchAll(/name="([^"]+)"/g)].map((match) => match[1]!),
+            ...PROJECT_PAGE_ROUTE_NAMES,
+        ]);
+        const hidden = Object.entries(createRootStackRouteOptions('auto'))
+            .filter(([, options]) => options.headerShown === false)
+            .map(([name]) => name);
+        // The root stack registers one screen for every Session route: its layout is a Slot, and that
+        // screen's own options resolve the nested page (`buildSessionRouteScreenOptions`).
+        expect(registered.has('session/[id]')).toBe(true);
+        const nested = (name: string) => name.startsWith('session/[id]/');
+        expect(hidden.filter((name) => !registered.has(name) && !nested(name))).toEqual([]);
+    });
     it.each([
         ['session/[id]/info', 'sessionInfo.title'],
         ['session/[id]/log', 'sessionLog.title'],
@@ -91,7 +113,10 @@ describe('root route identity ownership', () => {
         const bots = resolveRootStackRouteOptions(options, workspaceRouteFiles['plugins/bots']);
         // The Store root is also a bar destination, which alone adds the tab rule's `animation: 'none'`.
         const { animation: _tabAnimation, ...storeChrome } = options['plugins/index'];
-        expect(bots).toEqual(storeChrome);
+        // Opened by its link it also leads to the Store; the Store itself has the tab bar.
+        const { headerFallbackLeft, ...botsChrome } = bots;
+        expect(botsChrome).toEqual(storeChrome);
+        expect(headerFallbackLeft).toBeTypeOf('function');
         expect(bots).toMatchObject({ headerShown: true, headerBackTitle: 'common.back' });
     });
     it('gives the secret requirement picker the same way back as the other New pickers', () => {

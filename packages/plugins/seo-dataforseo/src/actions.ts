@@ -1,7 +1,7 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
-    dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
-    dataForSeoCredentialRef as credentialRef, dataForSeoKeywordGapInput,
+    dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksInput, dataForSeoBrokenBacklinksResult,
+    dataForSeoCredentialRef as credentialRef, dataForSeoKeywordGapConfirmation, dataForSeoKeywordGapInput,
     dataForSeoKeywordResults as keywordResults, dataForSeoLocalSearch as localSearch, seoChecksProtocol,
 } from '@happier-dev/seo-protocol/v1';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -83,13 +83,13 @@ export const dataForSeoActions = {
     },
     [ids.keywordGap]: {
         ...paid, title: 'Find competitor keyword gaps',
-        confirmation: { title: 'Run paid keyword gap research', body: 'Run one billable domain comparison on the selected account.' },
+        confirmation: dataForSeoKeywordGapConfirmation,
         inputSchema: dataForSeoKeywordGapInput,
         resultSchema: keywordResults, run: readFor(keywordGap),
     },
     [ids.brokenBacklinks]: {
         ...paid, title: 'Find broken backlinks and suggest 301 redirects',
-        confirmation: { title: 'Run paid backlink research', body: 'Read one billable backlink result page on the selected account.' },
+        confirmation: dataForSeoBrokenBacklinksConfirmation,
         inputSchema: dataForSeoBrokenBacklinksInput, resultSchema: dataForSeoBrokenBacklinksResult,
         run(input: ReturnType<typeof dataForSeoBrokenBacklinksInput.parse>, context: PluginAccountActionContext) {
             return brokenBacklinks(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context);

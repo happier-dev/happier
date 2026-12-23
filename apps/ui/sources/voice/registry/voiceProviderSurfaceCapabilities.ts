@@ -39,6 +39,7 @@ export function projectLocalVoiceSurfaceCapabilities(
     : null;
   return {
     allowsGlobalStart: agentMode, controlSessionScope: agentMode ? 'global' : 'surface',
+    ...(agentMode ? { canUseBrowserTools: true } : {}),
     requiresVoiceAgentFeature: agentMode, bargeInEnabled: config.tts.bargeInEnabled !== false,
     cancelResponse: 'immediate', ...(agentRuntime ? { agentRuntime } : {}),
   };

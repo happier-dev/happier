@@ -1260,6 +1260,37 @@ describe('AppShell projection source publication', () => {
         } finally { factory.mockRestore(); values.mockRestore(); entries.mockRestore(); keys.mockRestore(); owner.dispose(); }
     });
 
+    it('keeps the mounted origin answer when a surface hands its demand back to a launcher', async () => {
+        const owner = createAppShellPluginUiProjectionPublication();
+        const pluginId = 'acme.publication';
+        const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: 'srv_test',
+            sourceRef: { machineId: 'machine', pluginId,
+                sourceCustody: { kind: 'development', registeredRootId: 'origin-report-root' } } });
+        try {
+            owner.publishSources({ accountLifetime: null, availabilityInputs: null, hostBundledUiEnabled: false,
+                activeServerId: null, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+                onlineMachineIds: ['machine'], selectableMachineIds: ['machine'] });
+            owner.publishMachineCurrentness('machine', null, currentness(translationProjection(1, 'Visible')));
+            const close = owner.acquireExecutionOriginDemand(pluginId);
+            expect(owner.getSnapshot().candidateFactsByPluginId.has(pluginId)).toBe(true);
+            owner.publishExecutionOrigin(pluginId, null, origin, [origin]);
+            expect(owner.getSnapshot().executionOriginReportsByPluginId.get(pluginId)?.origin).toBe(origin);
+
+            // React can keep the same producer mounted while the surface and launcher trade demand.
+            close();
+            const reopen = owner.acquireExecutionOriginDemand(pluginId);
+            await Promise.resolve();
+            const current = owner.getSnapshot();
+            expect(current.candidateFactsByPluginId.has(pluginId)).toBe(true);
+            expect(current.executionOriginReportsByPluginId.get(pluginId)?.origin).toBe(origin);
+            reopen();
+            owner.withdrawExecutionOriginReport(pluginId, null, 'different-home');
+            expect(owner.getSnapshot().executionOriginReportsByPluginId.get(pluginId)?.origin).toBe(origin);
+            owner.withdrawExecutionOriginReport(pluginId, null, null);
+            expect(owner.getSnapshot().executionOriginReportsByPluginId.has(pluginId)).toBe(false);
+        } finally { owner.dispose(); }
+    });
+
     it('does not rederive the UI union or feed back candidate reports for native-only origin reports', () => {
         const owner = createAppShellPluginUiProjectionPublication();
         const nativeId = 'acme.native-provisioner';

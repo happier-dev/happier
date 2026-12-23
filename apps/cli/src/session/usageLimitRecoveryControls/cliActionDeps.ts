@@ -1,18 +1,19 @@
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { readRuntimeAuthUsageLimitRecoveryAttemptId } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
+import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isRpcRequestOutcomeUnknown } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import type { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import type { resolveUsageLimitRecoveryEnabled, usageLimitRecoveryDisabledResult } from '@/features/usageLimitRecoveryFeatureGate';
-import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeSessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUsageLimitWaitResumeEnable' | 'sessionUsageLimitWaitResumeCancel' | 'sessionUsageLimitCheckNow' | 'sessionUsageLimitSwitchAccountNow' | 'sessionUsageLimitConsumeResetCredit'>;
 
@@ -22,11 +23,12 @@ function readResumePromptMode(value: unknown): SessionUsageLimitRecoveryResumePr
 }
 export function createCliUsageLimitRecoveryActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession }: Readonly<{
+  { callMachineAction, callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession, sessionRpcAuthority }: Readonly<{
     callMachineAction: CliMachineActionCall;
-    callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null) => Promise<unknown>;
+    callSessionRpcForTransport: CliSessionActionTransport['callSessionRpcForTransport'];
+    sessionRpcAuthority: CliSessionActionTransport['sessionRpcAuthority'];
     normalizeStringValue: (value: unknown) => string | null;
-    readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+    readTransportSessionOwnerMetadata: CliSessionActionTransport['readTransportSessionOwnerMetadata'];
     resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
     code: string;
@@ -57,15 +59,13 @@ export function createCliUsageLimitRecoveryActionDeps(
       );
     }
 
-    // Received work for another person already runs as their Account. Without it, the installed Account cannot stand in.
-    const { resolveReceivedSessionRequester } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
-    if (resolveReceivedSessionRequester(context) === 'unavailable') {
-      const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
-      return normalizeUsageLimitRecoveryOperationResult(
-        { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, { sessionId });
-    }
-
-    const transport = await resolveTransportForSession(sessionId);
+    const effectActionId = operation === 'enable' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
+      : operation === 'cancel' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel
+        : operation === 'consumeResetCredit' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
+          : SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow;
+    const isResetCredit = operation === 'consumeResetCredit';
+    const caller = context ? { context, actionId: effectActionId } : undefined;
+    const transport = await resolveTransportForSession(sessionId, undefined, caller);
     if (!transport.ok) {
       const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
       return normalizeUsageLimitRecoveryOperationResult(
@@ -78,21 +78,24 @@ export function createCliUsageLimitRecoveryActionDeps(
       );
     }
 
-    const metadata = readTransportSessionOwnerMetadata(transport);
+    const addressedRequest = isResetCredit ? { ...request, sessionId: transport.sessionId } : request;
+    const metadata = readTransportSessionOwnerMetadata(transport, caller?.context);
     const [{ readRuntimeAuthUsageLimitRecoveryAttemptId }, { readLatestUsageLimitFailureIssue }] = await Promise.all([import("@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl"), import("@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue")]);
     const daemonOwnedCheck = operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
     if (transport.rawSession.active === true && !daemonOwnedCheck) {
-      return normalizeSessionUsageLimitRecoveryOperationResultV1(await callSessionRpcForTransport(
+      const method = readSignedSessionActionRpcV1(effectActionId)?.method;
+      if (!method) throw new Error(`Session RPC method missing for ${effectActionId}`);
+      const result = await callSessionRpcForTransport(
         transport,
-        operation === 'enable'
-          ? SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE
-          : operation === 'cancel'
-            ? SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL
-            : operation === 'consumeResetCredit'
-              ? SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT
-              : SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
-        request,
-      ), { sessionId: transport.sessionId });
+        method,
+        addressedRequest,
+        caller?.context.signal,
+        isResetCredit ? null : undefined,
+        caller ? sessionRpcAuthority(effectActionId, caller.context) : undefined,
+      );
+      const refusal = caller && readActionFailureEnvelope(result);
+      if (refusal && (refusal.failureCause || refusal.effectAttempted !== undefined)) return refusal;
+      return normalizeSessionUsageLimitRecoveryOperationResultV1(result, { sessionId: transport.sessionId });
     }
 
     const rawMachineId = normalizeStringValue(transport.rawSession.machineId);
@@ -115,27 +118,31 @@ export function createCliUsageLimitRecoveryActionDeps(
       }, { sessionId: transport.sessionId });
     }
 
-    const [method, effectActionId] = operation === 'enable'
-      ? [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'session.usageLimit.waitResume.enable']
+    const method = operation === 'enable'
+      ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE
       : operation === 'cancel'
-        ? [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, 'session.usageLimit.waitResume.cancel']
+        ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL
         : operation === 'consumeResetCredit'
-          ? [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, 'session.usageLimit.consumeResetCredit']
-          : [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, 'session.usageLimit.checkNow'];
+          ? RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT
+          : RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW;
     const { normalizeUsageLimitRecoveryOperationResult, projectUsageLimitRecoveryMachineFailure } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
     let result: unknown;
     try {
       result = await callMachineAction({
         machineId,
         method,
-        request,
+        request: addressedRequest,
         effectActionId,
+        ...(isResetCredit ? { timeoutMs: null } : {}),
         ...(serverId ? { serverId } : {}),
         ...(context ? { context, authority: context.authority ?? 'account_automation' } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
       });
     } catch (error) {
       context?.signal?.throwIfAborted();
+      if (isResetCredit && isRpcRequestOutcomeUnknown(error)) {
+        return normalizeUsageLimitRecoveryOperationResult({ ok: false, errorCode: 'outcome_unknown' }, { sessionId: transport.sessionId });
+      }
       return normalizeUsageLimitRecoveryOperationResult(projectUsageLimitRecoveryMachineFailure(error), { sessionId: transport.sessionId });
     }
     // The local handler also returns private metadata for its scheduler. Action output only carries the public result.

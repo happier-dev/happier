@@ -176,6 +176,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierColumnEdgeContext } from '../presentation/layout/columnEdge.js';
 import { HappierPageSectionDefaultSurfaceContext, HappierPageSheet } from '../presentation/layout/PageSection.js';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
+import { Icon } from './Icon.js';
 import { capabilityCollectionAnatomy } from './Capabilities.js';
 import { HappierCollectionNavigationBackClosesDetailContext } from '../presentation/collection/collectionLayout.js';
 import {
@@ -357,20 +358,24 @@ function createManualMotion() {
  * The page's app details pane as the app binds it: a publisher rendered in place and a pane slot mounted beside
  * the plugin tree (outside its providers), reading the published pane.
  */
-function createPaneHost(useAvailable = () => true) {
+function createPaneHost(useAvailable = () => true, retainOnClose = false) {
   let published: PluginUiDetailsPanePresentation | null = null;
+  let retained: PluginUiDetailsPanePresentation | null = null;
+  let paneNode: React.ElementRef<typeof View> | null = null;
   const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach((listener) => listener());
+  const setPaneNode = (node: React.ElementRef<typeof View> | null) => { paneNode = node; };
   function Publisher(
     props: Readonly<{ input: PluginUiDetailsPanePresentation }>,
   ) {
     published = props.input;
-    React.useLayoutEffect(() => {
-      listeners.forEach((listener) => listener());
-    });
+    if (retainOnClose && props.input.open) retained = props.input;
+    React.useLayoutEffect(notify);
     return null;
   }
   const binding: PluginUiDetailsPaneHost = {
     useAvailable,
+    isFocusWithin: () => paneNode instanceof HTMLElement && paneNode.contains(document.activeElement),
     renderDetailsPane: (input) => <Publisher input={input} />,
   };
   function Slot(): ReactElement | null {
@@ -381,10 +386,10 @@ function createPaneHost(useAvailable = () => true) {
           listeners.delete(listener);
         };
       },
-      () => published,
+      () => published?.open ? published : retained,
     );
-    return input?.open ? (
-      <View testID="host-pane">
+    return input ? (
+      <View ref={setPaneNode} testID="host-pane">
         <HappierText
           accessibilityRole="header"
           ref={input.headingRef}
@@ -400,7 +405,11 @@ function createPaneHost(useAvailable = () => true) {
       </View>
     ) : null;
   }
-  return { binding, Slot, close: () => published?.onClose() };
+  return {
+    binding, Slot,
+    close: () => published?.onClose(),
+    finishClose() { retained = null; notify(); },
+  };
 }
 
 function presentationHost(
@@ -414,6 +423,7 @@ function presentationHost(
     renderCodeBlock: () => null,
     renderPopover: () => null,
     renderIcon: () => null,
+    renderListSelectionMark: ({ selected }) => <Text testID={`selection-mark:${selected ? 'on' : 'off'}`}>{selected ? 'x' : 'o'}</Text>,
   };
 }
 
@@ -574,6 +584,8 @@ function mount(
     surfaceNotice?: React.ContextType<typeof PluginUiSurfaceNoticeContext>;
     renderDestinationRow?: PluginUiPresentationHost['renderDestinationRow'];
     renderPopover?: PluginUiPresentationHost['renderPopover'];
+    renderPassiveControlTooltip?: PluginUiPresentationHost['renderPassiveControlTooltip'];
+    renderIcon?: PluginUiPresentationHost['renderIcon'];
     motion?: HappierCollectionMotionDriver;
     reducedMotion?: boolean;
     /** The reader's text size (1 = normal). */
@@ -607,6 +619,8 @@ function mount(
   const openChanges: Array<string | null> = [];
   const host = {
     ...presentationHost(options.motion, options.pane?.binding),
+    ...(options.renderPassiveControlTooltip ? { renderPassiveControlTooltip: options.renderPassiveControlTooltip } : {}),
+    ...(options.renderIcon ? { renderIcon: options.renderIcon } : {}),
     ...(options.renderPageScroller === undefined ? {} : { renderPageScroller: options.renderPageScroller }),
     ...(options.createScrollActivityTracker === undefined ? {}
       : { createScrollActivityTracker: options.createScrollActivityTracker }),
@@ -874,14 +888,14 @@ describe('Collection table', () => {
     }
   });
 
-  it('marks a reference column in its header and keeps its name', () => {
+  it('marks a reference column in its header and keeps its name and type', () => {
     const fields = [{ key: 'customer', title: 'customer_id', subtitle: 'bigint', minWidth: 96, priority: 1, sortable: true, reference: true, render: (item: Entry) => item.title },
       { key: 'plain', title: 'number', minWidth: 96, priority: 1, sortable: true, render: (item: Entry) => item.title }];
     const view = mount({ anatomy: { ...anatomy, columnsOverflow: 'scroll' as const, fields }, detail: 'none', sort: { key: 'plain', direction: 'ascending', onChange: () => {} } });
     try {
       view.measure(1200);
       const header = (name: string) => view.container.querySelector(`[role="button"][aria-label="${name}"]`);
-      expect(header('customer_id')?.textContent).toBe('customer_id↗');
+      expect(header('customer_id')?.textContent).toBe('customer_id↗bigint');
       expect(header('number')?.textContent).toBe('number↑');
     } finally { view.unmount(); }
   });
@@ -1068,6 +1082,30 @@ describe('Collection table', () => {
       expect(view.openChanges).toEqual([]);
     } finally {
       outside.remove();
+      view.unmount();
+    }
+  });
+  it('leaves focus alone when the open row leaves the list and comes back', async () => {
+    // The Reviews column opens its latest result: a search nothing matches closes that row and empties the list.
+    const view = mount({ items: entries.slice(0, 2), openKey: 'a', presentation: 'list', detail: 'none', reducedMotion: true });
+    const searchField = document.createElement('input');
+    document.body.append(searchField);
+    try {
+      view.measure(1200);
+      act(() => { searchField.focus(); });
+      await view.update({ items: [] });
+      await view.setOpen(null);
+      expect(view.query('row:a')).toBeNull();
+      await view.update({ items: entries.slice(0, 2) });
+      await view.setOpen('a');
+      await act(async () => {});
+      expect(view.query('row:a')).not.toBeNull();
+      expect(document.activeElement).toBe(searchField);
+      // Closing a row that is still listed gives it focus back, as before.
+      await view.setOpen(null);
+      expect(document.activeElement).toBe(view.query('row:a'));
+    } finally {
+      searchField.remove();
       view.unmount();
     }
   });
@@ -1307,6 +1345,60 @@ describe('Collection table', () => {
       expect(view.query('row:item-240')).toBe(focused);
       expect(document.activeElement).toBe(focused);
       expect(lineOf('item-240')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+  it.each(['page', 'page-virtualized'] as const)('keeps a lone section row in the first cell of its two-column line (%s; DESIGN-ACCEPT-STORE-S10-1218 fix 1)', async (scroll) => {
+    const catalog: Entry[] = [
+      { id: 'pick', title: 'n8n', group: 'needs', repo: '', reason: '', age: '' },
+      ...Array.from({ length: 3 }, (_, index): Entry => ({ id: `rest-${index}`, title: `Server ${index}`, group: 'rest', repo: '', reason: '', age: '' })),
+    ];
+    const view = mount({
+      items: catalog,
+      grouped: true,
+      presentation: 'list',
+      scroll,
+      detail: 'none',
+      anatomy: { ...anatomy, rowRole: 'catalogRow', description: (entry) => `What ${entry.title} does` },
+    });
+    try {
+      view.measure(1440);
+      await act(async () => {});
+      const lineOf = (key: string) => view.query(`row:${key}`)!.closest('[data-testid="collection:directory-line"]');
+      // The lone row stands in a two-column line like its neighbours', so its end control keeps their column edge.
+      expect(lineOf('rest-0')).not.toBeNull();
+      expect(lineOf('pick')).not.toBeNull();
+      expect(lineOf('pick')).not.toBe(lineOf('rest-0'));
+    } finally {
+      view.unmount();
+    }
+  });
+  it('names a directory section\'s count once, in its All N, never again beside its title (DESIGN-ACCEPT-STORE-S10-1218 fix 2)', async () => {
+    const catalog = Array.from({ length: 6 }, (_, index): Entry => ({
+      id: `item-${index}`, title: `Server ${index}`, group: index < 2 ? 'needs' : 'rest', repo: '', reason: '', age: '',
+    }));
+    const view = mount({
+      items: catalog,
+      presentation: 'list',
+      scroll: 'page',
+      detail: 'none',
+      anatomy: { ...anatomy, rowRole: 'catalogRow', description: (entry) => `What ${entry.title} does` },
+      groupAction: (key) => key === 'rest' ? { kind: 'link', label: 'All 371', onPress: () => undefined } : null,
+    });
+    try {
+      view.measure(1440);
+      await act(async () => {});
+      // The smallest element holding the title and what ends its heading row (its All, or its description).
+      const headingOf = (title: string, end: string) => {
+        const leaf = [...view.container.querySelectorAll('*')].find((node) => node.textContent === title && node.children.length === 0)!;
+        let heading: Element | null = leaf.parentElement;
+        while (heading !== null && !(heading.textContent ?? '').includes(end)) heading = heading.parentElement;
+        return heading!.textContent ?? '';
+      };
+      expect(headingOf('Everything else', 'All 371')).not.toMatch(/^Everything else\s*4/u);
+      // A section with no All keeps its number.
+      expect(headingOf('Needs you', 'You act next')).toMatch(/^Needs you2/u);
     } finally {
       view.unmount();
     }
@@ -1734,6 +1826,25 @@ describe('Collection table', () => {
     },
   );
 
+  it.each(['table', 'list'] as const)(
+    'marks the rows of a %s in selection mode, so a chosen row reads apart from the open one',
+    async (presentation) => {
+      const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+      const view = mount({ presentation, openKey: 'b', selection: { multiple: { store } } });
+      view.measure(1440);
+      // Before selection mode the open row is the only state shown, and no row draws a mark.
+      expect(view.queryAll('selection-mark:on').length + view.queryAll('selection-mark:off').length).toBe(0);
+      act(() => { store.enter('a'); });
+      // Every row leads with the list's selection mark (Visual Check p311): checked for the chosen row only.
+      expect(view.queryAll('selection-mark:on')).toHaveLength(1);
+      expect(view.queryAll('selection-mark:off')).toHaveLength(2);
+      expect(view.query('row:a')!.closest('[data-happier-selection-mode="true"]')).not.toBeNull();
+      act(() => { store.exit(); });
+      expect(view.queryAll('selection-mark:on').length + view.queryAll('selection-mark:off').length).toBe(0);
+      view.unmount();
+    },
+  );
+
   it.each(['list', 'board', 'grid'] as const)(
     'extends selection through the canonical eligible inventory in %s',
     async (presentation) => {
@@ -1956,6 +2067,34 @@ describe('Collection table', () => {
       } finally {
         view.unmount();
       }
+    }
+  });
+
+  it('draws a list row glyph beside its title at 1x, 1.5x and 2x its resting size, its column growing with it', () => {
+    // The rule core's label slots use (UI SYSTEM ORCH 2026-12-22 14:04): an icon beside a label grows with its text.
+    const glyphAt = (textScale: number) => {
+      const view = mount({
+        presentation: 'list',
+        textScale,
+        anatomy: { ...anatomy, glyph: () => <Icon name="file" /> },
+        renderIcon: (input) => <Text testID={`row-glyph:${input.size}`}>•</Text>,
+      });
+      try {
+        view.measure(1440);
+        const glyph = view.container.querySelector<HTMLElement>('[data-testid^="row-glyph:"]');
+        expect(glyph).not.toBeNull();
+        const px = Number(glyph!.dataset.testid!.slice('row-glyph:'.length));
+        return { px, columnMinWidth: Number.parseFloat(getComputedStyle(glyph!.parentElement!).minWidth) || 0 };
+      } finally {
+        view.unmount();
+      }
+    };
+    const resting = glyphAt(1);
+    for (const textScale of [1.5, 2]) {
+      const grown = glyphAt(textScale);
+      expect(grown.px).toBe(resting.px * textScale);
+      // The column holds the grown glyph rather than letting it overrun the title.
+      expect(grown.columnMinWidth).toBeGreaterThanOrEqual(grown.px);
     }
   });
 
@@ -3117,6 +3256,37 @@ describe('Collection table', () => {
       text.indexOf('Everything else'),
     );
     view.unmount();
+  });
+
+  // Lab session-resources r3b `tab-linked`: a group that heads its own part of the surface reads its explanation whole
+  // under its title, never cut beside a count (AUDIT-SR-1219 SR-A3).
+  it('draws a section-heading group as its title over its whole description, with no count', () => {
+    const description = 'Shown separately from this Session’s resources, and excluded from its totals.';
+    const grouping = {
+      axis: [
+        { key: 'needs', title: 'Needs you', description: 'You act next' },
+        { key: 'rest', title: 'Linked processes', description, heading: 'section' as const },
+      ],
+      groupOf: (entry: Entry) => entry.group,
+    };
+    for (const [presentation, width] of [['list', 300], ['list', 390], ['table', 1440]] as const) {
+      const view = mount({ grouping, presentation, detail: 'none' });
+      view.measure(width);
+      const text = view.query('virtualizer')?.textContent ?? '';
+      expect(text).toContain(`Linked processes${description}`);
+      expect(text).not.toContain(`· ${description}`);
+      // The banded group keeps its count and its shared phrase.
+      expect(text).toMatch(/Needs you2/u);
+      // Its band grows with a wrapped description rather than holding a one-line band's height, which pushed the title
+      // up over the row above it (SR-UI-LAND-1219 live frame, 300 px pane).
+      const title = [...view.container.querySelectorAll<HTMLElement>('*')]
+        .find(node => node.childElementCount === 0 && node.textContent === 'Linked processes')!;
+      let band: HTMLElement | null = title;
+      while (band !== null && band.style.justifyContent !== 'flex-end') band = band.parentElement;
+      expect(band).not.toBeNull();
+      expect(band!.style.height).toBe('');
+      view.unmount();
+    }
   });
 
   // Owner 2026-11-19 (COMPETITOR-1118, BOARD 14:17Z; it reverses WAVE-ACCEPT-1117C's bare, ruled index table): a table on
@@ -4727,6 +4897,46 @@ describe('board loading', () => {
 });
 
 describe('a phone list', () => {
+  it('aligns marked and unmarked names on the same text edge in a list', async () => {
+    const view = mount({ presentation: 'list', grouped: false, anatomy: {
+      ...anatomy,
+      glyph: (entry) => entry.id === 'a' ? <Text testID="only-mark">•</Text> : null,
+    } });
+    try {
+      const pixels = (value: string) => Number.parseFloat(value || '0');
+      const rowGap = (node: HTMLElement) => node.style.columnGap || node.style.gap;
+      const nameOffset = (entry: Entry, rowContent: HTMLElement) => {
+        const row = view.query(`row:${entry.id}`)!;
+        const title = [...row.querySelectorAll<HTMLElement>('[dir="auto"]')].find(node => node.textContent === entry.title)!;
+        let column = title;
+        let layout = column.parentElement;
+        while (layout && layout !== row && (layout.style.flexDirection !== 'row'
+          || layout.style.paddingLeft !== rowContent.style.paddingLeft || rowGap(layout) !== rowGap(rowContent))) {
+          column = layout;
+          layout = column.parentElement;
+        }
+        expect(layout).not.toBe(row);
+        expect(layout).not.toBeNull();
+        let offset = pixels(layout!.style.paddingLeft);
+        for (let before = column.previousElementSibling as HTMLElement | null; before; before = before.previousElementSibling as HTMLElement | null) {
+          offset += pixels(before.style.width) + pixels(before.style.marginRight) + pixels(rowGap(layout!));
+        }
+        return offset;
+      };
+      for (const width of [390, 1440]) {
+        view.measure(width);
+        const rowContent = view.query('only-mark')!.parentElement!.parentElement!;
+        expect(nameOffset(entries[1]!, rowContent)).toBe(nameOffset(entries[0]!, rowContent));
+      }
+      const rowContent = view.query('only-mark')!.parentElement!.parentElement!;
+      const mixedOffset = nameOffset(entries[1]!, rowContent);
+      await view.update({ items: entries.slice(1) });
+      expect(nameOffset(entries[1]!, rowContent)).toBeLessThan(mixedOffset);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('lets a long authored title wrap whole instead of truncating it (lab phone list, FIN-QA-LARGETEXT T1)', () => {
     const view = mount();
     view.measure(360);
@@ -5420,6 +5630,28 @@ describe('the table sheet', () => {
 });
 
 describe('the title suffix', () => {
+  it('keeps the short designation beside the name when the phone byline carries a different fact', () => {
+    const view = mount({
+      presentation: 'list',
+      anatomy: {
+        ...anatomy,
+        byline: () => 'Connected recently',
+        titleSuffix: (entry) => (entry.id === 'a' ? '· 0c30' : '· 0c31'),
+        titleSuffixOnTitleLine: (entry) => entry.id === 'a',
+      },
+    });
+    try {
+      view.measure(360);
+      const suffix = view.query('row:a:title-suffix');
+      expect(suffix?.textContent).toBe('· 0c30');
+      expect(suffix?.parentElement?.textContent).toBe('Retry idempotent payment intents· 0c30');
+      expect(view.query('row:a')?.textContent).toContain('Connected recently');
+      expect(view.query('row:b:title-suffix')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("quietly follows the title with the item's designation in the table, and leaves the list title alone", () => {
     const view = mount({
       anatomy: {
@@ -5469,6 +5701,32 @@ describe('the title suffix', () => {
 });
 
 describe('the title controls', () => {
+  it('can place a process control on its name line while leaving the second line for facts', () => {
+    const openPort = vi.fn();
+    const view = mount({
+      presentation: 'list',
+      detail: 'none',
+      anatomy: {
+        ...anatomy,
+        listTitle: () => 'Web process',
+        byline: () => <Text testID="process-facts">Running locally</Text>,
+        titleControlsOnTitleLine: true,
+        titleControls: () => <Button testID="process-port" title=":5173" onPress={openPort} />,
+      },
+    });
+    try {
+      view.measure(300);
+      const port = view.query('process-port')!;
+      const facts = view.query('process-facts')!;
+      expect(port).not.toBeNull();
+      expect(facts).not.toBeNull();
+      expect(port.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      act(() => port.click());
+      expect(openPort).toHaveBeenCalledOnce();
+      expect(view.openChanges).toEqual([]);
+    } finally { view.unmount(); }
+  });
+
   it("draw a row's own controls beside its press target, never inside it, in the table and the phone list", () => {
     const pressed: string[] = [];
     const view = mount({
@@ -5913,14 +6171,16 @@ describe('a page-sized collection (scroll page)', () => {
     expect(lineOf('a')).not.toBeNull();
     expect(lineOf('a')).toBe(lineOf('b'));
     expect(lineOf('a')!.compareDocumentPosition(view.query('row:b')!) & Node.DOCUMENT_POSITION_CONTAINED_BY).toBeTruthy();
-    // A directory parts its rows by spacing: no row rule under a text column that stops short of the row's action.
-    expect(view.queryAll('happier-list-row-rule')).toHaveLength(0);
+    // The one list-row rule parts a directory's rows (DESIGN-ACCEPT-STORE-S10-1218 fix 4): only under a row its own
+    // section continues in its column, so never above a section title or after a section's last line.
+    expect(view.queryAll('happier-list-row-rule')).toHaveLength(grouped ? 0 : 1);
     const rowA = view.query('row:a')!;
     const rowB = view.query('row:b');
     act(() => { rowA.focus(); });
     view.measure(500);
-    // Narrower than two columns can hold: one column, a row per line.
+    // Narrower than two columns can hold: one column, a row per line, each followed row ruled.
     expect(lineOf('a')).toBeNull();
+    expect(view.queryAll('happier-list-row-rule')).toHaveLength(grouped ? 1 : 2);
     // Recomposing the columns keeps every row mounted (focus, press state and a pane's source survive a resize).
     expect(view.query('row:a')).toBe(rowA);
     expect(view.query('row:b')).toBe(rowB);
@@ -6038,6 +6298,71 @@ describe('a page-sized collection (scroll page)', () => {
 });
 
 describe('collapsed groups', () => {
+  it('returns detail focus when the host still presents the focused control during close', async () => {
+    const pane = createPaneHost(undefined, true);
+    const view = mount({
+      pane,
+      renderDetail: (key) => <button data-testid={`detail:${key}`}>Inspect detail</button>,
+    });
+    view.measure(1440);
+    await view.setOpen('c');
+    await view.update({ collapsedGroups: new Set(['rest']) });
+    expect(view.query('row:c')).toBeNull();
+    const detail = view.query('detail:c')!;
+    act(() => detail.focus());
+    expect(document.activeElement).toBe(detail);
+
+    act(() => pane.close());
+    expect(view.openChanges.at(-1)).toBeNull();
+    await view.setOpen(null);
+    expect(detail.isConnected).toBe(true);
+    act(() => pane.finishClose());
+
+    expect(document.activeElement).toBe(view.query('row:a'));
+    view.unmount();
+  });
+
+  it('returns lost detail focus to the visible collection tab stop when its opener is collapsed', async () => {
+    const pane = createPaneHost();
+    const view = mount({
+      pane,
+      renderDetail: (key) => <button data-testid={`detail:${key}`}>Inspect detail</button>,
+    });
+    view.measure(1440);
+    act(() => view.query('row:c')!.click());
+    await view.setOpen('c');
+    await view.update({ collapsedGroups: new Set(['rest']) });
+    expect(view.query('row:c')).toBeNull();
+
+    const detail = view.query('detail:c')!;
+    act(() => detail.focus());
+    expect(document.activeElement).toBe(detail);
+    act(() => pane.close());
+    expect(view.openChanges.at(-1)).toBeNull();
+    await view.setOpen(null);
+
+    expect(document.activeElement).toBe(view.query('row:a'));
+    view.unmount();
+  });
+
+  it('does not pull focus to a closed detail row when its group expands again', async () => {
+    const pane = createPaneHost();
+    const view = mount({ pane });
+    view.measure(1440);
+    act(() => view.query('row:c')!.click());
+    await view.setOpen('c');
+    expect(within(view.query('host-pane'), 'detail:c')).toBe(true);
+    await view.update({ collapsedGroups: new Set(['rest']) });
+    expect(view.query('row:c')).toBeNull();
+
+    act(() => view.query('row:a')!.focus());
+    await view.setOpen(null);
+    await view.update({ collapsedGroups: new Set() });
+
+    expect(document.activeElement).toBe(view.query('row:a'));
+    view.unmount();
+  });
+
   it('draws a collapsed group as its band alone, still counting its rows, and keeps the other groups open', () => {
     const view = mount({ collapsedGroups: new Set(['rest']) });
     view.measure(1440);
@@ -7170,6 +7495,44 @@ describe('grid', () => {
     }
   });
 
+  it('windows a catalog list in its own physical page and can reach the last record', async () => {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scroll');
+    Object.defineProperty(HTMLElement.prototype, 'scroll', {
+      configurable: true,
+      value(this: HTMLElement, options: ScrollToOptions) {
+        this.scrollTop = options.top ?? 0;
+        queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('scroll')); });
+      },
+    });
+    let view: ReturnType<typeof mount> | undefined;
+    try {
+      view = mount({ presentation: 'list', detail: 'none', grouped: false, scroll: 'page', items: library(500),
+        anatomy: { ...anatomy, description: () => 'A catalog record' }, createScrollActivityTracker: physicalPageTracker,
+        header: <Text testID="catalog-header">Folders</Text>,
+      });
+      view.measure(390, 844);
+      await act(async () => {});
+      const first = view.query('row:art-0')!;
+      const nearTop = view.query('row:art-3');
+      const page = scroller(first)!;
+      expect(scroller(view.query('catalog-header'))).toBe(page);
+      expect(nearTop).not.toBeNull();
+      expect(view.query('row:art-499')).toBeNull();
+
+      await act(async () => {
+        first.focus();
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      });
+      expect(page.scrollTop).toBeGreaterThan(0);
+      expect(document.activeElement).toBe(view.query('row:art-499'));
+      expect(view.query('row:art-3')).toBeNull();
+    } finally {
+      view?.unmount();
+      if (originalScroll === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'scroll');
+      else Object.defineProperty(HTMLElement.prototype, 'scroll', originalScroll);
+    }
+  });
+
   it('prepares no Grid cards on a page scroll that holds the drawn lines', async () => {
     const tracker = pageTracker(600);
     const prepareCard = vi.fn(() => true);
@@ -7969,6 +8332,39 @@ describe('grid', () => {
     phone.unmount();
   });
 
+  it('reserves the action corner beside a long preview card title even without a header accessory', () => {
+    const title = 'Acme checkout redesign with a long title that needs to truncate beside its actions';
+    const view = mount({
+      presentation: 'grid',
+      grouped: false,
+      items: entries.map(entry => ({ ...entry, title })),
+      anatomy: { ...anatomy, preview: () => <Text>Cover</Text> },
+      useRowActions: entry => entry.id === 'a'
+        ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => undefined }
+        : {},
+    });
+    try {
+      view.measure(1024);
+      const row = view.query('row:a:card')!;
+      const trigger = row.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+      expect(trigger).not.toBeNull();
+      const corner = trigger.closest<HTMLElement>('[role="gridcell"]')!;
+      const reservedWidth = (id: string) => {
+        const header = view.query(`row:${id}:chrome.header`)!;
+        expect(header.textContent).toContain(title);
+        // RNW provides the flex slots. jsdom has no layout engine to measure their rendered edges.
+        return Math.max(0, ...[...header.querySelectorAll<HTMLElement>('*')].map(element => {
+          const style = getComputedStyle(element);
+          return Number.parseFloat(style.paddingInlineEnd || style.paddingRight) || 0;
+        }));
+      };
+      expect(reservedWidth('a')).toBeGreaterThanOrEqual(Number.parseFloat(getComputedStyle(corner).height));
+      expect(reservedWidth('b')).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('stands a preview card on its band: mark beside the title, where under it, kind and age at the foot (lab artifacts A1)', () => {
     const previewed: CollectionAnatomy<Entry> = {
       ...anatomy,
@@ -8055,6 +8451,41 @@ describe('grid', () => {
     expect(document.activeElement).toBe(view.query('row:c'));
     view.unmount();
   });
+});
+
+it('describes a sortable field from its existing pointer and keyboard control', async () => {
+  const help = 'Sorted using available readings. Sort again to update the order.';
+  const field = { key: 'cpu', title: 'CPU', sortable: true, sortHelp: help, minWidth: 80, priority: 10, render: () => '0%' };
+  const changes = vi.fn();
+  const view = mount({
+    grouped: false,
+    anatomy: { ...anatomy, fields: [field] },
+    sort: { key: 'cpu', direction: 'descending', onChange: changes },
+    renderPassiveControlTooltip: input => <Text testID="sort-tooltip">{input.label}</Text>,
+  });
+  try {
+    view.measure(1440);
+    const header = view.query('collection:sort:cpu')!;
+    expect(header).not.toBeNull();
+    expect(view.query('sort-tooltip')).toBeNull();
+    expect.soft(document.getElementById(header.getAttribute('aria-describedby') ?? '')?.textContent).toBe(help);
+    const dispatchPointer = (type: string) => {
+      const event = new MouseEvent(type, { bubbles: type === 'pointerover' || type === 'pointerout', relatedTarget: document.body });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      header.dispatchEvent(event);
+    };
+    await act(async () => { for (const type of ['pointerover', 'pointerenter']) dispatchPointer(type); });
+    expect.soft(view.query('sort-tooltip')?.textContent).toBe(help);
+    await act(async () => { for (const type of ['pointerout', 'pointerleave']) dispatchPointer(type); });
+    expect(view.query('sort-tooltip')).toBeNull();
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      header.focus();
+    });
+    expect.soft(view.query('sort-tooltip')?.textContent).toBe(help);
+    act(() => header.click());
+    expect(changes).toHaveBeenCalledWith('cpu');
+  } finally { view.unmount(); }
 });
 
 describe('named table orders', () => {

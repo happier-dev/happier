@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { ActionFailureCauseV1Schema, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
@@ -110,6 +111,7 @@ const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
     'agent_signed_out',
     SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING,
     SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
+    SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
   ]),
   SessionAccessErrorCodeV1Schema,
 ]));
@@ -155,6 +157,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     /** Persisted birth facts, including when a creation key rejoins an existing Session. */
     attestedContext: z.optional(SessionAttestedContextV1Schema),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
+    worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
     sourceKeyPreparation: z.optional(SessionFollowSourceKeyPreparationResultV1Schema),
     agentUpdate: z.optional(SessionAgentUpdateNoticeV1Schema),
   }),
@@ -249,23 +252,39 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionSpawnNewResultV1 = z.infer<typeof SessionSpawnNewResultV1Schema>;
 
-export const SessionSpawnNewActionResultV1Schema = lazyZodSchema(() => z.union([
+export const SessionSpawnNewMachineActionResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...SessionSpawnNewResultV1Schema._zod.def.options[0].shape, organizationPlacement: SessionSectionPlacementV1Schema }),
   SessionSpawnNewResultV1Schema._zod.def.options[1],
   SessionSpawnNewResultV1Schema._zod.def.options[2],
   SessionSpawnNewResultV1Schema._zod.def.options[3],
   SessionSpawnNewResultV1Schema._zod.def.options[4],
 ]));
+type SessionSpawnNewMachineActionResultV1 = z.infer<typeof SessionSpawnNewMachineActionResultV1Schema>;
+
+export const SessionSpawnNewHomeActionSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+  type: z.literal('success'),
+  disposition: SessionSpawnNewResultV1Schema._zod.def.options[0].shape.disposition,
+  sessionId: asProtocolZod(SessionIdSchema),
+  executionTarget: z.strictObject({ kind: z.literal('home'), homeId: SessionCreationOpaqueIdV1Schema }),
+  organizationPlacement: SessionSectionPlacementV1Schema,
+  initialInput: SessionSpawnNewInitialInputDispositionV1Schema,
+}));
+export type SessionSpawnNewHomeActionSuccessV1 = z.infer<typeof SessionSpawnNewHomeActionSuccessV1Schema>;
+
+export const SessionSpawnNewActionResultV1Schema = lazyZodSchema(() => z.union([
+  ...SessionSpawnNewMachineActionResultV1Schema._zod.def.options,
+  SessionSpawnNewHomeActionSuccessV1Schema,
+]));
 export type SessionSpawnNewActionResultV1 = z.infer<typeof SessionSpawnNewActionResultV1Schema>;
 
-export function projectSessionSpawnNewActionResultV1(result: SessionSpawnNewResultV1): SessionSpawnNewActionResultV1 {
+export function projectSessionSpawnNewActionResultV1(result: SessionSpawnNewResultV1): SessionSpawnNewMachineActionResultV1 {
   if (result.type !== 'success') return result;
   return { ...result, organizationPlacement: {
     sectionId: result.organizationPlacement.folderId, tagIds: result.organizationPlacement.tagIds,
   } };
 }
 
-export function readSessionSpawnNewActionResultV1(result: SessionSpawnNewActionResultV1): SessionSpawnNewResultV1 {
+export function readSessionSpawnNewActionResultV1(result: SessionSpawnNewMachineActionResultV1): SessionSpawnNewResultV1 {
   if (result.type !== 'success') return result;
   return { ...result, organizationPlacement: {
     folderId: result.organizationPlacement.sectionId, tagIds: result.organizationPlacement.tagIds,

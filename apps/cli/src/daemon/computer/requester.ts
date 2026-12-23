@@ -18,8 +18,10 @@ export type ComputerRequesterHost = Readonly<{
 }>;
 /** The non-custodian person, and the Machine role, a selection admitted here relies on. */
 export type ComputerSelectionHolder = Readonly<{ accountId: string; role: 'manage' | 'use' }>;
-export type ComputerRequesterScope = Readonly<{ kind: 'owner'; holder?: ComputerSelectionHolder }> | Readonly<{
-  kind: 'personal'; key: string; holder: ComputerSelectionHolder;
+export type ComputerRequesterScope = Readonly<{
+  kind: 'owner'; holder?: ComputerSelectionHolder; requesterAccountId?: string;
+}> | Readonly<{
+  kind: 'personal'; key: string; holder: ComputerSelectionHolder; requesterAccountId: string;
   homeServerIdentityId: string;
   identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   placement: ReturnType<typeof resolveHostRequesterAgentPlacementForHost>;
@@ -43,10 +45,11 @@ export async function resolveComputerRequesterScope(input: Readonly<{
   const bootstrap = sessionRequester && !('kind' in sessionRequester) ? sessionRequester : undefined;
   const admission = context.machineAdmission ?? bootstrap?.savedSecretOperationContext.machineAdmission;
   const unrestricted = directlyUnrestricted || (!context.machineAdmission && isUnrestricted(admission));
-  if (unrestricted) {
+  if (unrestricted && admission) {
     if (context.ownDesktopOnly) throw new PluginError({ code: 'access_denied', message: 'access_denied' });
-    return admission && admission.actorAccountId !== admission.custodianAccountId
-      ? { kind: 'owner', holder: { accountId: admission.actorAccountId, role: 'manage' } } : { kind: 'owner' };
+    return admission.actorAccountId === admission.custodianAccountId
+      ? { kind: 'owner', requesterAccountId: admission.actorAccountId }
+      : { kind: 'owner', requesterAccountId: admission.actorAccountId, holder: { accountId: admission.actorAccountId, role: 'manage' } };
   }
   if (admission && admission.role !== 'use') throw new PluginError({ code: 'access_denied', message: 'access_denied' });
   const requesterBearing = !!(admission || sessionRequester || context.ownDesktopOnly || context.sessionActionOrigin
@@ -54,7 +57,7 @@ export async function resolveComputerRequesterScope(input: Readonly<{
     || context.requesterWorkAttributionV1 || context.authenticatedLocalRootCustody);
   // Ordinary custodian Sessions retain their existing local desktop path. All
   // routed/requester-bearing work must bind its own identity through the host.
-  if (!requesterBearing) return { kind: 'owner' };
+  if (!requesterBearing) return { kind: 'owner', requesterAccountId: host?.custodianAccountId ?? undefined };
   const unavailable = (reason: string): never => { throw new PluginError({ code: 'agent_isolation_unavailable',
     message: 'Requester desktop is unavailable', retryable: false, details: { reason } }); };
   if (!host?.custodianAccountId || !host.installationId) return unavailable('requester_authority_unavailable');
@@ -73,11 +76,12 @@ export async function resolveComputerRequesterScope(input: Readonly<{
     if (context.ownDesktopOnly) throw new PluginError({ code: 'access_denied', message: 'access_denied' });
     const accountId = identity.requester.accountId;
     // owner_person is the custodian or an admitted Manage grantee.
-    return accountId === host.custodianAccountId ? { kind: 'owner' }
-      : { kind: 'owner', holder: { accountId, role: identity.kind === 'owner_person' ? 'manage' : 'use' } };
+    return accountId === host.custodianAccountId ? { kind: 'owner', requesterAccountId: accountId }
+      : { kind: 'owner', requesterAccountId: accountId, holder: { accountId, role: identity.kind === 'owner_person' ? 'manage' : 'use' } };
   }
   if ((input.platform ?? process.platform) !== 'linux') throw new ComputerDriverError('computer_display_unavailable');
-  return { kind: 'personal', identity, homeServerIdentityId, holder: { accountId: identity.requester.accountId, role: 'use' },
+  return { kind: 'personal', identity, homeServerIdentityId, requesterAccountId: identity.requester.accountId,
+    holder: { accountId: identity.requester.accountId, role: 'use' },
     key: deriveAgentIsolationMemberIdentity({ requester: identity.requester, homeServerIdentityId }).digest,
     placement: resolveHostRequesterAgentPlacementForHost({ identity, snapshot: host.agentIsolation?.read(), platform: input.platform }),
   };

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Prisma } from "@prisma/client";
 import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionInventoryItem, type AccountEncryptionMigrateCollectionStageItem, type AccountEncryptionMigrateTransitionPrepareRequest, type AccountEncryptionMigrateTransitionPrepareResponse } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -190,6 +191,7 @@ export type AccountEncryptionTransitionPrepareCoordinatorResult =
             | "account_not_found"
             | "account_inconsistent"
             | "source_mismatch"
+            | "workflow_admission_approval_pending"
             | "transition_in_progress";
     }>;
 
@@ -321,6 +323,7 @@ export type AccountEncryptionTransitionActivateCoordinatorResult =
             | "migration_incomplete"
             | "migration_too_large"
             | "recipient_key_unavailable"
+            | "workflow_admission_approval_pending"
             | "invalid_content"
             | "identity_relocation_unsupported";
     }>;
@@ -1426,6 +1429,9 @@ export async function prepareAccountEncryptionTransitionCoordinatorInTx(
             !== fence.account.contentKeyFingerprint
     ) {
         return { status: "source_mismatch" };
+    }
+    if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(params.tx, params.accountId)) {
+        return { status: "workflow_admission_approval_pending" };
     }
     let active = await params.tx.accountEncryptionTransition.findFirst({
         where: { activeAccountId: params.accountId },
@@ -3101,6 +3107,10 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
     if (current.status !== "complete") {
         await abandonAccountEncryptionTransitionInTx(params.tx, transition.id, now);
         return current;
+    }
+    if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(params.tx, params.accountId)) {
+        await abandonAccountEncryptionTransitionInTx(params.tx, transition.id, now);
+        return { status: "workflow_admission_approval_pending" };
     }
     const automations = await validateCurrentAutomationTransitionCensusInTx(
         params.tx,

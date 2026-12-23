@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import type { ProjectStarterCreateResumeV1 } from '@happier-dev/protocol/projects/starters/createV1';
 
 import {
@@ -180,4 +181,31 @@ it('keeps acknowledged work visible when a continuation retry loses its transpor
   if (partial.kind !== 'failed') throw new Error('Expected a retryable partial');
   const failedRetry = readStarterCreateOutcome({ kind: 'failed', code: 'transport_lost' }, partial.resume);
   expect(failedRetry).toMatchObject({ kind: 'failed', repositoryCreated: true, resume });
+});
+
+
+it('retains the repository address for an uncertain publish after a checkout was acknowledged', () => {
+  const repositoryUrl = 'https://github.com/alice/rye-orders';
+  const commit = '6c7a360ddb4a0d75be06044bf8a914f260ff10c7';
+  const resume = {
+    directory: '/home/alice/rye-orders',
+    repositoryUrl,
+    publishPending: true,
+    commit,
+    repository: {
+      provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'alice/rye-orders' },
+      protocol: 'https',
+    },
+  } satisfies ProjectStarterCreateResumeV1;
+
+  expect(readStarterCreateOutcome({
+    kind: 'partial',
+    phase: 'publish',
+    code: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED,
+    outcome: createScmOperationUnknownOutcome({ kind: 'remote_ref', remote: 'origin', branch: 'main', expectedOid: commit }),
+    resume,
+  })).toEqual({ kind: 'outcomeUnknown', repositoryUrl });
+  expect(readStarterCreateOutcome({ kind: 'failed', code: 'outcome_unknown' }, resume))
+    .toEqual({ kind: 'outcomeUnknown', repositoryUrl });
 });

@@ -208,8 +208,13 @@ describe('declarative plugin roles', () => {
             id: 'com.acme.roles', version: '1.0.0', displayName: 'Review roles',
             roles: { security: role },
         });
-        const manifest = PluginManifestV2Schema.parse(plugin.manifest);
-        expect(manifest.contributes.roles).toEqual([{ id: 'security', ...role }]);
+        const expectedRoles = [{
+            id: 'security', ...role, instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: role.instructions }],
+        }];
+        const admitted = PluginManifestV2Schema.safeParse(plugin.manifest);
+        expect(admitted).toMatchObject({ success: true, data: { contributes: { roles: expectedRoles } } });
+        if (!admitted.success) return;
+        const manifest = admitted.data;
         expect(derivePluginDaemonContributionRegistrationRights(manifest)).toEqual([]);
         const parsed = parsePluginManifest(plugin.manifest);
         expect(parsed.ok).toBe(true);
@@ -2621,6 +2626,31 @@ describe('definePlugin', () => {
                 runtimeApiVersion: 1,
             },
         });
+    });
+
+    it('strips an authored hook catalog marker when the Agent contributes no hooks', () => {
+        const plugin = definePlugin({
+            id: 'example.external-session-catalog',
+            version: '0.1.0',
+            agents: {
+                local: {
+                    declaration: {
+                        title: 'Local Agent',
+                        runtime: { kind: 'custom' },
+                        primary: 'sessions',
+                        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                        metadata: {
+                            externalSessionHooks: true,
+                            label: 'retained metadata',
+                        },
+                    },
+                    factory: () => ({ sessions: { open: vi.fn() } }),
+                    sessionRunnerFactory: { module: './runtime.js', export: 'createRuntime', runtimeApiVersion: 1 },
+                },
+            },
+        });
+        expect(PluginManifestV2Schema.parse(plugin.manifest).contributes.agents?.[0]?.metadata)
+            .toEqual({ label: 'retained metadata' });
     });
 
     it('publishes Cloud model support for the Agent that contributes the reader', () => {

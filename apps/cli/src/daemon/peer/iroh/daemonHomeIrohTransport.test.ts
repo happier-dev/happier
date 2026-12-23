@@ -32,6 +32,103 @@ const descriptor = {
 };
 
 describe('prepareDaemonHomeIrohTransport', () => {
+  it.each([
+    { reason: 'missing', eligibility: 'automatic', explicit: false, peerMatches: true, selectsIroh: true },
+    { reason: 'missing', eligibility: 'automatic', explicit: false, peerMatches: false, selectsIroh: false },
+    { reason: 'missing', eligibility: 'standard_only', explicit: false, peerMatches: true, selectsIroh: false },
+    { reason: 'missing', eligibility: 'automatic', explicit: true, peerMatches: true, selectsIroh: false },
+    { reason: 'expired', eligibility: 'automatic', explicit: false, peerMatches: true, selectsIroh: false },
+    { reason: 'key_mismatch', eligibility: 'automatic', explicit: false, peerMatches: true, selectsIroh: false },
+    { reason: 'rejected', eligibility: 'automatic', explicit: false, peerMatches: true, selectsIroh: false },
+  ] as const)('scopes the startup certificate exception to a verified automatic route (%j)', async ({
+    reason, eligibility, explicit, peerMatches, selectsIroh,
+  }) => {
+    const bridge = 'http://127.0.0.1:48123';
+    const contacted: string[] = [];
+    const published: string[] = [];
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: bridge,
+      observedPath: 'direct' as const,
+      release: async () => {},
+    }));
+    const preparation = prepareDaemonHomeIrohTransport({
+      runtime: { available: true, ensureHomeTunnel } as never,
+      profile: {
+        serverUrl: descriptor.canonicalServerUrl,
+        ...(explicit ? { localServerUrl: 'https://explicit-home.example.test' } : {}),
+        homeConnectionDescriptor: { ...descriptor, endpoints: [
+          { kind: 'https', url: descriptor.canonicalServerUrl }, ...descriptor.endpoints,
+        ] },
+      },
+      applicationCarrierEligibility: eligibility,
+      token: 'fixture-account-token',
+      // These probes substitute the real HTTPS gateway and native peer boundaries.
+      probe: async ({ serverUrl }) => {
+        contacted.push(serverUrl);
+        if (serverUrl === bridge) return peerMatches ? { status: 'ready' } : { status: 'auth_failed' };
+        return { status: 'server_unreachable', failure: {
+          code: 'client_certificate_unavailable', reason, retryable: false,
+        } };
+      },
+      publishRuntimeOrigin: (_url, carrier) => {
+        published.push(carrier);
+        return () => {};
+      },
+    });
+    const mayTryPeer = reason === 'missing' && eligibility === 'automatic' && !explicit;
+    if (selectsIroh) {
+      const transport = await preparation;
+      try {
+        expect(transport).toMatchObject({
+          carrier: 'iroh',
+          authenticatedHomeServerIdentityId: descriptor.homeServerIdentityId,
+          selectionReason: 'client_certificate_missing',
+        });
+        expect(published).toEqual(['iroh']);
+      } finally {
+        await transport.release();
+      }
+    } else {
+      await expect(preparation).rejects.toMatchObject({
+        probe: mayTryPeer ? { status: 'auth_failed' } : { failure: { reason } },
+      });
+      expect(published).toEqual([]);
+    }
+    expect(ensureHomeTunnel).toHaveBeenCalledTimes(mayTryPeer ? 1 : 0);
+    expect(contacted).toContain(explicit ? 'https://explicit-home.example.test' : descriptor.canonicalServerUrl);
+  });
+
+  it('keeps certificate loss on the selected HTTPS route', async () => {
+    const ensureHomeTunnel = vi.fn();
+    let certificatePresent = true;
+    const result = await prepareDaemonHomeIrohTransport({
+      runtime: { available: true, ensureHomeTunnel } as never,
+      profile: {
+        serverUrl: descriptor.canonicalServerUrl,
+        homeConnectionDescriptor: { ...descriptor, endpoints: [
+          { kind: 'https', url: descriptor.canonicalServerUrl }, ...descriptor.endpoints,
+        ] },
+      },
+      applicationCarrierEligibility: 'automatic',
+      token: 'fixture-account-token',
+      probe: async () => certificatePresent ? { status: 'ready' } : {
+        status: 'server_unreachable',
+        failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: false },
+      },
+      publishRuntimeOrigin: () => () => {},
+    });
+    try {
+      certificatePresent = false;
+      await expect(result.reacquire()).resolves.toMatchObject({
+        failure: { code: 'client_certificate_unavailable', reason: 'missing' },
+      });
+      expect(result.carrier).toBe('standard');
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+    } finally {
+      await result.release();
+    }
+  });
+
   it('verifies the current saved route after its captured standard transport becomes stale', async () => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
@@ -189,11 +286,13 @@ describe('prepareDaemonHomeIrohTransport', () => {
         // Only the HTTP boundary is substituted; transport, observation parsing,
         // exact-authority admission and saved-profile persistence remain real.
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
-          expect(String(url)).toBe(`${localServerUrl}/v1/features/authenticated`);
-          expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-terminal-token');
+          // Once this Home accepted the sign-in, later connections ask who answers before sending it again.
+          const asksWho = String(url) === `${localServerUrl}/v1/features`;
+          if (!asksWho) expect(String(url)).toBe(`${localServerUrl}/v1/features/authenticated`);
+          expect(new Headers(init?.headers).get('Authorization')).toBe(asksWho ? null : 'Bearer fixture-terminal-token');
           return Response.json({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
-            ...(publicationAvailable ? { homeConnectionDescriptor: exactDescriptor } : {}) });
+            ...(publicationAvailable && !asksWho ? { homeConnectionDescriptor: exactDescriptor } : {}) });
         }));
         const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile,
           applicationCarrierEligibility: 'standard_only' });
@@ -237,7 +336,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
         });
         const homeTarget = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id });
         const requestReconnect = vi.fn();
-        const exactEndpoint = { ...descriptor.endpoints[0]!, directAddresses: ['127.0.0.1:12345'] };
+        const exactEndpoint = { ...descriptor.endpoints[0]!, endpointId: 'd'.repeat(64) };
         let published = { ...descriptor, endpoints: [exactEndpoint] };
         const store = createServerFeaturesSnapshotStore({
           fetchSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',

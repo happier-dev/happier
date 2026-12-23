@@ -1,6 +1,6 @@
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMode } from '../../executionRunActionPermissionMode.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -80,6 +80,9 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
         const backendTargetKeys: readonly string[] = Array.isArray(data.backendTargetKeys)
           ? data.backendTargetKeys
           : [];
+        // A Role without an Agent of its own runs on the Session's Agent, as `execution.run.start` does.
+        const startKeys = backendTargetKeys.length > 0 ? backendTargetKeys
+          : typeof data.roleId === 'string' ? [data.roleId] : [];
         const teamCredentialModel = resolveFanoutTeamCredentialModel(data, backendTargetKeys);
         if (!teamCredentialModel.ok) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -128,7 +131,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           : opts;
 
           let executionRunDispatchOpts = executionRunOpts;
-          const connectedSelections = resolveFanoutConnectedServicesSelections(data, backendTargetKeys);
+          const connectedSelections = resolveFanoutConnectedServicesSelections(data, startKeys);
           if (!connectedSelections.ok) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           const runScopedAgentBindings = data.roleId !== undefined || data.launchProfileId !== undefined
             || teamCredentialModel.selection !== null;
@@ -153,24 +156,28 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           const {
             teamCredentialSessionBindingConsent: _teamCredentialSessionBindingConsent,
             secretReferenceOverlay: _secretReferenceOverlay,
+            requiredMachineSecretNames: _requiredMachineSecretNames,
             approvalProfileId: _approvalProfileId,
             ...runIntentInput
           } = data;
           const results = await fanoutStarts({
-            keys: backendTargetKeys,
+            keys: startKeys,
             recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
-            startOne: async (backendTargetKey) => {
-              const targetSelection = connectedSelections.selections.get(backendTargetKey)!;
+            startOne: async (startKey, index) => {
+              const backendTargetKey = backendTargetKeys.length > 0 ? startKey : undefined;
+              const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
               const connectedServicesDefaultServiceIds = targetSelection.defaultServiceIds;
               return startExecutionRunWithSelection(
                 sessionId,
                 {
+                  ...readFanoutPlace(ctx, index),
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
                   ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),
                   ...(machineTarget?.project ? { cwd: machineTarget.project.directory } : {}),
-                  backendTarget: data.roleId && data.backendTarget ? data.backendTarget : normalizeExecutionBackendTargetValue(backendTargetKey),
+                  ...(data.roleId && data.backendTarget ? { backendTarget: data.backendTarget }
+                    : backendTargetKey === undefined ? {} : { backendTarget: normalizeExecutionBackendTargetValue(backendTargetKey) }),
                   instructions,
                   ...(data.childSelection !== undefined ? { childSelection: data.childSelection } : {}),
                   ...(data.modelSelection !== undefined ? { modelSelection: data.modelSelection } : {}),
@@ -212,11 +219,12 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.secretReferenceOverlay
                     ? { secretReferenceOverlay: data.secretReferenceOverlay }
                     : {}),
+                  ...(data.requiredMachineSecretNames ? { requiredMachineSecretNames: data.requiredMachineSecretNames } : {}),
                   ...(!data.intent || data.intent === intent
                     ? intent === 'voice_agent'
                       // Voice owns a closed two-role input; generic launch fields are not its intent data.
                       ? (data.intentInput !== undefined ? { intentInput: data.intentInput } : {})
-                      : { intentInput: { ...runIntentInput, backendTargetKey } }
+                      : { intentInput: { ...runIntentInput, ...(backendTargetKey === undefined ? {} : { backendTargetKey }) } }
                     : {}),
                 },
                 { ...executionRunDispatchOpts, ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,

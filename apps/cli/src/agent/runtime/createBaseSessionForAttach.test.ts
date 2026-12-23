@@ -20,7 +20,8 @@ const envScope = createEnvKeyScope([
 ]);
 
 describe('createBaseSessionForAttach', () => {
-  it('uses the exact restricted attachment as a shared metadata writer and rejects a different Session', async () => {
+  // A reopen's launch proof names its own signed Action; Home admits the proof only for that exact Action.
+  it.each(['session.spawn_new', 'session.open'] as const)('uses the exact restricted attachment of a %s as a shared metadata writer and rejects a different Session', async effectActionId => {
     const dir = await createTempDir('happy-placed-attach-');
     envScope.patch({ HAPPIER_HOME_DIR: dir, HAPPIER_SESSION_ATTACH_FILE: undefined });
     const metadata = createTestMetadata();
@@ -29,10 +30,10 @@ describe('createBaseSessionForAttach', () => {
       const { createBaseSessionForAttach } = await import('./createBaseSessionForAttach');
       const { readRestrictedSessionRuntime } = await import('./sessionAttachPayload');
       const { createSessionAttachFile } = await import('@/daemon/sessionAttachFile');
-      const proof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+      const proof = { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' } as const;
       const restrictedSessionRuntime = {
-        accountId: 'requester', serverId: 'home', serverUrl: 'http://home.test', sessionId: 'placed', machineId: 'machine',
+        accountId: 'requester', serverId: 'home', serverIdentityId: 'home-identity', serverUrl: 'http://home.test', sessionId: 'placed', machineId: 'machine',
         machineBearer: 'machine-bearer', proof, detailProof: { ...proof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'detail-proof' },
       } as const;
       const attach = async (existingSessionId: string) => {
@@ -43,8 +44,9 @@ describe('createBaseSessionForAttach', () => {
         return createBaseSessionForAttach({ existingSessionId, metadata,
           sessionAttachFilePath: filePath, state: { controlledByUser: false } });
       };
-      const session = await attach('placed');
-      expect(session).toMatchObject({ metadataLayoutVersion: 1, metadataVersion: 1, metadata: { v: 1 } });
+      const attached = attach('placed');
+      await expect(attached).resolves.toMatchObject({ metadataLayoutVersion: 1, metadataVersion: 1, metadata: { v: 1 } });
+      const session = await attached;
       expect(session.ownerMetadata).toBeUndefined();
       expect(readRestrictedSessionRuntime(session)).toEqual(restrictedSessionRuntime);
       await expect(attach('sibling')).rejects.toThrow('restricted_session_attach_scope_mismatch');

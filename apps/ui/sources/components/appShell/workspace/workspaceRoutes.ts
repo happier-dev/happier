@@ -40,6 +40,10 @@ export const registeredWorkspaceRoutes: Readonly<Record<string, WorkspaceRouteRe
         moduleKey: './(app)/teams/[teamId]/setup.tsx', destinationId: 'team-setup',
         catalogEntry: { titleKey: 'teams.title', icon: 'users', visibility: 'hidden' },
     },
+    changelog: {
+        moduleKey: './(app)/changelog.tsx', destinationId: 'changelog',
+        catalogEntry: { titleKey: 'navigation.whatsNew', icon: 'sparkle', visibility: 'hidden' },
+    },
 };
 
 /** Workspace-eligible Expo modules; registered configuration routes are a projection, not another inventory. */
@@ -53,6 +57,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "discussions/[discussionId]": "./(app)/discussions/[discussionId].tsx",
     "artifacts": "./(app)/artifacts/index.tsx",
     "reviews": "./(app)/reviews/index.tsx",
+    "reviews/[id]": "./(app)/reviews/[id].tsx",
     "artifacts/new": "./(app)/artifacts/new.tsx",
     "artifacts/[id]": "./(app)/artifacts/[id].tsx",
     "artifacts/edit/[id]": "./(app)/artifacts/edit/[id].tsx",
@@ -118,6 +123,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "session/[id]/log": "./(app)/session/[id]/log.tsx",
     "session/[id]/message/[messageId]": "./(app)/session/[id]/message/[messageId].tsx",
     "session/[id]/permissions": "./(app)/session/[id]/permissions.tsx",
+    "session/[id]/resources": "./(app)/session/[id]/resources.tsx",
     "session/[id]/runs": "./(app)/session/[id]/runs.tsx",
     "session/[id]/runs/[runId]": "./(app)/session/[id]/runs/[runId].tsx",
     "session/[id]/sharing": "./(app)/session/[id]/sharing.tsx",
@@ -142,6 +148,11 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
 const matchDestinationRoute = createWorkspaceRouteMatcher(['session/[id]', ...Object.keys(workspaceRouteFiles)]);
 export function matchWorkspaceDestinationRoute(pathname: string) {
     return matchDestinationRoute(pathname);
+}
+
+/** Home itself: the root (the Session list on a phone) and Home's own tab. */
+export function isHomePathname(pathname: string): boolean {
+    return pathname === '/' || pathname === '/home';
 }
 
 /** Home and these Settings destinations acquire Account inventories through their presented consumers. */

@@ -120,8 +120,11 @@ it('leads with one Implement primary while findings await, and keeps selection b
   } finally { await screen.unmount(); }
 });
 
-it('shows a fixed finding as Fixed, counts it on its chip and never offers to implement it again', async () => {
-  const reviewId = 'fixed-finding-review';
+it.each([
+  { name: 'shows a fixed finding as Fixed, counts it on its chip and never offers to implement it again', paginated: false },
+  { name: 'keeps New round in the menu', paginated: true },
+])('$name', async ({ paginated }) => {
+  const reviewId = paginated ? 'paged-decision-review' : 'fixed-finding-review';
   const roundSummary = 'Captured round verification';
   const fixed = buildReviewCommentFixture({ id: 'fixed-root', threadId: 'fixed-root', reviewId,
     accountId: 'alice', state: 'resolved', reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: '8'.repeat(64),
@@ -132,12 +135,20 @@ it('shows a fixed finding as Fixed, counts it on its chip and never offers to im
   const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1, requests: [], verdicts: [],
     needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true, requestedVerdict: false,
       pendingDecisions: true, canSubmitVerdict: false } };
-  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://fixed-finding-review.test', request: async url => {
-    if (new URL(String(url)).pathname === '/v1/reviews/get') return Response.json({
+  const commentCursors: (string | null)[] = [];
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname === '/v1/reviews/get') return Response.json({
       review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
         state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
         counts: { total: 2, needsDecision: 1 } }, human });
-    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [fixed, pending].map(storePlainReviewCommentFixture), cursor: null });
+    if (pathname === '/v1/reviews/comments') {
+      const cursor = searchParams.get('cursor');
+      commentCursors.push(cursor);
+      const page = !paginated ? { items: [fixed, pending], cursor: null }
+        : cursor === 'next-page' ? { items: [pending], cursor: null } : { items: [fixed], cursor: 'next-page' };
+      return Response.json({ ...page, items: page.items.map(storePlainReviewCommentFixture) });
+    }
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Fixed finding', isDecrypted: true,
@@ -149,9 +160,47 @@ it('shows a fixed finding as Fixed, counts it on its chip and never offers to im
   const { ReviewDetailView } = await import('./ReviewDetailView');
   const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   const { t } = await import('@/text');
-  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  let commands: ReturnType<typeof useCurrentUiContextComposedCommands> = [];
+  function ObserveCommands() { commands = useCurrentUiContextComposedCommands(); return null; }
+  function OpenReview() {
+    const { binding } = useServerCredentialAccountScopeBinding(artifact.sourceServerId);
+    return <CurrentUiContextCommandsProvider authority={binding}>
+      <ObserveCommands />
+      <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />
+    </CurrentUiContextCommandsProvider>;
+  }
+  const screen = await fixture.render(<OpenReview />);
   try {
-    await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
+    const rows = () => screen.findAllByType(ReviewFindingRow).map(row => row.props.rowId);
+    await vi.waitFor(() => {
+      if (paginated) {
+        expect(rows()).toEqual([fixed.id]);
+        expect(screen.findByType(ReviewDetailView).props.detailPending).toBe(false);
+      } else {
+        expect(rows()).toHaveLength(2);
+      }
+    });
+    if (paginated) {
+      expect(commentCursors).toContain(null);
+      expect(commentCursors).not.toContain('next-page');
+      const view = screen.findByType(ReviewDetailView);
+      expect.soft(view.props.primaryAction ?? null, 'the Review reports one finding still awaiting a decision').toBeNull();
+      expect.soft(view.props.menu.some((item: { id: string }) => item.id === 'new-round')).toBe(true);
+      const readsBeforeRuns = [...commentCursors];
+      const command = commands.find(row => row.description?.includes('Open a Review tab'))?.command;
+      if (command?.kind !== 'hostLocal') throw new Error('Missing mounted Review tab command');
+      await act(async () => {
+        expect(await command.invoke({ input: { tab: 'runs' }, signal: new AbortController().signal,
+          context: { surface: 'agent' } })).toMatchObject({ ok: true });
+      });
+      const runsView = screen.findByType(ReviewDetailView);
+      expect(runsView.props.activeTab).toBe('runs');
+      expect(screen.findHostByTestId('review-detail:panel:runs')).not.toBeNull();
+      expect.soft(runsView.props.primaryAction ?? null, 'Runs uses the same admitted pending count').toBeNull();
+      expect.soft(runsView.props.menu.some((item: { id: string }) => item.id === 'new-round')).toBe(true);
+      expect(commentCursors).toEqual(readsBeforeRuns);
+      return;
+    }
     const row = screen.findAllByType(ReviewFindingRow).find(item => item.props.rowId === fixed.id)!;
     // The fixed row reads Fixed and offers no decision (Implement) control.
     expect(row.props.resolution).toBe(t('reviewWalkthrough.detail.fixed'));
@@ -450,10 +499,20 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
-it.each(['http', 'transport'] as const)('edits the opened round’s requested people through the reviewer Action and preserves the draft on %s failure', async failure => {
+it.each([
+  { failure: 'http', archived: false },
+  { failure: 'transport', archived: false },
+  { failure: 'http', archived: true },
+])('edits the opened round’s people and preserves the draft ($failure, archived Group $archived)', async ({ failure, archived }) => {
   const reviewId = 'requested-people-review';
+  const principal = archived ? { kind: 'group', teamId: 'team-one', groupId: 'group-one' } as const
+    : { kind: 'account', accountId: 'bob' } as const;
+  const control = archived ? 'review-people:required:group:team-one:group-one' : 'review-people:required:account:bob';
+  const archivedNotice = 'review-detail:required-group-archived';
+  const request = { id: 'requested-person', roundOrdinal: 2, principal, required: true, needsAccess: !archived,
+    ...(archived ? { blockedReason: 'required_group_archived' as const } : {}) };
   let human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 2,
-    requests: [{ id: 'requested-bob', roundOrdinal: 2, principal: { kind: 'account', accountId: 'bob' }, required: true, needsAccess: true }],
+    requests: [request],
     verdicts: [], needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
       requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } };
   const writes: unknown[] = [];
@@ -489,22 +548,29 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     const edit = () => screen.findByType(ReviewDetailView).props.menu.find((entry: { id: string }) => entry.id === 'edit-reviewers');
+    if (archived) await vi.waitFor(() => expect(screen.findByTestId(archivedNotice)).not.toBeNull());
     await vi.waitFor(() => expect(edit()).toMatchObject({ disabled: false }));
     const admittedReads = detailReads;
-    expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.needsAccess'));
-    await screen.pressByTestIdAsync('review-detail:tab:changes');
-    await act(async () => { edit().onSelect(); });
-    await vi.waitFor(() => expect(screen.findHostByTestId('review-people:required:account:bob')).not.toBeNull());
-    await screen.pressByTestIdAsync('review-people:required:account:bob');
+    if (archived) {
+      await screen.pressByTestIdAsync('review-detail:tab:changes');
+      await screen.pressByTestIdAsync(`${archivedNotice}:action`);
+    } else {
+      expect(screen.findByTestId(archivedNotice)).toBeNull();
+      expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.needsAccess'));
+      await screen.pressByTestIdAsync('review-detail:tab:changes');
+      await act(async () => { edit().onSelect(); });
+    }
+    await vi.waitFor(() => expect(screen.findHostByTestId(control)).not.toBeNull());
+    await screen.pressByTestIdAsync(control);
     await screen.pressByTestIdAsync('review-detail:tab:findings');
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
+    expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);
     await screen.pressByTestIdAsync('review-detail:tab:changes');
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
+    expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);
     await screen.pressByTestIdAsync('review-people:save');
-    expect(writes).toEqual([{ roundOrdinal: 2, reviewers: [{ principal: { kind: 'account', accountId: 'bob' }, required: false }] }]);
+    expect(writes).toEqual([{ roundOrdinal: 2, reviewers: [{ principal, required: false }] }]);
     expect(detailReads, 'failed reviewer mutation retains the admitted detail').toBe(admittedReads);
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props.accessibilityState.checked).toBe(false);
-    expect(screen.findHostByTestId('review-people:required:account:bob')?.props['aria-checked']).toBe(false);
+    expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);
+    expect(screen.findHostByTestId(control)?.props['aria-checked']).toBe(false);
     fail = false;
     await screen.pressByTestIdAsync('review-people:save');
     expect(writes).toHaveLength(2);
@@ -514,6 +580,7 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
     await act(async () => { publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
       artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true }); });
     await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.optional')));
+    expect(screen.findByTestId(archivedNotice)).toBeNull();
     expect(detailReads).toBe(admittedReads + 1); // The producer's AccountChange adds one read; controls add none.
   } finally { await screen.unmount(); }
 });

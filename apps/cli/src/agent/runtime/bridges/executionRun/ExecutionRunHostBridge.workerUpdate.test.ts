@@ -7,7 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunState } from './executionRunTypes';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { acknowledgeExecutionRunWorkerUpdate, isExecutionRunTerminalDeliveredToParent, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunResumeHandleSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { deriveExecutionRunWorkerUpdateLocalId } from './executionRunWorkerUpdate';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { finishExecutionRun } from './finishExecutionRun';
 import { stopExecutionRun } from './executionRunStop';
@@ -22,10 +28,11 @@ import { loadSessionClientDurableMutationOutbox, resolveSessionClientDurableMuta
 import { createTranscriptMessageAppendMutation, type SessionClientDurableMutationSocket } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 const filesystemBoundary = vi.hoisted(() => ({
+  beforeLink: null as null | ((path: unknown) => Promise<void>),
   onOpen: null as null | ((path: unknown, handle: import('node:fs/promises').FileHandle) => void),
   onWriteFile: null as null | ((path: unknown) => void),
 }));
@@ -35,6 +42,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    link: async (...args: Parameters<typeof actual.link>) => {
+      await filesystemBoundary.beforeLink?.(args[1]);
+      return actual.link(...args);
+    },
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
       filesystemBoundary.onWriteFile?.(args[0]);
       return actual.writeFile(...args);
@@ -54,12 +65,14 @@ beforeEach(() => {
   vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', undefined);
   vi.stubEnv('HAPPIER_RELEASE_RING', undefined);
   vi.stubEnv('HAPPIER_RELEASE_CHANNEL', undefined);
+  filesystemBoundary.beforeLink = null;
   filesystemBoundary.onOpen = null;
   filesystemBoundary.onWriteFile = null;
   reloadConfiguration();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  filesystemBoundary.beforeLink = null;
   filesystemBoundary.onOpen = null;
   filesystemBoundary.onWriteFile = null;
   reloadConfiguration();
@@ -80,7 +93,7 @@ async function readNaturalWorkerUpdate(bridge: ExecutionRunHostBridge, signal: A
 /** Real terminal owner state and disk custody; no internal runtime factory is mocked. */
 async function retainTerminalRun(finalText: unknown = 'The requested change is implemented.', ciphertextOverride?: string,
   status: 'succeeded' | 'failed' = 'succeeded', runReportPolicy?: FollowPolicyV1,
-  runClass: ExecutionRunState['runClass'] = 'bounded') {
+  runClass: ExecutionRunState['runClass'] = 'bounded', parentRunId?: string) {
   const run: ExecutionRunState = {
     runId: 'retained-run', callId: 'call-1', sidechainId: 'side-1', sessionId: 'parent_session', depth: 0,
     intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
@@ -88,6 +101,7 @@ async function retainTerminalRun(finalText: unknown = 'The requested change is i
     instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
     runClass, ioMode: 'request_response', notifyParentOnCompletion: true,
     ...(runReportPolicy ? { runReportPolicy } : {}),
+    ...(parentRunId ? { parentRunId } : {}),
     status: 'running', startedAtMs: 1,
   };
   const runs = new Map([[run.runId, run]]);
@@ -223,6 +237,60 @@ describe('Session-owned Run completion and transcript custody', () => {
     }
   });
 
+  it('holds the Follow terminal occurrence until its exact parent report is readable', async () => {
+    vi.stubEnv('HAPPIER_EXPERIMENTAL_EXECUTION_RUNS', '1');
+    const sessionId = 'parent_session';
+    const fixture = createFinishingRun(sessionId, { intent: 'side_question', notifyParentOnCompletion: true,
+      runReportPolicy: { preset: 'everything' } });
+    await retainExecutionRunState(fixture.runs.get(fixture.runId)!);
+    const bridge = await createBridge();
+    const handlers = new Map<string, RpcHandler>();
+    const registeredManagers: ExecutionRunHostBridge[] = [];
+    const registration = registerExecutionRunHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      onManagerCreated: manager => { registeredManagers.push(manager); },
+      sessionId: null, cwd: directory, machineId: 'owner-machine', parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
+      getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { execution: { runs: { enabled: true } } },
+      }) }),
+    });
+    const readFollowFrontier = () => handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER)!({
+      sessionId, runId: fixture.runId,
+    });
+    const reachedPublication = Promise.withResolvers<void>();
+    const releasePublication = Promise.withResolvers<void>();
+    filesystemBoundary.beforeLink = async path => {
+      if (typeof path !== 'string' || !basename(path).startsWith('worker-update-')) return;
+      reachedPublication.resolve();
+      await releasePublication.promise;
+    };
+    const completion = finishExecutionRun({ ...fixture, sendAcp: async () => {} });
+    try {
+      await Promise.race([reachedPublication.promise, completion.then(() => {
+        throw new Error('Finalization did not attempt the parent report publication');
+      })]);
+      expect(await readNaturalWorkerUpdate(bridge, new AbortController().signal)).toBeNull();
+      // This is the machine RPC called by Home to select the exact Follow Wake.
+      expect(await readFollowFrontier()).toMatchObject({ status: 'running', terminalEventId: null });
+
+      releasePublication.resolve();
+      await expect(completion).resolves.toBe(true);
+      const frontier = ExecutionRunFollowFrontierResponseSchema.parse(await readFollowFrontier());
+      expect(frontier).toMatchObject({ status: 'succeeded', terminalEventId: expect.any(String) });
+      const report = await readNaturalWorkerUpdate(bridge, new AbortController().signal);
+      expect(report?.localId).toBe(deriveExecutionRunWorkerUpdateLocalId(frontier.terminalEventId!));
+      report?.acknowledgeAccepted();
+      expect(await readNaturalWorkerUpdate(bridge, new AbortController().signal)).toBeNull();
+      expect((await readRetainedExecutionRunRecord(fixture.runId))?.terminalEventId).toBeUndefined();
+      expect(await readFollowFrontier()).toMatchObject(frontier);
+    } finally {
+      releasePublication.resolve();
+      try { await completion; } finally {
+        registration.dispose();
+        await Promise.all([bridge, ...registeredManagers].map(manager => manager.dispose()));
+      }
+    }
+  });
+
   it('settles the child after its exact WorkerUpdate is durable while Home acknowledgement is held', async () => {
     const sessionId = 'worker-update-custody';
     const home = createSessionTranscriptHomeStub();
@@ -268,6 +336,60 @@ describe('Session-owned Run completion and transcript custody', () => {
 });
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
+  it.each(['succeeded', 'failed', 'cancelled', 'timeout'] as const)('wakes the launching Session with the %s Run outcome and its resume handle', async status => {
+    const sessionId = 'parent_session';
+    const resumeHandle = ExecutionRunResumeHandleSchema.parse({
+      kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      providerSessionId: 'provider-checkpoint',
+    });
+    const failure = status === 'failed' || status === 'timeout' ? {
+      code: 'usage_limit', message: 'Vendor diagnostic with private path',
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 2 },
+    } as const : undefined;
+    const fixture = createFinishingRun(sessionId, {
+      retentionPolicy: 'resumable', resumeHandle, runClass: 'long_lived',
+      launch: { launchOrigin: { kind: 'session', sessionId } }, runReportPolicy: { preset: 'quiet' },
+    });
+    await finishExecutionRun({ ...fixture, next: { status, finishedAtMs: 2, error: failure },
+      toolResult: { output: failure ? { status, error: failure } : { summary: 'Last authored summary' } }, sendAcp: async () => {} });
+    const bridge = await createBridge();
+    const signal = new AbortController().signal;
+    expect(await bridge.takeWorkerUpdate('unrelated_session', signal)).toBeNull();
+    const notice = await bridge.takeWorkerUpdate(sessionId, signal);
+    expect(notice?.update).toMatchObject({
+      workerId: fixture.runId, ownerState: status, result: failure ? 'Usage limit reached' : 'Last authored summary',
+      executionRunOutcome: { resumeHandle, ...(failure ? { error: { code: 'usage_limit', message: 'Usage limit reached' } } : {}) },
+    });
+    expect(JSON.stringify(notice)).not.toContain('Vendor diagnostic with private path');
+    notice!.acknowledgeAccepted();
+    expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
+  });
+
+  it('keeps a completion addressed to its parent Run through sealed custody and away from the Session wake', async () => {
+    await expect(retainTerminalRun('Result for the parent Run', undefined, 'succeeded',
+      { preset: 'everything' }, 'bounded', 'parent-run')).resolves.toMatchObject({ status: 'succeeded' });
+    const retained = await readRetainedExecutionRunRecord('retained-run');
+    expect(retained?.state).toMatchObject({ parentRunId: 'parent-run' });
+    const [report] = await readPendingExecutionRunWorkerUpdates();
+    expect([report]).toMatchObject([
+      { sessionId: 'parent_session', parentRunId: 'parent-run', wakeParent: true, update: { workerId: 'retained-run' } },
+    ]);
+    const bridge = await createBridge();
+    try {
+      const signal = new AbortController().signal;
+      expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
+      expect(await bridge.prepareWorkerUpdates('parent_session', { signal })).toEqual([]);
+      const terminalEventId = retained?.terminalEventId;
+      if (!report || !terminalEventId) throw new Error('Expected retained completion custody');
+      await expect(acknowledgeExecutionRunWorkerUpdate(report)).resolves.toBe(true);
+      await expect(isExecutionRunTerminalDeliveredToParent({
+        runId: 'retained-run', sessionId: 'parent_session', terminalEventId,
+      })).resolves.toBe(false);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it('retains the complete large result and its public byte-size metadata', async () => {
     const result = 'é'.repeat(1_250_001);
     await retainTerminalRun(result);

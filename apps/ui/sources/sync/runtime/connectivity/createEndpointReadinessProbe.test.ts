@@ -255,6 +255,44 @@ describe('createEndpointReadinessProbe', () => {
         }
     });
 
+    it('reaches a loopback HTTP Home from an HTTPS app in Chromium instead of reporting mixed content', async () => {
+        const globalWithLocation = globalThis as unknown as { location?: { protocol?: string } };
+        const originalLocation = globalWithLocation.location;
+        try {
+            globalWithLocation.location = { protocol: 'https:' };
+            vi.stubGlobal('navigator', { userAgentData: { brands: [{ brand: 'Chromium', version: '159' }] } });
+            runtimeFetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+            const probe = createEndpointReadinessProbe({
+                endpoint: 'http://127.0.0.1:3037',
+                token: 'token-1',
+            });
+
+            await expect(probe()).resolves.toEqual(expect.objectContaining({ status: 'ready' }));
+            expect(String(runtimeFetchMock.mock.calls[0]?.[0])).toBe('http://127.0.0.1:3037/v1/auth/ping');
+        } finally {
+            globalWithLocation.location = originalLocation;
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps the mixed-content refusal for a loopback HTTP Home in WebKit, which blocks it', async () => {
+        const globalWithLocation = globalThis as unknown as { location?: { protocol?: string } };
+        const originalLocation = globalWithLocation.location;
+        try {
+            globalWithLocation.location = { protocol: 'https:' };
+            vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15' });
+
+            const probe = createEndpointReadinessProbe({ endpoint: 'http://127.0.0.1:3037', token: 'token-1' });
+
+            await expect(probe()).resolves.toEqual(expect.objectContaining({ status: 'retry_later', blockedBy: 'mixed_content' }));
+            expect(runtimeFetchMock).toHaveBeenCalledTimes(0);
+        } finally {
+            globalWithLocation.location = originalLocation;
+            vi.unstubAllGlobals();
+        }
+    });
+
     it.each([
         { name: 'tokenless', token: null, url: 'https://custom.example.test:9443/base/health' },
         { name: 'authenticated', token: 'token-1', url: 'https://custom.example.test:9443/base/v1/auth/ping' },

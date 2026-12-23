@@ -36,7 +36,7 @@ function unknown(kind: MonitorKind, context: PluginInvocationContext,
 const settled = (disposition: 'accepted' | 'ignored') => ({ kind: 'settled' as const, disposition });
 
 const readAction = (kind: MonitorKind) => ({
-    title: `Read saved ${monitorDefinitions[kind].title}`, execution: { target: 'daemon' as const },
+    title: { key: `plugins.machine.services.actions.health.${kind}`, fallback: `Read saved ${monitorDefinitions[kind].title}` }, execution: { target: 'daemon' as const },
     scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'] as const,
     dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
     inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,

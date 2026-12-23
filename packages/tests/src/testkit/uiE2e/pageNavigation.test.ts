@@ -1,9 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import type { Page, Response } from '@playwright/test';
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  gotoCommittedWithRetries,
   gotoDomContentLoadedWithPathFallback,
   gotoDomContentLoadedWithRetries,
   hasPathname,
   normalizeLoopbackBaseUrl,
+  openOwnedAppRoute,
 } from './pageNavigation';
 import * as pageNavigation from './pageNavigation';
 
@@ -14,6 +18,10 @@ type WaitForAuthenticatedHomeUiPage = Readonly<{
   url: () => string;
   waitForTimeout: (delayMs: number) => Promise<void>;
 }>;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('gotoDomContentLoadedWithRetries', () => {
   it('falls back to localhost when the requested IPv4 loopback origin refuses connections', async () => {
@@ -251,59 +259,70 @@ describe('gotoDomContentLoadedWithRetries', () => {
       gotoDomContentLoadedWithPathFallback(page as never, targetUrl, '/dev/voice-qa', 1),
     ).resolves.toBeUndefined();
   });
+
+  it('refuses a matching picker pathname on the wrong certificate origin', async () => {
+    const target = 'https://localhost:3000/new/pick/machine';
+    const timeout = new Error('page.goto: Timeout 1000ms exceeded.');
+    const page = {
+      goto: vi.fn().mockRejectedValue(timeout),
+      waitForTimeout: vi.fn(async () => {}),
+      url: () => 'https://127.0.0.1:3000/new/pick/machine',
+    };
+
+    await expect(gotoDomContentLoadedWithPathFallback(page, target, '/new/pick/machine', 1_000, { exactOrigin: true }))
+      .rejects.toBe(timeout);
+    expect(page.goto.mock.calls.map(([url]) => url)).toEqual([target]);
+  });
 });
 
 describe('gotoCommittedWithRetries', () => {
-  it('retries retryable network errors before succeeding', async () => {
-    const goto = vi
-      .fn<(_url: string, _options: { waitUntil: 'commit'; timeout: number }) => Promise<void>>()
-      .mockRejectedValueOnce(new Error('net::ERR_CONNECTION_RESET'))
-      .mockResolvedValueOnce(undefined);
-    const waitForTimeout = vi.fn(async () => {});
-
-    type PageStub = {
-      goto: typeof goto;
-      waitForTimeout: typeof waitForTimeout;
-      url: () => string;
-    };
-
-    const page: PageStub = {
-      goto,
-      waitForTimeout,
+  it('retries a certificate-bound URL on its configured origin', async () => {
+    const target = 'https://localhost:3000/home/restore/manual';
+    const accepted = { status: () => 200 };
+    const denied = { status: () => 400 };
+    const page = {
+      goto: vi.fn().mockImplementation(async (url: string) => url === target ? accepted : denied)
+        .mockRejectedValueOnce(new Error('net::ERR_NETWORK_CHANGED')),
+      waitForTimeout: vi.fn(async () => {}),
       url: () => 'about:blank',
     };
 
-    const helper = (pageNavigation as Record<string, unknown>).gotoCommittedWithRetries;
-    expect(helper).toBeTypeOf('function');
-    await expect((helper as (page: PageStub, url: string, timeoutMs?: number) => Promise<void>)(page, 'http://localhost:3000')).resolves.toBeUndefined();
+    await expect(gotoCommittedWithRetries(page, target, undefined, { exactOrigin: true })).resolves.toBe(accepted);
+    expect(page.goto.mock.calls.map(([url]) => url)).toEqual([target, target]);
+  });
 
-    expect(goto).toHaveBeenCalledTimes(2);
-    expect(waitForTimeout).toHaveBeenCalledWith(500);
+  it('returns the original response after a transient navigation failure', async () => {
+    const response = { ok: () => true, status: () => 200 } satisfies Pick<Response, 'ok' | 'status'>;
+    const page = {
+      goto: vi.fn().mockRejectedValueOnce(new Error('net::ERR_NETWORK_CHANGED')).mockResolvedValueOnce(response),
+      waitForTimeout: vi.fn(async () => {}),
+      url: () => 'about:blank',
+    };
+
+    await expect(gotoCommittedWithRetries(page, 'http://localhost:3000')).resolves.toBe(response);
+  });
+
+  it('preserves a successful same-document navigation with no response', async () => {
+    const page = {
+      goto: vi.fn(async () => null),
+      waitForTimeout: vi.fn(async () => {}),
+      url: () => 'http://localhost:3000/',
+    };
+
+    await expect(gotoCommittedWithRetries(page, 'http://localhost:3000/#ready')).resolves.toBeNull();
   });
 
   it('treats a timed-out navigation as usable once the target URL has committed', async () => {
     const targetUrl = 'http://localhost:3000/';
-    const goto = vi.fn(async () => {
-      throw new Error('page.goto: Timeout 90000ms exceeded.');
-    });
-
-    const waitForTimeout = vi.fn(async () => {});
-    type PageStub = {
-      goto: typeof goto;
-      waitForTimeout: typeof waitForTimeout;
-      url: () => string;
-    };
-
-    const page: PageStub = {
-      goto,
-      waitForTimeout,
+    const page = {
+      goto: vi.fn(async () => {
+        throw new Error('page.goto: Timeout 90000ms exceeded.');
+      }),
+      waitForTimeout: vi.fn(async () => {}),
       url: () => targetUrl,
     };
 
-    const helper = (pageNavigation as Record<string, unknown>).gotoCommittedWithRetries;
-    expect(helper).toBeTypeOf('function');
-    await expect((helper as (page: PageStub, url: string, timeoutMs?: number) => Promise<void>)(page, targetUrl)).resolves.toBeUndefined();
-    expect(goto).toHaveBeenCalledTimes(1);
+    await expect(gotoCommittedWithRetries(page, targetUrl)).resolves.toBeNull();
   });
 });
 
@@ -861,5 +880,73 @@ describe('waitForSessionActionsHomeUi', () => {
     expect(sessionsTabActivated).toBe(true);
     expect(counts.get('session-getting-started-kind-connect_machine')).toBeGreaterThanOrEqual(2);
     expect(counts.get('session-getting-started-kind-create_session')).toBeGreaterThanOrEqual(1);
+  });
+});
+
+
+describe('openOwnedAppRoute', () => {
+  const url = 'https://app.example.test/deployments/project';
+  const entryBundle = 'https://app.example.test/apps/ui/index.ts.bundle?platform=web';
+
+  function browserBoundary() {
+    const events = new EventEmitter();
+    const goto = vi.fn(async () => null);
+    const page = { goto, url: () => url, waitForTimeout: vi.fn(),
+      on: events.on.bind(events), off: events.off.bind(events) } as unknown as Page;
+    function requestFailed(requestUrl: string, errorText: string) {
+      events.emit('requestfailed', { url: () => requestUrl, failure: () => ({ errorText }) });
+    }
+    return { events, goto, page, requestFailed };
+  }
+
+  it('restarts on the App entry-bundle interruption while the first Link readiness is still pending', async () => {
+    const { events, goto, page, requestFailed } = browserBoundary();
+    const firstReadiness = Promise.withResolvers<void>();
+    const secondReadiness = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const ready = vi.fn(() => secondReadiness.promise).mockImplementationOnce(() => {
+      received.resolve();
+      return firstReadiness.promise;
+    });
+    const emit = vi.fn();
+    const opened = openOwnedAppRoute({ page, url, ready, emit });
+    await received.promise;
+    requestFailed(entryBundle, 'net::ERR_NETWORK_CHANGED');
+    secondReadiness.resolve();
+    await opened;
+    firstReadiness.resolve();
+    expect(goto).toHaveBeenCalledTimes(2);
+    expect(ready).toHaveBeenCalledTimes(2);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(events.listenerCount('requestfailed')).toBe(0);
+  });
+
+  it.each([
+    ['https://other.example.test/apps/ui/index.ts.bundle', 'net::ERR_NETWORK_CHANGED'],
+    ['https://app.example.test/v1/account/profile', 'net::ERR_NETWORK_CHANGED'],
+    [entryBundle, 'net::ERR_CONNECTION_REFUSED'],
+  ])('propagates readiness failure after an unrelated request failure (%s, %s)', async (requestUrl, errorText) => {
+    const { events, goto, page, requestFailed } = browserBoundary();
+    const failure = new Error('Selected Link did not mount');
+    const ready = async () => {
+      requestFailed(requestUrl, errorText);
+      throw failure;
+    };
+    await expect(openOwnedAppRoute({ page, url, ready })).rejects.toBe(failure);
+    expect(goto).toHaveBeenCalledTimes(1);
+    expect(events.listenerCount('requestfailed')).toBe(0);
+  });
+
+  it('surfaces a second entry-bundle interruption after one retry', async () => {
+    const { events, goto, page, requestFailed } = browserBoundary();
+    const readiness = Promise.withResolvers<void>();
+    const ready = () => {
+      requestFailed(entryBundle, 'net::ERR_NETWORK_CHANGED');
+      return readiness.promise;
+    };
+    await expect(openOwnedAppRoute({ page, url, ready, emit: vi.fn() })).rejects.toThrow('interrupted twice');
+    readiness.resolve();
+    expect(goto).toHaveBeenCalledTimes(2);
+    expect(events.listenerCount('requestfailed')).toBe(0);
   });
 });

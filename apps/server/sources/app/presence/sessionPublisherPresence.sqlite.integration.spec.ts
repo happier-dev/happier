@@ -36,7 +36,8 @@ import { blockPendingDelivery, enqueuePendingMessage, materializeNextPendingMess
 import { logger } from '@/utils/logging/log';
 import { withWebLatencyTrace } from '@/utils/webLatencyTrace';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
-import { hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { fenceExactCurrentPublisherAuthorityInTx, hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { preparePresenceTimeouts } from './timeout';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -486,6 +487,86 @@ describe("session publisher presence on SQLite", () => {
             await presence.forgetDisconnectedPublisher({ socket: successorSocket });
             await presence.forgetDisconnectedPublisher({ socket });
         }
+    });
+
+    it('keeps retained Home placement when an authorized Machine tries to register a publisher', async () => {
+        const { binding, fence } = await seed();
+        const { accountId, sessionId } = binding;
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { kind: 'home', homeId, accountId, sessionId } as const;
+        await db.session.update({ where: { id: sessionId }, data: {
+            runtimeMachineTarget: placement, encryptionMode: 'plain', publisherGeneration: 7n,
+        } });
+        const presence = createSessionPublisherPresence({ now: () => new Date(fence.getTime() + 1) });
+
+        await expect(presence.registerPublisher({
+            socket: {}, binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+        })).resolves.toEqual({ status: 'rejected', reason: 'unauthorized' });
+        await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
+            active: true, publisherGeneration: true, runtimeMachineTarget: true,
+        } })).resolves.toEqual({ active: false, publisherGeneration: 7n, runtimeMachineTarget: placement });
+    });
+
+    it('keeps the active Home publisher when another Open presents its current generation', async () => {
+        const { binding, fence } = await seed();
+        const { accountId, sessionId } = binding;
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { kind: 'home', homeId, accountId, sessionId } as const;
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'plain' } });
+        await db.session.update({ where: { id: sessionId }, data: {
+            runtimeMachineTarget: placement, encryptionMode: 'plain', publisherGeneration: 7n,
+        } });
+        const presence = createSessionPublisherPresence({ now: () => new Date(fence.getTime() + 1) });
+        const snapshot = { state: 'idle', activeCount: 0 } as const;
+        await expect(presence.registerHomePublisher({ ...placement, expectedPublisherGeneration: 7n }, snapshot))
+            .resolves.toMatchObject({ status: 'registered', publisherGeneration: 8n });
+
+        const activePublisher = { ...placement, publisherGeneration: 8n };
+        await expect(presence.registerHomePublisher({ ...placement, expectedPublisherGeneration: 8n }, snapshot))
+            .resolves.toEqual({ status: 'rejected', reason: 'contention' });
+        await expect(inTx(tx => hasExactCurrentPublisherAuthorityInTx(tx, activePublisher, accountId, sessionId,
+            undefined, { admittedWork: true })))
+            .resolves.toBe(true);
+        await expect(presence.closeHomePublisher(activePublisher, randomUUID())).resolves.toMatchObject({ status: 'closed' });
+        await expect(presence.registerHomePublisher({ ...placement, expectedPublisherGeneration: 8n }, snapshot))
+            .resolves.toMatchObject({ status: 'registered', publisherGeneration: 9n });
+        await expect(inTx(tx => hasExactCurrentPublisherAuthorityInTx(tx, activePublisher, accountId, sessionId,
+            undefined, { admittedWork: true })))
+            .resolves.toBe(false);
+    });
+
+    it('fences Home publication by the retained placement and the generation across Stop and reopen', async () => {
+        const { binding, fence } = await seed();
+        const { accountId, sessionId } = binding;
+        const homeId = await getOrCreateServerIdentityId();
+        const target = { kind: 'home', homeId, accountId, sessionId } as const;
+        const first = { ...target, publisherGeneration: 7n };
+        const activate = async (publisherGeneration: bigint, lastActiveAt: Date) => {
+            await db.session.update({ where: { id: sessionId }, data: {
+                runtimeMachineTarget: target, encryptionMode: 'plain', active: true,
+                lastActiveAt, publisherGeneration, publisherGenerationLastActiveAt: lastActiveAt,
+            } });
+        };
+        const fenceHomePublisher = (authority: typeof first) => inTx(tx =>
+            fenceExactCurrentPublisherAuthorityInTx(tx, authority, accountId, sessionId, { admittedWork: true }));
+        const carrier = () => inTx(tx => fenceExactCurrentPublisherAuthorityInTx(tx, {
+            ...binding, publisherGeneration: first.publisherGeneration,
+        }, accountId, sessionId, { admittedWork: true }));
+
+        await activate(first.publisherGeneration, fence);
+        await expect(fenceHomePublisher(first)).resolves.toBe(true);
+        await expect(carrier()).resolves.toBe(false);
+        await expect(inTx(tx => hasExactCurrentPublisherAuthorityInTx(tx, {
+            ...binding, committedFence: fence,
+        }, accountId, sessionId, undefined, { admittedWork: true }))).resolves.toBe(false);
+        await expect(fenceHomePublisher({ ...first, homeId: randomUUID() })).resolves.toBe(false);
+
+        await db.session.update({ where: { id: sessionId }, data: { active: false } });
+        await expect(fenceHomePublisher(first)).resolves.toBe(false);
+        const reopened = { ...first, publisherGeneration: 8n };
+        await activate(reopened.publisherGeneration, new Date(fence.getTime() + 1_000));
+        await expect(fenceHomePublisher(first)).resolves.toBe(false);
+        await expect(fenceHomePublisher(reopened)).resolves.toBe(true);
     });
 
     it("expires a queued current-publisher operation without running it after the held neighbor settles", async () => {

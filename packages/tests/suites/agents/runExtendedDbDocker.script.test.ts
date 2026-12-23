@@ -65,6 +65,7 @@ describe('extended-db container ownership', () => {
     { behavior: 'propagates removal failure when a batch member survives', removal: 'failed', readbackStatus: 0, survivor: true, starts: false },
     { behavior: 'propagates the removal timeout when readback is unavailable', removal: 'timeout', readbackStatus: 1, survivor: false, starts: false },
   ])('$behavior', async ({ removal, readbackStatus, survivor, starts }) => {
+    vi.stubEnv('HAPPIER_E2E_EXTENDED_DB_DOCKER_TIMEOUT_MS', removal === 'timeout' ? '45000' : undefined);
     const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
     const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
     const deadOwner = extendedDbOwnerToken(child.pid);
@@ -97,6 +98,7 @@ describe('extended-db container ownership', () => {
     const calls = vi.mocked(spawnSync).mock.calls;
     const [reclaim] = calls.filter(([command, args]) => command === 'docker' && args?.[0] === 'rm');
     expect(reclaim?.[1]).toEqual(['rm', '-f', '-v', ...orphanIds]);
+    expect(reclaim?.[2]?.timeout).toBe(removal === 'timeout' ? 45_000 : 0);
     expect(calls.find(([, args]) => args?.includes('test:db-contract'))?.[2]?.env?.HAPPIER_DB_CONTRACT_CONTAINER_ID)
       .toBe(starts ? newId : undefined);
     if (removal === 'success') {

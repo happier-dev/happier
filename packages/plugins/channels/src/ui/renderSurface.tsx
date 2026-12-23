@@ -1050,7 +1050,7 @@ function useAccountLocalConnectionPolicy(input: Readonly<{
     const execution = projectPluginActionRejectionV1(error, t);
     if (execution.status === 'error'
       && (execution.code === 'plugin_collection_cancelled' || execution.code === 'channels_connection_update_cancelled')) {
-      return { ...execution, status: 'outcomeUnknown' };
+      return { status: 'outcomeUnknown', code: execution.code, message: execution.message };
     }
     return execution;
   }, [t]);
@@ -1248,6 +1248,12 @@ function parseResourceErrorMessage(
   t: Translate,
   subject: 'binding' | 'connection' = 'connection',
 ): string {
+  if (reason === 'contractConflict') {
+    return t('plugins.channels.surface.contractConflict', 'Your Channels data is still saved, but another Happier version saved it in a format this version can’t read. This needs a fixed Happier release; updating this machine alone may not help.');
+  }
+  if (reason === 'updateRequired') {
+    return t('plugins.channels.surface.updateRequired', 'Update Happier on this machine to manage its connections.');
+  }
   if (subject === 'binding') {
     if (reason === 'contentType') {
       return t('plugins.channels.surface.bindingsResourceContentTypeInvalid', 'The binding Resource did not return JSON.');
@@ -8151,7 +8157,8 @@ function BindingEditJourney(props: Readonly<{
       expectedRevision: detail.revision,
       ...(draft.targetChanged ? { target: draft.target } : {}),
       ...(draft.audienceSelection === undefined ? {} : { audienceSelection: draft.audienceSelection }),
-      ...(draft.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
+      ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
+        ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
       allowBotSenders: draft.allowBotSenders,
       inputMode: draft.inputMode,
       inboundDebounceMs: debounceMs,
@@ -9516,7 +9523,8 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       expectedRevision: detail.revision,
       ...(target === undefined ? {} : { target }),
       ...(revokedPrincipalIds.length === 0 ? {} : { revokedPrincipalIds }),
-      ...(draft.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
+      ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
+        ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
       allowBotSenders: draft.allowBotSenders,
       inputMode: draft.inputMode,
       inboundDebounceMs: debounceMs,
@@ -14290,6 +14298,8 @@ function ConnectionsContent(props: Readonly<{
         surface="none"
         title={props.t('plugins.channels.surface.connections', 'Connections')}
         description={props.t('plugins.channels.surface.connectionsDescription', 'Apps and accounts Happier can talk through')}
+        // A lone "+" stays at the title line's end on a phone (shared section-action rule).
+        actionLayout="trailing"
         action={hasExpandedConnection || !canConnect ? undefined : (
           <IconButton
             testID="channels-connections-add"

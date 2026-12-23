@@ -1,9 +1,10 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentBackupSnapshotV1Schema, DeploymentMysqlBackupMetadataV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupSourceV1, type DeploymentEnvironmentContentV1, type DeploymentPreMigrationBackupV1, type DeploymentBackupRestoreCaptureV1, type DeploymentMysqlBackupMetadataV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupSnapshotV1Schema, DeploymentMysqlBackupMetadataV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupSourceV1, type DeploymentEnvironmentContentV1, type DeploymentPreMigrationBackupV1, type DeploymentBackupRestoreCapture, type DeploymentBackupManifest, type DeploymentMysqlBackupMetadataV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { buildResticRequestV1, RESTIC_VOLUME_SOURCE_PATH_V1, type ResticAccessV1, type ResticCommandV1, type ResticRequestV1 } from '../backups/resticExecutor.js';
 import { readResticBackupManifestV1, readResticBackupSummaryV1,
-    readResticRepositoryConfigV1, readResticRepositoryInitializationV1, readResticSnapshotsV1, type BackupManifestV1 } from '../backups/manifestV1.js';
+    readResticRepositoryConfigV1, readResticRepositoryInitializationV1, readResticSnapshotsV1 } from '../backups/manifestV1.js';
 import { backupOperationStepV1, readBackDeploymentBackupManifestV1 } from '../backups/verificationV1.js';
 
 /** Facts supplied by the canonical native execution adapter; dump bytes never cross this result. */
@@ -14,9 +15,10 @@ export type DeploymentBackupNativeResultV1 = Readonly<{ kind: 'outcome_unknown' 
     producer?: Readonly<{ exitCode: number; checksumSha256: string }>;
     stdoutChecksumSha256?: string; stdoutBytes?: number;
     mysql?: DeploymentMysqlBackupMetadataV1;
+    postgresScope?: DeploymentPostgresBackupScopeV1;
 }>;
-export type DeploymentBackupRunResultV1 = Readonly<{ kind: 'verified'; manifests: readonly BackupManifestV1[];
-    restoreCaptures?: readonly DeploymentBackupRestoreCaptureV1[] }>;
+export type DeploymentBackupRunResultV1 = Readonly<{ kind: 'verified'; manifests: readonly DeploymentBackupManifest[];
+    restoreCaptures?: readonly DeploymentBackupRestoreCapture[] }>;
 type CapturedData = NonNullable<NonNullable<DeploymentEnvironmentContentV1['template']>['data']>[number];
 export type DeploymentBackupRunInputV1 = Readonly<{
     environmentId: string; configuration: DeploymentBackupConfigurationV1; data?: readonly CapturedData[];
@@ -24,7 +26,7 @@ export type DeploymentBackupRunInputV1 = Readonly<{
     /** The admitted host publishes this run's outcome, including safety/pre-migration runs. */
     onSettled?(outcome: 'succeeded' | 'failed' | 'outcome_unknown' | 'cancelled', configRevision: number): Promise<void>;
     /** Exact database resolved by the admitted native producer, never a binding key. */
-    restoreTargets?: readonly DeploymentBackupRestoreCaptureV1['target'][];
+    restoreTargets?: readonly DeploymentBackupRestoreCapture['target'][];
     /** The pre-migration caller binds this completion to its existing receipt CAS.
      * A verified backup is not returned until its recovery capture is retained. */
     preMigrationBackup?: Readonly<Pick<DeploymentPreMigrationBackupV1, 'sourceFormat' | 'target'> & {
@@ -67,8 +69,8 @@ export async function runDeploymentBackupV1(input: DeploymentBackupRunInputV1): 
 }
 
 async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promise<DeploymentBackupRunResultV1> {
-    const manifests: BackupManifestV1[] = [], snapshots: SnapshotEvidence[] = [];
-    const restoreCaptures: DeploymentBackupRestoreCaptureV1[] = [];
+    const manifests: DeploymentBackupManifest[] = [], snapshots: SnapshotEvidence[] = [];
+    const restoreCaptures: DeploymentBackupRestoreCapture[] = [];
     const repository = { repository: input.access.repository, ...(input.access.s3 ? { s3: input.access.s3 } : {}) };
     const checkCancelled = () => { if (input.signal.aborted) refuse('cancelled', 'backup'); };
     const execute = async (command: ResticCommandV1, source?: DeploymentBackupSourceV1) => {
@@ -130,20 +132,27 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             if (mysql && (!mysql.success || !mysqlTarget || !producerChecksumSha256 || mysql.data.family !== data?.engine)) {
                 return refuse('backup_integrity_failed', 'producer');
             }
-            const manifest = mysql?.success ? { ...resticManifest, mysql: mysql.data } : resticManifest;
+            const legacyManifest = mysql?.success ? { ...resticManifest, mysql: mysql.data } : resticManifest;
+            const scope = backup.postgresScope;
+            if (scope && (data?.logicalBackup?.adapter !== 'postgres-v1' || !producerChecksumSha256 || recording)) {
+                return refuse('backup_integrity_failed', 'producer');
+            }
+            const manifest: DeploymentBackupManifest = scope && producerChecksumSha256
+                ? { ...resticManifest, schemaVersion: 2, kind: 'dump', producerChecksumSha256, postgresScope: scope }
+                : legacyManifest;
             manifests.push(manifest);
             await readBackDeploymentBackupManifestV1({ ...input, manifest });
             if (source.kind === 'volume') {
-                restoreCaptures.push({ source: manifest, sourceFormat: 'volume',
+                restoreCaptures.push({ source: legacyManifest, sourceFormat: 'volume',
                     target: { service: source.service, adapter: 'volume-v1', volume: source.volume },
                     configuration: input.configuration, repository });
             } else if (data?.logicalBackup?.adapter === 'sqlite-v1') {
-                restoreCaptures.push({ source: manifest, sourceFormat: 'sqlite',
+                restoreCaptures.push({ source: legacyManifest, sourceFormat: 'sqlite',
                     target: { service: source.service, adapter: 'sqlite-v1', path: data.logicalBackup.path! },
                     configuration: input.configuration, repository });
             } else if (mysql?.success && mysqlTarget?.adapter === 'mysql-v1' && producerChecksumSha256) {
                 const { service, adapter, database } = mysqlTarget;
-                restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256, mysql: mysql.data },
+                restoreCaptures.push({ source: { ...legacyManifest, kind: 'dump', producerChecksumSha256, mysql: mysql.data },
                     sourceFormat: 'mysqlSql', target: { service, adapter, database }, configuration: input.configuration, repository });
             } else if (data?.logicalBackup?.adapter === 'mongo-v1') {
                 const mongoTarget = input.restoreTargets?.find(target => target.service === source.service && target.adapter === 'mongo-v1');
@@ -151,7 +160,7 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
                     return refuse('backup_integrity_failed', 'producer');
                 }
                 const { service, adapter, database } = mongoTarget;
-                restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256 },
+                restoreCaptures.push({ source: { ...legacyManifest, kind: 'dump', producerChecksumSha256 },
                     sourceFormat: 'mongoArchive', target: { service, adapter, database }, configuration: input.configuration, repository });
             } else {
                 const target = recording?.target.service === source.service ? recording.target
@@ -172,7 +181,7 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
     }
     const recording = input.preMigrationBackup;
     if (recording) {
-        const capture = restoreCaptures.find((item): item is DeploymentPreMigrationBackupV1 => item.sourceFormat === 'postgresCustom' && input.configuration.sources.some(source =>
+        const capture = restoreCaptures.find((item): item is DeploymentPreMigrationBackupV1 => item.sourceFormat === 'postgresCustom' && item.source.schemaVersion === 1 && input.configuration.sources.some(source =>
             source.sourceId === item.source.sourceId && source.kind === 'dump' && source.service === recording.target.service))!;
         await recording.writeCapture(capture);
     }

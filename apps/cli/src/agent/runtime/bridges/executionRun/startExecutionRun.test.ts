@@ -1,4 +1,5 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { request } from 'node:http';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The publication fixture imports fs; load it before replacing that OS boundary.
@@ -40,12 +41,10 @@ import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSu
 import { ScmDiffSummaryProfile } from './kinds/scmDiffSummary/ScmDiffSummaryProfile';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { reloadConfiguration } from '@/configuration';
 import { listExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { finishExecutionRun } from './finishExecutionRun';
 import axios from 'axios';
-import { artifactReadResponse, artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
@@ -360,7 +359,7 @@ describe('startExecutionRun', () => {
         if (catalogStatus === 'empty' || requester) return { status: 200, data: { status: 'listed', rows: [] } };
         return catalogStatus === 'unavailable' || foreign ? { status: 403, data: {} } : { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
           key, revision: 1, content: { t: 'plain', v: key === 'role-overrides'
-            ? { key, value: { v: 1, overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: 'OWNER_REVIEW_INSTRUCTIONS' } } } }
+            ? { key, value: { v: 1, overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: roleInstructionsFromTextV1('OWNER_REVIEW_INSTRUCTIONS') } } } }
             : emptyPromptLibraryRecordV1(key) },
         })) } };
       }
@@ -453,7 +452,8 @@ describe('startExecutionRun', () => {
     } finally { await voiceAgentManager.dispose(); }
   });
 
-  it.each(['delegate', 'voice_agent'] as const)('prepares the Account Launch Profile for a no-role %s run', async intent => {
+  // Presets carry prompt behavior. Role instructions belong to the separate Role path.
+  it.each(['delegate', 'voice_agent'] as const)('uses admitted Preset prompt behavior for a no-role %s run', async intent => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
     const nativePrompts: string[] = [];
@@ -464,43 +464,13 @@ describe('startExecutionRun', () => {
     }, onWaitForTurnCompletion: async () => {} });
     const createRuntime = () => runtime;
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
-    const previousSnapshot = getActiveAccountSettingsSnapshot();
-    const credentials = bindRequesterSessionCredentialScope({
-      token: `header.${Buffer.from(JSON.stringify({ sub: 'persona-owner' })).toString('base64url')}.signature`, encryption: null,
-    }, { serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl });
-    const record = ProfileRecordV1Schema.parse({ v: 1, id: 'focused', enabled: true, secretBindings: {},
-      definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } },
-      promptStack: [{ id: 'persona', enabled: true, placement: 'system_append', ref: { kind: 'doc', artifactId: 'persona-doc' } }] });
-    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
-      settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
-    const document = { id: 'persona-doc', ownerAccountId: 'persona-owner', access: 'owner', encryptionMode: 'plain',
-      header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Persona' }),
-      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'PERSONA_INSTRUCTIONS', createdAtMs: 1, updatedAtMs: 1 }) }),
-      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    // Only Account HTTP and native Agent execution are synthetic; catalog admission,
-    // Profile/Artifact opening, prompt composition and Voice preparation remain real.
-    const readHeader = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) =>
-      artifactReadResponse(body, artifactId => artifactId === document.id ? document : null));
-    const read = vi.spyOn(axios, 'get').mockImplementation(async input => {
-      const path = new URL(String(input)).pathname;
-      if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path.endsWith('/currentness')) return { status: 200, data: {
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      if (path.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed',
-        rows: [{ id: record.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) }],
-        nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
-      if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 1 } };
-      if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
-      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
-      if (path === '/v1/artifacts') return { status: 200, data: artifactKindListResponse([]) };
-      if (path === '/v1/artifacts/persona-doc') return { status: 200, data: document };
-      throw new Error(`Unexpected Launch Profile read: ${path}`);
-    });
+    const disabledPreset = { id: 'focused', name: 'Focused', enabled: false, createdAt: 1, updatedAt: 2 };
+    const overrides = { responseOptions: 'disabled' as const };
     try {
       const started = await startExecutionRun({
         params: { sessionId: 'parent_session_1', intent, launchProfileId: 'focused',
           backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'PERSONA_RUN_TASK',
-          accountSettings: {}, promptCredentials: credentials,
+          accountSettings: { profiles: [disabledPreset] }, admittedRunPromptBehaviorOverrides: overrides,
           permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
           ioMode: intent === 'voice_agent' ? 'streaming' : 'request_response',
           ...(intent === 'voice_agent' ? { bootstrapMode: 'ready_handshake' as const } : {}),
@@ -512,17 +482,13 @@ describe('startExecutionRun', () => {
       });
       const run = runs.get(started.runId);
       expect(run?.launchProfileId).toBe('focused');
-      expect(run?.instructions).toContain('PERSONA_INSTRUCTIONS');
+      expect(run?.launch?.codingPromptBehaviorOverrides).toEqual(overrides);
       expect(run?.instructions).toContain('PERSONA_RUN_TASK');
       expect(run?.profileSourceCustody).toBeUndefined();
       if (intent === 'voice_agent') {
-        expect(nativePrompts.join('\n')).toContain('PERSONA_INSTRUCTIONS');
         expect(nativePrompts.join('\n')).toContain('PERSONA_RUN_TASK');
       }
     } finally {
-      read.mockRestore(); readHeader.mockRestore();
-      if (previousSnapshot) setActiveAccountSettingsSnapshot(previousSnapshot);
-      else clearActiveAccountSettingsSnapshot();
       await Promise.all([...controllers.values()].flatMap(controller => controller.kind === 'backend' ? [controller.backend.dispose()] : []));
       await voiceAgentManager.dispose();
     }
@@ -2240,6 +2206,115 @@ describe('startExecutionRun', () => {
       await voiceAgentManager.dispose();
     }
   });
+
+  it.runIf(process.platform === 'linux').each(['terminal', 'stop'] as const)(
+    'holds a bounded Run for its managed child and settles on %s',
+    async (outcome) => {
+      const runs = new Map<string, ExecutionRunState>();
+      const controllers = new Map<string, ExecutionRunController>();
+      const prompts: string[] = [];
+      const afterProviderTurn = Promise.withResolvers<void>();
+      const allowProviderTerminal = Promise.withResolvers<void>();
+      const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+      let socketPath: string | null = null;
+      const childJobId = 'queued-job-1';
+      const finishRun: StartExecutionRunArgs['finishRun'] = async (runId, next) => {
+        runs.set(runId, { ...runs.get(runId)!, ...next });
+      };
+      const childJobEvent = async (kind: 'register' | 'terminal'): Promise<number | null> => {
+        if (!socketPath) return null;
+        return await new Promise((resolve, reject) => {
+          const childJobRequest = request({
+            socketPath,
+            path: '/' + kind,
+            method: 'POST',
+            headers: {
+              'x-happier-child-job-id': childJobId,
+              ...(kind === 'terminal' ? {
+                'x-happier-child-job-status': 'succeeded',
+                'x-happier-child-job-log': 'journal:queued-job-1',
+              } : {}),
+            },
+          }, response => {
+            response.resume();
+            resolve(response.statusCode ?? null);
+          });
+          childJobRequest.once('error', reject);
+          childJobRequest.end();
+        });
+      };
+      try {
+        const started = await startExecutionRun({
+          params: {
+            sessionId: 'parent-session', intent: 'memory_hints',
+            backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+            instructions: 'Submit the managed child.', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          },
+          parentProvider: TEST_BACKEND_ID,
+          sendAcp: async () => {},
+          streamedTranscriptSession: null,
+          createRuntime: ({ start }) => createTestExecutionRunHostRuntime({
+            onSendPrompt: async (_id, prompt) => {
+              prompts.push(prompt);
+              if (prompts.length > 1) return;
+              const readEnvironment = start && Reflect.get(start, 'prepareHeldChildJobEnvironment');
+              if (typeof readEnvironment === 'function') {
+                const environment: Record<string, string> = await readEnvironment();
+                socketPath = environment.HAPPIER_RUN_CHILD_JOB_SOCKET ?? null;
+              }
+              await childJobEvent('register');
+            },
+            onWaitForTurnCompletion: async () => {
+              if (prompts.length === 1) {
+                afterProviderTurn.resolve();
+                await allowProviderTerminal.promise;
+              }
+            },
+          }),
+          getNowMs: () => 1,
+          budgetRegistry: null,
+          runs,
+          controllers,
+          enqueueMarkerWrite: async () => {},
+          writeActivityMarker: async () => {},
+          finishRun,
+          executeBoundedRun: args => executeBoundedBackendRun({
+            ...args, controllers, runs, sendAcp: async () => {},
+            parentProvider: TEST_BACKEND_ID, getNowMs: () => 1, boundedTimeoutMs: null, finishRun,
+          }),
+          send: async () => ({ ok: true }),
+          voiceAgentManager,
+        });
+        await afterProviderTurn.promise;
+        const controller = controllers.get(started.runId)!;
+        allowProviderTerminal.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(runs.get(started.runId)?.status).toBe('running');
+        expect(prompts).toHaveLength(1);
+        if (outcome === 'stop') {
+          await expect(stopExecutionRun({
+            runId: started.runId, runs, controllers, voiceAgentManager, getNowMs: () => 1, finishRun,
+          })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+          await controller.terminalPromise;
+          expect(prompts).toHaveLength(1);
+        } else {
+          await expect(childJobEvent('terminal')).resolves.toBe(204);
+          await controller.terminalPromise;
+          expect(prompts).toHaveLength(2);
+          expect(prompts[1]).toContain('succeeded');
+          expect(prompts[1]).toContain('journal:queued-job-1');
+        }
+      } finally {
+        allowProviderTerminal.resolve();
+        const activeRun = [...runs.values()].find(run => run.status === 'running');
+        if (activeRun) await stopExecutionRun({
+          runId: activeRun.runId, runs, controllers, voiceAgentManager, getNowMs: () => 1, finishRun,
+        });
+        await voiceAgentManager.dispose();
+      }
+    },
+  );
 
   it('streams scm_diff_summary progress while keeping summaryMarkdown buffered as final output', async () => {
     const runs = new Map<string, ExecutionRunState>();

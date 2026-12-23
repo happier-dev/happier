@@ -52,11 +52,14 @@ import { fitGithubChangedFilesPage } from './detail/fitChangedFiles.js';
 import {
   GITHUB_DETAIL_BOUNDS_V1,
   projectGithubCheckRows,
+  projectGithubChangedFileRows,
   projectGithubDetailIdentifierV1,
   projectGithubDetailWebUrlV1,
 } from './detail/projection.js';
 import {
   readGithubChangedFilesPage,
+  readGithubPullRequestComparison,
+  verifyGithubPullRequestComparisonMembership,
   readGithubPullRequestComparisonEndpoints,
   readGithubPullRequestComparisonBeforeOid,
   readGithubTimelinePage,
@@ -457,6 +460,7 @@ export async function readGithubOverview(
         pullRequestStatus: status,
         ...(capabilities === undefined ? {} : { capabilities }),
         ...(checksView === undefined ? {} : { checks: checksView }),
+        ...(read.facts?.pullRequestId ? { pullRequestId: read.facts.pullRequestId } : {}),
         requiredChecks: {
           state: requiredState,
           failingCount: countsKnown && required.length > 0 ? required.filter((row) => row.state === 'failed').length : null,
@@ -568,7 +572,7 @@ export async function listGithubChangedFiles(
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const request = parsed.data;
   if (request.filePath !== undefined && request.comparison !== undefined) return unavailable(INVALID_INPUT_FAILURE);
-  if (request.comparison === 'head' && request.continuation !== undefined) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
+  if (request.comparison !== undefined && request.comparison !== true && request.continuation !== undefined) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
   const position = resolvePage(request.continuation, request.limit);
   if (!position.ok) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
 
@@ -591,16 +595,53 @@ export async function listGithubChangedFiles(
   const binding = JSON.stringify([request.instance.instance, request.instance.binding, admitted.localRef, admitted.route]);
   const previous = frontier?.comparison;
   if (request.comparison === true && request.continuation !== undefined && (previous === undefined || previous.binding !== binding)) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
-  const captured = request.comparison !== undefined
-    ? await readGithubPullRequestComparisonEndpoints(endpointInput, dependencies)
-    : null;
-  if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
   // This route has passed Account/repository admission; the metadata read proves
   // its PR number and repository id. Caller display fields are never this fact.
   const repository = buildGithubRepositoryKey(admitted.route);
   const number = Number(admitted.entryNumber);
   if (request.comparison !== undefined && (repository === null || !Number.isSafeInteger(number) || number < 1)) return unavailable(INVALID_INPUT_FAILURE);
+  const pinnedComparison = typeof request.comparison === 'object' ? request.comparison : null;
+  // Overlap the immutable pinned comparison read with PR metadata so pinned captures avoid
+  // an extra serial GitHub round-trip; PR/membership failures discard the preloaded page.
+  const [captured, preloadedPinnedComparison] = await Promise.all([
+    request.comparison !== undefined
+      ? readGithubPullRequestComparisonEndpoints(endpointInput, dependencies)
+      : null,
+    pinnedComparison !== null
+      ? readGithubPullRequestComparison({ route: admitted.route, ...pinnedComparison }, dependencies)
+      : null,
+  ]);
+  if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
   const locator = Object.freeze({ providerId: 'github' as const, repository: repository ?? '', number });
+  if (captured?.ok && pinnedComparison !== null) {
+    const pinned = pinnedComparison;
+    const membership = await verifyGithubPullRequestComparisonMembership({
+      route: admitted.route, pinned, current: captured.value,
+    }, dependencies);
+    if (!membership.ok) return unavailable(toTriageFailure(membership.failure));
+    if (!membership.value) return unavailable({ class: 'unsupportedContract', code: 'github_comparison_membership_mismatch' });
+    const comparison = preloadedPinnedComparison!;
+    if (!comparison.ok) return unavailable(toTriageFailure(comparison.failure));
+    const { beforeOid, files } = comparison.value;
+    if (!Array.isArray(files)) return unavailable({ class: 'unsupportedContract', code: 'github_comparison_files_unavailable' });
+    const page = projectGithubChangedFileRows(files, GITHUB_DETAIL_BOUNDS_V1, true);
+    // Compare returns at most 300 files. A full provider page cannot attest that no files were omitted.
+    const providerLimitReached = files.length >= 300;
+    const reasons = [
+      ...(providerLimitReached ? ['provider_file_limit'] : []),
+      ...(page.omittedRowCount || page.projectionTruncated ? ['omitted_rows'] : []),
+    ];
+    return fitGithubChangedFilesPage({
+      kind: 'changedFiles', ...page,
+      comparison: { ...pinned, beforeOid, locator, title: captured.value.title,
+        ...(captured.value.url === undefined ? {} : { url: captured.value.url }),
+        totalFileCount: files.length, enumeratedFileCount: files.length, freshness: 'current',
+        inventory: reasons.length === 0 ? 'complete' : 'incomplete',
+        content: page.rows.every(row => row.evidence?.state === 'available') ? 'complete' : 'incomplete',
+        reasons,
+      },
+    }, request.limit);
+  }
   if (captured?.ok && request.comparison === 'head') {
     return Object.freeze({ kind: 'pullRequestHead', locator, headOid: captured.value.headOid });
   }

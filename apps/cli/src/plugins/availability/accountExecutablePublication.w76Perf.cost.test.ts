@@ -11,10 +11,11 @@ const probe = vi.hoisted(() => ({
   postInFlight: 0,
   maxPostInFlight: 0,
   postedContributions: [] as string[],
+  readsOverride: null as Map<string, unknown> | null,
 }));
 
 vi.mock("./accountReads", () => ({
-  readNamedAccountPluginIntentReads: vi.fn(async () => new Map([
+  readNamedAccountPluginIntentReads: vi.fn(async () => probe.readsOverride ?? new Map([
     ["org.example.widget", {
       hostingCapability: { enabled: true },
       intent: { enabled: true, offlineUiHosting: "enabled" },
@@ -114,6 +115,117 @@ describe("W76 Plugin availability account executable publication concurrency cos
       expect(probe.postedContributions.sort()).toEqual(["surface-1", "surface-2", "surface-3", "surface-4"]);
       expect(probe.maxPostInFlight).toBe(4);
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("W21: overlaps publication across multiple installed plugins and artifact graphs while isolating failures", async () => {
+    const root = await mkdtemp(join(tmpdir(), "w21-acct-exec-multi-"));
+    try {
+      const makeArtifact = async (pluginId: string, artifactId: string, html: string) => {
+        const pluginRoot = join(root, pluginId);
+        const relPath = `hosted-web/${artifactId}/index.html`;
+        await mkdir(join(pluginRoot, "dist", "happier-plugin-ui", "hosted-web", artifactId), { recursive: true });
+        const content = new TextEncoder().encode(html);
+        await writeFile(join(pluginRoot, "dist", "happier-plugin-ui", relPath), content);
+        const fileDigest = computePluginUiArtifactSha256DigestV1(content);
+        const setDigest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: relPath, bytes: content }]);
+        return {
+          pluginRoot,
+          artifact: {
+            graph: {
+              artifactId,
+              tier: "hostedWeb" as const,
+              entry: relPath,
+              files: [{ relativePath: relPath, digest: fileDigest, byteSize: content.byteLength }],
+              digest: setDigest,
+              builtWith: { staging: "staticDirectory" as const },
+              hostUiApiRange: "^1.0.0",
+            },
+            slots: [{
+              contributionId: `${pluginId.replace(/\./g, "-")}-${artifactId}`,
+              artifactId,
+              tier: "hostedWeb" as const,
+              platform: "web" as const,
+              artifactDigest: setDigest,
+              hostUiApiRange: "^1.0.0",
+            }],
+          },
+        };
+      };
+
+      const p1a = await makeArtifact("org.example.one", "art-a", "<html>1a</html>");
+      const p1b = await makeArtifact("org.example.one", "art-b", "<html>1b</html>");
+      const p2a = await makeArtifact("org.example.two", "art-a", "<html>2a</html>");
+      const p3a = await makeArtifact("org.example.three", "art-a", "<html>3a</html>");
+      const brokenRoot = join(root, "org.example.broken");
+      await mkdir(brokenRoot, { recursive: true });
+
+      const digest = "b".repeat(64);
+      probe.readsOverride = new Map([
+        "org.example.one",
+        "org.example.two",
+        "org.example.three",
+        "org.example.broken",
+      ].map((pluginId) => [pluginId, {
+        hostingCapability: { enabled: true },
+        intent: { enabled: true, offlineUiHosting: "enabled" },
+        release: { ref: { pluginId, version: "1.0.0" }, archiveDigestSha256: digest },
+        uiArtifacts: [],
+      }]));
+      probe.postInFlight = 0;
+      probe.maxPostInFlight = 0;
+      probe.postedContributions = [];
+
+      await publishInstalledAccountExecutables(
+        {
+          credentials: { token: "t", encryption: { type: "legacy", secret: new Uint8Array(32) } },
+          serverUrl: "https://home.example.test",
+          signal: new AbortController().signal,
+        },
+        [
+          {
+            installedRoot: brokenRoot,
+            release: { ref: { pluginId: "org.example.broken", version: "1.0.0" }, archiveDigestSha256: digest },
+            artifacts: [{
+              graph: {
+                ...p1a.artifact.graph,
+                artifactId: "missing-file",
+                files: [{ relativePath: "does-not-exist/index.html", digest: "c".repeat(64), byteSize: 10 }],
+              },
+              slots: [{ ...p1a.artifact.slots[0]!, contributionId: "org-example-broken-missing-file", artifactId: "missing-file" }],
+            }],
+          },
+          {
+            installedRoot: p1a.pluginRoot,
+            release: { ref: { pluginId: "org.example.one", version: "1.0.0" }, archiveDigestSha256: digest },
+            artifacts: [p1a.artifact, p1b.artifact],
+          },
+          {
+            installedRoot: p2a.pluginRoot,
+            release: { ref: { pluginId: "org.example.two", version: "1.0.0" }, archiveDigestSha256: digest },
+            artifacts: [p2a.artifact],
+          },
+          {
+            installedRoot: p3a.pluginRoot,
+            release: { ref: { pluginId: "org.example.three", version: "1.0.0" }, archiveDigestSha256: digest },
+            artifacts: [p3a.artifact],
+          },
+        ],
+      );
+
+      expect(probe.postedContributions).toHaveLength(4);
+      expect(probe.postedContributions).toEqual(expect.arrayContaining([
+        "org-example-one-art-a",
+        "org-example-one-art-b",
+        "org-example-two-art-a",
+        "org-example-three-art-a",
+      ]));
+      // RED: outer for-of loops over sources & source.artifacts ran 1 artifact at a time (maxPostInFlight === 1).
+      // GREEN: all 4 eligible (plugin, artifact) publications overlap concurrently.
+      expect(probe.maxPostInFlight).toBeGreaterThanOrEqual(4);
+    } finally {
+      probe.readsOverride = null;
       await rm(root, { recursive: true, force: true });
     }
   });

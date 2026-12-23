@@ -10,6 +10,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, type TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 
 const LABEL_ID = 'restore-pairing-link-label';
 
@@ -126,7 +127,8 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
             accessibilityLabel={fieldLabel}
             accessibilityLabelledBy={embedded || hostTitled ? undefined : LABEL_ID}
             accessibilityHint={description}
-            placeholder={props.placeholder ?? t('connect.pairingLinkPlaceholder')}
+            // The link's shape (lab CN_PASTE), in this app's own scheme, rather than the step's title again.
+            placeholder={props.placeholder ?? t('connect.pairingLinkShapePlaceholder', { scheme: resolveAppUrlScheme() })}
             value={link}
             onChangeText={(next) => {
                 setLink(next);

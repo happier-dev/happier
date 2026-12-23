@@ -6,7 +6,7 @@ import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnviro
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
-import type { DeploymentEnvironmentCreateAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import type { DeploymentEnvironmentCreateAdmissionInputV1, DeploymentHostedEnvironmentCreateInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1,
@@ -26,7 +26,6 @@ import { type DeploymentBindingsSetStorageInputV1, type DeploymentEnvironmentUpd
 import { environmentSecretBindingInstallationsV1, projectEnvironmentSecretBindingRequiredUsesV1,
     readDeploymentEnvironmentArtifactV1,
     selectEnvironmentSecretCapturePurposesV1, type EnvironmentSecretRequiredUsesProjectionV1 } from '@happier-dev/deployments';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretResourcesForAccountInTx, validateSavedSecretResourceReferenceCapturesV1,
     readSavedSecretResourcesForPrincipalInTx, publishSavedSecretUsageChangesInTx,
@@ -42,7 +41,7 @@ import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     canAdmitHostedDeployment, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -60,6 +59,44 @@ import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/arti
 import { admitHostedAnalyticsActivationInTx } from './hostedAnalyticsAdmission';
 
 export type DeploymentEnvironmentRow = NonNullable<Awaited<ReturnType<Tx['deploymentEnvironment']['findUnique']>>>;
+export type DeploymentEnvironmentHeaderRow = Pick<
+    DeploymentEnvironmentRow,
+    | 'id' | 'projectSourceId' | 'createdByAccountId' | 'revision' | 'protection' | 'purpose'
+    | 'previewTemplateEnvironmentId' | 'previewRepositoryId' | 'previewPullRequestId'
+    | 'previewTargetLinkId' | 'previewCompanionOfEnvironmentId' | 'deployerMode'
+    | 'dataEditorMode' | 'dataAgentAccess' | 'controllerMachineId' | 'buildMachineId'
+    | 'edgeMachineId' | 'telemetryMachineId' | 'telemetryEventsEnabled' | 'runtimeTargetLinkId'
+    | 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'
+    | 'createdAt' | 'updatedAt' | 'deletedAt'
+>;
+export const DEPLOYMENT_ENVIRONMENT_HEADER_SELECT = {
+    id: true,
+    projectSourceId: true,
+    createdByAccountId: true,
+    revision: true,
+    protection: true,
+    purpose: true,
+    previewTemplateEnvironmentId: true,
+    previewRepositoryId: true,
+    previewPullRequestId: true,
+    previewTargetLinkId: true,
+    previewCompanionOfEnvironmentId: true,
+    deployerMode: true,
+    dataEditorMode: true,
+    dataAgentAccess: true,
+    controllerMachineId: true,
+    buildMachineId: true,
+    edgeMachineId: true,
+    telemetryMachineId: true,
+    telemetryEventsEnabled: true,
+    runtimeTargetLinkId: true,
+    contentArtifactId: true,
+    contentHeaderVersion: true,
+    contentBodyVersion: true,
+    createdAt: true,
+    updatedAt: true,
+    deletedAt: true,
+} as const satisfies Prisma.DeploymentEnvironmentSelect;
 export type AdmittedDeploymentEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>, { ok: true }>;
 
 /** A refused first link must unwind the enclosing Environment transaction. */
@@ -145,7 +182,7 @@ export function canManageDeploymentEnvironmentBindings(admission: DeploymentSour
     return (admission.canManage || admittedBindingsManagement === true) && !row.deletedAt;
 }
 
-export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow & Readonly<{
+export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentHeaderRow & Readonly<{
     principals?: readonly DeploymentEnvironmentPrincipalRow[];
     previewCompanionOfEnvironment?: Readonly<{ previewTemplateEnvironmentId: string | null }> | null;
 }>, serverId: string, admission: DeploymentSourceAdmission, admittedBindingsManagement?: true,
@@ -538,10 +575,9 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
 ) {
     await lockPostgresRepeatKeyInTx(tx, environmentCreationRepeatKey(actorAccountId, input.requestKey));
     const digest = environmentCreationIntentDigest(input);
-    if (!('contentArtifactId' in input)) return createDeploymentEnvironmentForSourceInTx(tx, actorAccountId, input, authentication, digest);
-    const { newProject, projectSourceId, ...prepared } = input;
+    const { newProject, projectSourceId, ...rest } = input;
     if (!newProject) return projectSourceId ? createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
-        { ...prepared, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
+        { ...rest, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
     const projectRequestKey = `projects.sources.create:${actorAccountId}:${newProject.requestKey}`;
     await lockPostgresRepeatKeyInTx(tx, projectRequestKey);
     const now = await readTransactionDatabaseTime(tx);
@@ -549,7 +585,7 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const created = await createProjectSourceInTx(tx, actorAccountId, { ...newProject, serverId: input.serverId }, authentication);
     if (!created.ok) return deploymentFailure(created.error === 'source_conflict' ? 'deployment_conflict' : 'deployment_access_denied');
     const result = await createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
-        { ...prepared, projectSourceId: created.source.id }, authentication, digest);
+        { ...rest, projectSourceId: created.source.id }, authentication, digest);
     // The same transaction owns both records. A refused Environment must not leave an orphan Project.
     if (!result.ok) throw new DeploymentEnvironmentCreationError(result);
     if (!projectExisted && !result.replayed) {
@@ -560,7 +596,8 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
 
 async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: string,
     request: (Omit<DeploymentEnvironmentCreateStorageInputV1, 'projectSourceId' | 'newProject'>
-        & { projectSourceId: string }) | Exclude<DeploymentEnvironmentCreateAdmissionInputV1, DeploymentEnvironmentCreateStorageInputV1>,
+        & { projectSourceId: string }) | (Omit<DeploymentHostedEnvironmentCreateInputV1, 'projectSourceId' | 'newProject'>
+        & { projectSourceId: string }),
     authentication: DeploymentAuthentication, digest: string,
 ) {
     const prepared = 'contentArtifactId' in request ? request : undefined;
@@ -1151,14 +1188,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const readEnvCandidate = !preloaded?.candidateContent;
     const readEnvPrevious = !sameEnvRef && !preloaded?.previousContent;
     const batchReads: PlainDeploymentContentReadInput<unknown>[] = [];
-    const linkCandidateIndex = readLinkPair ? batchReads.push({
-        owner: loaded.admission.owner, reference: linkCandidate!, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-        open: readDeploymentTargetLinkArtifactV1,
-    }) - 1 : -1;
-    const linkPreviousIndex = readLinkPair ? batchReads.push({
-        owner: loaded.admission.owner, reference: link!, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-        open: readDeploymentTargetLinkArtifactV1,
-    }) - 1 : -1;
+    const linkCandidateIndex = readLinkPair
+        ? batchReads.push(plainDeploymentTargetLinkReadInput(loaded.admission.owner, linkCandidate!)) - 1 : -1;
+    const linkPreviousIndex = readLinkPair
+        ? batchReads.push(plainDeploymentTargetLinkReadInput(loaded.admission.owner, link!)) - 1 : -1;
     const envCandidateIndex = readEnvCandidate ? batchReads.push({
         owner: loaded.admission.owner, reference: input, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
         open: readDeploymentEnvironmentArtifactV1,

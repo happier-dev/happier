@@ -328,7 +328,6 @@ export const POSTHOG_PLUGIN = definePlugin({
                     defaultModeId: POSTHOG_PERSONAL_API_KEY_MODE_ID,
                     modes: [{
                         id: POSTHOG_PERSONAL_API_KEY_MODE_ID,
-                        browserReachability: 'unreachable',
                         kind: 'manual',
                         apiKey: true,
                         setup: {

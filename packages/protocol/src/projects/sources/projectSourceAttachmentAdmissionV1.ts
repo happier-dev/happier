@@ -2,10 +2,11 @@ import type { z } from '../../zodRuntimePolicy.js';
 import type { PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePublicationPatchV1,
-  type ProjectSourcesUpdateInputV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1, type ProjectDesignSystemAttachmentV1 } from './projectSourceV1.js';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
+  type ProjectSourcesUpdateInputV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1 } from './projectSourceV1.js';
+import { CREW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
+import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 
 export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
   signal?: AbortSignal;
@@ -13,7 +14,7 @@ export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
   projectSourcePatch?: ProjectSourcePublicationPatchV1;
   bodyVersion?: number;
 }>;
-export type SourceArtifactRefV1 = (PromptArtifactRefV1 | ProjectDesignSystemAttachmentV1['ref']) & Readonly<{ serverId: string }>;
+export type SourceArtifactRefV1 = (PromptArtifactRefV1 | Exclude<SourceAttachmentV1, { purpose: 'context' }>['ref']) & Readonly<{ serverId: string }>;
 
 /** A Source owner or audience edit is what changes who reads the Source's content. */
 export function changesProjectSourceAudienceV1(input: Readonly<{ patch: Readonly<{ owner?: unknown; audience?: unknown }> }>): boolean {
@@ -27,6 +28,7 @@ export function isProjectSourceAttachmentKindV1(
   if (!header || typeof header !== 'object') return false;
   const kind: unknown = Reflect.get(header, 'kind');
   if (purpose === 'design_system') return refKind === 'design_system' && kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1;
+  if (purpose === 'crew') return refKind === 'crew' && kind === CREW_ARTIFACT_KIND_V1;
   if (purpose === 'onboarding_task') return refKind === 'doc' && kind === 'prompt_doc.v2';
   if (purpose === 'setup') return refKind === 'doc' && kind === PROJECT_SETUP_ARTIFACT_KIND_V1;
   if (purpose === 'dashboard') return refKind === 'doc' && kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -66,9 +68,11 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
 export async function prepareProjectSourceUpdateV1(input: Readonly<{
   input: ProjectSourcesUpdateInputV1;
   signal?: AbortSignal;
+  openedSource?: ProjectSourceV1;
   readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
   readArtifact: Parameters<typeof admitProjectSourceAttachmentV1>[0]['readArtifact'];
-}>): Promise<Readonly<{ ok: true }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
+  prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1): Promise<DeploymentArtifactContentReferenceV1 | null | undefined>;
+}>): Promise<Readonly<{ ok: true; telemetryCollectorGrant?: DeploymentArtifactContentReferenceV1 | null }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
   const { patch, serverId, sourceId } = input.input;
   const intent = patch.attachment;
   const publicationPatch: ProjectSourcePublicationPatchV1 = {
@@ -81,10 +85,14 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
   if (intent?.kind === 'attach' && intent.attachment.purpose === 'setup') setup = intent.attachment;
   else if (changesProjectSourceAudienceV1(input.input)) {
     input.signal?.throwIfAborted();
-    const current = await input.readSource();
-    input.signal?.throwIfAborted();
-    if (!current.ok) return current;
-    setup = current.source.attachments?.find(attachment => attachment.purpose === 'setup');
+    let source = input.openedSource;
+    if (!source || source.id !== sourceId || source.revision !== input.input.expectedRevision) {
+      const current = await input.readSource();
+      input.signal?.throwIfAborted();
+      if (!current.ok) return current;
+      source = current.source;
+    }
+    setup = source.attachments?.find(attachment => attachment.purpose === 'setup');
     if (setup && intent?.kind === 'detach' && intent.purpose === 'setup'
       && setup.ref.artifactId === intent.ref.artifactId && setup.ref.kind === intent.ref.kind
       && (setup.ref.serverId ?? serverId) === (intent.ref.serverId ?? serverId)) setup = undefined;
@@ -95,8 +103,18 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
     if (!admission.ok) return admission;
   }
   if (intent?.kind === 'attach' && intent.attachment.purpose !== 'setup') {
-    return admitProjectSourceAttachmentV1({ attachment: intent.attachment, sourceServerId: serverId,
+    const admission = await admitProjectSourceAttachmentV1({ attachment: intent.attachment, sourceServerId: serverId,
       signal: input.signal, readArtifact: input.readArtifact });
+    if (!admission.ok) return admission;
+  }
+  if (changesProjectSourceAudienceV1(input.input) && input.prepareTelemetryCollectorGrant) {
+    try {
+      const grant = await input.prepareTelemetryCollectorGrant(input.input);
+      if (grant !== undefined) return { ok: true, telemetryCollectorGrant: grant };
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? { ok: false, error: 'artifact_unavailable' };
+    }
   }
   return { ok: true };
 }

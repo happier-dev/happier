@@ -53,6 +53,12 @@ describe('sessionListRowFacts render isolation', () => {
         groupProjectByGroupKey: new Map(),
       } as any,
       agentSwitchingByServerId: {},
+      pinnedSessionKeys: new Set<string>(),
+      nativeContextMenuRowId: null,
+      draggedTreeRowId: null,
+      webPointerDragActive: false,
+      sessionTags: {},
+      attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
       selection: { sessionId: null, serverId: null, unscopedSelectionIsUnique: true },
     });
 
@@ -115,6 +121,12 @@ describe('sessionListRowFacts render isolation', () => {
         groupProjectByGroupKey: new Map(),
       } as any,
       agentSwitchingByServerId: {},
+      pinnedSessionKeys: new Set<string>(),
+      nativeContextMenuRowId: null,
+      draggedTreeRowId: null,
+      webPointerDragActive: false,
+      sessionTags: {},
+      attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
       selection: { sessionId: 'other', serverId: 's1', unscopedSelectionIsUnique: true },
     };
 

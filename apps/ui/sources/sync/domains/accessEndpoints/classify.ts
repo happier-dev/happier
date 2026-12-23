@@ -1,3 +1,5 @@
+import { isLoopbackHostname as isPotentiallyTrustworthyLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+
 import {
     isLocalishHostname,
     isLoopbackHostname,
@@ -49,6 +51,16 @@ export function classifyAccessEndpointReachability(httpBaseUrl: string): AccessE
     }
 }
 
+/**
+ * Chromium lets an HTTPS page call a loopback host over HTTP (fetch and WebSocket); WebKit blocks
+ * both as mixed content (measured on Chromium 159 and WebKit 27.2). Only Chromium exposes
+ * `navigator.userAgentData`, so every other engine keeps the mixed-content refusal.
+ */
+function engineAllowsLoopbackHttpFromHttps(): boolean {
+    const nav = (globalThis as { navigator?: { userAgentData?: unknown } }).navigator;
+    return nav?.userAgentData != null;
+}
+
 export function classifyAccessEndpointHostedHttpsCompatibility(params: Readonly<{
     httpBaseUrl: string;
     clientContext?: AccessEndpointClientContext | string;
@@ -58,7 +70,10 @@ export function classifyAccessEndpointHostedHttpsCompatibility(params: Readonly<
     try {
         const url = new URL(params.httpBaseUrl);
         if (url.protocol === 'https:') return 'compatible';
-        if (url.protocol === 'http:') return 'mixed-content-blocked';
+        if (url.protocol === 'http:') {
+            return isPotentiallyTrustworthyLoopbackHostname(url.hostname) && engineAllowsLoopbackHttpFromHttps()
+                ? 'compatible' : 'mixed-content-blocked';
+        }
         return 'requires-configuration';
     } catch {
         return 'unknown';

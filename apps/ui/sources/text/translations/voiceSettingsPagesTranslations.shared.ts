@@ -23,6 +23,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       noMinutesMeta: string;
       addMinutes: string;
       stoppedAtZero: string;
+      monthlySessionLimitReached: (params: { date: string }) => string;
       remainingOnPlan: (params: { minutes: number; plan: string }) => string;
       remaining: (params: { minutes: number }) => string;
       managed: string;
@@ -366,6 +367,7 @@ export const en: VoiceSettingsPagesCopy = {
       noMinutesMeta: 'No minutes',
       addMinutes: 'Add minutes',
       stoppedAtZero: 'Stopped at 0, nothing billed. Or switch to your own stack.',
+      monthlySessionLimitReached: ({ date }) => `Monthly conversation limit reached. Resets ${date}.`,
       remainingOnPlan: ({ minutes, plan }) => `${minutes} min of Happier Voice remaining on ${plan}`,
       remaining: ({ minutes }) => `${minutes} min of Happier Voice remaining`,
       managed: 'Managed by Happier',

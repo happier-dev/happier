@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
@@ -18,6 +19,8 @@ import {
     PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
     PrivateProvisionBrokerArmWithdrawalV1Schema,
+    PrivateProvisionBrokerFundingRequestV1Schema,
+    PrivateProvisionBrokerFundingTermsV1Schema,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
@@ -28,12 +31,13 @@ import {
     verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerArmWithdrawalReceiptV1,
+    type PrivateProvisionBrokerFundingRequestV1,
     type PrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
-import type { PrivateProvisionArm } from './privateProvisionBrokerStore';
+import { isProviderRefusedProvisionResult, privateProvisionErasureCleanupOutcomeSchema, type PrivateProvisionArm } from './privateProvisionBrokerStore';
 import {
     completePrivateProvisionBrokerOperation,
     provisionPrivateProvisionBrokerOperation,
@@ -48,6 +52,7 @@ const withdrawalRequestSchema = z.strictObject({ withdrawal: PrivateProvisionBro
 const requestSchema = z.union([armRequestSchema, withdrawalRequestSchema]);
 const operationRequestSchema = z.union([
     PrivateProvisionBrokerOperationRequestV1Schema,
+    PrivateProvisionBrokerFundingRequestV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
 ]);
@@ -183,11 +188,15 @@ async function verifyStoredProvisionReceipt(result: unknown, arm: PrivateProvisi
     return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, arm) ? stored.data : null;
 }
 
-function exactProvisionRequest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1): boolean {
+function readExactProvisionSchedule(
+    arm: PrivateProvisionBrokerArmV1,
+    request: PrivateProvisionBrokerOperationRequestV1 | PrivateProvisionBrokerFundingRequestV1,
+) {
+    const schedule = arm.trigger.schedule;
+    if (schedule.kind !== 'once' || request.occurrence.kind !== 'schedule') return null;
     return request.brokerId === arm.brokerId && request.armId === arm.armId && request.operationId === arm.operationId
         && request.triggerId === arm.triggerId && request.runId === arm.runId && request.managedId === arm.managedId
-        && arm.trigger.schedule.kind === 'once' && request.occurrence.kind === 'schedule'
-        && request.occurrence.scheduledFor === arm.trigger.schedule.scheduledAt;
+        && request.occurrence.scheduledFor === schedule.scheduledAt ? schedule : null;
 }
 
 function exactOperationCorrelation(arm: PrivateProvisionBrokerArmV1, input: Readonly<{
@@ -210,6 +219,7 @@ function operationDigest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvi
         triggerId: arm.triggerId,
         occurrence: request.occurrence,
         providerLaunchDigest: arm.launchDigest,
+        leaseExpiresAt: request.leaseExpiresAt,
         reservation: fundingGrant,
     }))}`;
 }
@@ -238,25 +248,25 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             const arm = parsed.data.arm;
             if (arm.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
             if (arm.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-            const enrollment = await settings.store.readEnrollment({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-                .catch(() => null);
-            if (enrollment === null) return reply.code(503).send(brokerUncertain());
+            const fundingAdmission = await settings.store.readFundingAdmission({
+                brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId, providerId: 'e2b',
+            }).catch(() => null);
+            if (fundingAdmission === null) return reply.code(503).send(brokerUncertain());
+            const enrollment = fundingAdmission?.enrollment;
             if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
                 || !matchesBrokerKey(enrollment, settings.key)
                 || arm.envelope.keyId !== settings.key.keyId
                 || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
                 return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
             }
-            const fundingGrant = await settings.store.readFundingGrant({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-                .catch(() => null);
-            if (fundingGrant === null) return reply.code(503).send(brokerUncertain());
+            const fundingGrant = fundingAdmission.fundingGrant;
             if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId
                 || !await openFundedEscrow({ arm, key: settings.key, fundingGrant })) {
                 return reply.code(400).send(brokerUnavailable());
             }
-            const poolCredential = await settings.store.readProviderCredential(settings.brokerId, 'e2b')
-                .then(credential => openPrivateProvisionBrokerE2bPoolCredential(settings.key, settings.brokerId, credential))
-                .catch(() => undefined);
+            const poolCredential = await openPrivateProvisionBrokerE2bPoolCredential(
+                settings.key, settings.brokerId, fundingAdmission.providerCredential,
+            ).catch(() => undefined);
             if (poolCredential === undefined) return reply.code(503).send(brokerUncertain());
             if (!poolCredential) return reply.code(400).send(brokerUnavailable());
             const pinned = await settings.store.pinVerifiedArm({
@@ -277,16 +287,14 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const withdrawal = parsed.data.withdrawal;
         if (withdrawal.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
         if (withdrawal.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-        const current = await settings.store.readPinnedArm({ brokerId: settings.brokerId, armId: withdrawal.armId }).catch(() => null);
+        const current = await settings.store.readProvisionAdmission({ brokerId: settings.brokerId, armId: withdrawal.armId }).catch(() => null);
         if (current === null) return reply.code(503).send(brokerUncertain());
         if (!current || current.arm.homeId !== withdrawal.homeId || current.arm.accountId !== withdrawal.accountId
             || current.arm.automationId !== withdrawal.automationId || current.arm.templateVersion !== withdrawal.templateVersion
             || current.arm.triggerId !== withdrawal.triggerId) return reply.code(403).send(brokerUnavailable());
         const arm = parsePinnedArm(current.arm.serializedArm);
         if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
-        const enrollment = await settings.store.readEnrollment({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-            .catch(() => null);
-        if (enrollment === null) return reply.code(503).send(brokerUncertain());
+        const enrollment = current.enrollment;
         if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
             || !matchesBrokerKey(enrollment, settings.key)
             || !await verifiesWithdrawal(withdrawal, enrollment.accountSigningPublicKey)) {
@@ -312,23 +320,52 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const authenticatedHome = settings.authenticatedHome(request);
         if (!authenticatedHome) return reply.code(403).send(brokerUnavailable());
         const selector = { brokerId: settings.brokerId, armId: operation.armId };
-        const admission = operation.operation === 'managed.provision'
+        const isProvisionAdmission = operation.operation === 'managed.provision' || operation.operation === 'managed.provision.funding';
+        const admission = isProvisionAdmission
             ? await settings.store.readProvisionAdmission(selector).catch(() => null)
             : undefined;
-        const current = operation.operation === 'managed.provision'
+        const current = isProvisionAdmission
             ? admission
             : await settings.store.readPinnedArm(selector).catch(() => null);
         if (current === null) return reply.code(503).send(brokerUncertain());
         if (!current) return reply.code(409).send(brokerUnavailable());
         if (current.arm.homeId !== authenticatedHome) return reply.code(403).send(brokerUnavailable());
-        const arm = parsePinnedArm(current.arm.serializedArm);
-        if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
+        if (isProvisionAdmission && current.withdrawn) return reply.code(403).send(brokerUnavailable());
 
-        if (operation.operation !== 'managed.provision') {
-            if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
+        if (operation.operation !== 'managed.provision' && operation.operation !== 'managed.provision.funding') {
+            const erasureAccountId = operation.operation === 'managed.lifecycle' ? operation.erasureAccountId : undefined;
+            if (erasureAccountId !== undefined && current.arm.accountId !== erasureAccountId) {
+                return reply.code(403).send(brokerUnavailable());
+            }
             const persisted = await settings.store.readProvisionOperation({ brokerId: settings.brokerId, operationId: operation.operationId })
                 .catch(() => null);
             if (persisted === null) return reply.code(503).send(brokerUncertain());
+            if (erasureAccountId !== undefined) {
+                const cleaned = privateProvisionErasureCleanupOutcomeSchema.safeParse(persisted?.result);
+                if (persisted && cleaned.success) {
+                    if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
+                        || persisted.arm.armId !== current.arm.armId || cleaned.data.runId !== operation.runId
+                        || cleaned.data.managedId !== operation.managedId) return reply.code(403).send(brokerUnavailable());
+                    return { state: 'cleaned' };
+                }
+                if (persisted && isProviderRefusedProvisionResult(persisted.result)) {
+                    if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
+                        || persisted.arm.armId !== current.arm.armId) return reply.code(403).send(brokerUnavailable());
+                    // The provider refused this create, so nothing exists to clean, and Account close may have shredded the arm.
+                    return { state: 'cleaned' };
+                }
+                if (!persisted && current.withdrawn && current.arm.serializedArm === '') {
+                    // An admitted arm answers only for its own recorded operation, matched above.
+                    const admitted = await settings.store.hasArmOperation(current.arm).catch(() => null);
+                    if (admitted === null) return reply.code(503).send(brokerUncertain());
+                    if (admitted) return reply.code(403).send(brokerUnavailable());
+                    // The Account-close owner already shredded this never-admitted arm under its admission lock.
+                    return { state: 'cleaned' };
+                }
+            }
+            const arm = parsePinnedArm(current.arm.serializedArm);
+            if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
+            if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
             if (persisted === undefined && operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
                 try {
                     // Withdrawal shares the provision admission lock, so no late request can allocate after it.
@@ -360,7 +397,8 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                             signal: abort.signal,
                             fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                         });
-                    } catch {
+                    } catch (error) {
+                        if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
                         return reply.code(503).send(brokerUncertain());
                     }
                     if (!completed) return reply.code(409).send(brokerUnavailable());
@@ -384,24 +422,38 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 } catch {
                     return reply.code(503).send(brokerUncertain());
                 }
+                if (lifecycle?.state === 'cleaned' && erasureAccountId !== undefined) {
+                    const recorded = await settings.store.settleErasureCleanup({
+                        operationId: persisted.operationId,
+                        arm: persisted.arm,
+                        outcome: { state: 'cleaned', runId: arm.runId, managedId: arm.managedId },
+                    }).catch(() => false);
+                    return recorded ? { state: 'cleaned' } : reply.code(503).send(brokerUncertain());
+                }
                 return lifecycle ? lifecycle : reply.code(409).send(brokerUnavailable());
             } finally {
                 abort.dispose();
             }
         }
 
-        if (current.withdrawn) return reply.code(403).send(brokerUnavailable());
-        if (!exactProvisionRequest(arm, operation)) return reply.code(403).send(brokerUnavailable());
-        if (Date.now() < arm.trigger.schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
+        const arm = parsePinnedArm(current.arm.serializedArm);
+        if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
+        const schedule = readExactProvisionSchedule(arm, operation);
+        if (!schedule) return reply.code(403).send(brokerUnavailable());
+        if (Date.now() < schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
+        const fundingGrant = admission?.fundingGrant;
+        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
+            return reply.code(409).send(brokerUnavailable());
+        }
+        if (operation.operation === 'managed.provision.funding') {
+            const { resourceTier, maxLeaseSeconds } = fundingGrant;
+            return PrivateProvisionBrokerFundingTermsV1Schema.parse({ resourceTier, maxLeaseSeconds });
+        }
         const enrollment = admission?.enrollment;
         if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
             || !matchesBrokerKey(enrollment, settings.key)
             || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
-        }
-        const fundingGrant = admission?.fundingGrant;
-        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
-            return reply.code(409).send(brokerUnavailable());
         }
         const material = await openFundedEscrow({ arm, key: settings.key, fundingGrant });
         if (!material) return reply.code(409).send(brokerUnavailable());
@@ -421,8 +473,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             scheduledFor: operation.occurrence.scheduledFor,
             operationId: operation.operationId,
             digest: operationDigest(arm, operation, fundingGrant),
+            leaseExpiresAt: operation.leaseExpiresAt,
             reservation: fundingGrant,
-        }).catch(() => null);
+        }).catch(() => undefined);
+        if (consumed === undefined) return reply.code(503).send(brokerUncertain());
         if (!consumed) return reply.code(403).send(brokerUnavailable());
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
@@ -445,10 +499,11 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     signal: abort.signal,
                     fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                 });
-            } catch {
+            } catch (error) {
+                if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
                 return reply.code(503).send(brokerUncertain());
             }
-            if (!receipt) return reply.code(409).send(brokerUnavailable());
+            if (!receipt) return reply.code(503).send(brokerUncertain());
             if (await settings.store.settleProvision(operation.operationId, receipt).catch(() => false)) return receipt;
             // A concurrent finisher or lost UPDATE acknowledgement can leave a different durable receipt.
             const durable = await settings.store.readOutcome(operation.operationId).catch(() => undefined);

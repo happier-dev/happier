@@ -4,6 +4,7 @@ import {
     projectUiSessionRuntimeAwareness,
     readSessionRuntimePresentationFreshnessExpirations,
     type SessionRuntimePresentationInput,
+    type SessionRuntimePresentationState,
 } from '@/sync/domains/session/attention/runtimePresentation';
 
 import { buildSessionListRowScopeKey } from './sessionListKeyNormalization';
@@ -71,7 +72,7 @@ function buildSessionListRuntimePriorityPresentationInput(
 
 type SessionListRuntimePriorityProjection = Readonly<{
     evaluatedAtMs: number;
-    nextFreshnessAtMs: number | null;
+    nextChangeAtMs: number | null;
     isPriority: boolean;
 }>;
 
@@ -79,6 +80,14 @@ type SessionListRuntimePriorityProjection = Readonly<{
 // Weak keys let retired rows go; clock rewinds and the runtime owner's deadline
 // invalidate a projection even when the store preserves its row reference.
 const runtimePriorityByRow = new WeakMap<SessionListRuntimePriorityRow, SessionListRuntimePriorityProjection>();
+
+function hasRuntimePriority(runtime: SessionRuntimePresentationState): boolean {
+    return runtime.working
+        || runtime.runtime === 'background_active'
+        || runtime.freshPermissionRequired
+        || runtime.freshActionRequired
+        || runtime.operational.primary === 'failed';
+}
 
 function readSessionListRuntimePriorityProjection(
     row: SessionListRuntimePriorityRow,
@@ -88,36 +97,45 @@ function readSessionListRuntimePriorityProjection(
     if (
         previous
         && nowMs >= previous.evaluatedAtMs
-        && (previous.nextFreshnessAtMs === null || nowMs < previous.nextFreshnessAtMs)
+        && (previous.nextChangeAtMs === null || nowMs < previous.nextChangeAtMs)
     ) {
         return previous;
     }
 
+    const hasDurablePriority = row.active === true
+        || row.hasPendingPermissionRequests === true
+        || row.hasPendingUserActionRequests === true
+        || row.lastRuntimeIssue != null;
+    if (hasDurablePriority) {
+        const projection = { evaluatedAtMs: nowMs, nextChangeAtMs: null, isPriority: true };
+        runtimePriorityByRow.set(row, projection);
+        return projection;
+    }
+
     const input = buildSessionListRuntimePriorityPresentationInput(row, nowMs);
-    const runtimePresentation = projectUiSessionRuntimeAwareness(input);
-    const expirations = readSessionRuntimePresentationFreshnessExpirations(input, nowMs);
-    const projection = {
-        evaluatedAtMs: nowMs,
-        nextFreshnessAtMs: expirations.length === 0 ? null : Math.min(...expirations),
-        isPriority: row.active === true
-            || runtimePresentation.working
-            || runtimePresentation.runtime === 'background_active'
-            || runtimePresentation.freshPermissionRequired
-            || runtimePresentation.freshActionRequired
-            || runtimePresentation.operational.primary === 'failed'
-            || row.hasPendingPermissionRequests === true
-            || row.hasPendingUserActionRequests === true
-            || row.lastRuntimeIssue != null,
-    };
+    const runtime = projectUiSessionRuntimeAwareness(input);
+    const isPriority = hasRuntimePriority(runtime);
+    let nextChangeAtMs: number | null = null;
+    if (isPriority) {
+        // A live thinking observation can outrun the row publication. Its owner supplies the
+        // expiry; general observation age only changes badges. A pending wake can also expire.
+        const deadlines = runtime.freshThinking ? [...readSessionRuntimePresentationFreshnessExpirations(input, nowMs)] : [];
+        const pendingUntil = row.runtimeActivityScheduledWake?.pendingUntil;
+        if (typeof pendingUntil === 'number' && pendingUntil > nowMs) deadlines.push(pendingUntil);
+        nextChangeAtMs = deadlines.sort((a, b) => a - b).find((deadline) => (
+            !hasRuntimePriority(projectUiSessionRuntimeAwareness({ ...input, nowMs: deadline }))
+        )) ?? null;
+    }
+    const projection = { evaluatedAtMs: nowMs, nextChangeAtMs, isPriority };
     runtimePriorityByRow.set(row, projection);
     return projection;
 }
 
-export function resolveSessionListRuntimePriorityRowNextFreshnessAtMs(
+export function resolveSessionListRuntimePriorityRowNextChangeAtMs(
     row: SessionListRuntimePriorityRow | undefined,
     nowMs: number = Date.now(),
 ): number | null {
-    return row ? readSessionListRuntimePriorityProjection(row, nowMs).nextFreshnessAtMs : null;
+    return row ? readSessionListRuntimePriorityProjection(row, nowMs).nextChangeAtMs : null;
 }
 
 export function isSessionListRuntimePriorityRow(

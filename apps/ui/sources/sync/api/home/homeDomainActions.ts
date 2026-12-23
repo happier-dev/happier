@@ -1,15 +1,17 @@
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretResourceActionErrorV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
@@ -79,6 +81,14 @@ const HOME_DOMAIN_FAILURE_KINDS = [
     'unknown',
 ] as const satisfies readonly HomeDomainFailure['kind'][];
 
+/** The value-free bindings a refused Saved Secret delete names, in either spelling of that refusal. */
+export function readSavedSecretInUseReferences(code: string | null | undefined, details: unknown): readonly AccountSettingsSavedSecretReference[] | null {
+    if ((code !== 'resource_in_use' && code !== 'in_use') || typeof details !== 'object' || details === null
+        || !('references' in details) || !Array.isArray(details.references)) return null;
+    const references = details.references.map(reference => AccountSettingsSavedSecretReferenceSchema.safeParse(reference));
+    return references.flatMap(reference => reference.success ? [reference.data] : []);
+}
+
 /**
  * Reads a Home failure back out of the shared Action envelope.
  *
@@ -135,10 +145,11 @@ export function homeDomainFailureFromActionFailure(
     const availability = code === 'target_unavailable' ? MachineAvailabilityDiagnosticV1Schema.safeParse(domainDetails) : null;
     const sourceFailure = actionId?.startsWith('secrets.') && typeof domainDetails === 'object' && domainDetails !== null && 'repair' in domainDetails
         ? PluginSecretSourceFailureV1Schema.safeParse({ ok: false, code, repair: domainDetails.repair }) : null;
+    const inUseReferences = readSavedSecretInUseReferences(code, domainDetails);
     const details = parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
             ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
-                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : undefined;
+                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined;
     const withDetails = (value: HomeDomainFailure<string>): HomeDomainFailure<string> => Object.freeze({
         ...value,
         ...evidence,
@@ -266,10 +277,12 @@ export function createHomeDomainActionExecutorForScope(
             schema: homeDomainActionOutputSchemaV1(actionId, preparedRequest),
             ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
+            ...(actionId === 'home.mtls.test' ? { certificateEvidence: true as const } : {}),
             ...(teamRef?.success ? { batchableTeamId: teamRef.data.teamId } : {}),
             // The host-stamped caller authority travels to the Home, as on every other Account transport.
             ...(context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
-            ...(errorSchema ? { errorSchema } : {}),
+            ...(actionId === PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1
+                ? { errorSchema: ActionExecuteFailureSchema.shape.errorCode } : errorSchema ? { errorSchema } : {}),
             ...(signal ? { signal } : {}),
             ...(retiredSessionId ? { projectCurrentAccountResult: (settled: HomeDomainResult<unknown, string>) => {
                 if (settled.ok || settled.failure.code === 'session_absent') {

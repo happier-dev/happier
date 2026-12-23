@@ -374,16 +374,19 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 const triggerSummary = summaries.get(trigger.id);
                 if (!fact || !triggerSummary) continue;
                 // Another Account's authored operand stays private; relation is already selected.
-                const safeSummary = row.accountId !== params.accountId ? redactSharedWorkflowTriggerSubject(triggerSummary) : triggerSummary;
-                const canRevealWorkflow = row.accountId === params.accountId || attachedEnvironmentKey(fact) === undefined
-                    || workflowAccess.has(trigger.id);
+                const peer = row.accountId !== params.accountId;
+                const safeSummary = peer ? redactSharedWorkflowTriggerSubject(triggerSummary) : triggerSummary;
+                const environmentKey = attachedEnvironmentKey(fact);
+                const exactEnvironmentSchedule = environmentKey === directKey;
+                const canRevealWorkflow = !peer || environmentKey === undefined || workflowAccess.has(trigger.id);
                 attached.push({ automationId: row.id, triggerId: trigger.id,
                     workflowDefinitionId: canRevealWorkflow ? row.workflowDefinitionId : null,
                     revision: trigger.revision, enabled: row.enabled && trigger.enabled,
-                    relation: directKey === null || fact.subjectKey === directKey || attachedEnvironmentKey(fact) === directKey
+                    relation: directKey === null || fact.subjectKey === directKey || exactEnvironmentSchedule
                         || (backupKey !== null && fact.subjectKey === backupKey)
                         || (fact.subjectKey === null && lifetimeSessionId !== null && fact.automation.scopeSessionId === lifetimeSessionId)
                         ? 'direct' : 'context', summary: safeSummary,
+                    ...(peer && exactEnvironmentSchedule ? { environmentScheduleAttachment: true as const } : {}),
                     ...(workflowAccess.has(trigger.id) ? { workflowAccess: workflowAccess.get(trigger.id)! } : {}),
                     ...(trigger.kind === 'pluginEvent' ? { sourceStatus: events.get(trigger.id)?.sourceStatus ?? null,
                         sourceCatalogStatus: events.get(trigger.id)?.sourceCatalogStatus ?? null } : {}),

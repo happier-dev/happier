@@ -487,6 +487,28 @@ export function describeUpdatesStatus(
       install: 'all',
     };
   }
+  const counted = describeUpdateCounts(security, all);
+  if (counted) return counted;
+  if (updates.status === 'unavailable' || updates.status === 'unverifiable') {
+    return {
+      title: t(`${s}.uncheckedTitle`),
+      subtitle: describeReason(updates.reason),
+      install: null,
+    };
+  }
+  return {
+    title: t(`${s}.countsUnknownTitle`),
+    subtitle: t(`${s}.countsUnknown`),
+    install: null,
+  };
+}
+
+/**
+ * The words for the counts a Machine reported: how many updates are for security and how many in all. One owner for the
+ * Security tab's updates line and the grade's updates row; a missing count is never zero. Null when neither count says.
+ */
+export function describeUpdateCounts(security: number | null, all: number | null): UpdatesStatus | null {
+  const s = 'machineDetailPage.security' as const;
   if (security !== null && security > 0) {
     return {
       title: t(`${s}.securityWaiting`, { count: security }),
@@ -529,18 +551,7 @@ export function describeUpdatesStatus(
       subtitle: t(`${s}.securityUnknown`),
       install: 'all',
     };
-  if (updates.status === 'unavailable' || updates.status === 'unverifiable') {
-    return {
-      title: t(`${s}.uncheckedTitle`),
-      subtitle: describeReason(updates.reason),
-      install: null,
-    };
-  }
-  return {
-    title: t(`${s}.countsUnknownTitle`),
-    subtitle: t(`${s}.countsUnknown`),
-    install: null,
-  };
+  return null;
 }
 
 /** Setup's own reason copy (one owner with the Setup tab's recipe rows). */

@@ -103,7 +103,7 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
       const switchCoordinator = host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator;
       const admitBootstrap = async () => {
         const admitted = await admitRequesterSessionBootstrap({
-          bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials({ token: requesterToken,
+          bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials({ token: requesterToken,
             encryption: accountMode === 'e2ee' ? material : null }) },
           existingSessionId: 'bob-session',
           boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },

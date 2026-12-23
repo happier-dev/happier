@@ -383,4 +383,85 @@ describe('host service command stream', () => {
             });
         } finally { nativeSpawn?.mockRestore(); if (nativeSpawn) syncBuiltinESMExports(); watcher.close(); redaction.close(); await rm(root, { recursive: true, force: true }); }
     });
+
+    it('preserves observed stream completion and failure when release throws after settlement while retaining unsettled custody', async () => {
+        const redaction = createProviderRedactionLease({ values: [] });
+        const keys = [{ kind: 'composeProject' as const, dockerEndpoint: 'stream-release-failure', projectName: 'proj-stream' }];
+        const localLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        let okReleaseAttempts = 0;
+        let failReleaseAttempts = 0;
+        try {
+            const okResult = await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'stream-ok-release-fail', kind: 'backup' }, keys },
+                async context => {
+                    const producer = commands.admitNativeServiceCommandForHost({
+                        context,
+                        async assertCurrent() {},
+                        async launch() {
+                            return { command: process.execPath, args: ['-e', 'process.stdout.write("ok-bytes")'],
+                                env: {}, secretRedactionLease: redaction, release() {} };
+                        },
+                    });
+                    const consumer = commands.admitNativeServiceCommandForHost({
+                        context,
+                        async assertCurrent() {},
+                        async launch() {
+                            return { command: process.execPath, args: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.stdout.write("stream-ok"));'],
+                                env: {}, secretRedactionLease: redaction,
+                                release() {
+                                    okReleaseAttempts++;
+                                    if (okReleaseAttempts === 1) throw new Error('stream release refused');
+                                } };
+                        },
+                    });
+                    return await commands.executeAdmittedServiceCommand(commands.admitServiceCommandStreamForHost({ producer, consumer }));
+                },
+            );
+            expect(okResult).toMatchObject({ kind: 'completed', exitCode: 0, stdout: 'stream-ok' });
+            expect(localLog).toHaveBeenCalledWith('[Service command stream] Native release failed', expect.objectContaining({
+                operationId: 'stream-ok-release-fail',
+            }));
+            await expect(machineNativeEffectAdmission.run(
+                { operation: { operationId: 'stream-contender', kind: 'backup' }, keys },
+                async () => 'should-block',
+            )).rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'stream-ok-release-fail' });
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            expect(okReleaseAttempts).toBe(2);
+
+            const failResult = await machineNativeEffectAdmission.run(
+                { operation: { operationId: 'stream-fail-release-fail', kind: 'backup' }, keys },
+                async context => {
+                    const producer = commands.admitNativeServiceCommandForHost({
+                        context,
+                        async assertCurrent() {},
+                        async launch() {
+                            return { command: process.execPath, args: ['-e', 'process.stderr.write("dump-failed",()=>process.exit(7))'],
+                                env: {}, secretRedactionLease: redaction,
+                                release() {
+                                    failReleaseAttempts++;
+                                    if (failReleaseAttempts === 1) throw new Error('producer release refused');
+                                } };
+                        },
+                    });
+                    const consumer = commands.admitNativeServiceCommandForHost({
+                        context,
+                        async assertCurrent() {},
+                        async stopNative() {},
+                        async launch() {
+                            return { command: process.execPath, args: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.exit(0));'],
+                                env: {}, secretRedactionLease: redaction, release() {} };
+                        },
+                    });
+                    return await commands.executeAdmittedServiceCommand(commands.admitServiceCommandStreamForHost({ producer, consumer }));
+                },
+            );
+            expect(failResult).toMatchObject({ kind: 'completed', exitCode: 7 });
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            expect(failReleaseAttempts).toBe(2);
+        } finally {
+            localLog.mockRestore();
+            await machineNativeEffectAdmission.reconcileUnknown({ keys, async observeSettled() { return true; } });
+            redaction.close();
+        }
+    });
 });

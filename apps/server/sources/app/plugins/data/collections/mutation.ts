@@ -40,6 +40,7 @@ import {
     PluginCollectionQuotaCensusInconsistencyError,
     type PluginCollectionQuotaIncompatibility,
 } from "./quota";
+import { refreshPluginCollectionIndexUsageInTx } from './usageTotals';
 import { createPluginCollectionMutationQuotaInTx, type PluginCollectionQuotaRowWrite } from './mutationQuota';
 import { collectionRecipientEnvelopeStorageAdapter, endCollectionSharingInTx, publishCollectionSharingRowsChangedInTx, readCollectionSharingAudienceInTx } from './sharingStorage';
 
@@ -686,6 +687,26 @@ export async function resolveDerivedCollectionInTx(input: Readonly<{
 }
 
 /**
+ * A promoted Collection keeps only its new layout's index. Readers and writers
+ * select the current writer's contract, and promoting any other layout builds
+ * that index again, so earlier entries serve nobody and are never refreshed.
+ */
+export async function retireSupersededPluginCollectionIndexStatesInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    contract: Pick<NormalizedPluginAccountCollectionContractV1, "pluginId" | "collectionId" | "contractDigest">;
+}>): Promise<void> {
+    await input.tx.pluginCollectionIndexState.deleteMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: input.contract.pluginId,
+            collectionId: input.contract.collectionId,
+            contractDigest: { not: input.contract.contractDigest },
+        },
+    });
+}
+
+/**
  * Installs a target contract's derived state only inside the already fenced
  * Availability promotion transaction. The ordinary mutation writer and the
  * promotion path then share the exact same index/relationship derivation.
@@ -697,6 +718,7 @@ export async function preparePluginCollectionDerivedStateForPromotionInTx(input:
     contractId: string;
     contract: NormalizedPluginAccountCollectionContractV1;
 }>): Promise<ResolvedWritableCollection> {
+    await retireSupersededPluginCollectionIndexStatesInTx(input);
     if (input.contract.indexes.length > 0) {
         const indexIds = input.contract.indexes.map((index) => index.id);
         const scope = {
@@ -857,6 +879,8 @@ export async function finalizePluginCollectionDerivedStateForPromotionInTx(input
     if (finalizedCount !== states.length) {
         throw new PluginCollectionMutationOperationError("collection_index_not_ready");
     }
+    // Once for the whole promotion: its batches never touch these summaries.
+    await refreshPluginCollectionIndexUsageInTx({ tx: input.tx, accountId: input.accountId, indexStateIds: stateIds });
 }
 
 function conflictFor(input: Readonly<{
@@ -1458,8 +1482,12 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
     tx: Tx;
     accountId: string;
     resolved: ResolvedWritableCollection;
+    maximumBatchRows: number;
     targetRowIds: readonly string[];
-    beforeRowChange: (change: Readonly<{ resolved: ResolvedWritableCollection; rowId: string }>) => Promise<void>;
+    beforeRowsChange: (changes: readonly Readonly<{
+        resolved: ResolvedWritableCollection;
+        rowIds: readonly string[];
+    }>[]) => Promise<void>;
     afterRowChange: (change: PluginCollectionQuotaRowWrite) => void;
 }>): Promise<readonly Readonly<{
     resolved: ResolvedWritableCollection;
@@ -1662,17 +1690,28 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
         throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
     }
 
-    const changes: Array<Readonly<{
-        resolved: ResolvedWritableCollection;
-        rowDbId: string;
-        rowId: string;
+    if (nullificationsBySourceRowId.size === 0) return [];
+
+    type PreparedNullification = Readonly<{
+        sourceRow: typeof incoming[number]["sourceRow"];
+        sourceContract: NormalizedPluginAccountCollectionContractV1;
+        fields: ReadonlyMap<string, string>;
+        projection: PluginCollectionProjectionV1;
         revision: number;
-    }>> = [];
+    }>;
+    type PreparedCollectionGroup = Readonly<{
+        contractId: string;
+        sourceContract: NormalizedPluginAccountCollectionContractV1;
+        items: PreparedNullification[];
+    }>;
+
     // Pendings sharing one source contract share one prepared validator set.
     const sourceContractValidators = new Map<
         NormalizedPluginAccountCollectionContractV1,
         PluginCollectionContractValidators
     >();
+    const groupsByCollectionKey = new Map<string, PreparedCollectionGroup>();
+    const allPrepared: PreparedNullification[] = [];
     for (const pending of nullificationsBySourceRowId.values()) {
         let validators = sourceContractValidators.get(pending.sourceContract);
         if (!validators) {
@@ -1691,64 +1730,217 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             }
             projection[field] = null;
         }
+        const revision = advancePluginCollectionRevision(pending.sourceRow.revision);
+        const prepared: PreparedNullification = {
+            sourceRow: pending.sourceRow,
+            sourceContract: pending.sourceContract,
+            fields: pending.fields,
+            projection,
+            revision,
+        };
+        allPrepared.push(prepared);
+        const groupKey = `${pending.sourceContract.pluginId}\u0000${pending.sourceContract.collectionId}\u0000${pending.sourceRow.contract.id}`;
+        const existingGroup = groupsByCollectionKey.get(groupKey);
+        if (existingGroup) {
+            existingGroup.items.push(prepared);
+        } else {
+            groupsByCollectionKey.set(groupKey, {
+                contractId: pending.sourceRow.contract.id,
+                sourceContract: pending.sourceContract,
+                items: [prepared],
+            });
+        }
+    }
+
+    const resolvedGroups: Array<Readonly<{
+        resolved: ResolvedWritableCollection;
+        items: readonly PreparedNullification[];
+    }>> = [];
+    for (const group of groupsByCollectionKey.values()) {
         const resolved = await resolveDerivedCollectionInTx({
             tx: input.tx,
             accountId: input.accountId,
             encryptionMode: input.resolved.encryptionMode,
-            contractId: pending.sourceRow.contract.id,
-            contract: pending.sourceContract,
+            contractId: group.contractId,
+            contract: group.sourceContract,
         });
-        const revision = advancePluginCollectionRevision(pending.sourceRow.revision);
-        await input.beforeRowChange({ resolved, rowId: pending.sourceRow.rowId });
+        resolvedGroups.push({ resolved, items: group.items });
+    }
+
+    await input.beforeRowsChange(
+        resolvedGroups.map(({ resolved, items }) => ({
+            resolved,
+            rowIds: items.map((item) => item.sourceRow.rowId),
+        })),
+    );
+
+    if (allPrepared.length === 1) {
+        const item = allPrepared[0]!;
         await input.tx.pluginCollectionRow.update({
-            where: { id: pending.sourceRow.id },
-            data: { revision },
+            where: { id: item.sourceRow.id },
+            data: { revision: item.revision },
             select: { id: true },
         });
         const projectionRevisionUpdate = await input.tx.pluginCollectionProjection.updateMany({
-            where: { rowDbId: pending.sourceRow.id },
-            data: { rowRevision: revision },
+            where: { rowDbId: item.sourceRow.id },
+            data: { rowRevision: item.revision },
         });
-        if (projectionRevisionUpdate.count !== pending.sourceContract.serverReadable.length) {
+        if (projectionRevisionUpdate.count !== item.sourceContract.serverReadable.length) {
             throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
         }
-        const projectionUpdate = await input.tx.pluginCollectionProjection.updateMany({
-            where: {
-                rowDbId: pending.sourceRow.id,
-                fieldId: { in: [...pending.fields.keys()] },
-            },
-            data: {
-                typedEncodedValue: "null",
-            },
-        });
-        if (projectionUpdate.count !== pending.fields.size) {
+    } else {
+        const { sql, identifier } = storageSql();
+        const updatedAt = new Date();
+        const idCol = identifier("id");
+        const revisionCol = identifier("revision");
+        // Per row: 2 revision CASE binds + 1 WHERE IN bind = 3 binds/row.
+        for (const chunk of portableQueryChunks({ values: allPrepared, bindingsPerValue: 3, fixedBindings: 2 })) {
+            const revisionCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.sourceRow.id} THEN ${item.revision}`),
+                " ",
+            );
+            const updatedCount = await input.tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("PluginCollectionRow")}
+                SET ${revisionCol} = CASE ${idCol} ${revisionCases} ELSE ${revisionCol} END,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${idCol} IN (${sql.join(chunk.map((item) => sql.sql`${item.sourceRow.id}`))})
+            `);
+            if (updatedCount !== chunk.length) {
+                throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+            }
+        }
+
+        const rowDbIdCol = identifier("rowDbId");
+        const rowRevisionCol = identifier("rowRevision");
+        // Per row: 2 revision CASE binds + 1 WHERE IN bind = 3 binds/row.
+        for (const chunk of portableQueryChunks({ values: allPrepared, bindingsPerValue: 3, fixedBindings: 2 })) {
+            const revisionCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.sourceRow.id} THEN ${item.revision}`),
+                " ",
+            );
+            const expectedCount = chunk.reduce(
+                (total, item) => total + item.sourceContract.serverReadable.length,
+                0,
+            );
+            const updatedCount = await input.tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("PluginCollectionProjection")}
+                SET ${rowRevisionCol} = CASE ${rowDbIdCol} ${revisionCases} ELSE ${rowRevisionCol} END,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${rowDbIdCol} IN (${sql.join(chunk.map((item) => sql.sql`${item.sourceRow.id}`))})
+            `);
+            if (updatedCount !== expectedCount) {
+                throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+            }
+        }
+    }
+
+    const rowDbIdsByNullifiedField = new Map<string, string[]>();
+    for (const item of allPrepared) {
+        for (const fieldId of item.fields.keys()) {
+            const ids = rowDbIdsByNullifiedField.get(fieldId);
+            if (ids) ids.push(item.sourceRow.id);
+            else rowDbIdsByNullifiedField.set(fieldId, [item.sourceRow.id]);
+        }
+    }
+    for (const [fieldId, rowDbIds] of rowDbIdsByNullifiedField) {
+        let updatedCount = 0;
+        for (const chunk of portableQueryChunks({ values: rowDbIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const projectionUpdate = await input.tx.pluginCollectionProjection.updateMany({
+                where: {
+                    rowDbId: { in: [...chunk] },
+                    fieldId,
+                },
+                data: {
+                    typedEncodedValue: "null",
+                },
+            });
+            updatedCount += projectionUpdate.count;
+        }
+        if (updatedCount !== rowDbIds.length) {
             throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
         }
-        const indexEntries = await replaceIndexEntriesForRowTx({
-            tx: input.tx,
-            resolved,
-            rowId: pending.sourceRow.rowId,
-            revision,
-            projection,
-        });
-        input.afterRowChange({ resolved, rowId: pending.sourceRow.rowId,
-            contentEnvelope: pending.sourceRow.contentEnvelope, projection, indexEntries });
-        await replaceRelationEdgesForRowTx({
+    }
+
+    const changes: Array<Readonly<{
+        resolved: ResolvedWritableCollection;
+        rowDbId: string;
+        rowId: string;
+        revision: number;
+    }>> = [];
+    for (const { resolved, items } of resolvedGroups) {
+        const indexStateById = new Map(resolved.indexStates.map((state) => [state.indexId, state.id]));
+        const stateIds: string[] = [];
+        for (const index of resolved.contract.indexes) {
+            const stateId = indexStateById.get(index.id);
+            if (!stateId) throw new PluginCollectionMutationOperationError("collection_index_not_ready");
+            stateIds.push(stateId);
+        }
+        const groupRowIds: string[] = [];
+        const groupIndexEntries: PluginCollectionIndexEntryWrite[] = [];
+        const groupRelationChanges: RelationRowChange[] = [];
+        const groupAfterRowChanges: PluginCollectionQuotaRowWrite[] = [];
+
+        for (const item of items) {
+            const indexEntries = buildPluginCollectionIndexEntries({
+                resolved,
+                rowId: item.sourceRow.rowId,
+                revision: item.revision,
+                projection: item.projection,
+            });
+            groupRowIds.push(item.sourceRow.rowId);
+            groupIndexEntries.push(...indexEntries);
+            groupAfterRowChanges.push({
+                resolved,
+                rowId: item.sourceRow.rowId,
+                contentEnvelope: item.sourceRow.contentEnvelope,
+                projection: item.projection,
+                indexEntries,
+            });
+            groupRelationChanges.push({
+                rowDbId: item.sourceRow.id,
+                rowId: item.sourceRow.rowId,
+                revision: item.revision,
+                projection: item.projection,
+            });
+            changes.push({
+                resolved,
+                rowDbId: item.sourceRow.id,
+                rowId: item.sourceRow.rowId,
+                revision: item.revision,
+            });
+        }
+
+        if (groupRowIds.length > 0 && stateIds.length > 0) {
+            for (const stateChunk of portableQueryChunks({ values: stateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                for (const rowIdChunk of portableQueryChunks({
+                    values: groupRowIds,
+                    bindingsPerValue: 1,
+                    fixedBindings: stateChunk.length + 1,
+                })) {
+                    await input.tx.pluginCollectionIndexEntry.deleteMany({
+                        where: {
+                            indexStateId: { in: [...stateChunk] },
+                            rowId: { in: [...rowIdChunk] },
+                        },
+                    });
+                }
+            }
+        }
+        if (groupIndexEntries.length > 0) {
+            for (const chunk of portableQueryChunks({ values: groupIndexEntries, bindingsPerValue: 4, fixedBindings: 0 })) {
+                await input.tx.pluginCollectionIndexEntry.createMany({ data: [...chunk] });
+            }
+        }
+        for (const afterChange of groupAfterRowChanges) {
+            input.afterRowChange(afterChange);
+        }
+        await replaceRelationEdgesForRowsTx({
             tx: input.tx,
             accountId: input.accountId,
             resolved,
-            change: {
-                rowDbId: pending.sourceRow.id,
-                rowId: pending.sourceRow.rowId,
-                revision,
-                projection,
-            },
-        });
-        changes.push({
-            resolved,
-            rowDbId: pending.sourceRow.id,
-            rowId: pending.sourceRow.rowId,
-            revision,
+            changes: groupRelationChanges,
+            maximumBatchRows: input.maximumBatchRows,
+            authentication: undefined,
         });
     }
     return changes;
@@ -2231,10 +2423,15 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         tx: input.tx,
         accountId: input.accountId,
         resolved,
-        beforeRowChange: ({ resolved: source, rowId }) => quota.captureBefore([{
-            pluginId: source.contract.pluginId, collectionId: source.contract.collectionId, rowIds: [rowId],
-            indexStateIds: source.indexStates.map(state => state.id),
-        }]),
+        maximumBatchRows: input.deployment.maxBatchRows,
+        beforeRowsChange: async (groups) => {
+            await quota.captureBefore(groups.map(({ resolved: source, rowIds }) => ({
+                pluginId: source.contract.pluginId,
+                collectionId: source.contract.collectionId,
+                rowIds,
+                indexStateIds: source.indexStates.map(state => state.id),
+            })));
+        },
         afterRowChange: quota.recordAfter,
         targetRowIds: relationChanges
             .filter((change) => change.projection === null)

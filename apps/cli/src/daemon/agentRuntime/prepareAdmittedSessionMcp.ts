@@ -14,7 +14,7 @@ import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnviron
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
-import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
+import { readCurrentMcpServerCatalogForOperation } from '@/settings/mcp/mcpServerStore';
 import { logger } from '@/ui/logger';
 
 import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
@@ -31,6 +31,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   isCurrent(): Promise<boolean>;
   directory: string;
   agentId: string;
+  detectedMcpServers?: McpPreparationInput['detectedMcpServers'];
   capabilitySelection?: McpPreparationInput['capabilitySelection'];
   projectContext?: McpPreparationInput['projectContext'];
   /** The attached Run has already captured the Session source and admitted Settings. */
@@ -60,13 +61,10 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   if (!input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
   const operationContext = bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
-  const readCurrentMcpCatalog = (signal: AbortSignal) => {
-    const cached = operationContext.readSnapshot()?.mcpServerCatalog;
-    const revision = bootstrap.readLaunchCatalogRevisions?.().mcp;
-    if (revision !== undefined && cached?.status === 'ready' && cached.revision === revision) return cached;
-    return createCliMcpServerStoreForOperation({ operationContext, serverId: serverBinding.serverId, signal })
-      .readCatalogForOperation();
-  };
+  const readCurrentMcpCatalog = (signal: AbortSignal) => readCurrentMcpServerCatalogForOperation({
+    operationContext, serverId: serverBinding.serverId, signal,
+    observedRevision: bootstrap.readLaunchCatalogRevisions?.().mcp,
+  });
   const catalog = await readCurrentMcpCatalog(input.signal);
   const snapshot = operationContext.readSnapshot();
   const publishedCatalog = snapshot?.mcpServerCatalog;
@@ -101,7 +99,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     pluginMcpRuntimeRegistry: input.registry, mcpToolControl: input.toolControl, includeHappierMcpServer: false,
     agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
     publishAdmittedCapabilityNotice: input.publishNotice,
-    ...(!bootstrap.allowNativeAccountCredentials ? { detectedMcpServers: [] } : {}),
+    detectedMcpServers: bootstrap.allowNativeAccountCredentials ? input.detectedMcpServers : [],
     env: environment.env, expansionEnv: environment.expansionEnv,
     admittedStdio: input.nativeStdio, isolationEnabled: input.isPlacementIsolated,
     readExecutionSource: async signal => {

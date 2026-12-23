@@ -14,7 +14,7 @@ import { Typography } from '@/constants/Typography';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { getPreferredLanguage, t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   formatServiceCheckKeyFlowValue,
@@ -30,31 +30,8 @@ import { TELEMETRY_CHART_MIN_WIDTH_PX as CHART_MIN_WIDTH_PX, TelemetryChartHead 
 
 const m = 'projects.deployments.monitoring' as const;
 
-const MAX_CACHED_NUMBER_FORMATS = 32;
-let cachedNumberFormatCtor: unknown = null;
-const cachedNumberFormats = new Map<string, Intl.NumberFormat>();
-
 const formatClock = (ms: number) =>
   formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), { hour: 'numeric', minute: '2-digit' });
-const formatCount = (count: number): string => {
-  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
-  if (typeof Ctor !== 'function') return String(count);
-  if (cachedNumberFormatCtor !== Ctor) {
-    cachedNumberFormats.clear();
-    cachedNumberFormatCtor = Ctor;
-  }
-  const locale: string = getPreferredLanguage() || 'default';
-  let formatter = cachedNumberFormats.get(locale);
-  if (!formatter) {
-    if (cachedNumberFormats.size >= MAX_CACHED_NUMBER_FORMATS) {
-      const oldest = cachedNumberFormats.keys().next().value;
-      if (oldest !== undefined) cachedNumberFormats.delete(oldest);
-    }
-    formatter = new Ctor(locale === 'default' ? undefined : locale);
-    cachedNumberFormats.set(locale, formatter);
-  }
-  return formatter.format(count);
-};
 
 type Interval = TelemetryMetricsReadResultV1['trend'][number];
 
@@ -172,7 +149,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
             const measured = route.result.measurements;
             const requests = measured?.requestCount;
             const subtitle = requests !== undefined && requests > 0 ? [
-              t(`${m}.keyFlowRequests`, { count: requests, formatted: formatCount(requests) }),
+              t(`${m}.keyFlowRequests`, { count: requests, formatted: formatWithCachedNumberFormatter(requests, getPreferredLanguage() || undefined) }),
               measured?.errorRate === undefined ? null : t(`${m}.keyFlowErrorShare`, { percent: formatServiceCheckShare(measured.errorRate) }),
             ].filter(Boolean).join(' · ')
               : route.result.status === 'unknown' ? serviceCheckKeyFlowCause(config, route.result).text ?? undefined

@@ -25,7 +25,7 @@ import { WidgetPreviewWell, WidgetFlowPanel } from '@/components/widgets/flow/Wi
 import { WidgetPreviewStage } from '@/components/widgets/flow/WidgetPreviewStage';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeWidgetPublicProfileRefusal, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { WidgetSetupFieldRow, WidgetSetupOptionsNotice, type WidgetSetupFieldChange } from './WidgetSetupFieldRow';
@@ -120,6 +120,7 @@ export function WidgetSetupStep(props: Readonly<{
     const { setup } = props;
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState<WidgetSetupDraft>(setup.initial);
+    const initialBindings = React.useRef(setup.initial.bindings);
     const [pickedOptions, setPickedOptions] = React.useState<Readonly<Record<string, readonly WidgetSetupValue[]>>>({});
     const [busy, setBusy] = React.useState(false);
     const [refusal, setRefusal] = React.useState<Extract<WidgetSetupSubmitResult, { ok: false }> | null>(null);
@@ -211,7 +212,14 @@ export function WidgetSetupStep(props: Readonly<{
         setRefusal(null);
         try {
             submission.current ??= setup.submit;
-            const result = await submission.current(draft);
+            let submitted = draft;
+            if (setup.includeChangedPaths) {
+                const initial = initialBindings.current;
+                const changedPaths = [...new Set([...Object.keys(initial), ...Object.keys(draft.bindings)])]
+                    .filter(path => !sameStrictJsonValue(initial[path], draft.bindings[path]));
+                submitted = { ...draft, changedPaths };
+            }
+            const result = await submission.current(submitted);
             if (result.ok) {
                 submission.current = null;
                 AccessibilityInfo.announceForAccessibility?.(result.approvalPending ? t('widgetAdd.areaApprovalPending') : t('widgetAdd.saved', { widget: setup.title }));
@@ -363,9 +371,10 @@ export function WidgetSetupStep(props: Readonly<{
         optionsStatus: blockerState.status, optionCount: blockerState.options.length, hasNextPage: blockerState.nextCursor !== undefined,
         value: blockerBinding?.kind === 'value' ? blockerBinding.value : undefined, follows: blockerBinding?.kind === 'context' });
     const admissionNotice = readAdmission && admission === undefined ? t('common.loading') : admission?.ok === false ? admission.message : null;
+    const publicRefusal = blocker?.status === 'denied' ? describeWidgetPublicProfileRefusal(blocker.reasonCode) : null;
     const neededNotice = blocker && (blocker.status === 'selection_required' || !admissionNotice)
         ? t('widgetAdd.stillNeeded', { field: blocker.title }) : null;
-    const waitingText = blockerSaidOnRow ? '' : admissionNotice && !blocker ? admissionNotice : finishable || props.blockedReason ? t('widgetAdd.previewAfterAdd')
+    const waitingText = blockerSaidOnRow || publicRefusal ? '' : admissionNotice && !blocker ? admissionNotice : finishable || props.blockedReason ? t('widgetAdd.previewAfterAdd')
         : t('widgetAdd.previewWaiting', { field: blocker?.title ?? setup.fields[0]?.field.title ?? '' });
     // A group's width as the same footprint a size has: one or both of the surface's two columns.
     const widthFootprint = (width: 'half' | 'full') => ({ columns: 2, columnSpan: width === 'half' ? 1 : 2, rowSpan: 1 });
@@ -456,7 +465,7 @@ export function WidgetSetupStep(props: Readonly<{
         ...(props.footerAccessory && finishable ? { footerAccessory: props.footerAccessory } : {}),
         noteTestID: `${props.testID}.why`,
         error: refusal?.message ?? null,
-        note: blockerSaidOnRow ? null : neededNotice ?? admissionNotice ?? props.blockedReason ?? props.notice ?? consequence,
+        note: publicRefusal ?? (blockerSaidOnRow ? null : neededNotice ?? admissionNotice ?? props.blockedReason ?? props.notice ?? consequence),
         ...(props.backLabel ? { backLabel: props.backLabel } : {}),
         primary: {
             testID: `${props.testID}.submit`,

@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Container-Image vorbereiten",
+  "plugins.devcontainer.actions.prepare-inspect": "Vorbereitetes Container-Image prüfen",
+  "plugins.devcontainer.actions.prepare-destroy": "Eigenes vorbereitetes Container-Image löschen",
+  "plugins.devcontainer.actions.install-runtime": "Container-Laufzeit installieren",
+  "plugins.devcontainer.actions.runtime-install-docs": "Eine Container-Laufzeit installieren",
+  "plugins.devcontainer.actions.install-cli": "Dev Containers CLI installieren",
+  "plugins.devcontainer.actions.options": "Auswirkungen des Devcontainers prüfen",
+  "plugins.devcontainer.actions.check": "Devcontainer-Verfügbarkeit prüfen",
+  "plugins.devcontainer.actions.acquire": "Untergeordneten Devcontainer bereitstellen",
+  "plugins.devcontainer.actions.bootstrap": "Privaten Transport zur Registrierung des Devcontainers ermitteln",
+  "plugins.devcontainer.actions.inspect": "Beibehaltenen Devcontainer prüfen",
+  "plugins.devcontainer.actions.resize": "Container-Größe ändern",
+  "plugins.devcontainer.actions.power": "Betriebszustand des Devcontainers ändern",
+  "plugins.devcontainer.actions.destroy": "Bestimmte Devcontainer-Installation löschen",
+  "plugins.devcontainer.actions.rebuild": "Bestimmte Devcontainer-Installation neu erstellen",
+  "plugins.devcontainer.actions.reconcile": "Devcontainer-Austausch beobachten",
+  "plugins.devcontainer.actions.exec": "Private Bootstrap-E/A des Devcontainers ausführen",
+  "plugins.devcontainer.actions.stream": "Privaten Kanal zum Devcontainer öffnen",
+  "plugins.devcontainer.actions.put-file": "Private Bootstrap-Daten für den Devcontainer schreiben"
+}

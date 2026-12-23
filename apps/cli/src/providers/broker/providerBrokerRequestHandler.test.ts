@@ -81,7 +81,10 @@ const context = { authenticatedRemoteEndpointId: payload.initiator.endpointId, a
 const modelCatalog = (
     resolveCanonicalModelId: (modelId: string) => string | null = (modelId) => modelId,
     models: readonly string[] = ['gpt-5'],
-) => ({ models: models.map((id) => ({ id })), resolveCanonicalModelId });
+) => ({ models: models.map((id) => ({ id })), resolveModel: (requestedModelId: string) => {
+    const id = resolveCanonicalModelId(requestedModelId);
+    return id && models.includes(id) ? { id } : null;
+} });
 const handlerSecurity = {
     resolveRequestPolicy: async () => ({
         resourceRevision: 7,
@@ -286,6 +289,41 @@ describe('createProviderBrokerRequestHandler', () => {
                 expect(result).not.toHaveProperty('failureCause');
             }
         }
+    });
+
+    it('uses the UTF-8 model header exactly and refuses conflicting or malformed alternatives', async () => {
+        const modelId = 'Vendor/模型';
+        const acquireSource = vi.fn(async () => ({ access: access(), sourceMemberKey: 'member' }));
+        const requestPolicySnapshot = {
+            resourceRevision: 7,
+            source: providerSource,
+            policy: null,
+            modelCatalog: modelCatalog((candidate) => candidate === modelId ? modelId : null, [modelId]),
+        } satisfies ProviderBrokerRequestPolicyProjectionV1;
+        const handle = createProviderBrokerRequestHandler({
+            ...handlerSecurity,
+            admit: vi.fn(),
+            authorizeModelCatalog: async () => ({ ok: true, requestPolicySnapshot }),
+            resolveRequestPolicy: async ({ authorizedResource }) => ({
+                ...await handlerSecurity.resolveRequestPolicy(),
+                ...(authorizedResource ?? requestPolicySnapshot),
+            }),
+        });
+        const endpointRequest = (headers: Record<string, string>) => handle({
+            context: { ...context, streamLifetime: { acquireSource, retire: async () => {}, close: async () => {} } },
+            request: { method: 'GET', pathAndQuery: '/v1/_happier/provider-broker/endpoint', headers },
+        });
+
+        await expect(endpointRequest({ ['x-happier-provider-model-id-utf8']: encodeURIComponent(modelId) }))
+            .resolves.toMatchObject({ ok: true, response: { status: 204 } });
+        expect(acquireSource).toHaveBeenCalledOnce();
+        await expect(endpointRequest({
+            'x-happier-provider-model-id': modelId,
+            ['x-happier-provider-model-id-utf8']: encodeURIComponent('Vendor/other'),
+        })).resolves.toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+        await expect(endpointRequest({ ['x-happier-provider-model-id-utf8']: 'Vendor%ZZ' }))
+            .resolves.toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+        expect(acquireSource).toHaveBeenCalledOnce();
     });
 
     it.each([

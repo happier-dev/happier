@@ -42,7 +42,7 @@ function ApprovedSavedSecretRevealSheet(
     }>,
 ) {
   // The row's custody follows the live catalog entry, so a rename, rotation or lost access hides it.
-  const entries = useSavedSecretCatalogEntries({ scope: props.scope });
+  const entries = useSavedSecretCatalogEntries({ scope: props.scope, refs: [props.entry.ref] });
   const entry =
     entries.find((candidate) => candidate.ref === props.entry.ref) ??
     props.entry;

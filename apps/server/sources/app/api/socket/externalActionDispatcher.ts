@@ -7,7 +7,7 @@ import type { MachineAdmission, MachineAvailabilityDiagnosticV1 } from '@happier
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -38,6 +38,7 @@ import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSo
     projectExternalActionMachineAdmissionRefusalCause,
     projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import {
     readSessionPublisherAuthorityProjection,
     type createSessionPublisherPresence,
@@ -504,6 +505,14 @@ async function isAccountActionTransportCiphertextAllowed(
     return await inTx(async tx => {
         const { binding, requesterAccountContext, invocationTransportKey } = authorization;
         const write = { kind: 'external_action_transport', ciphertext } as const;
+        if ('credentialId' in binding && invocationTransportKey
+            && binding.accountEncryptionMode === 'e2ee' && isOriginalSessionInputAccountActionCustody(binding)) {
+            if (requesterAccountContext || invocationTransportKey.installationId !== binding.installationId
+                || !isExternalActionInvocationTransportFrameV2(ciphertext, 'current')) return false;
+            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, binding.accountId, 'content');
+            return fence.status === 'ready' && fence.account.currentness.encryptionMode === 'e2ee'
+                && areAccountScopedWritesAllowedForFence(tx, binding.accountId, fence, [write]);
+        }
         const foreignRequester = 'authentication' in binding && binding.accountEncryptionMode === 'e2ee'
             && binding.accountId !== binding.custodianAccountId;
         if (!foreignRequester) return !await readAccountScopedWritesRejectionInTx(tx, accountId, [write]);
@@ -514,11 +523,13 @@ async function isAccountActionTransportCiphertextAllowed(
         if (fence.status !== 'ready') return false;
         const { currentness: { encryptionMode: mode }, accountScopedWriteV2At } = fence.account;
         if (mode !== 'e2ee') return false;
-        if (usesRecipientSealedExternalActionTransportV2({
+        // The validated saved Describe carries the invocation key in its single
+        // installation codec, including before the Account write transition.
+        if (authorization.providerDescribeCodec || usesRecipientSealedExternalActionTransportV2({
             foreignCustodian: foreignRequester, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
         })) {
             return requesterAccountContext?.installationId === binding.installationId
-                && invocationTransportKey?.installationId === binding.installationId
+                && (authorization.providerDescribeCodec || invocationTransportKey?.installationId === binding.installationId)
                 && isExternalActionInvocationTransportFrameV2(ciphertext);
         }
         return accountId === binding.accountId
@@ -531,6 +542,8 @@ function readAccountActionTransportOwner(authorization: ExternalActionExecutionA
     envelope: ExternalActionRequestEnvelope, runner: boolean): string | null {
     if (envelope.v === 1 || runner) return null;
     const binding = authorization.binding;
+    if ('credentialId' in binding && authorization.invocationTransportKey
+        && binding.accountEncryptionMode === 'e2ee' && isOriginalSessionInputAccountActionCustody(binding)) return binding.accountId;
     if ((usesManagedControllerExternalActionCodecV1(binding)
             && authorization.requesterAccountContext?.installationId === binding.installationId)
         || (binding.managedContinuation && envelope.managedCreationCodec?.installationId === binding.installationId)) return null;
@@ -557,6 +570,12 @@ function requiresSessionInputAdmissionV2(request: Readonly<{
         && "recipient" in parsed.data
         && parsed.data.recipient !== undefined;
 }
+
+export const resolveCommittedExternalActionInputMachine: ResolveSessionMachine = async ({ accountId, sessionId, admittedWork }) => {
+    const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId,
+        admittedWork ? { admittedWork } : undefined);
+    return target?.accountId === accountId ? target.machineId : null;
+};
 
 export async function resolveCurrentSessionPublishersFromServer(params: Readonly<{
     io: Server;
@@ -666,11 +685,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
     // Input is admitted to Pending, whose committed target survives a planned
     // publisher replacement. A live socket is authority for runtime effects,
     // not a prerequisite for the Session's existing input custody.
-    const resolveSessionInputMachine: ResolveSessionMachine = params.resolveSessionMachine ?? (async ({ accountId, sessionId, admittedWork }) => {
-        const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId,
-            admittedWork ? { admittedWork } : undefined);
-        return target?.accountId === accountId ? target.machineId : null;
-    });
+    const resolveSessionInputMachine = params.resolveSessionMachine ?? resolveCommittedExternalActionInputMachine;
     const mintExecutionAuthorization = params.mintExecutionAuthorization
         ?? ((binding, context) => auth.mintExternalActionExecutionAuthorization(binding, context));
     const getServerIdentityId = params.getServerIdentityId ?? getOrCreateServerIdentityId;
@@ -686,7 +701,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const daemonUsageControl = isSessionUsageLimitDaemonControlActionIdV1(request.actionId);
         const admittedSessionControl = request.admittedMachine && (sessionGoalActionIds.has(request.actionId) || daemonUsageControl);
         // Pending reset holds and daemon-owned recovery controls can address a stopped Session.
-        const resolveTargetSessionMachine = request.actionId === 'session.message.send' || machineRuntimeDemand === 'required'
+        // An API token's Send discovery describes Send on the Machine that Send itself would reach.
+        const tokenSendDiscovery = request.actionId === ACTION_SPEC_GET_ACTION_ID_V1 && 'grant' in request.principal;
+        const resolveTargetSessionMachine = request.actionId === 'session.message.send' || tokenSendDiscovery
+            || machineRuntimeDemand === 'required'
             || actionSpec?.originalExecution?.nativePurpose === 'pending_reset_start'
             || daemonUsageControl
             || admittedSessionControl

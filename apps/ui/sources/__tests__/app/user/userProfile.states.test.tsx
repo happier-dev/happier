@@ -6,7 +6,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { collectUnexpectedRawTextNodes, flushHookEffects, renderScreen } from '@/dev/testkit';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -199,6 +199,8 @@ describe('UserProfileScreen states', () => {
             const own = await open([]);
             expect(own.findHostByTestId('user-profile.own-profile')).not.toBeNull();
             expect(own.getTextContent()).toContain('detailPages.person.ownProfileTitle');
+            expect(own.getTextContent()).toContain('detailPages.person.ownProfileBody');
+            expect(collectUnexpectedRawTextNodes(own.tree.toJSON())).toEqual([]);
             const pushes = profileState.router!.spies.push.mock.calls.length;
             await own.pressByTestIdAsync('user-profile.edit-profile');
             expect(profileState.router!.spies.push.mock.calls.slice(pushes)).toEqual([['/settings/account']]);

@@ -1,7 +1,17 @@
 import type * as React from 'react';
+import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+
+import type { IconName } from '@/components/ui/icons/Icon';
 
 /** What a new Session starts as: a Preset (Code and Work included), a Role, or a Crew. */
 export type StartAsKind = 'preset' | 'role' | 'crew';
+
+/** The glyph a Preset or Role draws in its row and on the composer's chip. A Crew draws its own mark. */
+export const START_AS_ICONS = {
+    defaultPreset: 'code',
+    preset: 'sliders-horizontal',
+    role: 'user-circle',
+} as const satisfies Readonly<Record<string, IconName>>;
 
 export type StartAsChoice = Readonly<{ kind: StartAsKind; id: string }>;
 
@@ -34,8 +44,10 @@ export type StartAsRow = Readonly<{
     /** The one summary line under the title. */
     summary: string;
     mark: React.ReactNode;
-    /** Listed, dimmed and not choosable; `reason` is the typed cause in words. */
-    unavailable?: Readonly<{ reason: string }>;
+    /** Listed, dimmed and not choosable; `reason` is the typed cause in words. `pending`: not known yet, so no warning. */
+    unavailable?: Readonly<{ reason: string; pending?: boolean }>;
+    /** Choosing leaves the picker open, because the choice brings its own option (a Crew's "Keep running as a Bot"). */
+    keepsOpen?: boolean;
     details: StartAsDetails;
     /** The phone details step's "Edit …". */
     onEdit?: () => void;
@@ -58,7 +70,22 @@ export type StartAsSection = Readonly<{
     id: string;
     title: string;
     description?: string;
+    /** Leads the list, above Recent, and keeps its rows: they are not listed again below (a Project's own picks). */
+    leads?: boolean;
     source: StartAsSource;
+}>;
+
+/** The composer's Crew choice and what the Project it starts in picked. */
+export type NewSessionCrewSelection = Readonly<{
+    value: string | null;
+    onChange: (crewId: string) => void;
+    keepRunningAsBot: boolean;
+    onKeepRunningAsBotChange: (value: boolean) => void;
+    selectedCrew: CrewArtifactV1 | null;
+    selectedCrewFailed: boolean;
+    retrySelectedCrew: () => void;
+    /** The Project's winning Start as default and attached Crews, from its one captured read. */
+    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; unavailable: boolean }>; crewIds: readonly string[] }> | null;
 }>;
 
 export function startAsChoiceKey(choice: StartAsChoice): string {

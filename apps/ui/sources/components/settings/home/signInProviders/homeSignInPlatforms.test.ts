@@ -6,7 +6,7 @@ import {
   homeSettingsProjectionFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 
-import { selectHomeSignInPlatforms } from './homeSignInPlatforms';
+import { homeSignInPlatformHref, selectHomeSignInPlatforms, type HomeSignInCredentialPlatform } from './homeSignInPlatforms';
 
 const plain = (
   key: string,
@@ -35,10 +35,22 @@ function workos(
         plain('WORKOS_CLIENT_ID', 'workos', clientId),
       ],
     }),
-  ).find((platform) => platform.id === 'workos')!;
+  ).find((platform): platform is HomeSignInCredentialPlatform => platform.id === 'workos')!;
 }
 
 describe('selectHomeSignInPlatforms', () => {
+  it('lists Certificate alongside an existing credential platform, opened at its own row', () => {
+    const platforms = selectHomeSignInPlatforms(homeSettingsProjectionFixture({
+      entries: [
+        plain('GITHUB_CLIENT_ID', 'github'),
+        plain('HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE', 'mtls', { value: 'san_email' }),
+      ],
+    }));
+
+    expect(platforms.map((platform) => platform.id)).toEqual(['github', 'certificate']);
+    expect(homeSignInPlatformHref('home-a', 'certificate')).toMatch(/\?setting=homeAdministration\.signInProviders\.certificate$/);
+  });
+
   it('gathers GitHub sign-in from the github and oauth groups, the credential pair first, and leaves other groups out', () => {
     const platforms = selectHomeSignInPlatforms(
       homeSettingsProjectionFixture({
@@ -59,7 +71,7 @@ describe('selectHomeSignInPlatforms', () => {
       'github',
       'workos',
     ]);
-    const github = platforms[0]!;
+    const github = platforms.find((platform): platform is HomeSignInCredentialPlatform => platform.id === 'github')!;
     expect(github.primary.map((entry) => entry.key)).toEqual([
       'GITHUB_CLIENT_ID',
       'GITHUB_CLIENT_SECRET',

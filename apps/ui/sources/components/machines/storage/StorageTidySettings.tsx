@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
+import { readMachineStorageCapacity } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -53,6 +55,7 @@ export const StorageTidySettings = React.memo(function StorageTidySettings(props
     machineId: string;
     machineName: string;
     summary: StorageSummary;
+    capacityKey: MachineStorageKey;
     /** Opens Protected folders (lab `rs` SET 3). */
     onOpenProtected?: () => void;
 }>) {
@@ -77,8 +80,9 @@ export const StorageTidySettings = React.memo(function StorageTidySettings(props
     const saveStorage = React.useCallback((row: RowId, patch: StoragePatch) => save(row, { storage: patch }), [save]);
     const saveDisk = React.useCallback((patch: DiskPatch) => save('disk', { alerts: { disk: patch } }), [save]);
     const largestVolumeBytes = React.useCallback(
-        () => props.summary.volumes.reduce<number | null>((max, volume) => Math.max(max ?? 0, volume.totalBytes), null),
-        [props.summary.volumes]);
+        () => readMachineStorageCapacity(props.capacityKey, read =>
+            props.summary.volumes.reduce<number | null>((max, volume) => Math.max(max ?? 0, read(volume).totalBytes), null)),
+        [props.capacityKey, props.summary.volumes]);
 
     if (!policy) return null;
     const editable = policyState.editable && pending === null;

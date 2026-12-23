@@ -10,6 +10,7 @@ import { applyWorkflowDefinitionEditsV1, WorkflowDefinitionEditOpV1Schema } from
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { storage } from '@/sync/domains/state/storage';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -67,12 +68,12 @@ describe('WorkflowSaveStatus', () => {
     it.each(['local', 'current', 'identical', 'non-role'] as const)(
         'compares canonical authored definitions after a %s edit', async (change) => {
             const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
-            const role = { roleId: 'reviewer', name: 'Reviewer', instructions: 'Review', runsAs: { kind: 'session' } };
+            const role = { roleId: 'reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review'), runsAs: { kind: 'session' } };
             const base = applyWorkflowDefinitionEditsV1<WorkflowEditorDraft>(draft, [WorkflowDefinitionEditOpV1Schema.parse({ kind: 'upsert_role', role })]);
             if (!base.ok) throw new Error('role_edit_failed');
             const edited = applyWorkflowDefinitionEditsV1(base.draft, [WorkflowDefinitionEditOpV1Schema.parse(change === 'non-role'
                 ? { kind: 'rename', name: 'Changed' }
-                : { kind: 'upsert_role', role: { ...role, instructions: 'Check' } })]);
+                : { kind: 'upsert_role', role: { ...role, instructions: roleInstructionsFromTextV1('Check') } })]);
             if (!edited.ok) throw new Error('role_edit_failed');
             const localDraft = change === 'local' || change === 'identical' ? edited.draft : base.draft;
             const currentDraft = { ...(change === 'local' ? base.draft : edited.draft), draftId: 'current' };

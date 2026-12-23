@@ -1,5 +1,5 @@
 import { ScmDiffSummaryModelSelectorSchema, ScmDiffSummaryOutputLanguageSchema, type ScmDiffSummaryModelSelector } from '../../scm/diffSummary.js';
-import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { ProviderModelDescriptorV1 } from '../../models/descriptor.js';
 import type { CapabilitySupport } from '../../providers/capabilities/v1.js';
 import { ACCOUNT_SETTING_DEFINITIONS, type AccountSettings } from '../../account/settings/accountSettings.js';
@@ -197,7 +197,7 @@ export function resolveScmDiffSummaryModelSelection(params: Readonly<{
     /** The stored or per-run choice; null or Auto resolves through the task-runner owner. */
     runner: LlmTaskRunnerChoiceV1 | null; defaultBackendTarget?: BackendTargetRefV2 | null;
     catalogProfiles?: readonly ScmDiffSummaryCatalogProfile[];
-}>): Readonly<{ success: true; backendTarget: BackendTargetRefV2; modelSelector: ScmDiffSummaryModelSelector }>
+}>): Readonly<{ success: true; backendTarget: PersistedBackendTargetRefV2; modelSelector: ScmDiffSummaryModelSelector }>
     | Readonly<{ success: false; errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' | 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED' }> {
     const explicit = params.runner && !isLlmTaskRunnerAutoV1(params.runner) ? params.runner : null;
     const resolved = resolveScmDiffSummarySettings({ storedSettings: { [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: explicit }, catalogProfiles: params.catalogProfiles ?? [] });
@@ -207,10 +207,10 @@ export function resolveScmDiffSummaryModelSelection(params: Readonly<{
     if (!override || override.structuredOutput !== 'supported') return { success: false, errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' };
     const selector = override.modelSelector ?? (override.catalogId.startsWith('profile:')
         ? { profileId: override.catalogId.slice('profile:'.length) } : { backendTargetKey: override.catalogId });
-    try {
-        const backendTarget = selector.backendTargetKey ? readBackendTargetRefV2(parseBackendTargetKeyV2(selector.backendTargetKey)) : params.defaultBackendTarget;
-        return backendTarget ? { success: true, backendTarget, modelSelector: selector } : { success: false, errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' };
-    } catch { return { success: false, errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' }; }
+    const key = BackendTargetKeyV2Schema.safeParse(selector.backendTargetKey);
+    const backendTarget = key.success ? parseBackendTargetKeyV2(key.data)
+        : selector.backendTargetKey ? null : params.defaultBackendTarget;
+    return backendTarget ? { success: true, backendTarget, modelSelector: selector } : { success: false, errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' };
 }
 
 export function resolveScmDiffSummarySettings(params: Readonly<{

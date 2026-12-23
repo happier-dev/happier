@@ -35,6 +35,7 @@ export function mapUnknownErrorToControlError(
 
   if (
     rawCode === 'invalid_arguments'
+    || rawCode === 'invalid_home_proxy_configuration'
     || rawCode === 'unknown_subcommand'
     || rawCode === 'machine_inventory_unavailable'
     || rawCode === 'server_identity_unavailable'

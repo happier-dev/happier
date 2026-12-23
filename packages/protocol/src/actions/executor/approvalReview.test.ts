@@ -3,7 +3,10 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionA
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import type { ActionExecutorContext } from './types.js';
-import { admitAccountActionInvokeConfirmationV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './approvalReview.js';
+import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
+import { getActionSpec } from '../actionSpecs.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
+import { admitAccountActionInvokeConfirmationV1, admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './approvalReview.js';
 import { admitDeploymentHomeInputV1 } from './deploymentHomeAdmission.js';
 
 function consentContext(): ActionExecutorContext {
@@ -64,6 +67,91 @@ describe('Account consent mismatch diagnostics', () => {
     expect(admitAccountActionInvokeConfirmationV1(input, context, null)).toEqual({ admitted: true });
     expect(admitAccountActionInvokeConfirmationV1(input, context, null))
       .toEqual({ admitted: false, mismatch: { field: 'child_proof' } });
+  });
+});
+
+describe('a confirmed Crew update delivered to its Session', () => {
+  const target = { kind: 'session', sessionId: 'lead-session' } as const;
+  const update = { crewId: '0571a7c7-b278-4bd5-9f3d-4173d5e706cd', expectedRevision: { headerVersion: 1, bodyVersion: 3 },
+    crew: { name: 'Release crew', members: [] }, sessionId: target.sessionId, editedRowIds: ['builder'] };
+
+  function deliveredContext(bindingFields: Record<string, unknown> = {}): ActionExecutorContext {
+    const confirmed = bindPresentUserActionConfirmationV1('crews.update', update, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'alice',
+      serverId: 'home', serverIdentityId: 'home', actionRequestId: 'request', externalActionTarget: target,
+    });
+    expect(confirmed.presentUserConfirmation).toBeDefined();
+    return { ...confirmed,
+      rpcSessionAuthorization: { kind: 'session.write', sessionId: target.sessionId, authority: 'sessionOwner' },
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-proof', binding: {
+        serverIdentityId: 'home', accountId: 'alice', custodianAccountId: 'alice',
+        authentication: { kind: 'account', tokenEpoch: 0 }, installationId: 'installation', machineId: 'machine-local',
+        actionId: 'crews.update', requestId: 'request', requestEnvelopeDigest: 'A'.repeat(43), target, ...bindingFields,
+      } }) };
+  }
+
+  it('consumes the confirmation once', () => {
+    const context = deliveredContext();
+    expect(admitPresentUserConfirmationV1('crews.update', update, context)).toMatchObject({ actionId: 'crews.update', requestId: 'request' });
+    expect(admitPresentUserConfirmationV1('crews.update', update, context)).toBeNull();
+  });
+
+  it.each([
+    ['another Crew', { ...update, crewId: 'ef5cb78f-d835-4b09-a581-d0111d22b1cb' }],
+    ['another revision', { ...update, expectedRevision: { headerVersion: 1, bodyVersion: 4 } }],
+    ['other edited rows', { ...update, editedRowIds: ['builder', 'reviewer'] }],
+  ])('asks again for %s', (_name, input) => {
+    expect(admitPresentUserConfirmationV1('crews.update', input, deliveredContext())).toBeNull();
+  });
+
+  it.each([
+    ['no Home authorization', () => ({ ...deliveredContext(), externalActionExecutionAuthorization: undefined })],
+    ['another requester', () => deliveredContext({ accountId: 'bob' })],
+    ['another request', () => deliveredContext({ requestId: 'other-request' })],
+    ['another Action', () => deliveredContext({ actionId: 'crews.delete' })],
+    ['another Session', () => deliveredContext({ target: { kind: 'session', sessionId: 'other-session' } })],
+    ['a terminal sign-in', () => deliveredContext({ authentication: { kind: 'terminal', tokenEpoch: 0 } })],
+    ['a write by someone who does not own the Session', () => ({ ...deliveredContext(),
+      rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: target.sessionId } })],
+    ['a confirmation attached to a request Home admitted from an Agent’s Session', () => deliveredContext({
+      sessionActionSource: { machineId: 'machine-local', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'request' } })],
+    ['a confirmation the Agent supplied', () => ({ ...deliveredContext(), surface: 'agent' as const,
+      authority: 'account_automation' as const,
+      actionCaller: { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 } })],
+  ] as const)('asks again with %s', (_name, context) => {
+    expect(admitPresentUserConfirmationV1('crews.update', update, context())).toBeNull();
+  });
+
+  // Update crew has no extra dialog, so the press arrives without a confirmation.
+  const press = (bindingFields: Record<string, unknown> = {}): ActionExecutorContext => ({
+    ...deliveredContext(bindingFields), presentUserConfirmation: undefined });
+  const asks = (context: ActionExecutorContext) => resolveActionApprovalRouting({ actionId: 'crews.update',
+    spec: getActionSpec('crews.update'), input: update, settings: { v: 1, actions: {} }, context }).required;
+
+  it('runs the person’s own press without a second Ask', () => {
+    expect(asks(press())).toBe(false);
+  });
+
+  it.each([
+    ['an Agent', () => ({ ...press({
+      sessionActionSource: { machineId: 'machine-local', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'request' } }), surface: 'agent' as const, authority: 'account_automation' as const,
+      actionCaller: { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 } })],
+    ['an Agent’s request that claims to be a press', () => press({
+      sessionActionSource: { machineId: 'machine-local', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'request' } })],
+    ['no Home authorization', () => ({ ...press(), externalActionExecutionAuthorization: undefined })],
+    ['an authorization for another Action', () => press({ actionId: 'crews.delete' })],
+    ['an authorization for another Session', () => press({ target: { kind: 'session', sessionId: 'other-session' } })],
+    ['a terminal sign-in', () => press({ authentication: { kind: 'terminal', tokenEpoch: 0 } })],
+    ['a write by someone who does not own the Session', () => ({ ...press(),
+      rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: target.sessionId } })],
+  ] as const)('still asks for %s', (_name, context) => {
+    expect(asks(context())).toBe(true);
   });
 });
 
@@ -147,5 +235,52 @@ describe('present-user confirmation over a Deployment Home', () => {
     const admitted = admitDeploymentHomeInputV1(stated, confirmed, undefined);
     if (!('input' in admitted)) throw new Error('Expected the admitted Home input');
     expect(admitPresentUserConfirmationV1('deployments.teardown', admitted.input, confirmed)).not.toBeNull();
+  });
+});
+
+describe('an Agent’s approved request delivered to its Session', () => {
+  const actionId = 'session.notes.set';
+  const input = { sessionId: 'target-session', notes: 'Check the release notes' };
+  const caller = { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } as const;
+  const approved = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+    createdBy: { surface: 'agent', sessionId: caller.sessionId }, requestedSurface: 'agent', summary: 'Set notes',
+    actionId, actionArgs: input, approval: { flow: 'deferred', result: 'required' },
+    decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller, serverId: 'home', serverIdentityId: 'home',
+      accountId: 'alice', sessionId: input.sessionId, actionId, requestId: 'request' } });
+  const delivered: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+    runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'home', actionRequestId: 'request', deliveredApprovalArtifactId: 'ask',
+    rpcSessionAuthorization: { kind: 'session.write', sessionId: input.sessionId } };
+  const isThisHome = (serverId: string) => serverId === 'home';
+  const withOrigin = (origin: Partial<ApprovalRequestV2['executionOriginV1']>) =>
+    ({ request: { ...approved, executionOriginV1: { ...approved.executionOriginV1, ...origin } } as ApprovalRequestV2 });
+
+  it('recognises the request its host is running', () => {
+    expect(admitDeliveredApprovalV1(actionId, input, delivered, approved, isThisHome)).toMatchObject({ artifactId: 'ask', actionId,
+      requestId: 'request', decidingAccountId: 'alice' });
+    // The same id again, while its host is still running it, carries out nothing.
+    expect(admitDeliveredApprovalV1(actionId, input, delivered, approved, isThisHome)).toBeNull();
+    expect(admitDeliveredApprovalV1(actionId, input, { ...delivered, deliveredApprovalArtifactId: 'other-ask' }, approved, isThisHome)).not.toBeNull();
+  });
+
+  it.each<[string, Partial<{ action: 'session.notes.set' | 'session.role.set'; input: unknown; context: Partial<ActionExecutorContext>; request: ApprovalRequestV2 | null }>]>([
+    ['no record', { request: null }],
+    ...(['open', 'approved', 'rejected', 'canceled', 'executed', 'failed', 'outcome_unknown'] as const).map(status =>
+      [`a request that is ${status}`, { request: { ...approved, status } as ApprovalRequestV2 }] as [string, { request: ApprovalRequestV2 }]),
+    ['a declined request', { request: { ...approved, decision: { kind: 'reject', decidedAtMs: 2, authority: 'present_user' } } as ApprovalRequestV2 }],
+    ['a decision no person made', { request: { ...approved, decision: { kind: 'approve', decidedAtMs: 2 } } as ApprovalRequestV2 }],
+    ['another Action', { action: 'session.role.set' }],
+    ['other input', { input: { ...input, notes: 'Something else' } }],
+    ['another request', { context: { actionRequestId: 'other' } }],
+    ['another asking Session', { context: { actionCaller: { ...caller, sessionId: 'other-session' } } }],
+    ['another Account', { context: { runtimeAccountId: 'bob' } }],
+    ['another Home', withOrigin({ serverId: 'other', serverIdentityId: 'other' })],
+    ['another target Session', { context: { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'other-session' } } }],
+    ['a call that no Session received', { context: { rpcSessionAuthorization: undefined } }],
+    ['a request from a person', withOrigin({ caller: { kind: 'host' } })],
+  ])('refuses %s', (_name, changed) => {
+    expect(admitDeliveredApprovalV1(changed.action ?? actionId, changed.input ?? input,
+      { ...delivered, deliveredApprovalArtifactId: 'refused-ask', ...changed.context },
+      changed.request === undefined ? approved : changed.request, isThisHome)).toBeNull();
   });
 });

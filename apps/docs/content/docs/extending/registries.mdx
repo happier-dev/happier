@@ -43,6 +43,21 @@ the same Actions. Consult the generated [host Action catalog](/plugins/api/host-
 for current argument schemas and approval requirements. CLI and Agent callers
 ask by default; browsing does not grant installation or token disclosure.
 
+## Happier Community in development
+
+Happier Community is a built-in Store source in 0.3 development. It uses the
+official server for your build's release channel, including when you use a
+self-hosted Home. If that server's Community Index is unavailable, you can still
+browse your other sources. Selecting a Community item checks that exact
+listing or version again.
+
+## Reviewing Store Workflows in 0.3 development
+
+Open a Workflow listing to read its publisher's description and tags and
+preview the steps in the published version. The publisher can revise the
+description and tags from **My listings**. Those edits keep the version and
+its steps intact.
+
 ## Updating Store copies in 0.3 development
 
 When you open a Workflow copied from the Store, its editor checks the original
@@ -61,11 +76,42 @@ A Bot installed from the Store checks the original listing when you open its
 template information. Review the available version there and choose which
 changes to apply to the existing Bot.
 
+## Adding images to a Community listing in 0.3 development
+
+In **Publish to Store**, choose **Add images** to include images with the
+public listing. Publishing Design Work starts with images from its frozen
+frames. Move images into the order you want. The first is the cover
+unless you choose a different one. You can also publish without images.
+
+To update the gallery later, open the listing from **My listings**. Add,
+remove, or reorder images, and select the cover before you save. The change
+updates the listing metadata and keeps the existing version. Gallery files
+count toward your Account's storage limit.
+
+## Reading your Community listings from the CLI in 0.3 development
+
+For a Home with Community Index publishing enabled, sign in with the publishing
+Account. List your publications and preview the metadata for one listing using
+its slug.
+
+```sh
+happier actions invoke store.listing.mine --input-json '{}' --json
+happier actions invoke store.listing.publisher_preview --input-json '{"slug":"my-listing"}' --json
+```
+
+The inventory is scoped to the signed-in Account. If that Account cannot open
+the requested publisher preview, the command returns `not_found`.
+
 ## Reporting a Community listing in 0.3 development
 
-Open the listing menu in the App and choose **Report**. Select the reason and
-describe the issue. The listing's own Index receives the report. When the
-listing belongs to another Home, the App submits it as a public report.
+On the Store website, choose **Report listing**. In the App, open the listing
+menu and choose **Report**. Select the reason and describe the issue. The
+listing's own Index receives the report. When the listing belongs to another
+Home, the App submits it as a public report.
+
+In the Home Console, operators can restrict a listing or restore it from an
+open report for that listing. The **Activity** timeline records the operator's
+decision and reason. Publishers can submit an appeal from **My listings**.
 
 ## App templates in development
 
@@ -151,7 +197,15 @@ still being integrated and reviewed in 0.3 development source.
 
 ## Private sources
 
-Create a private Saved Secret, then select it when adding a source:
+{/* Owner ruling: 2026-12-15 ORCH-TOP design and access decisions, item 1. */}
+When a connected Machine reads a GitHub registry, only its owner can use the
+Machine's existing GitHub CLI sign-in. If you have Manage access to someone
+else's Machine, connect your own GitHub account in
+[Connected Services](/accounts/connected-services) and select it for GitHub
+authentication. The same access applies when an Agent adds from a registry
+on your behalf. Public repositories remain available without signing in.
+
+You can also create a private Saved Secret and select it when adding a source:
 
 ```bash
 happier secrets create registry-token

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -186,8 +188,10 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     if (actor.templateSource) return actor.templateSource;
     const drafted = await actor.account.executeReviewed('template.draft', {
       sourceSessionRef: { serverId: fixture.serverId, sessionId: actor.controlSessionId },
-      content: { v: 1, identity: { name: 'Matrix Bot', description: '' }, instructions: { markdown: 'Help with coding.' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+      content: { v: 1, identity: { name: 'Matrix Bot', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Matrix Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Matrix Bot', instructions: roleInstructionsFromTextV1('Help with coding.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
     if (!drafted.ok) throw new Error(`Matrix template draft: ${drafted.errorCode}`);
     const draft = BotTemplateDraftResultV1Schema.parse(drafted.result);
     const released = await actor.account.executeReviewed('template.release', { draftArtifactId: draft.draftArtifactId,
@@ -220,7 +224,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       context: { personalProjectDefaults: { approvalProfileId: personalProfile } }, source: null,
       unavailableDefaults: [{ ok: false, errorCode: 'source_unavailable', effectAttempted: false }],
     });
-  }, 0);
+  });
 
   it.each(entries.flatMap(entry => contexts.map(context => ({ entry, context }))))('$entry × $context', async ({ entry, context }) => {
     const actor = context === 'signed-home' || context === 'read-only-member' ? reader : owner;
@@ -376,5 +380,5 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     }
     assertTightenOnly(metadata);
     assertRequestCustody();
-  }, 0);
+  });
 });

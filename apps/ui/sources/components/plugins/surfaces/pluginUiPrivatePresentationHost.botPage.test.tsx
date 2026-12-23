@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { BotFace, KeyboardStickyFooter, PageAsideColumns, PagePinnedBar, PlanChecklistCard } from '@happier-dev/plugin-ui/components';
+import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
+import { createHostApiStub, createSurfaceContext } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
+import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { AccountByline, BotFace, KeyboardStickyFooter, PageAsideColumns, PagePinnedBar, PlanChecklistCard } from '@happier-dev/plugin-ui/components';
 import { PluginUiPresentationHostProviderInternal } from '../../../../../../packages/plugin-ui/src/presentationHost/context';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { BotFaceRasterView } from '@/components/sessions/bots/face/BotFaceRasterView';
@@ -15,6 +18,39 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 
 describe('public Bot face and page composition through the app presentation host', () => {
+    it('carries the admitted Account profile ring through the public byline and App Avatar', async () => {
+        const wornProfile = { name: 'Mara Chen', supporter: true as const };
+        const wearer = classifyAccountActorLabelV1({ accessibility: 'current', profile: wornProfile }, false);
+        const former = classifyAccountActorLabelV1({ accessibility: 'former', profile: wornProfile }, false);
+        const hidden = classifyAccountActorLabelV1({ accessibility: 'current', profile: { name: 'Jules Mendoza' } }, false);
+        const context = createSurfaceContext();
+        const mountBylines = (children: React.ReactNode, supporterRingsEnabled = true) => renderScreen(
+            <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+                <PluginUiPresentationHostProviderInternal host={createPluginUiPrivatePresentationHost(undefined, { supporterRingsEnabled })}>
+                    {children}
+                </PluginUiPresentationHostProviderInternal>
+            </PluginUiProvider>,
+        );
+        const visible = await mountBylines(<AccountByline actor={wearer} testID="plugin-wearer" />);
+        expect(visible.findHostByTestId('account-avatar-supporter-ring')).not.toBeNull();
+        expect(visible.findHostByTestId('plugin-wearer.name')?.props.accessibilityLabel).toContain('Supporter');
+        await visible.unmount();
+
+        const suppressed = await mountBylines(<>
+            <AccountByline actor={former} testID="plugin-former" />
+            <AccountByline actor={hidden} testID="plugin-hidden" />
+        </>);
+        expect(suppressed.findHostByTestId('account-avatar-supporter-ring')).toBeNull();
+        expect(suppressed.findHostByTestId('plugin-former.name')?.props.accessibilityLabel).not.toContain('Supporter');
+        expect(suppressed.findHostByTestId('plugin-hidden.name')?.props.accessibilityLabel).not.toContain('Supporter');
+        await suppressed.unmount();
+
+        const disabled = await mountBylines(<AccountByline actor={wearer} testID="plugin-disabled" />, false);
+        expect(disabled.findHostByTestId('account-avatar-supporter-ring')).toBeNull();
+        expect(disabled.findHostByTestId('plugin-disabled.name')?.props.accessibilityLabel).not.toContain('Supporter');
+        await disabled.unmount();
+    });
+
     it('renders the public execution checklist with the deployment checklist owner and its disclosure and diagnostics', async () => {
         expect(PlanChecklistCard).toBeTypeOf('function');
         const { PlanChecklistCard: HostChecklist } = await import('@/components/systemTasks/planChecklist/PlanChecklistCard');

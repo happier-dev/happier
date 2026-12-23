@@ -10,6 +10,44 @@ const mode = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo') => ({ permissi
 const isolatedMachine = readMachineIsolationV1({ isolationV1: { environment: 'managed-guest', provisionerId: 'example.machine/guest' } });
 
 describe('managed Session defaults', () => {
+  it('selects Project Start as and the closest unlocked Subagents reference with provenance', () => {
+    const teamDefaults = ManagedDefaultsV1Schema.parse({
+      team: { subagentsCrewId: 'team-crew' },
+      groups: { engineering: { subagentsCrewId: 'group-crew' }, release: { subagentsCrewId: 'release-crew' } },
+    });
+    const input = {
+      agentTargetKey: key,
+      personalProjectDefaults: { startAsPresetId: 'private-preset', subagentsCrewId: 'private-crew' },
+      projectDefaults: { startAsPresetId: 'shared-preset', subagentsCrewId: 'shared-crew' },
+      memberDefaults: { subagentsCrewId: 'member-crew' },
+      teamDefaults,
+      groupIds: ['engineering'],
+      homeDefaults: { subagentsCrewId: 'home-crew' },
+      policyDefaults: { values: { subagentsCrewId: 'policy-crew' }, locked: true, organization: 'Acme' },
+    };
+    expect(resolveManagedSessionDefaults(input)).toMatchObject({
+      startAsPresetId: { value: 'private-preset', source: 'personal-project' },
+      subagentsCrewId: { value: 'private-crew', source: 'personal-project', lock: null },
+    });
+    expect(resolveInheritedManagedSessionDefaults({ ...input, scope: 'personal-project', names: {} })).toMatchObject({
+      startAsPresetId: { value: 'shared-preset', source: 'project' },
+      subagentsCrewId: { value: 'shared-crew', source: 'project' },
+    });
+    const belowProject = { ...input, inheritBelowProjectScope: 'project' as const };
+    expect(resolveManagedSessionDefaults(belowProject)).toMatchObject({
+      startAsPresetId: { source: 'none' },
+      subagentsCrewId: { value: 'member-crew', source: 'member' },
+    });
+    const belowMember = { ...belowProject, memberDefaults: null };
+    expect(resolveManagedSessionDefaults(belowMember).subagentsCrewId).toMatchObject({ value: 'group-crew', source: 'group' });
+    expect(resolveManagedSessionDefaults({ ...belowMember, groupIds: ['engineering', 'release'] }).subagentsCrewId)
+      .toMatchObject({ value: 'team-crew', source: 'team', groupConflict: true });
+    expect(resolveManagedSessionDefaults({ ...belowMember, teamDefaults: null }).subagentsCrewId)
+      .toMatchObject({ value: 'home-crew', source: 'home' });
+    expect(resolveManagedSessionDefaults({ ...belowMember, teamDefaults: null, homeDefaults: null }).subagentsCrewId)
+      .toMatchObject({ source: 'none' });
+  });
+
   it('chooses the project Agent before per-Agent facets and preserves an explicit Agent', () => {
     const personalAgent = { kind: 'agent' as const, identity: { pluginId: 'example.agent', localId: 'personal' } };
     const sharedAgent = { kind: 'agent' as const, identity: { pluginId: 'example.agent', localId: 'shared' } };

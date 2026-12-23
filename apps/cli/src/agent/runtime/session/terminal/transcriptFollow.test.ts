@@ -8,7 +8,7 @@ import { createConfiguredPluginExternalSessionsAdapter } from '@/session/externa
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import type { HostExternalTranscriptFollowEvent } from '@/session/external/privateContract';
-import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline, shareSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline, shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../transcripts/projectRuntimeTranscriptEvent';
 
 import { createHostTerminalTranscriptFollowService } from './transcriptFollow';

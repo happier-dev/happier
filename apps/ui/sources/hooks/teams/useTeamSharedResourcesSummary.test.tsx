@@ -169,9 +169,19 @@ it.each([
     await waitForHomeGovernance(() => expect(firstScreen.getCurrent().isCurrent).toBe(true));
     await firstScreen.unmount();
 
+    // Nothing changed while it was closed: the retained counts are current and need no second read.
+    const unchanged = await renderHook(() => useTeamSharedResourcesSummary({ scope, address, enabled: true }));
+    await waitForHomeGovernance(() => expect(unchanged.getCurrent()).toMatchObject({ kinds: first.kinds, isCurrent: true }));
+    expect(home.requestsFor(request.path)).toHaveLength(1);
+    await unchanged.unmount();
+
+    // A Team change while it is closed keeps the counts on screen but marks them as being read again.
+    await act(async () => { publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
     let releaseResponse!: () => void;
     const pending = new Promise<void>(resolve => { releaseResponse = resolve; });
     home.answer(serverId, request.path, { body: second, respondAfter: pending });
+    // A summary the Home has not changed opens without a new read (21f7d84bc37); this one changed while closed.
+    await act(async () => { publishHomeAccountChange(serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
     const rendered: Array<ReturnType<typeof useTeamSharedResourcesSummary>> = [];
     const reopened = await renderHook(() => {
         const summary = useTeamSharedResourcesSummary({ scope, address, enabled: true });

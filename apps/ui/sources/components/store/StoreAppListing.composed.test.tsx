@@ -8,7 +8,6 @@ import {
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
-import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
   createHomeGovernanceHarness,
@@ -25,7 +24,8 @@ import {
   DeploymentPublishPrepareResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
-import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import type { ProjectSourcesListOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { deriveMarketplaceSourceId, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -37,29 +37,37 @@ import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/exec
 import { createApprovalArtifact } from '@/sync/ops/actions/approvalArtifactWriter';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
-const viewport = vi.hoisted(() => ({ width: 1440, height: 900 }));
+const { viewport, routerPush } = vi.hoisted(() => ({
+  viewport: { width: 1440, height: 900 },
+  routerPush: vi.fn(),
+}));
 
 // The real Registry read, App preparation hook, Action front door and Store listing body run; only the Home's
 // HTTP boundary answers (the same harness as the App data owner's own test).
-installPromptRegistriesCommonModuleMocks({
-  storage: (original) => original(),
-  reactNative: async () => {
-    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({
-      View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput',
-      Platform: { OS: 'web', select: (values: Record<string, unknown>) => values.web ?? values.default },
-      // Window geometry is a platform boundary; pane routing and retention stay real.
-      useWindowDimensions: () => ({ width: viewport.width, height: viewport.height }),
-    });
-  },
-  text: () => vi.importActual('@/text'),
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock({
+    View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput',
+    Platform: { OS: 'web', select: (values: Record<string, unknown>) => values.web ?? values.default },
+    useWindowDimensions: () => ({ width: viewport.width, height: viewport.height }),
+  });
 });
-const { t } = await import('@/text');
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ router: { push: routerPush } }).module;
+});
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  return createModalModuleMock({ confirmResult: true }).module;
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
   (
     await import('@/dev/testkit/mocks/reactNavigation')
   ).createReactNavigationNativeMock(),
 );
+const { preloadTranslations, t } = await import('@/text');
+await preloadTranslations('en');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } =
@@ -77,10 +85,12 @@ afterEach(standardCleanup);
 
 let sequence = 0;
 async function createFixture(extraDomains: ReadonlyArray<{ key: string; required: boolean }> = [],
-  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean }> = {}) {
+  options: Readonly<{ teams?: boolean; domains?: ReturnType<typeof DeploymentTemplateV1Schema.parse>['domains']; receivingTemplate?: boolean; templateInputs?: boolean; machineCatalogs?: boolean; catalogLicense?: string; ports?: boolean; editorialCategory?: boolean }> = {}) {
   const serverUrl = `https://store-app-presenter-${++sequence}.test`;
   const catalogUrl = `${serverUrl}/apps.json`;
   const sourceId = deriveMarketplaceSourceId(catalogUrl);
+  const editorialUrl = `${serverUrl}/editorial.json`;
+  const editorialId = deriveMarketplaceSourceId(editorialUrl);
   const catalog = createPromptLibraryCatalogBoundary({
     records: [
       {
@@ -97,6 +107,10 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
               enabled: true,
               addedAt: 1,
             },
+            ...(options.editorialCategory ? [{
+              id: editorialId, title: 'Editorial catalog', url: editorialUrl,
+              format: 'happier-catalog', kinds: ['plugin'], enabled: true, addedAt: 1,
+            }] : []),
           ],
           disabledSourceIds: [],
         },
@@ -183,6 +197,19 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   if (options.teams) {
     homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-ops', name: 'Ops' })], nextCursor: null } });
   }
+  if (options.editorialCategory) {
+    homes.answer(serverId, '/editorial.json', { body: MarketplaceIndexSourceSnapshotV1Schema.parse({
+      source: { id: editorialId, title: 'Editorial catalog', kind: 'user', sourceUrl: editorialUrl },
+      freshness: { state: 'fresh', fetchedAtMs: 1 },
+      entries: [], diagnostics: [],
+      discovery: {
+        items: [{ id: 'kuma', title: 'Uptime Kuma', description: 'Watch service availability.',
+          reference: { type: 'registryItem', kind: 'app', sourceId, itemId: 'uptime-kuma' } }],
+        categories: [{ id: 'monitoring', title: 'Monitoring', items: ['kuma'] }],
+        jobs: [],
+      },
+    }) });
+  }
   for (const path of [
     '/v1/account/entity-rows/prompt-library',
     '/v1/account/entity-rows/prompt-library/registry-sources',
@@ -194,6 +221,14 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   homes.answer(serverId, '/apps.json', {
     select: () => {
       if (options.machineCatalogs) throw new TypeError('Network request failed');
+      if (options.editorialCategory) return { body: {
+        v: 1, kind: 'happier-catalog',
+        items: [{
+          summary: { sourceId, kind: 'app', itemId: 'uptime-kuma', title: app.title, version: '2.0.2',
+            appMetadata: { category: 'monitoring' } },
+          payload: { kind: 'app', state: 'ready', app, ref: { kind: 'version', version: '2.0.2' } },
+        }],
+      } };
       return ({
       body: {
         schemaVersion: 1,
@@ -253,9 +288,16 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   homes.answer(serverId, 'GET /v1/projects/sources', {
     body: {
       ok: true,
-      sources: [{ id: 'storefront', revision: 3, name: 'storefront', audience: [], createdByAccountId: 'owner' }],
+      sources: [{
+        id: 'storefront',
+        revision: 3,
+        name: 'storefront',
+        owner: { kind: 'account', accountId: 'owner' },
+        audience: [],
+        createdByAccountId: 'owner',
+      }],
       coverage: { complete: true, nextCursor: null },
-    },
+    } satisfies ProjectSourcesListOutputV1,
   });
   const creations: Record<string, unknown>[] = [];
   const createMode = { value: 'created' as 'created' | 'refused' | 'approval' | 'domainRouteRequired' | 'needsReview' | 'ownerDenied' };
@@ -577,7 +619,7 @@ it.each(['applied', 'domain-failure', 'lost-root-reply'] as const)('retains a co
     await act(async () => { finish!(); });
     if (outcome !== 'domain-failure') {
       await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
-      expect(promptRegistriesRouterPushSpy).toHaveBeenCalledWith(expect.stringContaining('deploymentEnvironment=status-page'));
+      expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('deploymentEnvironment=status-page'));
       if (outcome === 'lost-root-reply') expect(operationReads).toContain(ACTION_OPERATION_RPC_METHODS_V2.get);
       expect(installs).toHaveLength(1);
     } else {
@@ -693,10 +735,109 @@ it.each([null, 'MIT'])('supplies the exact catalog pin, literal image tag and op
     if (ref.kind !== 'content') throw new Error('Expected the catalog content digest');
     expect(listing).toMatchObject({ catalogRef: listing.templateRef.ref, imageTag: '2', license });
     expect(screen.findHostByTestId('store.app.listing.versions')).toBeTruthy();
-    // Versions names the image tag the install runs, then the pin it came from, short and said for what it is (R6-D5).
+    // Versions is titled by the image tag the install runs; the catalog pin is no version and stays out (S10 fix 11).
     const [algorithm, hex] = ref.digest.split(':');
-    expect(screen.getTextContent()).toContain(t('capabilities.store.appPage.catalogContent', { ref: `${algorithm}:${hex!.slice(0, 12)}` }));
+    expect(screen.getTextContent()).toContain(t('capabilities.store.appPage.imageTagVersion', { tag: '2' }));
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.appPage.catalogContent', { ref: `${algorithm}:${hex!.slice(0, 12)}` }));
     expect(screen.getTextContent()).not.toContain(ref.digest);
+    // What it runs leads its section: the image the primary service runs (S10 fix 10).
+    expect(screen.findHostByTestId('store.app.listing.image')).toBeTruthy();
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('shows the selected Coolify recipe licence separately from the upstream project licence', async () => {
+  const { StoreAppListing } = await import('./StoreAppListing');
+  const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+  const fixture = await createFixture();
+  const revision = 'c8fcfc5cb405fae365adeaa89f5955916aa64118';
+  const catalogRoot = `https://raw.githubusercontent.com/coollabsio/coolify/${revision}/templates`;
+  setRuntimeFetch((input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === `${catalogRoot}/service-templates.json`) return Promise.resolve(Response.json({ 'uptime-kuma': {
+      name: 'Uptime Kuma', category: 'monitoring', documentation: 'https://github.com/louislam/uptime-kuma',
+    } }));
+    if (url === `${catalogRoot}/compose/uptime-kuma.yaml`) return Promise.resolve(new Response([
+      'services:', '  uptime-kuma:', '    image: louislam/uptime-kuma:2',
+      '    environment:', '      - SERVICE_URL_UPTIMEKUMA_3001',
+    ].join('\n')));
+    return homes.request(input, init);
+  });
+  function Listing() {
+    const state = useStoreAppListing({ selection: { sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma', version: revision },
+      lifetime: fixture.lifetime, demand: { presented: true } });
+    return state.kind === 'ready' ? <StoreAppListing state={state} lifetime={fixture.lifetime} pushed={false} onClose={() => {}} /> : null;
+  }
+  const screen = await renderScreen(<Listing />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.app.listing.source.link')).toBeTruthy());
+    const text = screen.getTextContent();
+    expect(text).toContain(`Service templates Apache-2.0 · ${t('capabilities.detail.listing.sourceNote')}`);
+    expect(text).toContain(`github.com/louislam/uptime-kuma MIT · ${t('capabilities.detail.listing.projectNote')}`);
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it.each([
+  {
+    selection: { sourceId: 'builtin:compose-catalog', itemId: 'dozzle', version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118' },
+    sourceTitle: 'Service templates', licence: 'Apache-2.0',
+    indexUrl: 'https://raw.githubusercontent.com/coollabsio/coolify/c8fcfc5cb405fae365adeaa89f5955916aa64118/templates/service-templates.json',
+    index: { dozzle: { name: 'Dozzle', documentation: 'https://dozzle.dev' } },
+    composeUrl: 'https://raw.githubusercontent.com/coollabsio/coolify/c8fcfc5cb405fae365adeaa89f5955916aa64118/templates/compose/dozzle.yaml',
+    compose: 'services:\n  dozzle:\n    image: amir20/dozzle:v11.4.3\n',
+  },
+  {
+    selection: { sourceId: 'builtin:dokploy-templates', itemId: 'adminer' },
+    sourceTitle: 'Dokploy templates', licence: 'MIT',
+    indexUrl: 'https://templates.dokploy.com/meta.json',
+    index: [{ id: 'adminer', name: 'Adminer' }],
+    composeUrl: 'https://templates.dokploy.com/blueprints/adminer/docker-compose.yml',
+    compose: 'services:\n  adminer:\n    image: adminer:4.8.1\n',
+  },
+])('shows the $sourceTitle licence without per-app hints ($selection.itemId)', async (catalog) => {
+  const { StoreAppListing } = await import('./StoreAppListing');
+  const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+  const fixture = await createFixture();
+  setRuntimeFetch((input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === catalog.indexUrl) return Promise.resolve(Response.json(catalog.index));
+    if (url === catalog.composeUrl) return Promise.resolve(new Response(catalog.compose));
+    if (url === 'https://templates.dokploy.com/blueprints/adminer/template.toml') {
+      return Promise.resolve(new Response('[variables]\nmain_domain = "${domain}"\n[config]\n[[config.domains]]\nserviceName = "adminer"\nport = 8080\nhost = "${main_domain}"\n'));
+    }
+    return homes.request(input, init);
+  });
+  function Listing() {
+    const state = useStoreAppListing({ selection: catalog.selection, lifetime: fixture.lifetime, demand: { presented: true } });
+    return state.kind === 'ready' ? <StoreAppListing state={state} lifetime={fixture.lifetime} pushed={false} onClose={() => {}} /> : null;
+  }
+  const screen = await renderScreen(<Listing />);
+  try {
+    await waitForHomeGovernance(() => {
+      expect(screen.findHostByTestId('store.app.listing.source')).toBeTruthy();
+      expect(screen.getTextContent()).toContain(`${catalog.sourceTitle} ${catalog.licence} · ${t('capabilities.detail.listing.sourceNote')}`);
+    });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('uses the editorial category title for the selected Store App', async () => {
+  const fixture = await createFixture([], { editorialCategory: true });
+  const screen = await renderScreen(<StoreListingBody presentation="page" onClose={() => {}}
+    reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Watch service availability.'));
+    const text = screen.getTextContent();
+    const kind = t('capabilities.store.kindWord.app');
+    expect(text).toContain(`${kind} · Monitoring`);
+    expect(text).not.toContain(`${kind} · monitoring`);
   } finally {
     await screen.unmount();
     await fixture.dispose();
@@ -776,6 +917,8 @@ it('keeps the selected App and its open install sheet when its pane becomes phon
       await act(async () => { await primary!.props.onPress?.(); });
       expect(show).toHaveBeenCalledTimes(1);
     });
+    // The pane stays bare: the listing's kicker already says it is an App (S10 fix 7).
+    expect(screen.findByTestId('store.detailPane.header.title')?.props.children || '').toBe('');
     const listing = screen.findHostByTestId('store.app.listing:primary');
     viewport.width = 390;
     await screen.update(tree());
@@ -849,7 +992,7 @@ it('defers each kind until presented and recovers a retained missing-plugin item
       && typeof node.props.onPress === 'function')[0];
     expect(recovery).toBeDefined();
     await act(async () => { await recovery!.props.onPress?.(); });
-    expect(promptRegistriesRouterPushSpy).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'example.themes'));
+    expect(routerPush).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'example.themes'));
     expect(fixture.preparations).toEqual([]);
   } finally {
     await screen.unmount();

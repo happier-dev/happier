@@ -4,7 +4,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readReviewList } from '@/sync/api/reviews/list';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
-import { homeAccountChangeAffectsArtifactKinds, homeAccountChangeAffectsResourceSpaceMembership } from '@/sync/runtime/orchestration/changesPlanner';
+import { homeAccountChangeAffectsArtifactKinds, homeAccountChangeAffectsResourceSpaceMembership, reviewChangeMayAffectSelection } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyReviewListFailure, applyReviewListPage, beginReviewListLoad, getReviewListSnapshot,
     invalidateReviewList, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
 
@@ -14,19 +14,16 @@ function targetFor(scope: ServerAccountScope, input: ReviewListRequestV1): Targe
     return { key: reviewListKey(scope, input), serverId: scope.serverId, scope, input };
 }
 
-/** A My work page needs searchable titles on every admitted Home. The Artifact reader opens one header batch. */
-async function openMyWorkPageTitles(target: Target, page: ReviewListResponseV1, signal: AbortSignal) {
+/** My Work's searchable titles come from the captured Artifact reader on each admitted Home. */
+type OpenedTitles = ReadonlyMap<string, string | null>;
+async function openMyWorkPageTitles(target: Target, page: ReviewListResponseV1, signal: AbortSignal,
+    onReadyTitles: (titles: OpenedTitles) => void) {
     if (target.input.scope !== 'myWork' || page.items.length === 0) return undefined;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     try {
         const account = await captureLazyActionAccountContext(target.serverId, signal, undefined, target.scope);
         try {
-            const opened = await account.readArtifactHeaders(page.items.map(row => row.reviewId), { signal });
-            return new Map(page.items.map(({ reviewId }, index) => {
-                const result = opened[index];
-                const header = result?.status === 'fulfilled' ? result.value : null;
-                return [reviewId, header?.isDecrypted ? header.title ?? null : null] as const;
-            }));
+            return await account.readArtifactTitles(page.items.map(row => row.reviewId), signal, onReadyTitles);
         } finally { account.dispose(); }
     } catch {
         // The metadata page remains usable if its owned Artifact read can't open titles.
@@ -41,10 +38,15 @@ const loader = createScopedSnapshotLoader<Target>({
     load: async (target, context) => {
         beginReviewListLoad(target.key);
         const result = await readReviewList(target.scope, target.input, context.signal);
-        const openedTitles = result.kind === 'completed' ? await openMyWorkPageTitles(target, result.value, context.signal) : undefined;
         if (context.signal.aborted) return;
-        if (result.kind === 'completed') applyReviewListPage(target.key, result.value, false, context.isCurrent(), openedTitles);
-        else applyReviewListFailure(target.key, result.failure);
+        if (result.kind !== 'completed') {
+            applyReviewListFailure(target.key, result.failure);
+            return;
+        }
+        const publish = (titles: OpenedTitles | undefined, titlesPending = false) => {
+            if (!context.signal.aborted) applyReviewListPage(target.key, result.value, false, context.isCurrent(), titles, titlesPending);
+        };
+        publish(await openMyWorkPageTitles(target, result.value, context.signal, titles => publish(titles, true)));
     },
     shouldLoadOnObserve: target => getReviewListSnapshot(target.key).stale,
     invalidateServer: () => {},
@@ -52,7 +54,8 @@ const loader = createScopedSnapshotLoader<Target>({
     matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, kinds)
         || Boolean(event.resourceSpaceMembershipSpaceIds?.length)
         || (event.changeKinds?.includes('account') === true && event.entityIds?.includes('session-organization') === true),
-    prepareWake: (event, target) => homeAccountChangeAffectsArtifactKinds(event, kinds)
+    prepareWake: (event, target) => (homeAccountChangeAffectsArtifactKinds(event, kinds)
+        && reviewChangeMayAffectSelection(event, target.input))
         || homeAccountChangeAffectsResourceSpaceMembership(event, target.input.spaceId),
     onCredentialMutation: (_event, target) => { retireReviewList(target.key); return true; },
 });
@@ -75,10 +78,16 @@ export function loadMoreReviews(scope: ServerAccountScope, input: ReviewListRequ
     const pending = loader.readContinuation(target, async signal => {
         beginReviewListLoad(target.key, true);
         const result = await readReviewList(scope, { ...input, cursor }, signal);
-        const openedTitles = result.kind === 'completed' ? await openMyWorkPageTitles(target, result.value, signal) : undefined;
-        if (signal.aborted || getReviewListSnapshot(target.key).cursor !== cursor) return;
-        if (result.kind === 'completed') applyReviewListPage(target.key, result.value, true, true, openedTitles);
-        else applyReviewListFailure(target.key, result.failure);
+        const canPublish = () => !signal.aborted && getReviewListSnapshot(target.key).cursor === cursor;
+        if (!canPublish()) return;
+        if (result.kind !== 'completed') {
+            applyReviewListFailure(target.key, result.failure);
+            return;
+        }
+        const publish = (titles: OpenedTitles | undefined, titlesPending = false) => {
+            if (canPublish()) applyReviewListPage(target.key, result.value, true, true, titles, titlesPending);
+        };
+        publish(await openMyWorkPageTitles(target, result.value, signal, titles => publish(titles, true)));
     }).finally(() => { continuations.delete(target.key); });
     continuations.set(target.key, pending);
     return pending;

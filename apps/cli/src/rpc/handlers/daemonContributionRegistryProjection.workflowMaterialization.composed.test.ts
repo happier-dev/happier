@@ -34,8 +34,8 @@ describe('external Settings declarations and Workflow materialization', () => {
                     execution: { target: 'daemon' }, surfaces: ['cli', 'agent'],
                     inputSchema: { type: 'object', additionalProperties: false }, resultSchema: { type: 'string' } },
                 { id: 'review', title: 'Review', dangerLevel: 'safe', scopes: ['global'],
-                    execution: { target: 'daemon' }, surfaces: ['cli', 'agent'],
-                    inputSchema: { type: 'object', additionalProperties: false } }],
+                    execution: { target: 'daemon' }, surfaces: ['cli', 'agent'], secretInputPaths: ['token'],
+                    inputSchema: { type: 'object', properties: { token: { type: 'string' } }, additionalProperties: false } }],
                 settings: [{ id: 'ambiguous', title: 'Ambiguous', target: { kind: 'plugin' }, scope: 'daemon',
                     fields: [{ id: 'limit', title: 'Limit', schema: { anyOf: [{ type: 'integer' }, { type: 'null' }] }, default: null }] },
                 { id: 'invalid-default', title: 'Invalid default', target: { kind: 'plugin' }, scope: 'daemon',
@@ -159,6 +159,18 @@ describe('external Settings declarations and Workflow materialization', () => {
         const client = parseDaemonContributionRegistryProjectionDescribeResponse(response)!;
         const facts = adaptDaemonContributionRegistryProjectionToMergedProjectionInputs(client.projection);
         expect(facts.pluginProjectionById[pluginId]?.actions).toHaveLength(1);
+    });
+
+    it('sends a mounted page its Actions\' listed secret paths only when it asks', async () => {
+        const describe = handlers().get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!;
+        const read = async (asks: object) => DaemonContributionRegistryProjectionDescribeResponseSchema.parse(await describe({
+            machineId, selection: 'mountedActions', actions: [],
+            callers: [{ pluginId, occurrenceId: fixture.registry.readPluginOccurrenceId!(pluginId)!,
+                sourceCustody: fixture.registry.readPluginSourceCustody!(pluginId)! }], ...asks,
+        })).projection.actionsById[reviewActionId];
+        // An App from before the field refuses a whole reply that carries it.
+        expect(await read({})).not.toHaveProperty('secretInputPaths');
+        expect((await read({ actionSecretInputPaths: true }))?.secretInputPaths).toEqual(['token']);
     });
 
     it('refuses a retired caller rather than projecting its selected Actions', async () => {

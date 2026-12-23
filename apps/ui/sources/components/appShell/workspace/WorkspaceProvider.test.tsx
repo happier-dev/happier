@@ -14,7 +14,8 @@ import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHos
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { WORKSPACE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { normalizePluginUiDestinationBindingV1, PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -58,6 +59,7 @@ import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard, type Acti
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { KeyboardShortcutProvider, useKeyboardCommand, type KeyboardCommandId } from '@/keyboard';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
+import { WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import { parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey } from './workspacePersistence';
 import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -65,11 +67,11 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { AppShellTitleStrip } from '@/components/navigation/shell/appRail/AppShellTitleStrip';
 import { useAppShellLocation } from '@/components/navigation/shell/appRail/useAppShellLocation';
 import { useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
-import { reconcileWorkspaceSyncedTabs } from './workspaceSyncedTabs';
+import { projectWorkspaceSharedTabs, reconcileWorkspaceSyncedTabs } from './workspaceSyncedTabs';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { Redirect, Stack } from './destinationRoute';
 import { WorkspaceRouteEntry } from './createWorkspaceRouteEntry';
-import { usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
+import { PluginPageLaunchInputScope, usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
 import { readPluginPageSubPath, resolvePluginPages } from '@/components/plugins/pages/pluginPages';
 import { createPluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -324,17 +326,21 @@ async function installDelayedDraftRecordBoundary() {
     const getString = storage.getString.bind(storage);
     const remove = storage.delete.bind(storage);
     const allKeys = storage.getAllKeys.bind(storage);
-    vi.spyOn(storage, 'getAllKeys').mockImplementation(() => [
+    const allKeysSpy = vi.spyOn(storage, 'getAllKeys').mockImplementation(() => [
         ...allKeys().filter((key) => !key.startsWith('session-drafts-repository-v1:')), ...drafts.getAllKeys()]);
-    vi.spyOn(storage, 'set').mockImplementation((key, value) => key.startsWith('session-drafts-repository-v1:')
+    const setSpy = vi.spyOn(storage, 'set').mockImplementation((key, value) => key.startsWith('session-drafts-repository-v1:')
         ? drafts.set(key, String(value)) : set(key, value));
-    vi.spyOn(storage, 'getString').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
+    const getStringSpy = vi.spyOn(storage, 'getString').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
         ? drafts.getString(key) : getString(key));
-    vi.spyOn(storage, 'delete').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
+    const deleteSpy = vi.spyOn(storage, 'delete').mockImplementation(key => key.startsWith('session-drafts-repository-v1:')
         ? drafts.delete(key) : remove(key));
     const previousFlush = Object.getOwnPropertyDescriptor(storage, 'flush');
     Object.defineProperty(storage, 'flush', { configurable: true, value: drafts.flush });
     onTestFinished(() => {
+        allKeysSpy.mockRestore();
+        setSpy.mockRestore();
+        getStringSpy.mockRestore();
+        deleteSpy.mockRestore();
         if (previousFlush) Object.defineProperty(storage, 'flush', previousFlush);
         else Reflect.deleteProperty(storage, 'flush');
     });
@@ -347,6 +353,142 @@ async function installDelayedDraftRecordBoundary() {
 }
 
 describe('consumed workspace navigation owner', () => {
+
+    it('delivers a temporary editor only to its admitted tab and closes it back to the mounted View', async () => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const previousState = storage.getState();
+        const previousSegments = boundary.segments;
+        const runtime = await activateStorageAccountScope({ serverId: 'home-a', accountId: 'alice' }, storage);
+        let unmountScreen: (() => Promise<void>) | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected admitted Account');
+            storage.setState({ isDataReady: true });
+            boundary.platform = 'web';
+            boundary.pathname = '/plugins/acme.notes/view';
+            boundary.params = { pluginId: 'acme.notes', localId: 'view' };
+            boundary.segments = ['plugins', '[pluginId]', '[localId]'];
+            const location = { pathname: boundary.pathname, search: '', hash: '' };
+            const show = (_state: unknown, _unused: string, href?: string | URL | null) => {
+                if (href) location.pathname = new URL(href, 'https://workspace.test').pathname;
+            };
+            const canvasWidth = 1440;
+            installBrowserBoundary({ innerWidth: canvasWidth, location,
+                history: { state: null, pushState: show, replaceState: show, go() {} },
+                sessionStorage: { getItem: () => 'main' } });
+            const placements = ['view', 'board', 'edit'].map((localId): PluginUiSurfacePlacementProjection => {
+                const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.notes', destinationId: localId,
+                    rendererId: 'notes-renderer', container: 'appPage', target: { kind: 'app' } });
+                if (!binding) throw new Error('Expected admitted App Page');
+                return {
+                    id: `surface:notes-${localId}`, pluginId: 'acme.notes', contributionKind: 'surfacePlacement',
+                    descriptorId: localId, binding, target: binding.target, occurrenceId: 'notes-occurrence',
+                    renderer: { kind: 'hostedWeb', contributionId: 'notes-renderer' },
+                    display: { developerFallback: localId },
+                    availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+                    hostAccountOrigin: { serverId: 'home-a', accountId: 'alice', custodyId: 'notes-occurrence',
+                        sourceCustody: { kind: 'account_release', pluginId: 'acme.notes', version: '1.0.0',
+                            archiveDigestSha256: `sha256:${'a'.repeat(64)}` } },
+                };
+            });
+            const pages = resolvePluginPages({ target: { kind: 'app' }, placements });
+            const catalog = resolveCompactAppDestinations({ pages, builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            const binding = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements, accountLifetime: lifetime });
+            function PageOwner() {
+                const handler = usePluginPageDestinationHandler({ pages });
+                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler }), [handler]);
+                useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
+                return null;
+            }
+            function PageProbe({ localId, tabId }: Readonly<{ localId: string; tabId: string }>) {
+                const launch = usePluginPageLaunch({ pluginId: 'acme.notes', localId, subPath: '' });
+                return React.createElement('PageProbe', { tabId, launch });
+            }
+            const screen = await renderScreen(<PluginPageLaunchInputScope target={{ kind: 'app' }} pages={pages} pluginUiProjection={null}>
+                <PageOwner />
+                <WorkspaceProvider enabled phone={false} catalog={catalog}>{navigation => {
+                    const { state } = navigation;
+                    const activeTab = state.groups[state.focusedGroupId].activeTabId;
+                    return <>{React.createElement('WorkspaceOwner', { navigation })}
+                        {Object.values(state.tabs).map(tab => {
+                            const localId = pages.find(page => page.id === tab.target.kind)?.localId;
+                            if (!localId) return null;
+                            return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target}
+                                pathname={hrefForDestinationRef(catalog, tab.target) ?? '/'} phone={false}
+                                focused={activeTab === tab.id}
+                                visible={Object.values(state.groups).some(group => group.activeTabId === tab.id)}
+                                navigation={navigation.navigationForTab(tab.id)}>
+                                <PageProbe localId={localId} tabId={tab.id} />
+                            </DestinationInstanceHost>;
+                        })}
+                    </>;
+                }}</WorkspaceProvider>
+            </PluginPageLaunchInputScope>);
+            unmountScreen = () => screen.unmount();
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const launchFor = (tabId: string): ReturnType<typeof usePluginPageLaunch> =>
+                screen.root.findAllByType('PageProbe').find(page => page.props.tabId === tabId)?.props.launch;
+            const activeTab = () => {
+                const { state } = navigation();
+                return state.groups[state.focusedGroupId].activeTabId;
+            };
+            await act(async () => {
+                navigation().openHref('/plugins/acme.notes/board', { mode: 'newTab' });
+                const opened = await binding.openSurface({
+                    destination: { pluginId: 'acme.notes', localId: 'view' }, input: { artifactId: 'exact-view' },
+                });
+                expect(opened).toEqual({ ok: true });
+            });
+            const openerId = activeTab();
+            const openerGroup = navigation().state.focusedGroupId;
+            expect(launchFor(openerId)?.input).toEqual({ artifactId: 'exact-view' });
+            await act(async () => {
+                expect(navigation().openHref('/plugins/acme.notes/edit', {
+                    mode: 'splitRight', availableSizePx: canvasWidth, minimumFirstSizePx: WORKSPACE_VIEW_MINIMUM.width,
+                })).toBe(true);
+            });
+            const otherEditorId = activeTab();
+            expect(navigation().state.focusedGroupId).not.toBe(openerGroup);
+            expect(screen.root.findAllByType('PageProbe').some(page => page.props.tabId === otherEditorId)).toBe(true);
+            await act(async () => { navigation().activateTab(openerGroup, openerId); });
+            const initialTabs = Object.keys(navigation().state.tabs).sort();
+            for (const action of ['Save', 'Cancel']) {
+                await act(async () => {
+                    const { openTemporaryPage } = navigation().navigationForTab(openerId);
+                    const opened = await binding.openSurface({
+                        destination: { pluginId: 'acme.notes', localId: 'edit' },
+                        input: { artifactId: 'exact-view', action }, presentation: 'temporary',
+                    }, lifetime.scope, undefined, openTemporaryPage);
+                    expect(opened).toEqual({ ok: true });
+                });
+                const editorId = activeTab();
+                expect(editorId).not.toBe(openerId);
+                expect(editorId).not.toBe(otherEditorId);
+                expect(launchFor(otherEditorId)?.input).toBeUndefined();
+                expect(launchFor(editorId)?.input).toEqual({ artifactId: 'exact-view', action });
+                await act(async () => {
+                    const open = launchFor(editorId) as (ReturnType<typeof usePluginPageLaunch> & {
+                        temporaryPage?: Readonly<{ finish: () => Promise<boolean> }>;
+                    });
+                    const finish = open?.temporaryPage?.finish;
+                    expect(typeof finish, 'the admitted App Page carries a way to retire its editor').toBe('function');
+                    expect(await finish?.()).toBe(true);
+                });
+                expect(navigation().state.tabs[editorId]).toBeUndefined();
+                expect(activeTab()).toBe(openerId);
+                expect(Object.keys(navigation().state.tabs).sort()).toEqual(initialTabs);
+                expect(launchFor(openerId)?.input).toEqual({ artifactId: 'exact-view' });
+            }
+        } finally {
+            await unmountScreen?.();
+            runtime.dispose();
+            storage.setState(previousState, true);
+            boundary.segments = previousSegments;
+        }
+    });
     it('keeps same-input publications silent and publishes a real tab change once', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         let renders = 0;
@@ -480,6 +622,78 @@ describe('consumed workspace navigation owner', () => {
             storage.setState(previousState, true);
             boundary.segments = previousSegments;
         }
+    });
+
+    it('closes a plugin detail back to the list it was opened from, and replaces a detail opened by its link', async () => {
+        const list = '/plugins/acme.notes/notes';
+        const detail = `${list}/entry/a`;
+        boundary.platform = 'web';
+        boundary.pathname = detail;
+        boundary.params = { pluginId: 'acme.notes', localId: 'notes', subPath: ['entry', 'a'] };
+        const previousSegments = boundary.segments;
+        boundary.segments = ['plugins', '[pluginId]', '[localId]', '[...subPath]'];
+        const location = new URL(detail, 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: detail }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index += 1;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog: readonly CompactAppDestination[] = [
+            ...resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } }),
+            { kind: 'plugin', container: 'appPage', id: 'plugin:acme.notes:notes', title: 'Notes', icon: 'list', order: 40,
+                placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate', routePath: list,
+                destination: { pluginId: 'acme.notes', localId: 'notes' }, availability: 'available' },
+        ];
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        try {
+            const workspace = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const tab = () => { const { state } = workspace(); return workspace().navigationForTab(state.groups[state.focusedGroupId].activeTabId); };
+            type Route = Parameters<ReturnType<typeof tab>['replace']>[0];
+            const owner = createPluginPageLocationOwner<Route>({
+                currentSubPath: () => location.pathname.slice(list.length + 1),
+                routePathFor: subPath => (subPath ? `${list}/${subPath}` : list) as Route,
+                replaceLocation: route => { tab().replace(route); },
+                returnToLocation: route => tab().returnTo?.(route) === true,
+                pushLocation: route => { tab().push(route); },
+                isCurrent: () => true,
+            });
+            const show = (payload: Readonly<Record<string, string>>) => act(async () => {
+                await owner.handleReplaceRequest(PluginUiHostApiRequestEnvelopeV1Schema.parse({ version: 1, requestId: 'page',
+                    method: 'replacePageLocation', payload, surface: { pluginId: 'acme.notes', contributionId: 'notes',
+                        surfaceId: 'notes-page', placement: 'appSurface', platform: 'web', channel: 'internal' } }));
+            });
+            // Opened by its link, the detail has no list behind it: closing it shows the list in its place.
+            await show({ subPath: '' });
+            expect([location.pathname, index, entries.length]).toEqual([list, 0, 1]);
+            await show({ subPath: 'entry/a', backLocation: '' });
+            expect([location.pathname, index, entries.length]).toEqual([detail, 1, 2]);
+            await show({ subPath: '' });
+            expect([location.pathname, index, entries.length]).toEqual([list, 0, 2]);
+            await act(async () => { history.go(1); });
+            expect(location.pathname).toBe(detail);
+            owner.retireForeignLocationChange('entry/a');
+            // Forward restored the detail; its list is still the entry behind it.
+            await show({ subPath: '' });
+            expect([location.pathname, index, entries.length]).toEqual([list, 0, 2]);
+        } finally { await screen.unmount(); boundary.segments = previousSegments; }
     });
 
     it('keeps capability consumers still when only the app destination catalog changes', async () => {
@@ -1705,7 +1919,7 @@ describe('consumed workspace navigation owner', () => {
         }
     });
 
-    it.each(['web', 'ios'])('admits the initial URL before initializing %s workspace state and retains its editor through catalog publication', async (platform) => {
+    it.each(['web', 'ios'])('opens the initial URL in the first %s workspace and retains its editor through catalog publication', async (platform) => {
         boundary.platform = platform;
         if (platform === 'web') {
             installBrowserBoundary({ location: { pathname: '/session/A1', search: '?serverId=home-a', hash: '' },
@@ -1730,14 +1944,15 @@ describe('consumed workspace navigation owner', () => {
             pluginUiProjection: { ...value.pluginUiProjection, generation } }}>
             <WorkspaceAppShellProvider><Editor /></WorkspaceAppShellProvider>
         </AppShellPluginUiProjectionValueProvider>;
+        // The linked page opens before the plugin catalog is ready; catalog readiness only
+        // withdraws a workspace whose Account was replaced.
         const screen = await renderScreen(render(1, false));
-        expect(screen.tree.findAllByType('PublicationEditor' as never)).toHaveLength(0);
-        expect(mountedTargets).toEqual([]);
-        await screen.update(render(1));
         const editor = () => screen.tree.findByType('PublicationEditor' as never);
         expect(mountedTargets).toEqual([{ kind: 'session', params: { id: 'A1', serverId: 'home-a' } }]);
         const tabId = editor().props.tab.id;
         await act(async () => { editor().props.setDraft('unsaved draft'); });
+        await screen.update(render(1));
+        expect(editor().props.draft).toBe('unsaved draft');
         await screen.update(render(2));
         expect(editor().props.draft).toBe('unsaved draft');
         expect(editor().props.tab.id).toBe(tabId);
@@ -3019,6 +3234,105 @@ describe('consumed workspace navigation owner', () => {
         expect(activeTab().id).toBe(editor.id);
         await act(async () => { await navigation().openHref(settingsHref); });
         expect(navigation().navigationForTab(activeTab().id).returnToRetained?.()).toBe(false);
+    });
+
+    it.each(['browser', 'page header'] as const)('keeps the original phone Home destination when opening Settings from a root Wizard modal and returning by %s', async backControl => {
+        boundary.platform = 'web';
+        boundary.pathname = '/';
+        boundary.params = {};
+        boundary.dataReady = true;
+        boundary.width = 390;
+        onTestFinished(() => { boundary.width = 800; });
+        storage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'modal' });
+        const location = new URL('/', 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: '/' }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index += 1;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        function SettingsCommand() {
+            const router = useDestinationRouter();
+            return React.createElement('SettingsCommand', { open: () => router.push('/settings') });
+        }
+        const { SettingsPageSearch } = await import('@/components/settings/shell/SettingsPageSearch');
+        const { SettingsPageSearchProvider } = await import('@/components/settings/shell/SettingsPageSearchContext');
+        const element = () => <WorkspaceProvider phone enabled={false} catalog={catalog}>
+            {navigation => {
+                const { state } = navigation;
+                const tab = state.tabs[state.groups[state.focusedGroupId].activeTabId]!;
+                return <>{React.createElement('WorkspaceOwner', { navigation })}<SettingsCommand />
+                    {backControl === 'page header' && tab.target.kind === 'settings' && (
+                        <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname="/settings" focused visible phone
+                            navigation={navigation.navigationForTab(tab.id)}>
+                            <SettingsPageSearchProvider><SettingsPageSearch>{null}</SettingsPageSearch></SettingsPageSearchProvider>
+                        </DestinationInstanceHost>
+                    )}
+                </>;
+            }}
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => {
+            const { state } = navigation();
+            return state.tabs[state.groups[state.focusedGroupId].activeTabId]!;
+        };
+        try {
+            const home = activeTab();
+            expect(home.target.kind).toBe('sessions');
+            const sharedTabs = projectWorkspaceSharedTabs(navigation().state);
+            await act(async () => {
+                history.pushState({ id: 'expo-wizard' }, '', '/new');
+                boundary.pathname = '/new';
+                await screen.update(element());
+            });
+            expect(navigation().overlayActive).toBe(true);
+            expect(activeTab().target).toBe(home.target);
+
+            await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
+            expect(location.pathname).toBe('/settings');
+            expect(activeTab().target.kind).toBe('settings');
+            expect(navigation().state.tabs[home.id]?.target).toBe(home.target);
+            expect(projectWorkspaceSharedTabs(navigation().state)).toEqual(sharedTabs);
+
+            if (backControl === 'page header') {
+                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
+                await screen.pressByTestIdAsync('settings:back');
+            } else {
+                await act(async () => history.go(-1));
+            }
+            expect(location.pathname).toBe('/new');
+            expect(navigation().overlayActive).toBe(true);
+            expect(activeTab().id).toBe(home.id);
+
+            if (backControl === 'page header') {
+                await act(async () => {
+                    boundary.pathname = '/';
+                    history.go(-1);
+                    await screen.update(element());
+                });
+                await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
+                expect(location.pathname).toBe('/settings');
+                expect(screen.findByTestId('settings-page-header')).toBeTruthy();
+                expect(screen.findHostByTestId('settings:back')).toBeNull();
+            }
+        } finally { await screen.unmount(); }
     });
 
     it('closes a batch under one discard decision and preserves pinned tabs', async () => {

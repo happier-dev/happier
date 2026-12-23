@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "プルリクエストや Issue をリンクするか、そこからセッションを始めましょう。状態とコメントとともにここに残り、ワンタップで詳細を開けます。",
   "plugins.triage.sessionLinks.browse": "PRs & Issues を見る",
   "plugins.triage.widget.needYou": "{count} 件の対応が必要",
+  "plugins.triage.widget.summary.needsYou": "件の対応が必要",
+  "plugins.triage.widget.summary.needYou": "件の対応が必要",
   "plugins.triage.widget.latest": "あなたへの新着",
+  "plugins.triage.widget.more": "ほか{count}件",
+  "plugins.triage.widget.byRepository": "リポジトリ別",
   "plugins.triage.widget.loading": "最新のエントリを読み込んでいます",
   "plugins.triage.widget.empty": "新着はありません",
   "plugins.triage.widget.empty.description": "プルリクエスト、Issue、アラートは届きしだいここに表示されます。",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "進行中",
   "plugins.triage.surface.row.state.resolved": "解決済み",
   "plugins.triage.surface.row.state.closed": "クローズ済み",
+  "plugins.triage.surface.row.state.ignored": "無視中",
   "plugins.triage.surface.row.state.suppressed": "非表示",
   "plugins.triage.surface.row.state.unknown": "状態不明",
   "plugins.triage.surface.row.stale": "古い情報",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "プレビューのクリーンアップが停止",
   "plugins.triage.preview.badge.removed": "プレビュー削除済み",
   "plugins.triage.preview.badge.outdated": "プレビューが古い",
-  "plugins.triage.preview.badge.unavailable": "プレビュー利用不可"
+  "plugins.triage.preview.badge.unavailable": "プレビュー利用不可",
+  "plugins.triage.surface.detail.taskDeleted": "このタスクは削除されました。"
 }

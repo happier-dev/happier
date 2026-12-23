@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { AccountPqCurrentBindingProofSchema, verifyAccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
@@ -15,6 +16,9 @@ import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '.
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
+import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
+import { SessionTeamCredentialBindingRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
 import {
     MachineSessionSecretGrantSubjectV1Schema,
     MachineSessionSecretGrantV1Schema,
@@ -39,7 +43,8 @@ export type RestrictedSessionBirthPublished = Readonly<z.infer<typeof Restricted
  * including a refresh token when the service refreshes. Saved Secret references
  * inside a credential are never delegated: the Machine receives values only.
  */
-export const MachineSessionSecretGrantContentV1Schema = z.discriminatedUnion('kind', [
+/** Deferred: the Team credential schemas it reads reach this module again through their own imports. */
+export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), value: z.string() }),
     z.strictObject({
         kind: z.literal('connectedService'),
@@ -49,7 +54,9 @@ export const MachineSessionSecretGrantContentV1Schema = z.discriminatedUnion('ki
         accountRefreshSignature: z.optional(MachineInstallationBindingV1Schema.shape.accountSignature),
         payload: QualifiedConnectedAccountCredentialPayloadV1Schema,
     }).check(z.refine(content => content.payload.secretRefs === undefined)),
-]);
+    /** Direct Team material already opened and checked by the member's own device; never brokered. */
+    z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
+]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 type ConnectedServiceContent = Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }>;
 
@@ -78,9 +85,17 @@ export async function verifyMachineSessionRefreshGrantV1(input: Readonly<{
 
 const envelopeSchema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema });
 
+/** Content belongs to its subject: same kind, and Team material names the subject's exact resource revision. */
+function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
+    if (subject.credential.kind !== content.kind) return false;
+    if (subject.credential.kind !== 'teamCredential' || content.kind !== 'teamCredential') return true;
+    return content.payload.teamId === subject.credential.teamId && content.payload.resourceId === subject.credential.resourceId
+        && content.payload.resourceRevision === subject.credential.resourceRevision;
+}
+
 function encodeEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): Uint8Array {
     const admitted = envelopeSchema.safeParse({ subject, content });
-    if (!admitted.success || admitted.data.subject.credential.kind !== admitted.data.content.kind) {
+    if (!admitted.success || !contentMatchesSubject(admitted.data.subject, admitted.data.content)) {
         throw new Error('Session grant content does not match its subject');
     }
     return new TextEncoder().encode(JSON.stringify(admitted.data));
@@ -89,7 +104,7 @@ function encodeEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: Ma
 function decodeEnvelope(plaintext: Uint8Array, subject: MachineSessionSecretGrantSubjectV1): MachineSessionSecretGrantContentV1 | null {
     try {
         const opened = envelopeSchema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
-        if (!opened.success || opened.data.subject.credential.kind !== opened.data.content.kind
+        if (!opened.success || !contentMatchesSubject(opened.data.subject, opened.data.content)
             || machineSecretGrantSubjectKey(opened.data.subject) !== machineSecretGrantSubjectKey(subject)) return null;
         return opened.data.content;
     } catch {
@@ -338,17 +353,33 @@ export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantM
  * (a trusted device starting the Session); `read` and `refresh` come from the
  * admitted Machine installation and carry its installation proof.
  */
-export const SessionSecretGrantRequestV1Schema = z.discriminatedUnion('operation', [
+export const SessionSecretGrantRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema) }),
+    /** The member's direct Team picks for a start on another person's Machine, which creates the Session without them.
+     *  Sent before `set`, because the member's device can open Team material for a Session only after its pick exists. */
+    z.strictObject({ operation: z.literal('pick'), ...sessionTarget,
+        teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema.check(z.minLength(1)) }),
     z.strictObject({ ...machineBodies[0].shape, proof: MachineInstallationProofV1Schema }),
     z.strictObject({ ...machineBodies[1].shape, proof: MachineInstallationProofV1Schema }),
-]);
+]));
 export type SessionSecretGrantRequestV1 = z.infer<typeof SessionSecretGrantRequestV1Schema>;
 
 export const SessionSecretGrantErrorV1Schema = z.enum(['session_unavailable', 'machine_unavailable', 'grant_invalid', 'grant_missing']);
+/** The Team owner's reason for a refused Team credential. */
+const teamCredentialGrantRefusal = z.union([SessionTeamCredentialBindingRejectionV1Schema, z.literal('binding_missing')]);
+/**
+ * A stored Team credential grant Home no longer releases, with the Team owner's
+ * reason: the member left, lost direct receipt, the resource changed or its
+ * Session-use policy ended. Leaving or a change deletes no grant row, so `read`
+ * re-checks each one; `binding_missing` means the Session's direct pick is gone.
+ */
+export const SessionSecretGrantWithheldV1Schema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema,
+    reason: teamCredentialGrantRefusal });
+export type SessionSecretGrantWithheldV1 = z.infer<typeof SessionSecretGrantWithheldV1Schema>;
 export const SessionSecretGrantResultV1Schema = z.union([
-    z.strictObject({ ok: z.literal(true), grants: z.array(MachineSessionSecretGrantV1Schema) }),
-    z.strictObject({ ok: z.literal(false), error: SessionSecretGrantErrorV1Schema }),
+    z.strictObject({ ok: z.literal(true), grants: z.array(MachineSessionSecretGrantV1Schema),
+        withheld: z.optional(z.array(SessionSecretGrantWithheldV1Schema)) }),
+    z.strictObject({ ok: z.literal(false), error: SessionSecretGrantErrorV1Schema, reason: z.optional(teamCredentialGrantRefusal) }),
 ]);
 export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResultV1Schema>;
 

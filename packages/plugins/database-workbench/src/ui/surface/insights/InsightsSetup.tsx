@@ -14,6 +14,7 @@ import {
   Stack,
   SurfaceState,
   Text,
+  usePluginHostApi,
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
@@ -46,9 +47,10 @@ export function isStatsSetupReason(reason: Unavailable['reason']): boolean {
 
 function describeReason(
   translate: PluginTranslate,
-  reason: Unavailable['reason'],
+  { reason, engineId, group }: Pick<Unavailable, 'reason' | 'engineId' | 'group'>,
   targetKind: DatabaseTargetV1['kind'] | undefined,
 ): string {
+  const mysqlStatements = engineId === 'mysql' && group === 'statements';
   switch (reason) {
     case 'extension_missing':
     case 'unsupported_extension_version':
@@ -67,11 +69,19 @@ function describeReason(
         'This needs pg_stat_statements loaded when postgres starts. Add the setting below and restart postgres, and this list fills in.',
       );
     case 'instrumentation_disabled':
+      if (mysqlStatements) return translate(
+        'plugins.database.insights.setup.mysqlInstrumentation',
+        'MySQL statement statistics are turned off. Ask your database administrator to enable Performance Schema and the statements_digest consumer, then retry. The server may need a restart.',
+      );
       return translate(
         'plugins.database.insights.setup.instrumentation',
         'Statement statistics are turned off on this server. Turn them on in its settings and this list fills in.',
       );
     case 'visibility_restricted':
+      if (mysqlStatements) return translate(
+        'plugins.database.insights.unavailable.mysqlVisibility',
+        'This connection can’t read MySQL statement statistics. Choose a saved Connection with a login that can read them.',
+      );
       return translate(
         'plugins.database.insights.unavailable.visibility',
         'This connection isn’t allowed to read statement statistics. A role with pg_read_all_stats can.',
@@ -96,21 +106,34 @@ function composePreloadGuidance(translate: PluginTranslate): string {
     'Add pg_stat_statements to shared_preload_libraries in the PostgreSQL command in Compose, then redeploy this Environment.');
 }
 
-function EnableStatistics({ target }: Readonly<{ target: DatabaseTargetV1 }>) {
+function EnableStatistics({ target, preloadRequired, proposePreload }: Readonly<{
+  target: DatabaseTargetV1;
+  preloadRequired: boolean;
+  proposePreload?: () => Promise<void>;
+}>) {
   const t = usePluginTranslation();
-  const input = projectNativeJsonValueForTransport({ target, operation: 'stats.enable' });
+  const title = t('plugins.database.insights.setup.enable', 'Enable statistics');
   const [notice, setNotice] = React.useState<Readonly<{ text: string; pending?: boolean; execution?: never }>
     | Readonly<{ execution: PluginActionExecution; pending?: never }>
     | null>(null);
+  const openReview = proposePreload && (async () => {
+    setNotice(null);
+    try {
+      await proposePreload();
+    } catch (error) {
+      setNotice({ execution: projectPluginActionRejectionV1(error, t) });
+    }
+  });
   return <>
-    <Action.Control
+    {preloadRequired && openReview ? <Button title={title} variant="primary"
+      testID="database-insights.review-statistics-preload" onPress={openReview} /> : <Action.Control
       action={databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1)}
-      title={t('plugins.database.insights.setup.enable', 'Enable statistics')}
+      title={title}
       // The one action that resolves this state leads it (lab dbInsights/enable "Turn on").
       variant="primary"
       disabled={notice?.pending === true}
       controller={{
-        prepare: async () => ({ input }),
+        prepare: async () => ({ input: projectNativeJsonValueForTransport({ target, operation: 'stats.enable' }) }),
         onSettled(execution) {
           const settled = databaseActionSettlement(execution, 'stats.enable');
           if (isPluginActionConfirmationDeclined(settled)) return;
@@ -119,8 +142,12 @@ function EnableStatistics({ target }: Readonly<{ target: DatabaseTargetV1 }>) {
           } else if (settled.status === 'success' && settled.result.ok && settled.result.operation === 'stats.enable') {
             if (settled.result.status === 'enabled') {
               setNotice(null);
+            } else if (openReview) {
+              void openReview();
             } else {
-              setNotice({ text: describeReason(t, 'preload_restart_required', target.kind) });
+              setNotice({ text: describeReason(t, {
+                reason: 'preload_restart_required', engineId: 'postgresql', group: 'statements',
+              }, target.kind) });
             }
           } else if ((!execution.ok && (execution.errorCode === 'database_statistics_manage_required'
             || execution.failureCause?.errorCode === 'machine_manage_required'))
@@ -140,7 +167,7 @@ function EnableStatistics({ target }: Readonly<{ target: DatabaseTargetV1 }>) {
           }
         },
       }}
-    />
+    />}
     {notice?.execution ? <Action.Failure execution={notice.execution} />
       : notice ? <Text tone="secondary" value={notice.text} /> : null}
   </>;
@@ -214,14 +241,26 @@ function TargetInsightsSetup(props: InsightsSetupProps & { descriptor: DatabaseD
 
 function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean }) {
   const translate = usePluginTranslation();
+  const hostApi = usePluginHostApi();
   const setup = isStatsSetupReason(props.observation.reason);
   const descriptor = props.descriptor;
-  const ownServer = descriptor?.target.kind === 'deployment_service';
-  const canUseOwnLogin = (descriptor?.target.kind === 'managed_deployment' || descriptor?.target.kind === 'connection')
-    && props.canWrite;
-  const canEnable = (ownServer || canUseOwnLogin) && props.observation.reason === 'extension_missing'
-    && descriptor.capabilities.some(capability => capability.operation === 'stats.enable' && capability.available);
   const target = descriptor?.target;
+  const ownServer = target?.kind === 'deployment_service';
+  const canUseOwnLogin = (target?.kind === 'managed_deployment' || target?.kind === 'connection') && props.canWrite;
+  const preloadRequired = props.observation.reason === 'preload_restart_required';
+  const canSetUp = (ownServer || canUseOwnLogin)
+    && descriptor?.capabilities.some(capability => capability.operation === 'stats.enable' && capability.available);
+  const proposePreload = ownServer && canSetUp && hostApi.version().methods.includes('openDeployment')
+    ? () => hostApi.openDeployment({
+        environmentId: target.environment.environmentId,
+        serverId: target.environment.serverId,
+        proposedServiceEdit: {
+          edit: { service: target.serviceId, change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] } },
+          redeploy: true,
+        },
+      })
+    : undefined;
+  const canEnable = canSetUp && (props.observation.reason === 'extension_missing' || (preloadRequired && proposePreload !== undefined));
   const worktree = target?.kind === 'worktree' ? target : undefined;
   const worktreePlacement = worktree ? parseDatabaseWorktreeDraftPlacement(worktree.workspace) : undefined;
   const askForStatistics = target && setup && !canEnable && props.observation.engineId === 'postgresql';
@@ -248,13 +287,14 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
               'No statement statistics',
             )
       }
-      description={describeReason(translate, props.observation.reason, descriptor?.target.kind)}
+      description={describeReason(translate, props.observation, target?.kind)}
       {...(remediation || canEnable || askForStatistics || onRetry
         ? {
             body: (
                 /* One row: the way to turn it on, then the setting itself, then a recheck (lab dbInsights/notEnabled). */
                 <Row gap="small" wrap justify="center">
-                  {canEnable ? <EnableStatistics target={descriptor.target} /> : null}
+                  {canEnable && target ? <EnableStatistics target={target} preloadRequired={preloadRequired}
+                    proposePreload={proposePreload} /> : null}
                   {askForStatistics && sourceScope ? <SetupTaskControl
                     task={{ kind: 'enable_pg_stat_statements', engineId: 'postgresql', target, sourceScope,
                       stats: { request: STATEMENTS_BY_TOTAL_TIME, reason: props.observation.reason } }}

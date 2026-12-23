@@ -6,12 +6,14 @@ import {
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
-import { REVIEW_CREATION_AUDIENCE_PATH_V1, ReviewCreationAudienceErrorV1Schema,
+import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewCreationAudienceErrorV1Schema,
     ReviewCreationAudienceRequestV1Schema, ReviewCreationAudienceV1Schema } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import { TeamErrorCodeV1Schema, TeamErrorV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams/errors';
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { readBodiesForAdmittedArtifactHeadersInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpHeaderRead, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readReviewHistoryInTx } from './reviewListService';
@@ -54,8 +56,11 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     includeHeaderArtifact?: boolean;
     knownContentArtifactTag?: string;
 }>) {
+    const deferContentBody = input.includeContentArtifact && input.knownContentArtifactTag !== undefined;
     const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, reviewId: input.reviewId,
-        includeDetail: true, includeContentArtifact: input.includeContentArtifact, includeHeaderArtifact: input.includeHeaderArtifact });
+        includeDetail: true,
+        includeContentArtifact: input.includeContentArtifact && !deferContentBody,
+        includeHeaderArtifact: input.includeHeaderArtifact || deferContentBody });
     if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
     const countsById = await readAdmittedReviewCountsInTx(tx, [access.reviewId]);
     const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
@@ -64,20 +69,31 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
             pendingDecisionCount: countsById.get(access.reviewId)?.needsDecision ?? 0,
         } });
     const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
+    if (deferContentBody) {
+        const admittedHeader = access.header?.ok ? access.header.artifact : null;
+        const projectedHeader = admittedHeader ? projectArtifactHttpHeaderRead(admittedHeader) : null;
+        if (projectedHeader && input.knownContentArtifactTag === computeReviewContentArtifactTagV1(projectedHeader)) {
+            return { review, human, contentArtifactUnchanged: true as const,
+                ...(input.includeHeaderArtifact ? { headerArtifact: projectedHeader } : {}) };
+        }
+        const loadedBody = admittedHeader
+            ? (await readBodiesForAdmittedArtifactHeadersInTx(tx, new Map([[admittedHeader.id, admittedHeader]])))[0]
+            : undefined;
+        return { review, human,
+            ...(loadedBody ? { contentArtifact: projectArtifactHttpRead(loadedBody) } : {}),
+            ...(input.includeHeaderArtifact ? { headerArtifact: loadedBody ? projectArtifactHttpHeaderRead(loadedBody) : null } : {}) };
+    }
     const content = access.content;
     const header = content ?? access.header;
-    const unchanged = content?.ok && input.knownContentArtifactTag !== undefined
-        && input.knownContentArtifactTag === computeReviewContentArtifactTagV1(projectArtifactHttpHeaderRead(content.artifact));
     return { review, human,
-        ...(unchanged ? { contentArtifactUnchanged: true as const }
-            : content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
+        ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
         ...(input.includeHeaderArtifact ? { headerArtifact: header?.ok ? projectArtifactHttpHeaderRead(header.artifact) : null } : {}) };
 }
 
 /** The Artifact query owner authorizes metadata; transport supplies only the authenticated Account. */
 export function registerReviewReadRoutes(app: Fastify) {
-    // Demand-only composer read. Executable Review starts admit policy at the writer.
-    app.post(REVIEW_CREATION_AUDIENCE_PATH_V1, {
+    // This preview is advisory. Executable Review starts admit policy at the writer.
+    app.post(homeDomainActionPathForMethod(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate,
         attachValidation: true,
         schema: { body: ReviewCreationAudienceRequestV1Schema, response: { 200: ReviewCreationAudienceV1Schema,
@@ -94,6 +110,7 @@ export function registerReviewReadRoutes(app: Fastify) {
     });
 
     app.post(homeDomainActionPathForMethod('reviews.list', 'POST'), {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'reviews.list' },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: { body: ReviewListRequestV1Schema, response: { 200: ReviewListResponseV1Schema, ...errorResponses } },
@@ -107,6 +124,7 @@ export function registerReviewReadRoutes(app: Fastify) {
     });
 
     app.post(homeDomainActionPathForMethod('review.get', 'POST'), {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'review.get' },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
@@ -130,6 +148,7 @@ export function registerReviewReadRoutes(app: Fastify) {
     });
 
     app.post(homeDomainActionPathForMethod('review.history.list', 'POST'), {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'review.history.list' },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: { body: ReviewHistoryRequestV1Schema, response: { 200: ReviewHistoryResponseV1Schema, ...errorResponses } },

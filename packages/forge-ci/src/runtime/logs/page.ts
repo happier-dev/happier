@@ -4,6 +4,7 @@ import type { ForgeCiActionResultByOperationV1, ForgeCiLogSelectionV1, ForgeCiLo
 import { forgeCiJobKeyV1 } from '../identity.js';
 import { decodeForgeCiLogBytesV1, sameForgeCiLogContentV1, type ForgeCiLogIndexV1 } from './index.js';
 import { selectForgeCiLogLinesV1 } from './selection.js';
+import { newlineCount, utf8ByteLength } from './utf8.js';
 
 type AvailableLog = Extract<ForgeCiLogV1, { kind: 'available' }>;
 type LogValue = Readonly<{ kind: 'value'; value: ForgeCiLogV1 }>;
@@ -15,11 +16,6 @@ export type ForgeCiLogPagePositionV1 = Readonly<{ lineIndex: number; utf16Offset
 const encoder = new TextEncoder();
 function unavailable(code: string): ForgeCiActionResultByOperationV1['readJobLog'] {
   return { kind: 'unavailable', failure: { class: 'unsupportedContract', code } };
-}
-function newlineCount(text: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) === 10) count += 1;
-  return count;
 }
 function splitsSurrogate(text: string, offset: number): boolean {
   return offset > 0 && offset < text.length && text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
@@ -45,42 +41,63 @@ export function projectForgeCiLogPageV1(input: Readonly<{
   if (startingLine && (requested.utf16Offset > startingLine.originalText.length || splitsSurrogate(startingLine.originalText, requested.utf16Offset))) {
     return unavailable('invalid_log_page_position');
   }
-  const segments: Array<{ text: string; offset: number; lineIndex: number; rawOffset: number; startLine: number; startByte: number }> = [];
-  const chunks: string[] = [];
+  const segments: Array<{ offset: number; length: number; lineIndex: number; rawOffset: number }> = [];
+  const runs: Array<{ offset: number; text: string; startLine: number; startByte: number }> = [];
+  let activeRun: { offset: number; chunks: string[]; startLine: number; startByte: number; endByte: number; nextLine: number } | undefined;
   let length = 0;
   for (let i = requested.lineIndex; i < selected.lines.length; i += 1) {
     const line = selected.lines[i]!;
     const rawOffset = i === requested.lineIndex ? requested.utf16Offset : 0;
-    const text = line.originalText.slice(rawOffset);
+    const text = rawOffset === 0 ? line.originalText : line.originalText.slice(rawOffset);
     if (text.length === 0) continue;
-    segments.push({ text, offset: length, lineIndex: i, rawOffset, startLine: line.number,
-      startByte: line.originalStartByte + encoder.encode(line.originalText.slice(0, rawOffset)).byteLength });
-    chunks.push(text);
+    const startByte = rawOffset === 0
+      ? line.originalStartByte
+      : line.originalStartByte + utf8ByteLength(line.originalText.slice(0, rawOffset));
+    const endByte = startByte + utf8ByteLength(text);
+    const nextLine = line.number + newlineCount(text);
+    segments.push({ offset: length, length: text.length, lineIndex: i, rawOffset });
+    if (activeRun && activeRun.endByte === startByte && activeRun.nextLine === line.number) {
+      activeRun.chunks.push(text);
+      activeRun.endByte = endByte;
+      activeRun.nextLine = nextLine;
+    } else {
+      if (activeRun) {
+        runs.push({ offset: activeRun.offset, text: activeRun.chunks.join(''), startLine: activeRun.startLine, startByte: activeRun.startByte });
+      }
+      activeRun = { offset: length, chunks: [text], startLine: line.number, startByte, endByte, nextLine };
+    }
     length += text.length;
   }
-  const remaining = chunks.join('');
+  if (activeRun) {
+    runs.push({ offset: activeRun.offset, text: activeRun.chunks.join(''), startLine: activeRun.startLine, startByte: activeRun.startByte });
+  }
+  const remaining = runs.length === 0 ? '' : runs.length === 1 ? runs[0]!.text : runs.map(run => run.text).join('');
   const resumeLine = startingLine ?? selected.lines.at(-1);
   const resumePrefix = startingLine ? startingLine.originalText.slice(0, requested.utf16Offset) : resumeLine?.originalText ?? '';
   const resumeStartLine = resumeLine ? resumeLine.number + newlineCount(resumePrefix) : input.index.log.startLine;
-  const resumeStartByte = resumeLine ? resumeLine.originalStartByte + encoder.encode(resumePrefix).byteLength : input.index.log.startByte;
+  const resumeStartByte = resumeLine ? resumeLine.originalStartByte + utf8ByteLength(resumePrefix) : input.index.log.startByte;
   const positionFor = (included: number): ForgeCiLogPagePositionV1 => {
-    for (const segment of segments) if (included < segment.offset + segment.text.length) {
+    let low = 0;
+    let high = segments.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const segment = segments[mid]!;
+      if (included < segment.offset + segment.length) high = mid;
+      else low = mid + 1;
+    }
+    const segment = segments[low];
+    if (segment) {
       return { lineIndex: segment.lineIndex, utf16Offset: segment.rawOffset + Math.max(0, included - segment.offset) };
     }
     return { lineIndex: selected.lines.length, utf16Offset: 0 };
   };
   const project = (prefix: string, _truncated: boolean): LogValue => {
-    const fragments: Array<{ text: string; startLine: number; startByte: number; endByte: number; nextLine: number }> = [];
-    for (const segment of segments) {
-      if (segment.offset >= prefix.length) break;
-      const text = segment.text.slice(0, prefix.length - segment.offset);
-      const endByte = segment.startByte + encoder.encode(text).byteLength;
-      const previous = fragments.at(-1);
-      if (previous && previous.endByte === segment.startByte && previous.nextLine === segment.startLine) {
-        previous.text += text;
-        previous.endByte = endByte;
-        previous.nextLine = segment.startLine + newlineCount(text);
-      } else fragments.push({ text, startLine: segment.startLine, startByte: segment.startByte, endByte, nextLine: segment.startLine + newlineCount(text) });
+    const fragments: Fragment[] = [];
+    for (const run of runs) {
+      if (run.offset >= prefix.length) break;
+      const remainingInPrefix = prefix.length - run.offset;
+      const text = remainingInPrefix >= run.text.length ? run.text : run.text.slice(0, remainingInPrefix);
+      fragments.push({ text, startLine: run.startLine, startByte: run.startByte });
     }
     const hasMore = prefix.length < remaining.length;
     const continuation = hasMore ? input.mintContinuation(positionFor(prefix.length)) : input.index.continuation;
@@ -93,7 +110,7 @@ export function projectForgeCiLogPageV1(input: Readonly<{
       startLine: first?.startLine ?? resumeStartLine,
       startByte: first?.startByte ?? resumeStartByte,
       complete: sourceEof && !hasMore && continuation === null, continuation };
-    return { kind: 'value', value: first ? { ...base, fragments: fragments.map(({ text, startLine, startByte }) => ({ text, startLine, startByte })) } : { ...base, text: '' } };
+    return { kind: 'value', value: first ? { ...base, fragments } : { ...base, text: '' } };
   };
   try {
     const value = fitActionResultTextV1(remaining, project, {
@@ -124,28 +141,47 @@ export function mergeForgeCiLogPagesV1(input: Readonly<{ previous?: AvailableLog
     return { kind: 'value', value: complete === previous.complete && continuation === previous.continuation
       ? previous : { ...previous, complete, continuation } };
   }
-  const combined = [...fragmentsOf(previous), ...fragmentsOf(page)].sort((a, b) => a.startByte - b.startByte || a.startLine - b.startLine);
+  const previousFragments = fragmentsOf(previous);
+  const combined = [...previousFragments, ...fragmentsOf(page)].sort((a, b) => a.startByte - b.startByte || a.startLine - b.startLine);
   const fragments: Fragment[] = [];
+  let lastEndByte = 0;
+  let lastEndLine = 0;
   let lastBytes: Uint8Array | undefined;
   for (const fragment of combined) {
-    const bytes = encoder.encode(fragment.text);
     const last = fragments.at(-1);
-    if (!last || !lastBytes) { fragments.push(fragment); lastBytes = bytes; continue; }
-    const previousEnd = last.startByte + lastBytes.byteLength;
-    if (fragment.startByte > previousEnd) { fragments.push(fragment); lastBytes = bytes; continue; }
+    if (!last || fragment.startByte > lastEndByte) {
+      fragments.push(fragment);
+      lastEndByte = fragment.startByte + utf8ByteLength(fragment.text);
+      lastEndLine = fragment.startLine + newlineCount(fragment.text);
+      lastBytes = undefined;
+      continue;
+    }
+    if (fragment.startByte === lastEndByte) {
+      if (lastEndLine !== fragment.startLine) return unavailable('log_page_position_mismatch');
+      if (fragment.text.length === 0) continue;
+      fragments.push(fragment);
+      lastEndByte = fragment.startByte + utf8ByteLength(fragment.text);
+      lastEndLine = fragment.startLine + newlineCount(fragment.text);
+      lastBytes = undefined;
+      continue;
+    }
+    lastBytes ??= encoder.encode(last.text);
+    const bytes = encoder.encode(fragment.text);
     const relative = fragment.startByte - last.startByte;
     const expectedLine = last.startLine + newlineCount(decodeForgeCiLogBytesV1([lastBytes.subarray(0, relative)]));
     if (expectedLine !== fragment.startLine) return unavailable('log_page_position_mismatch');
-    const overlap = Math.min(previousEnd - fragment.startByte, bytes.byteLength);
+    const overlap = Math.min(lastEndByte - fragment.startByte, bytes.byteLength);
     for (let i = 0; i < overlap; i += 1) if (lastBytes[relative + i] !== bytes[i]) return unavailable('log_page_content_mismatch');
     if (bytes.byteLength <= overlap) continue;
-    const text = decodeForgeCiLogBytesV1([bytes.subarray(overlap)]);
-    const clipped = overlap === 0 ? fragment : { text, startByte: fragment.startByte + overlap,
+    const tailBytes = bytes.subarray(overlap);
+    const text = decodeForgeCiLogBytesV1([tailBytes]);
+    const clipped: Fragment = { text, startByte: fragment.startByte + overlap,
       startLine: fragment.startLine + newlineCount(decodeForgeCiLogBytesV1([bytes.subarray(0, overlap)])) };
     fragments.push(clipped);
-    lastBytes = bytes.subarray(overlap);
+    lastEndByte = clipped.startByte + tailBytes.byteLength;
+    lastEndLine = clipped.startLine + newlineCount(text);
+    lastBytes = tailBytes;
   }
-  const previousFragments = fragmentsOf(previous);
   const same = fragments.length === previousFragments.length && fragments.every((fragment, i) => {
     const old = previousFragments[i]!;
     return fragment.startByte === old.startByte && fragment.startLine === old.startLine && fragment.text === old.text;

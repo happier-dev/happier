@@ -19,6 +19,7 @@ import {
     useSessionListQueryHomeSupportByServerId,
     useSessionListFeatureHomeSupportByServerId,
     type SessionListQueryHomeInput,
+    type SessionListQueryHomeSupport,
 } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { resolveOrdinarySessionListHomeOwner } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 
@@ -60,9 +61,16 @@ const DEFAULT_SESSION_SPACE_ID = getDefaultCollectionSpaceIdV1('sessionWork');
 
 export function resolveSelectedHomeFeatureAvailability(
     selectedServerIds: readonly string[],
-    supportByServerId: Readonly<Record<string, boolean | null | undefined>>,
+    supportByServerId: Readonly<Record<string, SessionListQueryHomeSupport | undefined>>,
 ): boolean {
     return selectedServerIds.some((serverId) => supportByServerId[serverId] === true);
+}
+
+export function findSelectedHomeIdentityConflicts(
+    selectedServerIds: readonly string[],
+    supportByServerId: Readonly<Record<string, SessionListQueryHomeSupport | undefined>>,
+): readonly string[] {
+    return selectedServerIds.filter(serverId => supportByServerId[serverId] === 'identity_conflict');
 }
 
 /** The Home facet's options: each Home by its canonical label (`resolveHomeDisplayLabel`), for any surface that edits a Sessions filter. */
@@ -98,6 +106,7 @@ export type SessionListViewFilterController = Readonly<{
     /** Edits this retained filter; Settings alone changes the device default. */
     setSource(source: SessionListViewFilters['source']): void;
     queryEnabled: boolean;
+    identityConflictHomeIds: readonly string[];
     corpusPresentation: SessionListCorpusPresentation;
     queryHomes: readonly (SessionListQueryHomeInput & Readonly<{ queryKey: string }>)[];
     /**
@@ -263,6 +272,10 @@ export function useSessionListViewFilterController(
         true,
     );
     const queryEnabled = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, homeSupportByServerId);
+    const identityConflictHomeIds = React.useMemo(
+        () => findSelectedHomeIdentityConflicts(selectedHomeServerIds, homeSupportByServerId),
+        [selectedHomeServerIds, homeSupportByServerId],
+    );
     const followingAvailable = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, followingSupportByServerId);
     const sourceAvailable = resolveSelectedHomeFeatureAvailability(selectedHomeServerIds, sourceSupportByServerId);
     // A selected Project asks its Home for every key its Sessions may carry (owner 11-08); no census read otherwise.
@@ -394,6 +407,7 @@ export function useSessionListViewFilterController(
         setIncludeInactive,
         setSource,
         queryEnabled,
+        identityConflictHomeIds,
         corpusPresentation,
         queryHomes,
         pagingHomes,
@@ -431,6 +445,7 @@ export function useSessionListViewFilterController(
         pagingHomes,
         emptyQuerySelectionComplete,
         queryEnabled,
+        identityConflictHomeIds,
         corpusPresentation,
         queryHomes,
         retained,

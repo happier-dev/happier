@@ -10,7 +10,6 @@ import {
   DatabaseFindingBriefBuildResultV1Schema,
   DatabaseFindingReadResultV1Schema,
   DatabaseInsightBriefBuildInputV1ProtocolSchema,
-  type DatabaseCaptureFindingDetailV1,
   type DatabaseFindingBriefBuildInputV1,
   type DatabaseFindingV1,
   type DatabaseInsightBriefBuildInputV1,
@@ -24,11 +23,12 @@ import { TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, TriageSessionHandoffResultV1Sc
 import { prepareTriageSessionHandoffV1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import { Action, ErrorState, Menu, Row, Stack, usePluginTranslation, type MenuItem } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { buildDatabaseFindingBriefV1, databaseFindingBaseline } from '../../../insights/brief.js';
+import { databaseFindingBaseline } from '../../../insights/brief.js';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
 import { createDatabaseBriefHandoffControl } from '../../../insights/migration.js';
 import { databaseBriefComposeError } from '../../actionSettlement.js';
 import { useWorkbenchInstance } from '../../hooks.js';
+import type { WorkbenchClient } from '../../models.js';
 import { statementByKey } from './statements.js';
 
 const buildAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
@@ -69,48 +69,73 @@ function BriefFailure({ error }: Readonly<{ error: BriefError }>) {
   return 'status' in error ? <Action.Failure execution={error} /> : <ErrorState layout="line" {...error} />;
 }
 
-export function CaptureFindingBrief({ finding }: Readonly<{ finding: DatabaseCaptureFindingDetailV1 }>) {
-  const t = usePluginTranslation();
-  const [error, setError] = React.useState<BriefError>(null);
-  const control = useExistingSessionBriefCompose(() => buildDatabaseFindingBriefV1(finding), setError);
-  return <Stack gap="small">
-    <Row gap="small" align="center" wrap>
-      <Action.Control {...control} title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" />
-    </Row>
-    <BriefFailure error={error} />
-  </Stack>;
+type CaptureBriefInput = Extract<DatabaseInsightBriefBuildInputV1, { captureSelection: unknown }>;
+type TargetBrief = Readonly<{
+  captureSelection?: never;
+  target: DatabaseTargetV1;
+  recordKey: string;
+}>;
+type NativeFindingBriefProps = TargetBrief & Readonly<{
+  sourceSelection?: never;
+  selectedAdvice?: never;
+  request?: DatabaseStatsReadV1;
+  finding?: DatabaseFindingV1;
+  baseline?: DatabaseFindingBriefBuildInputV1['baseline'];
+}>;
+type SourceBrief = TargetBrief & Readonly<{
+  sourceSelection: PluginTargetedContributionSelectionV1;
+  sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
+  selectedAdvice?: never;
+}>;
+type SelectedAdviceBrief = TargetBrief & Readonly<{
+  sourceSelection?: never;
+  selectedAdvice: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
+}>;
+type FindingBriefProps = CaptureBriefInput | SourceBrief | SelectedAdviceBrief
+  | (NativeFindingBriefProps & Readonly<{ client: Pick<WorkbenchClient, 'readDemandSubscriptionId'> }>);
+type FindingBriefControls = Readonly<{
+  lead?: React.ReactNode;
+  /** The subject's quieter actions, alongside the brief's own actions. */
+  more?: readonly FindingBriefMenuEntry[];
+}>;
+
+export function MountedNativeFindingBrief(props: NativeFindingBriefProps & FindingBriefControls) {
+  const { client } = useWorkbenchInstance();
+  return <FindingBrief {...props} client={client} />;
 }
 
 /**
  * The Session Composer reviews the prepared brief. The finding keeps the
  * destination choices beside its Console and Workflow actions.
  */
-export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, baseline, lead, more, selectedAdvice }: Readonly<{
-  target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
-  sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
-  finding?: DatabaseFindingV1; baseline?: DatabaseFindingBriefBuildInputV1['baseline']; lead?: React.ReactNode;
-  /** The subject's quieter actions, alongside the brief's own actions. */
-  more?: readonly FindingBriefMenuEntry[];
-  selectedAdvice?: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
-}>) {
+export function FindingBrief(props: FindingBriefProps & FindingBriefControls) {
+  const { lead, more } = props;
+  const target = props.captureSelection === undefined ? props.target : props.captureSelection.databaseTarget;
+  const finding = 'client' in props ? props.finding : undefined;
   const t = usePluginTranslation();
   const host = usePluginHostApi();
-  const { client } = useWorkbenchInstance();
   const build = useExecutePluginAction(buildAction);
   const read = useExecutePluginAction(readAction);
   const [error, setError] = React.useState<BriefError>(null);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const closeMore = React.useCallback(() => setMoreOpen(false), []);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
+  const findingFailure = (code: string, reason?: string): BriefError =>
+    code === 'database_finding_expired' || code === 'capture_read_expired'
+      ? { title: t('plugins.database.insights.findingExpired', 'This finding has expired. Select a current finding in Insights.') }
+      : { title: missing, details: reason ? `${code} (${reason})` : code };
   const prepareInput = async (baseline?: DatabaseFindingBriefBuildInputV1['baseline'], useMountedConnection = true) => {
-    if (selectedAdvice) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
-    if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
-      ...(sourceBaseline === undefined ? {} : { baseline: sourceBaseline }) });
+    if (props.captureSelection !== undefined) return projectNativeJsonValueForTransport({ captureSelection: props.captureSelection });
+    const { recordKey, sourceSelection, selectedAdvice } = props;
+    if (selectedAdvice !== undefined) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
+    if (sourceSelection !== undefined) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
+      ...(props.sourceBaseline === undefined ? {} : { baseline: props.sourceBaseline }) });
+    const { client, request } = props;
     const subscriptionId = useMountedConnection ? await client.readDemandSubscriptionId?.(target) : undefined;
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
       ...(subscriptionId === undefined ? {} : { subscriptionId }), ...(baseline === undefined ? {} : { baseline }) });
   };
-  const shownBaseline = baseline ?? (finding && databaseFindingBaseline(finding));
+  const shownBaseline = 'client' in props ? props.baseline ?? (finding && databaseFindingBaseline(finding)) : undefined;
   const prepare = async (signal: AbortSignal) => {
     setError(null);
     let result: Awaited<ReturnType<typeof build.execute>>;
@@ -132,8 +157,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
     if (!prepared.success) { setError({ title: missing }); return null; }
     if (!prepared.data.ok) {
       const failure = prepared.data;
-      const details = 'reason' in failure && failure.reason ? `${failure.code} (${failure.reason})` : failure.code;
-      setError({ title: missing, details });
+      setError(findingFailure(failure.code, 'reason' in failure ? failure.reason : undefined));
       return null;
     }
     return prepared.data.brief;
@@ -181,14 +205,12 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
         return;
       }
       const failure = 'failure' in configured ? configured.failure : undefined;
-      const failureCode = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes)
-        ? failure.codes[0] : undefined;
+      const [failureCode, failureReason] = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes)
+        ? failure.codes : [];
       const unavailable = handoff.success && handoff.data.kind === 'unavailable' ? handoff.data : undefined;
       const code = typeof failureCode === 'string' ? failureCode : unavailable?.detail?.cause
         ?? unavailable?.detail?.reason ?? unavailable?.reason;
-      setError(code === 'database_finding_expired'
-        ? { title: t('plugins.database.insights.findingExpired', 'This finding has expired. Select a current finding in Insights.') }
-        : { title: missing, ...(typeof code === 'string' ? { details: code } : {}) });
+      setError(typeof code === 'string' ? findingFailure(code, typeof failureReason === 'string' ? failureReason : undefined) : { title: missing });
       return;
     }
     setError({ title: message });
@@ -197,7 +219,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const { controller: composeController } = directCompose;
   const sendBrief = t('plugins.database.insights.sendBrief', 'Send brief');
   const moreLabel = t('plugins.database.savedQuery.more', 'More');
-  const automates = !sourceSelection && !selectedAdvice;
+  const automates = 'client' in props;
   const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
     setError(null);
     // The configured Action can outlive this pane and its Resource demand.

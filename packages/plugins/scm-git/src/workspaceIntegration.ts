@@ -1,3 +1,4 @@
+import { projectScmBackendFailure, type ScmReviewWorkspaceMaterializePreparedRequest } from '@happier-dev/plugin-sdk/scm/backend';
 import type {
     ScmBackendContext,
     ScmWorkspaceIntegration,
@@ -30,6 +31,7 @@ import {
     resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationDisplayName,
     resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationKind,
     resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationTargetPath,
+    type ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationResult,
 } from './workspace/workspaceCheckoutMaterialization.js';
 import {
     resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationBaseRef,
@@ -139,16 +141,13 @@ export async function createGitWorkspaceCheckout(
         targetPath: created.targetPath,
         branchName: created.branchName,
         created: !created.reused,
+        ...(created.worktreeInclude ? { worktreeInclude: created.worktreeInclude } : {}),
     };
 }
 
 export async function materializeGitWorkspaceSourceCheckout(
     input: ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationInput,
-): Promise<Readonly<{
-    targetPath: string;
-    branchName: string;
-    created: boolean;
-}>> {
+): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutMaterializationResult> {
     const checkoutKind = resolveScmWorkspaceIntegrationWorkspaceCheckoutMaterializationKind(input.workspaceCheckoutMaterialization);
     if (checkoutKind !== 'git_worktree') {
         throw new Error(`Unsupported Git workspace checkout materialization kind: ${checkoutKind}`);
@@ -167,20 +166,20 @@ export async function materializeGitWorkspaceSourceCheckout(
         targetPath: materialized.targetPath,
         branchName: materialized.branchName,
         created: !materialized.reused,
+        ...(materialized.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
     };
 }
 
 export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
     context: ScmBackendContext;
-    request: Readonly<{
-        sourceTip: Parameters<typeof prepareGitReviewWorkspace>[0]['sourceTip'];
-    }>;
+    request: ScmReviewWorkspaceMaterializePreparedRequest;
     signal: AbortSignal;
 }>) {
     try {
         const prepared = await prepareGitReviewWorkspace({
             repoRoot: resolveGitRepoRoot(input.context),
             sourceTip: input.request.sourceTip,
+            useConnectedAccount: input.request.connectedAccount !== undefined,
             signal: input.signal,
             assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,
         });
@@ -192,13 +191,8 @@ export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
             currentness: prepared.currentness,
         };
     } catch (error) {
-        return {
-            success: false as const,
-            error: error instanceof Error ? error.message : String(error),
-            errorCode: error instanceof Error && 'errorCode' in error && error.errorCode === 'INVALID_PATH'
-                ? 'INVALID_PATH' as const
-                : 'COMMAND_FAILED' as const,
-        };
+        const { success, errorCode, error: message } = projectScmBackendFailure(error);
+        return { success, errorCode, error: message };
     }
 }
 
@@ -265,6 +259,7 @@ export async function realizeGitWorkspaceCheckout(
             targetPath: materialized.targetPath,
             branchName: materialized.branchName,
             created: !materialized.reused,
+            ...(materialized.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
         };
     }
 

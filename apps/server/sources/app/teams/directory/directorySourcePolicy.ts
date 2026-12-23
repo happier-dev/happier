@@ -81,15 +81,32 @@ export async function isDirectorySourceKindAllowedInTx(
     return (await readAllowedDirectorySourceKindsInTx(tx, [kind])).length !== 0;
 }
 
+/** Capture the Home settings and governance policy once sequentially for all source kinds in a selection. */
+export async function readAllowedDirectorySourceKindsWithPolicyInTx(
+    tx: Tx,
+    kinds: readonly TeamDirectoryBindingConfigV1["kind"][],
+): Promise<Readonly<{
+    allowedKinds: TeamDirectoryBindingConfigV1["kind"][];
+    policy: HomeGovernancePolicyRecord;
+}>> {
+    const settings = await readHomeSettingsInTx(tx);
+    const policy = await readHomeGovernancePolicyInTx(tx);
+    const env = buildHomeConfigEnvFromRecord(process.env, settings, undefined, homeAuthenticationPolicyConfigValues(policy.authentication));
+    if (!isServerFeatureEnabledForRequest("teams", env)) {
+        return { allowedKinds: [], policy };
+    }
+    return {
+        allowedKinds: kinds.filter(kind => resolveTeamProviderKindPolicy(policy, resolveDirectorySourceProviderKind(kind)) === "allowed"),
+        policy,
+    };
+}
+
 /** Capture the Home policy once for all source kinds in a selection. */
 export async function readAllowedDirectorySourceKindsInTx(
     tx: Tx,
     kinds: readonly TeamDirectoryBindingConfigV1["kind"][],
 ): Promise<TeamDirectoryBindingConfigV1["kind"][]> {
-    const [settings, policy] = await Promise.all([readHomeSettingsInTx(tx), readHomeGovernancePolicyInTx(tx)]);
-    const env = buildHomeConfigEnvFromRecord(process.env, settings, undefined, homeAuthenticationPolicyConfigValues(policy.authentication));
-    if (!isServerFeatureEnabledForRequest("teams", env)) return [];
-    return kinds.filter(kind => resolveTeamProviderKindPolicy(policy, resolveDirectorySourceProviderKind(kind)) === "allowed");
+    return (await readAllowedDirectorySourceKindsWithPolicyInTx(tx, kinds)).allowedKinds;
 }
 
 /**
@@ -234,8 +251,9 @@ async function resolveDirectorySourceAllowedInTx(
 }
 
 async function readDirectorySourceAuthoritiesInTx(tx: Tx, ids: readonly string[]) {
-    return (await Promise.all(portableQueryChunks({ values: [...new Set(ids)], bindingsPerValue: 1, fixedBindings: 1 }).map(chunk =>
-        tx.teamDirectorySource.findMany({
+    const rows = [];
+    for (const chunk of portableQueryChunks({ values: [...new Set(ids)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const batch = await tx.teamDirectorySource.findMany({
             where: { id: { in: [...chunk] } },
             select: {
                 id: true, kind: true, teamId: true, teamIdentityConnectionId: true, bindingConfig: true,
@@ -248,8 +266,10 @@ async function readDirectorySourceAuthoritiesInTx(tx: Tx, ids: readonly string[]
                     } },
                 } },
             },
-        }),
-    ))).flat();
+        });
+        rows.push(...batch);
+    }
+    return rows;
 }
 
 /**
@@ -277,12 +297,14 @@ export async function readDirectorySourceCompletedEvidenceAllowedByIdsInTx(
         ? [[teamIdentityConnectionReferenceKey({ id: row.teamIdentityConnectionId, teamId: row.teamId }), {
             id: row.teamIdentityConnectionId, teamId: row.teamId,
         }] as const] : [])).values()];
-    const connections = (await Promise.all(portableQueryChunks({ values: references, bindingsPerValue: 2, fixedBindings: 1 }).map(chunk =>
-        tx.teamIdentityConnection.findMany({
+    const connections: Array<{ id: string; teamId: string; providerInstanceId: string }> = [];
+    for (const chunk of portableQueryChunks({ values: references, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const batch = await tx.teamIdentityConnection.findMany({
             where: { OR: chunk.map(reference => ({ id: reference.id, teamId: reference.teamId })) },
             select: { id: true, teamId: true, providerInstanceId: true },
-        }),
-    ))).flat();
+        });
+        connections.push(...batch);
+    }
     const connectionByReference = new Map(connections.map(connection => [teamIdentityConnectionReferenceKey(connection), connection]));
     const missingProviderIds = connections.flatMap(connection => input.runtimeCurrentness?.has(connection.providerInstanceId) ? [] : [connection.providerInstanceId]);
     const providers = await readIdentityProviderRuntimeFactsByIdsInTx(tx, { ids: missingProviderIds });

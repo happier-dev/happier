@@ -279,6 +279,53 @@ describe('deployment read placement from a CLI on another Machine', () => {
         });
     });
 
+    it('places a saved Environment Check at the recorded controller, never this CLI Machine', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-check-placement-' }, async () => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
+                provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+            const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
+                controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
+            const calls: string[] = [];
+            vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: false, errorCode: 'probe', error: 'probe' })));
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                calls.push(`axios.get ${url}`);
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (path === '/v1/account/encryption/currentness')
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+                return { status: 418, data: { ok: false, error: 'probe' } };
+            });
+            vi.spyOn(axios, 'post').mockResolvedValue({ status: 418, data: { ok: false, error: 'probe' } });
+            vi.spyOn(axios, 'request').mockImplementation(async config => {
+                calls.push(`axios.request ${String(config.url)}`);
+                if (new URL(String(config.url)).pathname === '/v1/deployments/environments/env') {
+                    return { status: 200, data: { ok: true, environment: createDeploymentEnvironmentHeaderV1({
+                        id: 'env', serverId: configuration.activeServerId, controllerMachineId: 'controller-machine',
+                    }), targetLinks: [] } };
+                }
+                return { status: 418, data: { ok: false, error: 'probe' } };
+            });
+            const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+            const executor = createCliActionExecutorFromCredentials({ credentials,
+                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: {
+                    getActionsSettings: () => actionsSettings,
+                    getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: actionsSettings }),
+                } });
+            const result = await executor.execute('deployments.targets.check', {
+                serverId: configuration.activeServerId, projectSourceId: 'source', environmentId: 'env',
+                target: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' }, fields: {},
+                credentialRef: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'saved-cloudflare' },
+            }, { surface: 'cli' });
+            // The recorded controller is read from the Environment, then Home is asked to mint for that Machine.
+            const evidence = `${JSON.stringify(result)}\n${calls.join('\n')}`;
+            expect(calls.filter(call => call.includes('/v1/deployments/environments/env')), evidence).toHaveLength(1);
+            expect(evidence).toContain('/v1/machines/controller-machine');
+            expect(evidence).not.toContain('/v1/machines/own-machine');
+        });
+    });
+
     it('places a Workflow Environment child at its controller, independent of the Run workspace', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-workflow-deployment-placement-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,

@@ -98,7 +98,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
         const reviewTriggerId = randomUUID();
         const reviewOccurrence = { v: 1 as const, kind: "sessionLifecycle" as const, event: "parentTurnCompleted" as const,
             sourceSessionId: reviewSession.id, sourceTurnId: randomUUID(), occurredAt: Date.now() };
-        const reviewRun = await db.automationRun.create({ data: { accountId: accounts[2].id, automationId: watcher.id, originKind: "automation",
+        const reviewRun = await db.automationRun.create({ data: { accountId: accounts[2].id, linkedAccountId: accounts[2].id, automationId: watcher.id, originKind: "automation",
             state: "queued", scheduledAt: new Date(), dueAt: new Date(),
             workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
             assignments: { create: { machineId: watcherMachine.id, priority: 0 } },
@@ -116,7 +116,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
                 body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({}))),
                 dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)) } });
             await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: artifact.id, teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
-            const run = await db.automationRun.create({ data: { id: randomUUID(), accountId: owner.id, originKind: "direct", causeKind: null,
+            const run = await db.automationRun.create({ data: { id: randomUUID(), accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null,
                 originSessionId: session.id, originDeliveryAckRevision: 0, sourceArtifactId: artifact.id, visibleTeamId: team.id,
                 state: "queued", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
                 scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: sourceMachine.id, priority: 0 } } } });

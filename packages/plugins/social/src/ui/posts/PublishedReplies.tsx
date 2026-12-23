@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { Button, ErrorState, Item, ItemGroup, LoadingState, Row, Stack, TextField, useExecutePluginAction, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, Item, ItemGroup, LoadingState, Row, Stack, TextField, useExecutePluginAction, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS } from '../../actionIds.js';
 import type { Replies } from '../../providers/contract.js';
 import type { SocialPublishedPost } from '../model.js';
@@ -63,6 +63,6 @@ export function PublishedReplies({ host, post }: { host: PluginUiHostApi; post: 
     </Stack>)}
     {page?.nextCursor && <Button title={t('plugins.social.reply.more', 'Load more replies')} variant="secondary" disabled={loadingMore} onPress={loadMore} />}
     {moreFailed && <ErrorState layout="line" title={t('plugins.social.replies.moreFailed', 'Could not load more replies')} />}
-    {(state.status === 'error' || state.status === 'outcomeUnknown') && <ErrorState layout="line" title={state.message} details={state.code} />}
+    <Action.Failure execution={state} />
   </ItemGroup>;
 }

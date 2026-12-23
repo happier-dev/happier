@@ -243,16 +243,20 @@ function preparePrograms(gl: WebGL2RenderingContext) {
     };
 }
 
-// Browser-document hardware WebGL2 capability fact: when getContext('webgl2', { failIfMajorPerformanceCaveat: true })
-// returns null on a Document (software renderer / headless Chromium / VM), probing again on every subsequent
-// GlyphSurface mount repeats synchronous GPU-process IPC only to return null again.
+// Avoid repeating the hardware WebGL2 probe across glyph surfaces in the same document.
 const unavailableWebGl2Documents = new WeakSet<Document>();
 
 export function createWebGlyphPainter(canvas: HTMLCanvasElement, onLost: () => void, onRestored: (ready: boolean) => void) {
     const doc = canvas.ownerDocument;
-    const gl = doc && unavailableWebGl2Documents.has(doc)
+    const context = doc && unavailableWebGl2Documents.has(doc)
         ? null
         : canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: true, depth: false, antialias: false });
+    const info = context?.getExtension('WEBGL_debug_renderer_info');
+    const renderer = info && context ? String(context.getParameter(info.UNMASKED_RENDERER_WEBGL)) : null;
+    // Chromium can grant SwiftShader despite the caveat flag. Presenting the
+    // animated canvas on that renderer caused synchronous compositor readbacks.
+    const gl = renderer?.includes('SwiftShader') ? null : context;
+    if (context && !gl) releaseCanvasBackingStore(canvas, context);
     if (!gl && doc) unavailableWebGl2Documents.add(doc);
     let resources = gl && !gl.isContextLost() ? preparePrograms(gl) : null;
     let lost = 0;
@@ -263,11 +267,10 @@ export function createWebGlyphPainter(canvas: HTMLCanvasElement, onLost: () => v
         canvas.addEventListener('webglcontextrestored', handleRestore);
         if (gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.restoreContext();
     }
-    const info = gl?.getExtension('WEBGL_debug_renderer_info');
     return {
         get ready() { return resources !== null; },
         get lost() { return lost; },
-        renderer: info ? String(gl?.getParameter(info.UNMASKED_RENDERER_WEBGL)) : null,
+        renderer,
         paint(frame: GlyphFrame, atlas: Atlas) { resources?.paint(frame, atlas); },
         dispose(release: () => boolean) {
             if (gl) {

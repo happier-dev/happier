@@ -3,7 +3,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { UsagePeriodSummaryBody, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import {
@@ -54,6 +54,17 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
   // The page's basis selector may already say this basis in the chip's word (API-equivalent): then neither repeats it.
   const basisOnPage = useUsageCostBasisChipRepeatsPage(view?.pageCost.unavailableReason === null ? view.pageCost.selection?.kind ?? null : null, appCalls);
+  const measuredIntervals = props.slice.howYouWork?.intervals;
+  const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
+  const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
+  const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
+  const elapsedCaption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
+  // The caption above already names the period; the headline's sentence says only what the figure leaves out.
+  useWidgetFrameBodySummary(view && !unknown && agentTime !== null ? {
+    figure: agentTime,
+    unit: t('usage.board.page.agentTime'),
+    sentence: elapsedCaption,
+  } : null);
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary', query: props.query }} onRetry={props.model.refresh} />;
   if (unknown)
@@ -94,8 +105,6 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     && isMonetaryUsageFact(fact));
   const invoice = props.slice.costFactTotals?.find(fact => fact.kind === 'invoice' && fact.currency === currency);
   const merged = props.slice.workSummary?.mergedPrCount ?? null;
-  const measuredIntervals = props.slice.howYouWork?.intervals;
-  const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
   const subline = [
     comparison !== null ? t('usage.board.page.vsPrevious') : null,
     t('usage.board.page.sessionsCount', { count: formatWithCachedNumberFormatter(view.hero.sessions) }),
@@ -133,11 +142,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     else if (column === 'agent') {
       // The query chooses the statistic; asynchronous arrivals only replace its value. An unanswered duration never
       // temporarily becomes Active days.
-      const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
-      const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
-      // When the two formatted readings agree, the caption would repeat the headline.
-      const caption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
-      stats.push({ id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption });
+      stats.push({ id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption: elapsedCaption });
     } else
       stats.push({ id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
         caption: streak && streak.days > 0 ? [streak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,

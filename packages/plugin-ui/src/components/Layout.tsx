@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 
-import { useHappierUiInsets } from '../environment/context.js';
+import { useHappierUiAccessibility, useHappierUiInsets } from '../environment/context.js';
 import type {
   HappierAlignment,
   HappierJustification,
@@ -23,6 +23,8 @@ import {
 } from '../presentation/collection/ListDetailLayout.js';
 import { HappierColumn, HappierColumns } from '../presentation/layout/Columns.js';
 import { HappierContentInset } from '../presentation/layout/ContentInset.js';
+import { useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { useCollectionRailLabels, useCollectionRailSizing } from './collectionRailSizing.js';
 import {
@@ -37,15 +39,23 @@ export type ListDetailLayoutProps = Omit<HappierListDetailLayoutProps, 'gap'> & 
   gap?: LayoutGap;
 }>;
 
-export type ColumnsProps = Readonly<{
-  children?: ReactNode;
+type ColumnsContent = Readonly<{ children?: ReactNode; testID?: string; style?: HappierStyleProp }>;
+
+type LayoutColumnsProps = ColumnsContent & Readonly<{
+  presentation?: undefined;
   columns?: 1 | 2 | 3 | 4;
   minColumnWidth?: number;
   gap?: LayoutGap;
   rowGap?: LayoutGap;
-  testID?: string;
-  style?: HappierStyleProp;
 }>;
+
+type CollectionCardColumnsProps = ColumnsContent & Readonly<{
+  /** Align supplementary cards with a Collection grid using the same minimum card width. */
+  presentation: 'collectionCards';
+  minColumnWidth: number;
+}>;
+
+export type ColumnsProps = LayoutColumnsProps | CollectionCardColumnsProps;
 
 export type ColumnProps = Readonly<{
   children?: ReactNode;
@@ -157,7 +167,28 @@ export function ListDetailLayout({ gap = 'none', ...props }: ListDetailLayoutPro
   return <HappierListDetailLayout {...props} {...sizing} labels={labels} gap={useGap(gap)} />;
 }
 
-export function Columns({ minColumnWidth, gap = 'medium', rowGap = 'medium', ...props }: ColumnsProps): ReactElement {
+function CollectionCardColumns({ presentation: _presentation, minColumnWidth, ...props }: CollectionCardColumnsProps): ReactElement {
+  const { textScale } = useHappierUiAccessibility();
+  const gutter = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  return (
+    <HappierColumns
+      {...props}
+      columns="collection"
+      minColumnWidthPx={minColumnWidth * textScale}
+      columnGap={HAPPIER_PAGE_METRICS.cardGapPx}
+      rowGap={HAPPIER_PAGE_METRICS.cardGapPx}
+      cellInset={HAPPIER_PAGE_METRICS.cardFocusEdgePx}
+      paddingHorizontal={gutter}
+      paddingVertical={0}
+    />
+  );
+}
+
+export function Columns(props: ColumnsProps): ReactElement {
+  return props.presentation === 'collectionCards' ? <CollectionCardColumns {...props} /> : <LayoutColumns {...props} />;
+}
+
+function LayoutColumns({ presentation: _presentation, minColumnWidth, gap = 'medium', rowGap = 'medium', ...props }: LayoutColumnsProps): ReactElement {
   return (
     <HappierColumns
       {...props}

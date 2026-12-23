@@ -39,7 +39,7 @@ describe('historical Account encryption key Forget Action', () => {
   });
   it('exposes the same client-owned destructive contract to Agent, MCP and plugin SDK callers', () => {
     expect(getActionSpec(actionId)).toMatchObject({ requiredAuthority: 'present_user', executionPlacement: 'client',
-      safety: 'danger', surfaces: { agent: true, mcp: true, plugin: true, api: false },
+      safety: 'danger', surfaces: { agent: true, mcp: true, plugin: true, api: true },
       approval: { result: 'required' } });
     expect(resolveActionApprovalFlow(getActionSpec(actionId).approval)).toBe('blocking');
   });
@@ -93,7 +93,7 @@ describe('historical Account automation template recovery Action', () => {
 
   it('refuses a headless host without a genuine historical-key custodian', async () => {
     expect(getActionSpec(recoveryActionId)).toMatchObject({ requiredAuthority: 'present_user', executionPlacement: 'client',
-      surfaces: { agent: true, mcp: true, plugin: true, api: false }, approval: { result: 'required' } });
+      surfaces: { agent: true, mcp: true, plugin: true, api: true }, approval: { result: 'required' } });
     await expect(createActionExecutor(createDeps()).execute(recoveryActionId, {}, recoveringUser)).resolves.toMatchObject({
       ok: false, errorCode: 'target_unavailable',
     });

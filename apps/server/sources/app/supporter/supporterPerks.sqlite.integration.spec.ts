@@ -279,10 +279,18 @@ describe("Cloud supporter perks on SQLite", () => {
             expect(lookup.statusCode).toBe(200);
             expect(lookup.json()).toMatchObject({ number: 2, publicName: "Own code", publicLink: null, githubLogin: null });
             expect(lookup.json()).not.toHaveProperty("code");
+            // The holder carries an attached record's own code to another server: facts only, never the Account.
             const attachedLookup = await app.inject({
                 method: "POST", url: "/v1/supporter/lookup", payload: { code: attachedCode },
             });
-            expect(attachedLookup.statusCode).toBe(404);
+            expect(attachedLookup.statusCode).toBe(200);
+            expect(attachedLookup.json()).toMatchObject({ number: 1, kind: "supporter_once", publicName: "Own account" });
+            expect(attachedLookup.json()).not.toHaveProperty("code");
+            expect(attachedLookup.body).not.toContain(owner.id);
+            // Another Account presenting that code still writes nothing.
+            expect((await edit({ code: attachedCode, publicName: "Other" }, other.headers)).statusCode).toBe(404);
+            await expect(db.supporterRecord.findUnique({ where: { code: attachedCode }, select: { accountId: true, publicName: true } }))
+                .resolves.toEqual({ accountId: owner.id, publicName: "Own account" });
             const own = await app.inject({ url: "/v1/account/supporter", headers: owner.headers });
             expect(own.statusCode).toBe(200);
             expect(own.json().record).toMatchObject({ number: 1, publicName: "Own account" });
@@ -308,7 +316,7 @@ describe("Cloud supporter perks on SQLite", () => {
                 expect((await app.inject({ url: "/v1/supporters/public" })).json()).toMatchObject({
                     total: 1, entries: [{ number: 7, name: "Supporter Seven" }], githubLabels: ["supporter-seven"],
                 });
-                await expect(deleteAccountForErasure({ accountId: supporter.id })).resolves.toEqual({ status: "deleted" });
+                await expect(deleteAccountForErasure({ accountId: supporter.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
                 expect(await db.supporterRecord.findUniqueOrThrow({ where: { id } })).toMatchObject({
                     accountId: null, number: 7, publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
                 });

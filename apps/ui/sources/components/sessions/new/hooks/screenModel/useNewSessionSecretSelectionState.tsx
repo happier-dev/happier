@@ -141,6 +141,25 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     }, [params.selectedProfile]);
     const shouldShowSecretSection = secretRequirements.length > 0;
 
+    const savedSecretRefs = secretRequirements.flatMap(({ name }) => {
+        if (!params.selectedProfileId) return [];
+        const ref = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name]
+            ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
+        return ref ? [ref] : [];
+    });
+    const savedSecretReferences = useSavedSecretReferenceResolver({ includeMaterial: true, refs: savedSecretRefs });
+    // A choice that is merely on its way is not a missing one, so nothing asks for it again.
+    const savedSecretIsLoading = savedSecretRefs.some(ref => {
+        const { status, errorCause, resolving, entry } = savedSecretReferences.resolve(ref);
+        return status === 'temporarily_unavailable' && !errorCause && (resolving || entry?.materialStatus === 'ready');
+    });
+    // The chosen secret counts whoever else may use it; `params.secrets` holds only the ones nobody else can.
+    const usableSecrets = React.useMemo(() => {
+        const chosen = savedSecretRefs.flatMap(ref => savedSecretReferences.resolve(ref).secret ?? []);
+        return [...params.secrets, ...chosen.filter(secret => !params.secrets.some(known => known.id === secret.id))];
+    // The reader changes identity with the references it was asked for and with their answers.
+    }, [params.secrets, savedSecretReferences]);
+
     const { openSecretRequirementModal } = useSecretRequirementFlow({
         router: params.router,
         navigation: params.navigation,
@@ -153,7 +172,8 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         shouldShowSecretSection,
         selectedMachineId: params.selectedMachineId,
         machineEnvPresence: params.machineEnvPresence,
-        secrets: params.secrets,
+        savedSecretIsLoading,
+        secrets: usableSecrets,
         secretBindingsByProfileId: params.secretBindingsByProfileId,
         setSecretBindingsByProfileId: params.setSecretBindingsByProfileId,
         selectedSecretIdByProfileIdByEnvVarName,
@@ -212,12 +232,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         }));
     }, [params.selectedProfileId, primarySecretEnvVarName]);
 
-    const savedSecretReferences = useSavedSecretReferenceResolver({ includeMaterial: true, refs: secretRequirements.flatMap(({ name }) => {
-        if (!params.selectedProfileId) return [];
-        const ref = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name]
-            ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
-        return ref ? [ref] : [];
-    }) });
     const selectedSavedSecret = React.useMemo(() => {
         if (!selectedSecretId) return null;
         return savedSecretReferences.resolve(selectedSecretId).secret;

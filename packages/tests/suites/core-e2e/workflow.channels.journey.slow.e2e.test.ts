@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
@@ -17,6 +17,7 @@ import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testki
 import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'fin-channels' });
@@ -113,50 +114,66 @@ for (const provider of providers) {
 }
 
 async function prepareProvider(provider: typeof providers[number]) {
-  if (!fixture || !boundary) throw new Error('Channels journey did not start');
   const home = fixture;
+  if (!home || !boundary) throw new Error('Channels journey did not start');
   const transport = boundary;
-  const actor = await home.createAccount(`channels-owner-${provider.name.toLowerCase()}`);
-  const machine = await home.enrollDaemon(actor, { env: { ...process.env, ...transport.env,
+  // Each test owns its CLI home; a reused home would run two daemons on one Machine registration.
+  const name = `channels-owner-${provider.name.toLowerCase()}-e2ee-${randomUUID().slice(0, 8)}`;
+  const env = { ...process.env, ...transport.env,
     NODE_OPTIONS: `${home.sourceOptions} ${transport.env.NODE_OPTIONS}`,
-    HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+  // An E2EE Workflow Run seals its key to the owner's signed recipient, which recovery pairing gives the Machine.
+  const actor = await home.createAccount(name, { enrollPqRecovery: true });
   const ui = await connectUiPersonActionClient({ serverUrl: home.actionServerApiUrl, accountSecret: actor.auth.accountSigningSeed });
-  return { home, transport, actor, machine, ui };
+  const machine = await home.enrollDaemon(actor, { env, recoverMachineContentRoot: true });
+  const credentialMaterial = { type: 'dataKey' as const, machineKey: actor.auth.accountMachineKey,
+    contentRoot: deriveAccountContentRootV2(actor.auth.accountSigningSeed) };
+  // Setup drives this Machine, so it runs as the Account's CLI paired on it.
+  const machineCli = await actor.executeFromEnrolledCli(machine);
+  return { home, transport, actor, machine, machineCli, ui, credentialMaterial };
 }
 
-async function exerciseProvider(provider: typeof providers[number], prepared: Awaited<ReturnType<typeof prepareProvider>>) {
-  const { home, transport, actor, machine, ui } = prepared;
+async function prepareConnection(provider: typeof providers[number], prepared: Awaited<ReturnType<typeof prepareProvider>>) {
+  const { home, actor, machine, machineCli, ui } = prepared;
   const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
     serverId: ui.serverId, serverIdentityId: home.serverId, actionRequestId: randomUUID(),
     externalActionTarget: { kind: 'machine' as const, machineId: machine.target.machineId,
       project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } });
   async function invoke(localId: string, input: unknown) {
-    const response = await actor.execute('action.invoke',
+    const response = await machineCli('action.invoke',
       { action: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId }, input },
       { ...context(), surface: 'cli', presentUserConfirmation: { actionId: 'action.invoke' } });
-    if (!response.ok) throw new Error(response.errorCode);
+    if (!response.ok) throw new Error(`Channel setup ${localId}: ${response.errorCode}`);
     return response.result;
   }
   // enrollDaemon already waits for the real core RPC registration; this read
   // waits only for the UI's pushed Machine projection to observe that daemon.
   await waitFor(() => ui.isMachineActive(machine.target.machineId),
-    { context: 'UI observes the already-ready daemon through the pushed Machine projection' });
+    { timeoutMs: 60_000, context: 'UI observes the already-ready daemon through the pushed Machine projection' });
   const ref = { service: { pluginId: provider.pluginId, localId: provider.serviceId }, accountId: randomUUID() };
   const metadata = { displayName: 'Constructed journey bot', scopes: [], providerIdentity: { accountId: ref.accountId } };
   const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: provider.mode,
     payload: { v: 1, values: provider.values }, metadata, now: Date.now() });
-  const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-    material: { type: 'dataKey', machineKey: actor.credentials.encryption.machineKey }, payload, randomBytes });
+  const { credentialMaterial } = prepared;
+  // The enrolled Account writes in its current Account-scoped frame, as the connected-services testkit does.
+  const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material: credentialMaterial, payload, randomBytes,
+    writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: home.server.baseUrl, token: actor.credentials.token }) });
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: provider.mode,
     content, metadata, expectedCredentialRevision: null, directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });
   const imported = await fetchJson<unknown>(`${home.server.baseUrl}/v4/connect/qualified/credential`, {
     method: 'POST', headers: { Authorization: `Bearer ${actor.credentials.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(mutation) });
-  expect(imported.status).toBe(200);
+  expect(imported.status, JSON.stringify(imported.data)).toBe(200);
   QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
-  const projection = await readUiTargetedPluginProjection(machine.target.machineId,
-    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, serverId: ui.serverId });
-  if (!projection.supported || !('targetedContributions' in projection)) throw new Error('Channels provider projection unavailable');
+  let projection: Awaited<ReturnType<typeof readUiTargetedPluginProjection>> | undefined;
+  await waitFor(async () => {
+    projection = await readUiTargetedPluginProjection(machine.target.machineId,
+      { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, serverId: ui.serverId });
+    return projection.supported && 'targetedContributions' in projection;
+  }, { context: 'Channels provider projection is published for the enrolled Machine' }).catch((error: unknown) => {
+    throw new Error(`Channels provider projection unavailable: ${JSON.stringify(projection)}`, { cause: error });
+  });
+  if (!projection?.supported || !('targetedContributions' in projection)) throw new Error('Channels provider projection unavailable');
   const observed = projection.targetedContributions;
   const operation = observed.points.flatMap(point => point.protocols.flatMap(protocol => protocol.contributions
     .filter(contribution => contribution.contributor.pluginId === provider.pluginId)
@@ -168,9 +185,23 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
     contributor: { pluginId: operation.contributor.pluginId, contributionId: operation.contributor.contributionId,
       sourceCustody: operation.contributor.sourceCustody },
   });
+  const providerSockets = provider.serviceId === 'slack-bot' ? slackSockets : discordContentSockets;
+  const socketBaseline = new Set(providerSockets);
   const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate,
     { providerSelection, providerSetupInput: { credentialRef: ref }, credentialRef: ref, selectedTransport: 'socket' }));
   if (connection.kind !== 'created') throw new Error(`Channel connection refused: ${connection.kind}`);
+  /** A provider opens its socket once a binding needs it (Discord), so callers read it after binding. */
+  async function openedProviderSocket() {
+    let providerSocket: WebSocket | undefined;
+    await waitFor(() => {
+      const candidates = [...providerSockets].filter(socket => !socketBaseline.has(socket) && socket.readyState === 1);
+      if (candidates.length > 1) throw new Error(`${provider.name} connection opened more than one provider socket`);
+      providerSocket = candidates[0];
+      return providerSocket !== undefined;
+    }, { context: `${provider.name} connection opens its own provider socket` });
+    if (!providerSocket) throw new Error(`${provider.name} connection provider socket unavailable`);
+    return providerSocket;
+  }
   const connections = ConversationConnectionListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList, {}));
   const currentConnection = connections.connections.find(item => item.connectionId === connection.connectionId);
   if (!currentConnection) throw new Error('Created Channel connection is absent from the canonical Account list');
@@ -179,6 +210,12 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   if (resolved.kind !== 'endpointCandidates') throw new Error(`Channel lookup refused: ${resolved.kind}`);
   expect(resolved.candidates.map(candidate => candidate.id)).toEqual(provider.endpointIds);
   const endpoint = resolved.candidates[0]!;
+  return { context, invoke, connection, currentConnection, endpoint, openedProviderSocket };
+}
+
+async function exerciseProvider(provider: typeof providers[number], prepared: Awaited<ReturnType<typeof prepareProvider>>) {
+  const { home, transport, actor, machine, ui } = prepared;
+  const { context, invoke, connection, currentConnection, endpoint, openedProviderSocket } = await prepareConnection(provider, prepared);
   const workflow = await ui.executeConfirmed('workflow.trigger.add', {
     target: { kind: 'inline', definition: { version: 1, defaults: {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -186,6 +223,9 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
     finalOutput: { kind: 'result', producer: { blockId: 'answer' }, path: [] } } },
     project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
     trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+    // A Channel-started Run otherwise takes External / Restricted, which holds its
+    // Session start for review; the owner chooses Account settings for this Workflow.
+    approvalProfileId: null,
   }, context());
   if (!workflow.ok) throw new Error(workflow.errorCode);
   const saved = WorkflowTriggerWriteResultV1Schema.parse(workflow.result);
@@ -197,21 +237,7 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
       inputMode: 'allAllowedMessages', enabled: true }));
   expect(binding.kind).toBe('created');
   const slack = provider.serviceId === 'slack-bot';
-  const sockets = slack ? slackSockets : discordContentSockets;
-  await waitFor(() => [...sockets].some(socket => socket.readyState === 1),
-    { context: slack ? 'Slack socket is open' : 'Discord Gateway is ready with Message Content intent' });
-  const socket = [...sockets].find(socket => socket.readyState === 1)!;
-  const envelopeId = randomUUID();
-  const sourceMessageId = slack ? (Date.now() / 1000).toFixed(3) : '3001';
-  socket.send(JSON.stringify(slack ? { type: 'events_api', envelope_id: envelopeId, payload: {
-    type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: randomUUID(), event: {
-      type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', text: 'Run the saved Workflow', ts: sourceMessageId,
-    },
-  } } : { op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: sourceMessageId, channel_id: '1001', guild_id: '2000',
-    author: { id: '4000', bot: false, username: 'journey-sender' }, content: 'Run the saved Workflow',
-    timestamp: new Date().toISOString(), attachments: [], mentions: [] } }));
-  if (slack) await waitFor(() => slackEnvelopeAcks.has(envelopeId),
-    { context: 'Slack acknowledges the real Events API envelope after ingress admission' });
+  const sourceMessageId = await emitProviderText(provider, await openedProviderSocket(), 'Run the saved Workflow');
   let runId: string | undefined;
   await waitFor(async () => {
     const listed = await ui.executeConfirmed('workflow.run.list', { automationId: saved.set.automationId }, context());
@@ -237,4 +263,24 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
       ? body.text === finalText && body.channel === 'C1' && body.thread_ts === sourceMessageId
       : body.content === finalText && body.message_reference?.message_id === sourceMessageId;
   }), { context: `${provider.pluginId} receives the actual Workflow text result in the originating conversation over HTTPS` });
+}
+
+async function emitProviderText(provider: typeof providers[number], socket: WebSocket, text: string): Promise<string> {
+  const slack = provider.serviceId === 'slack-bot';
+  const sockets = slack ? slackSockets : discordContentSockets;
+  expect(sockets.has(socket)).toBe(true);
+  await waitFor(() => socket.readyState === 1,
+    { context: slack ? 'this Slack connection socket is open' : 'this Discord Gateway is ready with Message Content intent' });
+  const envelopeId = randomUUID();
+  const sourceMessageId = slack ? (Date.now() / 1000).toFixed(3) : '3001';
+  socket.send(JSON.stringify(slack ? { type: 'events_api', envelope_id: envelopeId, payload: {
+    type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: randomUUID(), event: {
+      type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', text, ts: sourceMessageId,
+    },
+  } } : { op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: sourceMessageId, channel_id: '1001', guild_id: '2000',
+    author: { id: '4000', bot: false, username: 'journey-sender' }, content: text,
+    timestamp: new Date().toISOString(), attachments: [], mentions: [] } }));
+  if (slack) await waitFor(() => slackEnvelopeAcks.has(envelopeId),
+    { context: 'Slack acknowledges the real Events API envelope after ingress admission' });
+  return sourceMessageId;
 }

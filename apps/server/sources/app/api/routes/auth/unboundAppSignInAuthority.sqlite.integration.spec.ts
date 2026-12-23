@@ -174,6 +174,27 @@ describe('unbound app authority for Machine and Account key operations', () => {
         expect(await auth.verifyToken(token)).toBeNull();
     });
 
+    it('admits token creation from an unbound terminal after its CLI approval but not Home pairing approval', async () => {
+        // r976: the CLI's ordinary Action approval decides before this effect, so Home admits
+        // the unbound ordinary terminal here. Pairing approval still needs Full custody.
+        const app = createTestApp();
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const terminal = await auth.createToken(account.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        const headers = { authorization: `Bearer ${terminal}` };
+        const pairing = await app.inject({ method: 'GET', url: HOME_LOGIN_APPROVALS_HTTP_PATH_V1, headers });
+        expect(pairing.statusCode).toBe(403);
+        expect(pairing.json()).toEqual({ error: 'present_user_required' });
+        const created = await app.inject({
+            method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers,
+            payload: { tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Unbound CLI token') },
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+        expect(await auth.verifyToken(token)).toMatchObject({ userId: account.id, authTokenKind: 'api_token' });
+    });
+
     it('refuses Machine custody to change grants or revoke a Machine', async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

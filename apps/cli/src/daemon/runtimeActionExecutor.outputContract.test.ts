@@ -395,3 +395,27 @@ it('settles every reachable daemon route success and typed refusal against its d
     }
     expect(failures).toEqual([]);
 });
+
+it('reads only the dispatched family feature snapshot and observes a later withdrawal', async () => {
+    const actionId = 'localServices.inventory.list';
+    const row = await serviceCase(actionId);
+    let featureReads = 0;
+    let currentFeatures = features;
+    const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: {},
+        resolveRouteOwners: () => row.owners,
+        resolveServerFeaturesSnapshot: () => {
+            featureReads++;
+            return { status: 'ready', features: currentFeatures };
+        },
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute });
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+
+    expect(await executor.execute(actionId, row.input, context)).toMatchObject({ ok: true, result: row.expected });
+    const enabledReads = featureReads;
+    currentFeatures = FeaturesResponseSchema.parse({ ...features,
+        features: { ...features.features, localServices: { ...features.features.localServices, enabled: false } },
+    });
+    expect(await executor.execute(actionId, row.input, context)).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+    expect([enabledReads, featureReads - enabledReads]).toEqual([1, 1]);
+});

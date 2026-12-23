@@ -39,6 +39,19 @@ const agentInstantiateInputHints = {
   fields: instantiateInputHints.fields.map(field => ({ ...field, required: field.path === 'creation.directory' })),
 };
 
+const personDescriptions: Record<BotTemplateActionIdV1, string> = {
+  'template.draft': 'Save reusable Bot content in its private template draft and prepare it for review.',
+  'template.export_file': 'Download a skill file carried by the selected template.',
+  'template.follow.stop': 'Stop receiving template updates for the Bot while keeping the Bot and its current content.',
+  'template.instantiate': 'Create an independent Bot with the reviewed template content and start its greeting on the selected Machine.',
+  'template.open': 'Open the private Bot template editor on this device.',
+  'template.preview': 'Read what is included in a released Bot template before creating a Bot.',
+  'template.release': 'Release the reviewed Bot template version and notes, with any selected Can-copy grants.',
+  'template.updates.apply': 'Apply the reviewed template changes to your Bot while keeping learned memory.',
+  'template.updates.diff': 'Compare your Bot’s instructions and skills with the new template release. Learned memory stays the same.',
+  'template.updates.skip': 'Hide this offered template version for the selected Bot while leaving later versions available.',
+};
+
 export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & Readonly<{ requiredAuthority: 'account_automation' }>)[] =
   lazyActionSpecArray(() => BOT_TEMPLATE_ACTION_IDS_V1.map((id: BotTemplateActionIdV1) => ({
     id, title: id === 'template.draft' ? 'Draft Bot template' : id === 'template.release' ? 'Release Bot template'
@@ -107,5 +120,5 @@ export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & R
       agent: { inputSchema: BotTemplateInstantiateAgentAuthoringInputV1Schema, inputHints: agentInstantiateInputHints },
       mcp: { inputSchema: BotTemplateInstantiateAgentAuthoringInputV1Schema, inputHints: agentInstantiateInputHints },
     } } : {}),
-    inputHints: { fields: [] }, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
+    inputHints: { description: personDescriptions[id], fields: [] }, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   })));

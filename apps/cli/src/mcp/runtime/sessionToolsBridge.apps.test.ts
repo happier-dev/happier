@@ -1,8 +1,8 @@
 import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { SessionToolsSearchOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { readMcpAppToolResultV1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';

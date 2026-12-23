@@ -1,0 +1,81 @@
+import { expect, it } from 'vitest';
+import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
+import { DesignExploreAttachmentValueSchema, type DesignExplorePart } from '../artifacts/designExplore.js';
+import { createDesignExploreComposer } from './designExploreComposer.js';
+
+const previous = { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab', round: 1 };
+
+function part(nodeId: string): DesignExplorePart {
+    return { ref: { serverId: 'home', artifactId: 'prior-design' }, revision: { headerVersion: 1, bodyVersion: 1 },
+        frameId: 'plans', frameRevision: 1, nodeId, name: nodeId, designName: 'Earlier design' };
+}
+
+it('keeps one badge as more parts are added, retains the edited mode and preserves newer composer text', async () => {
+    const ref = { kind: 'session' as const, sessionId: 'session-design' };
+    let snapshot: ComposerSnapshotV1 = {
+        revision: 1, text: '', ref, references: [], attachments: [], layout: 'wrap',
+        capabilities: { text: true, references: true, attachments: true, submit: true },
+        state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+    };
+    let conflict = false;
+    const host: Pick<PluginUiHostApi, 'readComposer' | 'applyComposer' | 'focusComposer'> = {
+        async readComposer(requested) {
+            expect(requested).toEqual(ref);
+            return { status: 'ready', snapshot };
+        },
+        async applyComposer(requested, input) {
+            expect(requested).toEqual(ref);
+            const transaction = ComposerTransactionV1Schema.parse(input);
+            expect(transaction.expectedRevision).toBe(snapshot.revision);
+            if (conflict) return { status: 'conflict', currentRevision: snapshot.revision + 1 };
+            for (const operation of transaction.operations) {
+                if (operation.kind === 'attachment.add') {
+                    expect(snapshot.attachments).toHaveLength(0);
+                    snapshot = { ...snapshot, attachments: [{
+                        ...operation.value, v: 1, instanceId: 'draft-explore', availability: { status: 'ready' },
+                        attachment: { pluginId: DESIGN_PLUGIN_ID, localId: operation.attachmentLocalId },
+                        presentation: { ...operation.value.presentation, typeLabel: 'Design selection' },
+                    }] };
+                } else if (operation.kind === 'attachment.update') {
+                    const [attachment] = snapshot.attachments;
+                    expect(operation.instanceId).toBe(attachment?.instanceId);
+                    snapshot = { ...snapshot, attachments: [{
+                        ...attachment!, value: operation.update.value,
+                        presentation: { ...attachment!.presentation, ...operation.update.presentation },
+                    }] };
+                } else if (operation.kind === 'text.set') {
+                    snapshot = { ...snapshot, text: operation.text };
+                }
+            }
+            snapshot = { ...snapshot, revision: snapshot.revision + 1 };
+            return { status: 'applied', revision: snapshot.revision };
+        },
+        async focusComposer() { return { status: 'focused' }; },
+    };
+    const composer = createDesignExploreComposer(host, ref.sessionId, { signal: new AbortController().signal });
+    const draft = { intent: 'explore' as const, previous, mode: 'approaches' as const, parts: [part('Header')] };
+    await composer.write(draft);
+    let attachment = snapshot.attachments[0]!;
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: 'Keep my newer draft',
+        attachments: [{ ...attachment, value: { ...draft, mode: 'styles' } }] };
+    conflict = true;
+    await expect(composer.write({ ...draft, parts: [part('Plans')] })).rejects.toThrow();
+    expect(DesignExploreAttachmentValueSchema.parse(snapshot.attachments[0]!.value).parts).toEqual([part('Header')]);
+    conflict = false;
+    await composer.write({ ...draft, previous: { ...previous, round: 2 }, parts: [part('Plans')] });
+    expect(snapshot.attachments).toHaveLength(1);
+    attachment = snapshot.attachments[0]!;
+    expect(attachment.instanceId).toBe('draft-explore');
+    expect(DesignExploreAttachmentValueSchema.parse(attachment.value)).toEqual({
+        intent: 'explore', previous, mode: 'styles', parts: [part('Header'), part('Plans')],
+    });
+    await composer.write({ ...draft, mode: 'styles' }, { restore: true, note: 'Original request' });
+    expect(snapshot.text).toBe('Keep my newer draft');
+    expect(DesignExploreAttachmentValueSchema.parse(snapshot.attachments[0]!.value).parts).toEqual([part('Header')]);
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: '' };
+    await composer.write(draft, { restore: true, note: 'Original request' });
+    expect(snapshot.text).toBe('Original request');
+});

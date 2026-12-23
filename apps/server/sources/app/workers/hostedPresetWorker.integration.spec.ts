@@ -196,7 +196,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             await fallbackWorker.settled();
             connection.emit('close');
             const queued = await db.automationRun.create({ data: {
-                accountId: account.id, automationId: automation.id, state: 'queued',
+                accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued',
                 causeKind: 'manual', causeOccurredAt: new Date(),
                 scheduledAt: new Date(), dueAt: new Date(),
             } });
@@ -210,7 +210,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             expect(requests).toHaveLength(2);
         } finally { await fallbackWorker.stop(); }
         const unavailableRun = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, state: 'queued',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued',
             causeKind: 'manual', causeOccurredAt: new Date(),
             scheduledAt: new Date(), dueAt: new Date(),
         } });
@@ -262,7 +262,7 @@ it('binds a later Account Run while another Account is waiting on its provider',
         const automation = await db.automation.create({ data: { accountId: account.id, name: 'Hosted Run',
             enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
         return db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
             admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
             causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
         } });
@@ -343,7 +343,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         enabled: true, templateVersion: 2, templateCiphertext: recipe({ presetId, controllerMachineId }) } });
     const due = new Date(Date.now() - 3_600_000);
     await db.automationRun.createMany({ data: Array.from({ length: 32 }, () => ({
-        accountId: account.id, automationId: controller.id, state: 'queued', causeKind: 'manual',
+        accountId: account.id, linkedAccountId: account.id, automationId: controller.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'controller', homeId, presetId, controllerMachineId, controllerInstallationId: randomUUID() },
         causeOccurredAt: due, scheduledAt: due, dueAt: due,
     })) });
@@ -353,7 +353,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     if (eligible.kind !== 'admitted') throw new Error(`Fixture not admitted: ${eligible.kind}`);
     const rejected = Array.from({ length: 32 }, () => randomUUID());
     await db.automationRun.createMany({ data: rejected.map(id => ({
-        id, accountId: account.id, automationId: failing.id, state: 'queued', causeKind: 'manual',
+        id, accountId: account.id, linkedAccountId: account.id, automationId: failing.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
         causeOccurredAt: due, scheduledAt: due, dueAt: due,
     })) });
@@ -392,6 +392,96 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         await worker.stop();
         await db.automation.updateMany({ where: { id: { in: [controller.id, hosted.id, failing.id] } }, data: { enabled: false } });
     }
+});
+
+it.each([
+    { lifetime: 'finite Run', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, stopWhenQuiet: undefined, autoStopInterval: 60 },
+    { lifetime: 'persistent Machine', retention: { kind: 'until-delete' }, stopWhenQuiet: undefined, autoStopInterval: 0 },
+    { lifetime: 'never quiet-stop Machine', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, stopWhenQuiet: false, autoStopInterval: 0 },
+] as const)('Daytona lifetime: preserves the admitted $lifetime in the native create request', async ({ retention, stopWhenQuiet, autoStopInterval }) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const resourceId = randomUUID();
+    const presetId = randomUUID();
+    const secret = 'daytona_hosted_worker_secret';
+    await db.savedSecretResource.create({ data: {
+        id: resourceId, ownerAccountId: account.id, displayName: 'Daytona', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+            content: { t: 'plain', v: { v: 1, name: 'Daytona', kind: 'token', value: secret,
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } },
+        }),
+    } });
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention, wakeOnAcceptedMessage: true,
+                ...(stopWhenQuiet === undefined ? {} : { stopWhenQuiet }),
+                content: { t: 'plain', v: { v: 1, name: 'Daytona sandbox',
+                    hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+                    launch: { provider: { pluginId: 'happier.machine.daytona', localId: 'daytona' },
+                        schemaVersion: 1, name: 'Daytona sandbox', choices: { snapshot: 'daytona-small' } },
+                } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        v: 2, templateVersion: 2, triggerEvidence: null,
+        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+        presetTarget: { homeId, presetId },
+    });
+    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Daytona Run',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+    const now = new Date();
+    const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+        automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+        manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+    }));
+    expect(admitted.kind).toBe('admitted');
+    if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+    const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+        homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
+    }));
+    const opened = await admitHostedPresetSandbox({ job });
+    expect(opened.machine.retention).toEqual(autoStopInterval === 0 ? { kind: 'until-delete' } : retention);
+    const key = tweetnacl.sign.keyPair().publicKey;
+    const creates: unknown[] = [];
+    // Only the third-party HTTP boundary is stubbed; admission, hosted dispatch,
+    // credential materialization and the Daytona adapter all execute normally.
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+        const location = new URL(String(url));
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+        if (location.origin === 'https://app.daytona.io' && location.pathname === '/api/sandbox' && init?.method === 'POST') {
+            creates.push(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)));
+            return Response.json({ id: 'daytona-owned', name: `happier-${opened.machine.id}`, state: 'started',
+                organizationId: 'org-owned', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox',
+                labels: { 'happier-managed-id': opened.machine.id }, autoDeleteInterval: -1 });
+        }
+        if (location.origin === 'https://proxy.app.daytona.io'
+            && location.pathname === '/toolbox/daytona-owned/process/execute') {
+            return Response.json({ exitCode: 0, result: JSON.stringify({ exitCode: 0,
+                stdoutBase64: encodeBase64(new TextEncoder().encode(encodeBase64(key, 'base64url')), 'base64'),
+                stderrBase64: '',
+            }) });
+        }
+        throw new Error(`Unexpected Daytona request: ${location.href}`);
+    });
+    const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: request });
+    await expect(provision({ job, managed: opened.machine,
+        ...('presetContent' in opened ? { presetContent: opened.presetContent } : {}),
+        signal: new AbortController().signal,
+    })).resolves.toMatchObject({ nativeResource: { sandboxId: 'daytona-owned' }, installationPublicKey: key });
+    expect(creates).toEqual([expect.objectContaining({
+        autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
+    })]);
+    expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
 it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
@@ -695,7 +785,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 return;
             }
             if (scenario === 'account-erasure') {
-                const { eraseHostedMachinesForAccount } = await import('../machines/managed/hostedMachineCleanup');
+                const { deleteAccountForErasure, finishPendingAccountErasures } = await import('../plugins/data/accountDataErase');
                 const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
                 expect(machine).toMatchObject({ allocation: 'bound', enrolledMachineId: expect.any(String) });
                 const lease = await db.hostedSandboxLease.create({ data: {
@@ -707,22 +797,19 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 await worker.stop();
                 vi.stubGlobal('fetch', fakeE2bFetch);
                 try {
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(false);
-                    expect(calls.filter(url => url.endsWith('/sandboxes/sandbox-1'))).toHaveLength(1);
-                    await db.account.update({ where: { id: account.id }, data: { status: 'disabled' } });
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(false);
+                    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toMatchObject({
+                        status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: machine.id }],
+                    });
                     expect(deleted).toBe(false);
                     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
                         .toMatchObject({ status: 'running', endedAt: null });
                     refuseDelete = false;
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(true);
+                    await finishPendingAccountErasures();
                     expect(deleted).toBe(true);
-                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
-                        .toMatchObject({ allocation: 'confirmed-absent' });
-                    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
-                        .toMatchObject({ status: 'settled', endedAt: expect.any(Date) });
+                    await expect(db.managedMachine.findUnique({ where: { id: machine.id } })).resolves.toBeNull();
+                    await expect(db.hostedSandboxLease.findUnique({ where: { id: lease.id } })).resolves.toBeNull();
                     const effects = [...calls];
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(true);
+                    await finishPendingAccountErasures();
                     expect(calls).toEqual(effects);
                 } finally { vi.unstubAllGlobals(); }
                 return;
@@ -1241,7 +1328,7 @@ it('settles deterministic ManagedMachineError invalid_request refusals once with
         enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
     const dueAt = new Date();
     const run = await db.automationRun.create({ data: {
-        accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+        accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
         causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
     } });
@@ -1296,7 +1383,7 @@ it('admits and binds a hosted preset saved without wakeOnAcceptedMessage', async
         enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
     const dueAt = new Date();
     const run = await db.automationRun.create({ data: {
-        accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+        accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
         causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
     } });

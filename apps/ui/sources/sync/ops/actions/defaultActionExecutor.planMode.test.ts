@@ -650,13 +650,51 @@ describe('default Action executor mode and catalog contracts', () => {
         failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
       const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
       const { t } = await import('@/text');
-      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.stoppedSessionOnOthersMachine'));
     } else {
       expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
         failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+      if (kind === 'files' || kind === 'reply') {
+        // The Session still runs, so only this request is unavailable: nothing tells the person to start another.
+        const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+        const { t } = await import('@/text');
+        expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+      }
     }
     expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST'))
       .toHaveLength(isText && (!afterStop || queued) ? 1 : 0);
+    expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
+    expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
+  });
+  it.each(['enqueue', 'send_now'] as const)('notices that the Home withdrew a stopped Session\'s Machine (%s)', async kind => {
+    const sessionId = `withdrawn-machine-${kind.replace('_', '-')}`;
+    const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }));
+    // The message goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
+    storage.setState({ sessions: {} });
+    await answerSessionSendInputSchema();
+    // The app still lists the Machine; the Home's exact read no longer shows it.
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use',
+        resourceMode: 'plain', accessState: 'ready' } } })]);
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'not_found' }] } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 1 } } } }) } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, { body: { requestedAction: { v: 1, kind }, pending: { localId: 'withdrawn' } } });
+    homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
+    const send = { sessionId, message: 'Go on', localId: 'withdrawn', reply: 'none' as const, requestedAction: { v: 1 as const, kind } };
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    // The composer hands over the text first and the delivery choice with the authored message.
+    const execute = createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => send });
+
+    const result = await execute('session.message.send', { sessionId, message: send.message }, context());
+
+    // The Home alone can say why, so a message that may wait goes there; nothing is asked of the Machine.
+    expect(result, JSON.stringify(result)).toMatchObject(kind === 'enqueue' ? { ok: true } : { ok: false, errorCode: 'target_unavailable' });
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toHaveLength(kind === 'enqueue' ? 1 : 0);
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });
@@ -1482,11 +1520,11 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-    const { inspectSessionContinuationOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
-    const result = await inspectSessionContinuationOnMachine({ sessionId: 'inspect-session', selection,
-      machineId: 'machine-a', serverId });
+    const { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1');
+    const result = await createDefaultActionExecutor().execute(actionId, { sessionId: 'inspect-session', selection },
+      { ...context(), expectedAccountId: 'alice', actionCaller: { kind: 'host' } });
     expect(result, JSON.stringify(result))
-      .toMatchObject({ status: 'answered', inspection: { type: 'available' } });
+      .toMatchObject({ ok: true, result: { status: 'answered', inspection: { type: 'available' } } });
     expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.SESSION_CONTINUATION_INSPECT}`,
       params: { v: 1, sourceSessionId: 'inspect-session', selection } }]);
   });
@@ -1505,17 +1543,25 @@ describe('default Action executor mode and catalog contracts', () => {
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const { inspectSessionContinuationsOnMachine } = await import('@/sync/ops/sessionContinuationInspection');
-    expect(await inspectSessionContinuationsOnMachine({ machineId: 'machine-a', serverId,
+    expect(await inspectSessionContinuationsOnMachine({ serverId, expectedAccountId: 'alice',
       sessionId: 'inspect-session', selections })).toEqual([
       { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } },
       { status: 'answered', inspection: { type: 'unavailable', reason: 'target_unavailable' } },
     ]);
     expect(outgoing).toEqual([{ method: `machine-a:${RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH}`,
       params: { v: 1, sourceSessionId: 'inspect-session', selections } }]);
-    installActionSettings({ 'session.continuation.inspect': { disabledSurfaces: ['ui'] } });
+    const { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1');
+    installActionSettings({ [actionId]: { disabledSurfaces: ['ui'] } });
+    const { readHeldAccountSettings } = await import('@/sync/domains/settings/actionsSettings');
+    expect.soft(readHeldAccountSettings({ serverId: connection!.serverId, accountId: 'alice' })?.actionsSettingsV1.actions[actionId]?.disabledSurfaces)
+      .toEqual(['ui']);
     outgoing.length = 0;
-    expect(await inspectSessionContinuationsOnMachine({ machineId: 'machine-a', serverId,
-      sessionId: 'inspect-session', selections })).toEqual([{ status: 'indeterminate' }, { status: 'indeterminate' }]);
+    const request = { sessionId: 'inspect-session', selections };
+    const admitted = await createDefaultActionExecutor().execute(actionId, request, { ...context(), actionCaller: { kind: 'host' } });
+    const refusal = { ok: false, errorCode: 'action_disabled', details: { reason: 'disabled_by_settings' } };
+    expect.soft(admitted).toMatchObject(refusal);
+    expect.soft(await inspectSessionContinuationsOnMachine({ ...request, serverId, expectedAccountId: 'alice' }))
+      .toMatchObject(Array.from(selections, () => ({ status: 'refused', failure: refusal })));
     expect(outgoing).toEqual([]);
   });
   it('switches an ordinary layout1 Session to qualified Pi before its owner control projection is resident', async () => {

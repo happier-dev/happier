@@ -3,10 +3,12 @@ import { act } from 'react-test-renderer';
 import { t } from '@/text';
 import * as Unistyles from 'react-native-unistyles';
 import { expect, it, vi } from 'vitest';
-import { proposeWidgetInputDefaultBindingsV1, WidgetDefinitionV1Schema, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { getWidgetSizeFootprintV1, proposeWidgetInputDefaultBindingsV1, WidgetDefinitionV1Schema, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import * as strictJsonValue from '@happier-dev/protocol/json/strictJsonValue';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { createDeferred, renderScreen, renderHook, flushHookEffects } from '@/dev/testkit';
-import { useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
+import { useConfiguredAppBuiltinWidgetTarget, useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
 import type { ConfiguredWidgetTargetResolution } from '@/sync/domains/widgets/widgetBinding';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary, createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -49,6 +51,7 @@ import { darkTheme, lightTheme } from '@/theme';
 import { createWorkBoardV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -79,6 +82,35 @@ vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
 }));
 
 installDisconnectedServerSocketBoundary();
+
+it('offers Studio Mac input repair when its offline Machine is revoked', async () => {
+    const http = createHomeHubArtifactHttpBoundary('viewer');
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://studio-binding.test',
+        accountId: 'viewer', request: http.request });
+    const account = getActiveServerAccountScope()!;
+    const scope: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'home' } };
+    const definition = { kind: 'builtin', id: 'machine_vitals' } as const;
+    const descriptor = readWidgetDescriptor(null, definition)!;
+    const machine = createMachineFixture({ id: 'studio-original', active: false, activeAt: Date.now() });
+    const replacement = createMachineFixture({ id: 'studio-replacement', active: true, activeAt: Date.now() });
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const,
+        accountLifetime: captureActiveServerAccountScopeLifetime() };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'studio-binding', definition, bindings: {
+        machine: { kind: 'value', value: { serverId: account.serverId, machineId: machine.id } },
+    } };
+    await publishMachineInventoryForTest(account, [machine, replacement]);
+    const hook = await renderHook(() => useConfiguredAppBuiltinWidgetTarget({ scope, instance, descriptor,
+        providedContext: {}, appRuntime: runtime }));
+    try {
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', input: { machine: { machineId: machine.id } } });
+        await act(async () => {
+            await publishMachineInventoryForTest(account, [{ ...machine, revokedAt: Date.now() }, replacement]);
+        });
+        expect(hook.getCurrent()).toMatchObject({ status: 'invalid', reasonCode: 'widget_input_option_unavailable',
+            repair: { kind: 'input', field: { path: 'machine' } } });
+    } finally { await hook.unmount(); await connection.dispose(); }
+});
 
 it('keeps seven widget target readers quiet for Profile clocks while a personal connection withdrawal still reaches each reader', async () => {
     const surface = { pluginId: 'com.acme.metrics', localId: 'widget' };
@@ -277,16 +309,43 @@ it('renders an exact saved definition while unrelated layout reads remain pendin
     const reference = { kind: 'artifact' as const, artifactId: definition.id };
     const runtime = { phase: 'establishing' as const, interactionEnabled: false, machineId: null, serverId: null,
         pluginUiProjection: null, pluginBrowserProjection: null, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime() };
-    const screen = await renderScreen(<WidgetSurface scope={{ ...viewer, owner: { kind: 'home' } }}
+    const body = (addressed?: React.ComponentProps<typeof WidgetSurface>['addressed']) => <WidgetSurface scope={{ ...viewer, owner: { kind: 'home' } }}
         instance={{ v: 1, id: 'literal-instance', definition: reference, bindings: {} }}
         descriptor={describeAuthoredWidgetDefinitionV1(definition, reference, null)} providedContext={{}}
-        recordRevision="literal" appRuntime={runtime} presentation="content" testID="exact-saved" />);
+        addressed={addressed} accountLifetime={runtime.accountLifetime ?? undefined}
+        recordRevision="literal" appRuntime={runtime} presentation="content" testID="exact-saved" />;
+    const frame = <WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')!,
+        geometry: { width: 320, height: 200 } }}>{body()}</WidgetPresentationProvider>;
+    let activeArtifactSubscriptions = 0;
+    const subscribeToStorage = storage.subscribe;
+    const subscribe = vi.spyOn(storage, 'subscribe').mockImplementation((listener, filter) => {
+        const unsubscribe = subscribeToStorage(listener, filter);
+        const artifacts = filter?.artifacts;
+        if (!artifacts || artifacts === true || !artifacts.includes(definition.id)) return unsubscribe;
+        activeArtifactSubscriptions++;
+        return () => {
+            activeArtifactSubscriptions--;
+            unsubscribe();
+        };
+    });
+    const screen = await renderScreen(frame);
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Exact saved data'));
+        const addressed = storage.getState().artifacts[definition.id];
+        expect(addressed).toMatchObject({ id: definition.id, ownerAccountId: viewer.accountId, body: expect.any(String) });
+        const framedSubscriptions = activeArtifactSubscriptions;
+
+        await screen.update(body({ artifact: addressed! }));
+        expect(screen.getTextContent()).toContain('Exact saved data');
+        const addressedSubscriptions = activeArtifactSubscriptions;
+
+        await screen.update(frame);
         deleted = true;
         await React.act(async () => { storage.getState().deleteArtifact(definition.id); });
         await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Exact saved data'));
+        expect({ framedSubscriptions, addressedSubscriptions }).toEqual({ framedSubscriptions: 1, addressedSubscriptions: 0 });
     } finally {
+        subscribe.mockRestore();
         finishLayout(Response.json({ error: 'not_found' }, { status: 404 }));
         await screen.unmount();
         await connection.dispose();
@@ -967,6 +1026,17 @@ it('retains an admitted native body during layout refresh and removes it when it
         pending = false;
         await screen.update(body());
         expect(screen.tree.root.findAllByProps({ testID: 'native-app-read' }).length).toBeGreaterThan(0);
+        const compare = vi.spyOn(strictJsonValue, 'sameStrictJsonValue');
+        const scopes = new Set<unknown>([scope]);
+        let comparisons: number;
+        try {
+            for (let render = 0; render < 5; render++) {
+                shownScope = { ...scope };
+                scopes.add(shownScope);
+                await screen.update(body());
+            }
+            comparisons = compare.mock.calls.filter(([left, right]) => scopes.has(left) && scopes.has(right)).length;
+        } finally { compare.mockRestore(); }
         current = false;
         pending = true;
         await screen.update(body());
@@ -984,6 +1054,15 @@ it('retains an admitted native body during layout refresh and removes it when it
         pending = false;
         await screen.update(body());
         expect(screen.tree.root.findByType(SurfaceStateCard).props.kind).toBe('unavailable');
+        current = true;
+        await screen.update(body());
+        expect(screen.getTextContent()).toContain('7 days');
+        current = false;
+        pending = true;
+        shownScope = { ...scope, accountId: 'another-account' };
+        await screen.update(body());
+        expect(screen.getTextContent()).not.toContain('7 days');
+        expect(comparisons).toBe(0);
     } finally { await screen.unmount(); await connection.dispose(); }
 });
 

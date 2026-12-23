@@ -340,6 +340,8 @@ export type VoiceRealtimeCanonicalEvent =
             | 'rate_limited'
             | 'provider_response_invalid'
             | 'voice_session_expired'
+            /** The provider rejected the session configuration Happier sent, such as an over-limit instructions + tools update. */
+            | 'voice_session_config_rejected'
             | import('@happier-dev/protocol/voice/hostedVoice').HostedVoiceConversationStopCause
             | 'voice_transcription_failed'
             | 'voice_tool_result_delivery_unrecoverable'
@@ -577,7 +579,12 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
      * control; later elements may continue/start the provider response. The
      * host persists the accepted user row between those two phases.
      */
-    encodeTextTurn(text: string): readonly VoiceRealtimeJsonValue[];
+    encodeTextTurn(
+        text: string,
+        images?: readonly import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart[],
+    ): readonly VoiceRealtimeJsonValue[];
+    /** Positive capability and disclosure destination of the open provider connection. */
+    readImageTurnDestination?(): string | null;
     outputLevelMeter?: 'measured' | 'unavailable';
 }> & (
     | Readonly<{

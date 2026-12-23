@@ -60,6 +60,7 @@ async function fixture(run: (value: Readonly<{
     docker: Awaited<ReturnType<typeof createOwnServerDockerBoundary>>;
     ids: Readonly<Record<'active' | 'retained' | 'dangling' | 'foreign' | 'unowned' | 'running' | 'owned', string>>;
     engineId: string;
+    headerReads: Readonly<{ census: number; environment: number; receipts: number }>;
     bindMarker: string;
     readRetention: ReturnType<typeof createStorageDeploymentImageRetention>;
     addForeignReceipt(): void;
@@ -181,7 +182,7 @@ async function fixture(run: (value: Readonly<{
         };
         const envRoute = storageRoute('deployments.environments.get');
         const receiptsRoute = storageRoute('deployments.receipts.list');
-        const headerReads = { environment: 0, receipts: 0 };
+        const headerReads = { census: 0, environment: 0, receipts: 0 };
         const storedArtifactContents = new Map<string, Readonly<{ dataEncryptionKey: string; header: string; body: string }>>();
         const response = async (url: string) => {
             const requestUrl = new URL(url);
@@ -202,6 +203,7 @@ async function fixture(run: (value: Readonly<{
                 revokedAt: null, replacedByMachineId: null,
             } } };
             if (path === '/v1/deployments/machine-references') {
+                headerReads.census++;
                 expect([...requestUrl.searchParams].sort()).toEqual([
                     ['homeId', target.serverId], ['machineId', target.machineId],
                 ].sort());
@@ -355,7 +357,7 @@ async function fixture(run: (value: Readonly<{
             if (!outcome.ok) throw new Error(JSON.stringify(outcome));
             return HappierStorageSummaryV1Schema.parse(outcome.result);
         };
-        await run({ invoke, summary, docker, ids, engineId, bindMarker, setPending(value) { pending = value; }, retire() { active = false; },
+        await run({ invoke, summary, docker, ids, engineId, headerReads, bindMarker, setPending(value) { pending = value; }, retire() { active = false; },
             changeOnHeaderRecheck(kind) { changeOnRecheck = kind; },
             addForeignReceipt() { foreignReceipt = true; },
             readRetention: createStorageDeploymentImageRetention({ credentials, serverId: profile.id,
@@ -590,3 +592,15 @@ it.each(['{malformed native JSON', '[{"Id":"unproven","RepoTags":[],"RepoDigests
             expect((await docker.readInvocations()).filter(row => row.args[0] === 'image' && row.args[1] === 'rm')).toEqual([]);
         });
     });
+
+// The two owned tags belong to one physical image; deployment facts do not
+// need a separate census for each alias in that admitted image cleanup.
+it('rechecks deployment headers once for an image with two expired aliases', async () => {
+    await fixture(async ({ invoke, docker, ids, headerReads }) => {
+        expect(await invoke('explicit')).toMatchObject({ kind: 'completed', removed: [expect.any(String), expect.any(String)] });
+        expect(headerReads).toEqual({ census: 2, environment: 2, receipts: 2 });
+        expect(await docker.readPruneImageIds()).not.toContain(ids.dangling);
+        const effects = (await docker.readInvocations()).filter(row => row.args[0] === 'image' && row.args[1] === 'rm');
+        expect(effects).toHaveLength(2);
+    }, 'plain', 'canonical', 'containerd');
+});

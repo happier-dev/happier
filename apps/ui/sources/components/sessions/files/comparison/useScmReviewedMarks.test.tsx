@@ -7,9 +7,11 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -42,17 +44,23 @@ describe('mounted reviewed marks Account identity', () => {
         let connectedSocket: Socket | undefined;
         let releaseFirstRead!: () => void;
         const firstReadReleased = new Promise<void>(resolve => { releaseFirstRead = resolve; });
+        const serverUrl = 'https://reviewed-marks-observation.example.test';
+        const accountId = 'reviewed-marks-account';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        const currentness = createPlainAccountEncryptionCurrentnessFixture();
+        setSocketInitialCurrentnessBoundary((url, token) =>
+            url === serverUrl && token === credentials.token ? currentness : undefined);
         connection = await restoreServerAccountForTest({
-            serverUrl: 'https://reviewed-marks-observation.example.test', accountId: 'reviewed-marks-account',
+            serverUrl, accountId, credentials,
             configureSocket: socket => { configureConnectedServerSocketBoundary(socket); connectedSocket = socket; },
             request: async (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/account/encryption/currentness') {
                     currentnessReads++;
-                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                    return Response.json(currentness);
                 }
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'reviewed-marks-account' });
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
                 if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: state === 'disabled' ? {
                     actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
                         'scm.diffSummary.reviewed.mark': { disabledSurfaces: ['ui'] },
@@ -89,9 +97,10 @@ describe('mounted reviewed marks Account identity', () => {
                 return null;
             },
         });
-        await expect.poll(() => storage.getState().isDataReady).toBe(true);
-        await expect.poll(() => apiSocket.getAccountEncryptionObservationBinding(connection!.credentials)?.peek()?.mode).toBe('plain');
-        const credentials = connection.credentials;
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().isDataReady).toBe(true);
+            expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.peek()?.mode).toBe('plain');
+        });
         const warmReads = currentnessReads;
         const counter = createRenderCommitCounter();
         const hook = await renderHook(() => {

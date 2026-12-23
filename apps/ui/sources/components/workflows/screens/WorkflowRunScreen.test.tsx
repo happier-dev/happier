@@ -10,8 +10,9 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowMaterializedLeafV1Schema,
-    WorkflowAcceptedSnapshotV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+    WorkflowAcceptedSnapshotV1Schema, type WorkflowRunExecutionSeedV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -32,18 +33,23 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
-import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
+import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
+import { SideChatContextChip } from '@/components/sessions/sideChat/SideChatWindowChrome';
+import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
+import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { type RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { Modal, ModalProvider } from '@/modal';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -95,6 +101,10 @@ import { Alert, Platform, Pressable } from 'react-native';
 import type { WorkItem } from '@/components/sessions/work/workProjection';
 import { CollectionRequestPeekBody } from '@/components/ui/lists/collection/CollectionRequestPeekBody';
 import { SessionExecutionRunDetailsView } from '@/components/sessions/runs/details/SessionExecutionRunDetailsView';
+
+// Select the browser frame explicitly in the host renderer, which has no Metro platform resolution.
+vi.mock('@/components/sessions/sideChat/SideChatFloatingFrame', async () =>
+    import('@/components/sessions/sideChat/SideChatFloatingFrame.web'));
 
 // These Run fixtures do not stream Markdown; keep its external web adapter at the boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
@@ -225,6 +235,8 @@ let supplementalRecoveryLookupEffect: (() => void | Promise<unknown>) | undefine
 const supplementalRecoveryLookupFailures: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const storedRunDetails = new Map<string, Record<string, unknown>>();
+// The persistent storage boundary seals the same seed admission already produced.
+const storedRunExecutionSeeds = new Map<string, WorkflowRunExecutionSeedV1>();
 const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
 const disclosedProgressIds: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -471,6 +483,7 @@ async function renderRunScreen(overrides: Readonly<{
     result?: unknown;
     usage?: Readonly<{ inputTokens?: number; outputTokens?: number; costUsd?: number }>;
     finalOutputInvocationId?: string;
+    executionSeed?: WorkflowRunExecutionSeedV1;
     historyNextCursor?: string;
     historyContinuation?: () => Promise<ReturnType<typeof invocationPage> & Readonly<{ invocationDetails: readonly WorkflowInvocationGetResultV1['invocation'][] }>>;
     attentionInvocations?: readonly unknown[];
@@ -519,6 +532,7 @@ async function renderRunScreen(overrides: Readonly<{
     };
     // Home has the Run and its progress before any of the independent reads.
     storedRunDetails.set(run.id, detail);
+    if (overrides.executionSeed) storedRunExecutionSeeds.set(run.id, overrides.executionSeed);
     detailActions.getRun.mockResolvedValue(detail);
     if (overrides.getRunFailure !== undefined) detailActions.getRun.mockRejectedValue(overrides.getRunFailure);
     if (overrides.invocationListFailure === undefined) {
@@ -780,10 +794,11 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
         progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
             logicalInvocationRecordId: index.id, invocationPath: { blockId: 'analyze',
                 scope: [{ kind: 'iteration', blockId: 'opinions', index: ordinal }] },
-            execution: { kind: 'action', actionId: requestKind === 'invitation' ? 'discussion.invite' : 'plugin:external/check',
+            execution: { kind: 'action', actionId: requestKind === 'invitation' ? 'discussion.invite'
+                : TargetActionApprovalRequestV1Schema.parse(JSON.parse(requests[ordinal]!.body)).qualifiedActionId,
                 actionRequestId: `request-${ordinal}`, localInputId: `input-${ordinal}`, input: {},
                 output: ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created',
-                    artifactId: requests[ordinal]!.id, actionId: requestKind === 'invitation' ? 'discussion.invite' : 'action.invoke' }) },
+                    artifactId: requests[ordinal]!.id, actionId: requestKind === 'invitation' ? 'discussion.invite' : ACTION_INVOKE_ACTION_ID_V1 }) },
         }) }));
     const definition = createWorkflowDefinitionFixture({
         inputs: [{ name: 'participants', valueType: 'json', required: true }],
@@ -795,22 +810,37 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
     getStorage().setState({ isDataReady: true, artifacts: {} });
     const screen = await renderRunScreen({ run, definition, invocations: indices, invocationDetails,
         acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { participants: ['first', 'second'] } } });
-    await vi.waitFor(() => expect(readContentProps()?.publicationRequests).toHaveLength(3));
+    await vi.waitFor(() => {
+        const content = readContentProps();
+        expect(content?.publicationRequests).toHaveLength(3);
+        for (const [ordinal, index] of indices.entries()) {
+            const artifactId = requests[ordinal]!.id;
+            const execution = content?.invocationProgressById?.get(index.id)?.execution;
+            expect(execution).toMatchObject({
+                kind: 'action', output: { kind: 'approval_request_created', artifactId },
+            });
+            const evidence = {
+                invocation: content?.invocations.find(candidate => candidate.id === index.id)?.lifecycle,
+                coverage: content?.invocationStructure?.get(index.id)?.coverageKind,
+                requests: content?.publicationRequests?.map(request => request.artifactId),
+                execution,
+            };
+            expect(screen.findByTestId(`workflow-run-publication-request-${artifactId}`) === null, JSON.stringify(evidence)).toBe(true);
+            expect(screen.findByTestId(`workflow-run-needs-you-step-${index.id}`) !== null, JSON.stringify(evidence)).toBe(true);
+        }
+    });
     expect(readContentProps()?.invocationStructure?.get(indices[0]!.id)?.nodeId)
         .toBe(readContentProps()?.invocationStructure?.get(indices[1]!.id)?.nodeId);
     expect(readContentProps()?.invocationStructure?.get(indices[1]!.id)?.occurrence).toMatchObject([{ kind: 'item', index: 1 }]);
     for (const [index, request] of requests.entries()) {
-        expect(screen.findByTestId(`workflow-run-needs-you-request-${request.id}`)).not.toBeNull();
-        expect(screen.findByTestId(`workflow-run-publication-request-${request.id}`)).toBeNull();
-        expect(screen.findByTestId(`workflow-run-needs-you-${indices[index]!.id}`)).toBeNull();
         routerSpy.push.mockClear();
-        await screen.pressByTestIdAsync(`workflow-run-needs-you-request-${request.id}.open`);
+        await screen.pressByTestIdAsync(`workflow-run-needs-you-${indices[index]!.id}`);
         expect(routerSpy.push).toHaveBeenCalledExactlyOnceWith(buildApprovalHref(request.id, scope.serverId, createWorkflowRunRoute(run.id, scope.serverId)));
     }
     // Two requests from one Action share its title; each row also names the item it belongs to, so they read apart.
     const textOf = (node: unknown): string => typeof node === 'string' ? node
         : node && typeof node === 'object' && 'children' in node ? ((node as { children: unknown[] }).children ?? []).map(textOf).join('') : '';
-    const rowTexts = requests.map(request => textOf(screen.findByTestId(`workflow-run-needs-you-request-${request.id}`)));
+    const rowTexts = indices.map(index => textOf(screen.findByTestId(`workflow-run-needs-you-step-${index.id}`)));
     expect(new Set(rowTexts).size).toBe(requests.length);
     expect(screen.findByTestId(`workflow-run-publication-request-${publication.id}`)).not.toBeNull();
     expect(approvalArtifacts.list()).toEqual(beforeRows);
@@ -824,7 +854,7 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
                     output: ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created', artifactId: 'absent', actionId: 'discussion.invite' }) } },
             })), parentRevision: run.revision, nextCursor: null });
     });
-    expect(screen.findByTestId(`workflow-run-needs-you-request-${requests[0]!.id}`)).toBeNull();
+    expect(screen.findByTestId(`workflow-run-needs-you-step-${indices[0]!.id}`)).not.toBeNull();
     expect(screen.findByTestId(`workflow-run-publication-request-${requests[0]!.id}`)).not.toBeNull();
 });
 
@@ -859,7 +889,10 @@ async function acceptedStorage(value: unknown) {
         context: { ...context, authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`Run fixture materialization failed: ${JSON.stringify(materialized.error)}`);
-    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(materialized.snapshot);
+    const executionSeed = storedRunExecutionSeeds.get(run.id);
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ ...materialized.snapshot,
+        ...(executionSeed === undefined ? {} : { executionSeed }),
+    });
     return { run, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: snapshot })),
         checkpointEnvelope: null, resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
@@ -890,10 +923,13 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
         case 'list': {
             const page = fixtureRecord(await detailActions.listRuns(fixtureRecord(operation.request), signal));
             const rows = await Promise.all((page.runs as unknown[]).map(async run => {
-                const detail = await detailActions.getRun.getMockImplementation()?.(fixtureRecord(run).id, signal);
+                const summary = fixtureRecord(run);
+                if (summary.workflowCustodyState === 'pending') return null;
+                const detail = await detailActions.getRun.getMockImplementation()?.(summary.id, signal);
                 return detail ? acceptedStorage({ ...fixtureRecord(detail), run }) : null;
             }));
             return { runs: page.runs, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                ...(page.heldProgressByRunId === undefined ? {} : { heldProgressByRunId: page.heldProgressByRunId }),
                 acceptedEnvelopesByRunId: Object.fromEntries(rows.filter(row => row !== null).map(row => [row.run.id, row.acceptedEnvelope])),
                 keyCensusByRunId: Object.fromEntries((page.runs as unknown[]).map(run => [fixtureRecord(run).id,
                     rows.find(row => row?.run.id === fixtureRecord(run).id)?.keyCensus
@@ -936,7 +972,10 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
         }
         case 'invocations.get': {
             const result = fixtureRecord(await detailActions.getInvocation(fields, signal));
-            return { invocation: result.invocation ? storedInvocation(result.invocation) : null };
+            const detail = storedRunDetails.get(String(fields.runId));
+            const ownerAccountId = String(fixtureRecord(detail?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId);
+            return { invocation: result.invocation ? storedInvocation(result.invocation) : null,
+                keyCensus: runKeyCensus(String(fields.runId), true, ownerAccountId) };
         }
         case 'run-key.census': return runKeyCensus(String(fields.runId), true,
             String(fixtureRecord(storedRunDetails.get(String(fields.runId))?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId));
@@ -980,6 +1019,7 @@ beforeEach(async (context) => {
     machineRpcSpy.mockResolvedValue({ ok: true });
     socketCancellations.splice(0);
     storedRunDetails.clear();
+    storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
     sourceHeaderReads.length = 0;
@@ -1281,6 +1321,35 @@ describe('WorkflowRunScreen', () => {
             expect(readContentProps()?.selectedRelatedExecution).toBeNull();
         }
     });
+    it('opens the exact PR hold on a cold Run link before any Workflow program has been accepted', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const runId = routeState.runId;
+        const holdId = workflowAdmissionReviewIdV1(runId);
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'waiting_for_review', revision: 2, workflowCustodyState: 'pending' });
+        const held = createWorkflowInvocationIndexFixture({ id: holdId, runId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1,
+            lifecycle: 'waiting_for_review' });
+        const headSha = 'a'.repeat(40);
+        const heldDetail = { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: held.attempt,
+            invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
+            logicalInvocationRecordId: held.id,
+            wait: { waitKind: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 },
+            input: { occurrenceKey: 'key', headSha, repository: 'acme/widgets', number: 17, author: 'contributor' },
+        }) };
+        detailActions.getRun.mockRejectedValue(new WorkflowActionError({ message: 'Custody pending', rawCode: 'custody_pending' }));
+        detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {},
+            heldProgressByRunId: { [runId]: storedInvocation(heldDetail) } });
+        detailActions.listInvocations.mockResolvedValue({ invocations: [held], invocationDetails: [heldDetail], parentRevision: run.revision });
+        detailActions.getInvocation.mockResolvedValue({ invocation: heldDetail });
+        const screen = await renderScreen(createRunScreenElement());
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(holdId));
+        await vi.waitFor(() => expect(screen.findAllByType(WorkflowReviewCard)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByType(WorkflowReviewCard).props).toMatchObject({ disabled: false, readOnly: false }));
+        expect(screen.findByType(WorkflowReviewCard).props.waitIdentity).toMatchObject({
+            waitingLabel: `acme/widgets #17 · contributor · ${headSha}`, allowWithdraw: false,
+        });
+    });
+
     it('pairs a held Wait-for-you with stopping the run, the decision its prompt offers (U8 R4 A2)', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', origin: { kind: 'direct' } });
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
@@ -5009,6 +5078,42 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
+    it('shows replay provenance from accepted Run detail and opens its source Run', async () => {
+        const runId = routeState.runId;
+        const runHomeScopeId = resolveServerProfileScopeId(requireDefined(accountConnection?.home, 'Missing restored Run Home'));
+        const sourceRunId = '66666666-6666-4666-8666-666666666666';
+        const definition = createWorkflowDefinitionFixture({ blocks: [DEFINITION.blocks[0]!, { ...DEFINITION.blocks[0]!, id: 'finish' }] });
+        const root = createWorkflowInvocationIndexFixture({
+            id: '77777777-7777-4777-8777-777777777777', runId, parentRecordId: null,
+            sequence: '0', contentRevision: '1', lifecycle: 'running',
+        });
+        const sourceRoot = createWorkflowInvocationIndexFixture({ id: '88888888-8888-4888-8888-888888888888',
+            runId: sourceRunId, parentRecordId: null, sequence: '0', lifecycle: 'failed' });
+        const reused = createWorkflowInvocationIndexFixture({ id: '99999999-9999-4999-8999-999999999999',
+            runId: sourceRunId, parentRecordId: sourceRoot.id, memberOrdinal: '0', sequence: '1', lifecycle: 'completed' });
+        const cut = createWorkflowInvocationIndexFixture({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            runId: sourceRunId, parentRecordId: sourceRoot.id, memberOrdinal: '1', sequence: '2', lifecycle: 'failed' });
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'running', revision: 1 });
+        const executionSeed: WorkflowRunExecutionSeedV1 = { kind: 'replay', fromOccurrencePath: { blockId: 'finish', scope: [] }, source: {
+            seededFromRunId: sourceRunId, sourceAttemptId: cut.id, definition, frozenChildren: {}, inputs: {},
+            facts: [
+                { index: sourceRoot, progress: { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, attempt: sourceRoot.attempt } },
+                { index: reused, progress: { blockKind: 'step', invocationPath: { blockId: 'analyze', scope: [] }, attempt: reused.attempt, result: 'Reused output' } },
+                { index: cut, progress: { blockKind: 'step', invocationPath: { blockId: 'finish', scope: [] }, attempt: cut.attempt } },
+            ],
+        } };
+        const screen = await renderRunScreen({ run, definition, invocations: [root], executionSeed });
+        await vi.waitFor(() => expect(readContentProps()?.replay).toEqual({ sourceRunId, reused: [{ blockId: 'analyze', scope: [] }] }));
+        routerSpy.push.mockClear();
+        const sourceLink = screen.findByTestId('workflow-run-replayed')?.findAll(node =>
+            node.props.accessibilityRole === 'link' && typeof node.props.onPress === 'function').at(0);
+        expect(sourceLink).toBeDefined();
+        await act(async () => { invokeTestInstanceHandler(sourceLink, 'onPress'); });
+        expect(getStorage().getState().profileScope).toEqual({ serverId: runHomeScopeId, accountId: 'account-a' });
+        expect(routerSpy.push).toHaveBeenCalledWith(createWorkflowRunRoute(sourceRunId, runHomeScopeId));
+        await screen.unmount();
+    });
+
     it('reconciles a failed Run list observation with an already mounted Wait peek', async () => {
         const runId = routeState.runId;
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0', contentRevision: '3', lifecycle: 'waiting_for_review' });
@@ -5907,19 +6012,13 @@ describe('WorkflowRunScreen', () => {
         await skippedScreen.unmount();
     });
 
-    it('wires onOpenFailureInSideChat for failed runs (Plan D.1 P1 #5)', async () => {
+    it.each([false, true])('admits failed Run Side Chat against the current Action policy (enabled=%s)', async (enabled) => {
+        // Supply browser events without replacing the test Account's storage backend.
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 1440, innerHeight: 900 }));
         const runId = '11111111-1111-4111-8111-111111111111';
-        const openDraft = vi.fn(() => true);
-        const wrap = (element: React.ReactElement) => (
-            <SideChatContext.Provider value={{
-                serverId: 'server-a',
-                openDraft,
-                open: async () => ({ status: 'applied' }),
-                toggleSwitcher() {},
-            }}>
-                {element}
-            </SideChatContext.Provider>
-        );
+        const wrap = (element: React.ReactElement) => <KeyboardShortcutProvider handlers={{}}>
+            <SideChatHost enabled>{element}</SideChatHost>
+        </KeyboardShortcutProvider>;
         const failedRoot = createWorkflowInvocationIndexFixture({
             id: '77777777-7777-4777-8777-777777777778', runId, parentRecordId: null, sequence: '0', lifecycle: 'failed', contentRevision: '1',
         });
@@ -5930,24 +6029,36 @@ describe('WorkflowRunScreen', () => {
             revision: 2,
             origin: { kind: 'direct' },
         });
-        const failedScreen = await renderRunScreen({
-            run: failedRun,
-            invocations: [failedRoot],
-            wrap,
-        });
-        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
-        const openFailure = readContentProps()?.onOpenFailureInSideChat;
-        expect(typeof openFailure).toBe('function');
-        await act(async () => {
-            openFailure?.({ runId: failedRun.id, errorCode: 'reported_failure', summary: 'Lint failed' });
-        });
-        expect(openDraft).toHaveBeenCalledWith(
-            expect.objectContaining({ serverId: expect.any(String) }),
-            expect.objectContaining({
-                recordRef: { kind: 'workflowRun', id: failedRun.id },
-                params: expect.objectContaining({ prompt: expect.stringContaining(failedRun.id) }),
-            }),
-        );
-        await failedScreen.unmount();
+        if (!enabled) {
+            const state = getStorage().getState();
+            if (!state.profileScope) throw new Error('Missing Account scope');
+            state.applySettingsForScope(state.profileScope, { ...state.settings,
+                actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { [SIDE_CHAT_ACTION_IDS.open]: { enabled: false } } }),
+            }, 2);
+        }
+        const screen = await renderRunScreen({ run: failedRun, invocations: [failedRoot], wrap });
+        try {
+            await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
+            await screen.pressByTestIdAsync('workflow-run-open-failure-side-chat');
+            if (!enabled) {
+                expect(screen.findByTestId('side-chat-window-header')).toBeNull();
+                return;
+            }
+            const readPin = () => screen.findByType(SideChatContextChip).props.recordPin;
+            const record = { kind: 'workflowRun', id: failedRun.id };
+            expect(readPin()).toEqual(record);
+            const pressWindowControl = async (label: string) => {
+                const control = screen.findAllByProps({ accessibilityLabel: label })
+                    .find(node => typeof node.props.onPress === 'function');
+                if (!control) throw new Error(`Missing Side Chat control ${label}`);
+                await act(async () => { control.props.onPress(); });
+            };
+            await pressWindowControl('sideChat.minimize');
+            expect(screen.findByTestId('side-chat-collapsed-bar')).not.toBeNull();
+            await pressWindowControl('sideChat.restore');
+            expect(readPin()).toEqual(record);
+        } finally {
+            await screen.unmount();
+        }
     });
 });

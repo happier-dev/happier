@@ -26,7 +26,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type {
   ExecutionRunStructuredMeta,
   ExecutionRunStructuredOutputRecovery,
@@ -48,6 +48,7 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 export type ExecutionRunManagerStartParams = Readonly<{
   /** Scope already admitted by the Review round owner for this start only. */
   preparedReviewScmScope?: import('@happier-dev/protocol').ReviewScmScopeV1;
+  reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;
   replay?: import('@happier-dev/protocol').ExecutionRunReplaySeedRequest;
   requesterExecutionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
   /** Settled requester identity for this attached native start. Never an Action input. */
@@ -85,11 +86,19 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowOriginSessionId?: string;
   /** Account of the person who started the Run through its own Session. */
   personStarterAccountId?: string;
+  /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */
+  admittedAccountId?: string | null;
+  /** The caller was known only through a Session receipt that names no owner. */
+  admittedWithoutAccount?: 'session_receipt';
   /** Exact admitted invocation corpus; host-private and never reconstructed from Run input. */
   workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   intent: ExecutionRunIntent;
   roleId?: string;
   launchProfileId?: string;
+  /** Host-resolved prompt choices. An empty object means the Preset supplied no overrides. */
+  admittedRunPromptBehaviorOverrides?: import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorOverridesV1;
+  /** Assignment projected by the existing Crew start admission. */
+  startedCrewRow?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').StartedCrewRowV1;
   /** Host-resolved admission snapshot, never a caller-authored RPC field. */
   resolvedRole?: import('@happier-dev/protocol').ResolvedRoleV1;
   roleSessionMetadata?: unknown;
@@ -109,6 +118,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   reviewNarration?: Readonly<{ phase: 'writing'; provenance: import('@happier-dev/protocol').ScmDiffSummaryReviewProvenance }>;
   /** Host-stamped Action identity used only to rejoin the same accepted start. */
   actionRequestId?: string;
+  /** This Run's place when one request starts several; absent for the first. */
+  fanoutIndex?: number;
   /**
    * Intent-scoped configuration. The execution-run substrate treats this as opaque,
    * but execution-run profiles and backends may interpret it.
@@ -160,6 +171,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
    */
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
+  /** Preset secrets left to the starter's own Machine; checked once before the Run exists. */
+  requiredMachineSecretNames?: readonly string[];
   /**
    * Host-only active-turn authority for this initial launch. It is purposely
    * absent from persisted run state, so a later resume cannot inherit a stale
@@ -187,6 +200,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   boundedTimeoutMs?: number;
   resumeHandle?: ExecutionRunResumeHandle | null;
   parentRunId?: string;
+  /** Exact completion recipient from host admission. */
+  workerUpdateParentRunId?: string;
   parentCallId?: string;
   // voice_agent-specific configuration (used when intent='voice_agent').
   chatModelId?: string;
@@ -242,12 +257,18 @@ export type ExecutionRunState = Readonly<{
   runId: string;
   callId: string;
   sidechainId: string;
+  /** Host-admitted parent Run for completion input, retained with this occurrence. */
+  parentRunId?: string;
   /** Immutable host-stamped Workflow parent; independent of a watched Session. */
   originWorkflowRunId?: string;
   /** That parent's admitted origin Session, whose SCM evidence this detached Run reads. */
   workflowOriginSessionId?: string;
   /** Account of the person who started the Run through its own Session. */
   personStarterAccountId?: string;
+  /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */
+  admittedAccountId?: string | null;
+  /** The caller was known only through a Session receipt that names no owner. */
+  admittedWithoutAccount?: 'session_receipt';
   sessionId: string | null;
   depth: number;
   intent: ExecutionRunManagerStartParams['intent'];
@@ -286,6 +307,7 @@ export type ExecutionRunState = Readonly<{
     projectRef?: ProjectSessionDefaultsContextSelectionV1['projectRef'];
     projectSourceRef?: NonNullable<ExecutionRunManagerStartParams['projectContext']>['sourceRef'];
     reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
+    codingPromptBehaviorOverrides?: ExecutionRunManagerStartParams['admittedRunPromptBehaviorOverrides'];
     nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];
@@ -381,4 +403,4 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 }>;
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
-  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1'>;
+  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>;

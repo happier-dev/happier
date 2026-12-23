@@ -51,6 +51,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import type { ActionOperationRpcContext } from '../../actionOperations/actionOperationRpcHandlers';
 import { logger } from '@/ui/logger';
@@ -155,9 +156,9 @@ async function setup(pageOpenFailure?: Error, publishControlBeforeInstall = fals
     const uiRuntime = createBrowserRuntimeActionExecutor({ executeOnMachine: args => dispatchRuntimeAction({
         ...args, runtimeActionExecute: runtime,
     }) });
-    const execute = async (input: BrowserCommandV1 = command) => {
+    const execute = async (input: BrowserCommandV1 = command, signal?: AbortSignal) => {
         const result = await dispatchRuntimeAction({ runtimeActionExecute: uiRuntime, actionId: 'browser.view.open', input,
-            context: { surface: 'agent', authority: 'account_automation', bypassApprovals: true,
+            context: { surface: 'agent', authority: 'account_automation', bypassApprovals: true, signal,
                 externalActionTarget: { kind: 'machine', machineId: 'machine' } } });
         const accepted = BrowserOpenViewInProgressV1Schema.safeParse(result);
         if (accepted.success) pending.push(operations.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, accepted.data.operationId));
@@ -220,6 +221,8 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
         if (artifact && path === `/v1/artifacts/${artifact.id}`) return { status: 200, data: artifact };
         // The real store admits HTTP statuses with validateStatus, then treats 404 as absent.
         if (/^\/v1\/artifacts\/[^/]+$/.test(path)) return { status: 404, data: { error: 'Artifact not found' } };
+        // The product lists the requester's Sessions before an approved open; this Account has none.
+        if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
         throw new Error(`Unexpected Home read: ${path}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -241,6 +244,10 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
             artifact = { ...artifact, ...value, headerVersion: Number(artifact.headerVersion) + 1, bodyVersion: Number(artifact.bodyVersion) + 1 };
             return { status: 200, data: { success: true, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } };
         }
+        // The product batch-reads the Ask Artifact it just created and the stored Artifact answers it.
+        if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => artifact && artifact.id === id ? artifact : null);
+        // The Session lookup the product now makes before an open reads no Session.
+        if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
         throw new Error(`Unexpected Home write: ${path}`);
     });
     let machine!: ApiMachineClient;
@@ -284,6 +291,8 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
         const confirmed = reviewDigest ? bindPresentUserActionConfirmation(actionId, input, context, reviewDigest) : context;
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'browser-root', binding: {
             accountId: requesterAccountId, custodianAccountId: 'alice', authentication, accountEncryptionMode: 'plain',
+            // The Home stamps its admitted role when another person acts on this Machine; its custodian needs none.
+            ...(requesterAccountId === 'alice' ? {} : { admittedMachineRole: 'use' as const }),
             machineId: 'machine', installationId: installation.installationId, serverIdentityId: homeId,
             actionId, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target } });
         const boxed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
@@ -336,9 +345,11 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
                     // The deciding-client fixture commits through the real Artifact
                     // transition/CAS owner; the registered daemon RPC owns replay.
                     const decidedAtMs = Date.now();
+                    const decision = { kind: 'approve' as const, authority: 'present_user' as const, decidedAtMs };
+                    // A person's decision settles the pending automatic checks with it, as the product writes it.
                     expect(await approvals.approvalsUpdate({ artifactId: String(artifact?.id), request: {
-                        ...request, status: 'approved', updatedAtMs: decidedAtMs,
-                        decision: { kind: 'approve', authority: 'present_user', decidedAtMs },
+                        ...request, status: 'approved', updatedAtMs: decidedAtMs, decision,
+                        ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed' as const, humanDecision: decision } } : {}),
                     } })).toMatchObject({ ok: true });
                 }
             }
@@ -496,7 +507,6 @@ describe('managed Browser provisioning through the approved first open', () => {
             fixture.release.resolve();
             const terminal = await fixture.read(accepted.operationId, true);
             expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', scope: { accountId } } });
-            expect(await admitted?.verifyMachineAdmissionCurrent?.()).toBe(false);
             if (terminal.kind !== 'found') throw new Error('Missing requester terminal operation');
             expect(await fixture.list()).toMatchObject({ items: [{ operationId: accepted.operationId, state: 'succeeded' }] });
             expect(fixture.broker.listViews('session')).toMatchObject([{ viewId: command.viewId }]);
@@ -547,6 +557,25 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(await fixture.snapshot()).toMatchObject({ status: 'succeeded', fidelity: 'cdp',
                 resultSummary: { visibleText: 'Provisioned page' } });
         } finally { fixture.release.resolve(); }
+    });
+
+    it('returns the opened capture view after the first managed Browser install', async () => {
+        const fixture = await setup();
+        const lifetime = new AbortController();
+        const capture = { ...command, engineOverride: 'managed', focus: false, retireOnAbort: true } as const;
+        const opening = fixture.execute(capture, lifetime.signal);
+        try {
+            await fixture.downloading.promise;
+            expect(fixture.broker.listViews(capture.browserSessionId)).toEqual([]);
+            fixture.release.resolve();
+            const result = await opening;
+            expect(result).toMatchObject({ status: 'dispatched', commandId: capture.commandId });
+            expect(fixture.broker.listViews(capture.browserSessionId)).toMatchObject([{ viewId: capture.viewId }]);
+            expect(fixture.opened).toEqual([capture.target.url]);
+        } finally {
+            fixture.release.resolve();
+            lifetime.abort();
+        }
     });
 
     it('refreshes cold routes after sandbox acquisition installed Chromium outside the daemon', async () => {

@@ -31,6 +31,7 @@ import { isMachineDisplayHydrating } from '@/utils/sessions/machineDisplayNames'
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { sync } from '@/sync/sync';
 
+import { MachineNotFoundPage } from './MachineNotFoundPage';
 import { MachineTabSubHead } from './MachineTabSubHead';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useMachinesDoor } from './machinesDoor';
@@ -52,7 +53,7 @@ export function MachineSubPageScreen() {
     const door = useMachinesDoor();
     const router = useRouter();
     const hostedInCollection = useHappierCollectionLayout() !== null;
-    // Under a phone's title chrome the head keeps the shorter top inset; the head drops its crumb when that bar draws a Back.
+    // Title chrome changes the top inset; the shared page header owns the named route Up.
     const underChrome = useNavigationTitleChromeShowsTitle();
     const [refreshKey, bumpRefreshKey] = React.useReducer((value: number) => value + 1, 0);
     const [isRefreshing, setIsRefreshing] = React.useState(false);
@@ -75,8 +76,8 @@ export function MachineSubPageScreen() {
     const screenOptions = React.useMemo(() => ({
         headerShown: !hostedInCollection,
         headerTitle: '',
-        headerBackTitle: backLabel,
-    } as const), [language, hostedInCollection, backLabel]);
+        headerBackVisible: false,
+    } as const), [language, hostedInCollection]);
 
     const pageHref = target.machineId ? machinePageHref({ door, target: { machineId: target.machineId, serverId: target.serverId || undefined } }) : null;
     const goBack = React.useCallback(() => {
@@ -97,6 +98,8 @@ export function MachineSubPageScreen() {
         return href ? <Redirect href={href as never} /> : null;
     }
 
+    if (!target.machine && !target.isHydratingMachine) return <MachineNotFoundPage />;
+
     const content = (
         <ItemList pageColumn="wide" refreshControl={refreshControl} keyboardShouldPersistTaps="handled">
             <MachineTabSubHead
@@ -111,9 +114,7 @@ export function MachineSubPageScreen() {
                 <MachineSubPageBody page={page} target={target} machine={target.machine} refreshKey={refreshKey} />
             ) : (
                 <ItemGroup surface="none">
-                    {target.isHydratingMachine
-                        ? <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
-                        : <SurfaceStateCard testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} reason={t('machine.notFoundReason')} />}
+                    <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
                 </ItemGroup>
             )}
         </ItemList>
@@ -136,6 +137,7 @@ function MachineSubPageBody(props: Readonly<{
     machine: Machine;
     refreshKey: number;
 }>) {
+    const { voiceSummon } = useLocalSearchParams<{ voiceSummon?: string }>();
     const { machine } = props;
     const target = useMachinePagePresenceTarget(props.target);
     const serverId = target.serverId;
@@ -147,7 +149,7 @@ function MachineSubPageBody(props: Readonly<{
             return <MachineTerminalPageBody machine={machine} serverId={serverId} isServerSwitching={target.isServerSwitching} refreshKey={props.refreshKey} />;
         case 'computer':
             return <>
-                <MachineComputerScreen serverId={serverId} machineId={machine.id} />
+                <MachineComputerScreen serverId={serverId} machineId={machine.id} autoPickForVoice={voiceSummon === '1'} />
                 <MachineComputerUseSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} online={target.online === true} />
             </>;
         case 'connection':

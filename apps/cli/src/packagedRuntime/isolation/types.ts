@@ -6,6 +6,8 @@ export type BackendIsolationRequest = Readonly<{
   scope: BackendIsolationScope;
   intent?: string;
   cwd: string;
+  /** Provider-owned names whose inherited values stay out of the Run's own launch values. */
+  providerEnvironmentKeys?: readonly string[];
 }>;
 
 export type BackendIsolationBundle = Readonly<{

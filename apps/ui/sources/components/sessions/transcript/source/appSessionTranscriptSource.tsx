@@ -294,6 +294,34 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessionMessages: enabled ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
+        useCurrentTurnUserMessage: (enabled) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            const activeServerId = useActiveServerSnapshot(enabled && Boolean(serverId)).serverId;
+            const { localId, message, isLoaded } = useStorage(useShallow(state => {
+                const session = enabled ? readScopedSession(state, sessionId, serverId, activeServerId) : null;
+                const input = session?.latestTurnAuthorityInput;
+                if (session?.latestTurnStatus !== 'in_progress' || !input || session.latestTurnId !== input.turnId)
+                    return { localId: null, message: null, isLoaded: false };
+                const transcript = state.sessionMessages[normalizedSessionId];
+                const id = transcript?.reducerState.localIds.get(input.localId);
+                const message = id === undefined ? null : transcript?.messagesById[id];
+                return { localId: input.localId, isLoaded: transcript?.isLoaded === true,
+                    message: message?.kind === 'user-text' && message.localId === input.localId
+                        && typeof message.seq === 'number' && message.seq > 0 ? message : null };
+            }), {
+                sessions: enabled ? [normalizedSessionId] : EMPTY_IDS,
+                sessionMessages: enabled ? [normalizedSessionId] : EMPTY_IDS,
+            });
+            React.useEffect(() => {
+                if (!isLoaded || !localId || message) return;
+                const controller = new AbortController();
+                void sync.loadSessionMessageByLocalId(normalizedSessionId, localId, controller.signal).catch(() => {
+                    // The existing transcript/transport recovery remains available; no paging or polling loop.
+                });
+                return () => controller.abort();
+            }, [isLoaded, localId, message, normalizedSessionId, serverId]);
+            return message;
+        },
         useMessage: (id) => {
             const ids = React.useMemo(() => [id], [id]);
             return useSelectedMessages(ids)[0] ?? null;
@@ -452,7 +480,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
         )),
     } satisfies Pick<SessionTranscriptSource,
-        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
+        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useCurrentTurnUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
         | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;

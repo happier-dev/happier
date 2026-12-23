@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import * as ReactNative from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -35,6 +37,9 @@ import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/impor
 import { computeAccountPetPackageDigestV1 } from '@happier-dev/protocol/pets/portablePetV1';
 import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRowMutationV1Schema,
+    ProfileRowReadRequestV1Schema, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { BotFacePet } from '../face/BotFacePet';
 import { NewBotDraftFace } from '@/components/sessions/bots/NewBotDraftHeader';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -89,11 +94,13 @@ describe('recipient template page', () => {
                 ? Response.json({ version: 1, content: { t: 'plain', v: { actionsSettingsV1 } } }) : null });
         await home.hydrateAccountSettings();
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: '' },
-                skills: [{ key: 'garden', title: 'Garden', bundleSchemaId: 'skills.skill_md_v1', entries: [
+            content: { v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1(''), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [{ key: 'garden', title: 'Garden', bundleSchemaId: 'skills.skill_md_v1', entries: [
                     { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode('---\nname: garden\ndescription: Grow plants\n---\nWater the plants.')) },
                     { path: 'reference.bin', contentKind: 'binary', contentBase64: 'AP+A' },
-                ] }], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+                ] }] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'released-template', ownerAccountId: 'artifact-account', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -131,9 +138,11 @@ describe('recipient template page', () => {
         storage.setState({ isSessionDraftsReady: true });
         storage.getState().applyMachines([hydratedMachine], false, { sourceServerId: home.home.id });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Grow herbs' },
-                suggestedAgent: { agentId: 'codex' },
-                skills: [], memoryRules: [], needs: { software: [{ key: 'git', name: 'Git', recipe,
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true, engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }, skills: [] },
+
+                memoryRules: [], needs: { software: [{ key: 'git', name: 'Git', recipe,
                     requirement: 'optional', purpose: 'Read history', skipConsequence: 'History is unavailable' }],
                     connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
@@ -164,6 +173,9 @@ describe('recipient template page', () => {
         // face lead the setup as "Your copy".
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: 'codex' } });
         expect(screen.findByTestId('bot-template-your-copy')).not.toBeNull();
+        // Making a copy adds the template's Role to the person's Roles (template.instantiate); Your copy says so before Create.
+        expect(screen.findByTestId('bot-template-copy-role')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('botTemplates.roleAdds(name=Garden)');
         await act(async () => { screen.changeTextByTestId('bot-template-copy-name', 'My herb keeper'); });
         // Create is blocked in this harness (no Agent credentials), so the footer says why instead of what Create would do.
         expect(screen.findByTestId('bot-template-create-reason')).not.toBeNull();
@@ -212,7 +224,7 @@ describe('recipient template page', () => {
         await reopened.unmount();
     });
     it('shares the mounted setup selections between visible controls and Agent read and patch', async () => {
-        let sessionBirthRequested = false;
+        let sessionBirthRequests = 0;
         let bornMetadata: unknown;
         const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
         await adoptHomeProfile({ descriptor: { serverUrl: 'https://template-setup-draft.test',
@@ -223,6 +235,9 @@ describe('recipient template page', () => {
         // A Home names the caller's access class only when the read asks for it, and custody needs that answer.
         const machineRow = (init?: RequestInit) => new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1'
             ? { ...machine, accessClass: 'full' as const } : machine;
+        // Copying a template saves its Preset through the Account's rows before the Session starts.
+        const presets: ProfileRowV1[] = [];
+        const presetGuard = () => presets.length || 'absent';
         const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
             capabilities: { serverIdentity: { serverIdentityId: 'srv_template_setup' } } });
         home = await createPlainArtifactHomeFixture('https://template-setup-draft.test', { currentAccount: true,
@@ -236,18 +251,36 @@ describe('recipient template page', () => {
                 if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
                     machineId => machineId === machine.id ? machineRow(init) : null);
                 if (path === '/v1/machines/selected-machine') return Response.json({ machine: machineRow(init) });
+                if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: presets, nextCursor: null, complete: true,
+                    diagnostics: [], referenceGuardRevision: presetGuard(), transferControl: { status: 'absent' } });
+                if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: presetGuard() });
+                if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                    const row = presets.find(({ id }) => id === ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init?.body))).id);
+                    return Response.json(row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' });
+                }
+                if (path === PROFILE_RECORDS_ROUTE_V1) {
+                    const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                    const existing = presets.find(row => row.id === mutation.id);
+                    if (existing && mutation.expectedRevision === 'absent') {
+                        return Response.json({ status: 'conflict', revision: existing.revision });
+                    }
+                    presets.push({ id: mutation.id, revision: 1, content: mutation.content });
+                    return Response.json({ status: 'updated', revision: 1, cursor: 1, referenceGuardRevision: presetGuard() });
+                }
                 // Requester-local template creation reaches the ordinary Session
                 // birth owner; it does not mint a template root authorization.
-                if (path !== '/v1/sessions') return null;
-                sessionBirthRequested = true;
+                if (path !== '/v1/sessions') return createEmptyAccountMigrationCensusHttpResponse(path, init);
+                sessionBirthRequests++;
                 bornMetadata = JSON.parse(JSON.parse(String(init?.body)).sharedMetadata.ciphertext);
                 const refusal = projectExternalActionHttpError('credential_scope_denied', 'setup-copy');
                 return Response.json(refusal.payload, { status: refusal.statusCode });
             } });
         storage.setState({ isSessionDraftsReady: true });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice', face: { seed: 'template-face', body: 'tall' } }, instructions: { markdown: 'Grow herbs' },
-                skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [{
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice', face: { seed: 'template-face', body: 'tall' } }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [{
                     key: 'search', name: 'Search', requirement: 'optional', purpose: 'Find plants', skipConsequence: 'No search',
                     definition: { name: 'search', transport: 'stdio', stdio: { command: { kind: 'literal', value: 'search-mcp' }, args: [] },
                         env: { INDEX: { kind: 'input', key: 'index' } }, inputs: [{ key: 'index', label: 'Index', purpose: 'Choose index', secret: false, required: true }] },
@@ -320,13 +353,25 @@ describe('recipient template page', () => {
             result = await host.executeSpawnAction!(creation, { surface: 'ui', authority: 'present_user',
                 serverId: home!.home.id, actionRequestId: 'setup-copy' });
         });
-        expect(sessionBirthRequested, JSON.stringify(result)).toBe(true);
+        expect(sessionBirthRequests, JSON.stringify(result)).toBe(1);
         expect(bornMetadata).toMatchObject({ bot: { kind: 'bot' } });
         expect(bornMetadata).toHaveProperty('botFace', { seed: draftId });
         // The ordinary Session HTTP refusal is this fixture's stopping point.
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, error: 'credential_scope_denied',
             failureCause: { httpStatus: 403 } });
-        expect(home.boundary.list()).toHaveLength(1);
+        // Your copy says the saved Role and preset are used again, and the same mounted draft submits a fresh launch attempt with them.
+        expect(screen.getTextContent()).toContain('botTemplates.roleSaved(name=Garden)');
+        const [savedPreset] = presets;
+        expect(savedPreset).toBeDefined();
+        let secondRefusal: unknown;
+        await act(async () => {
+            secondRefusal = await host.executeSpawnAction!({ ...creation, creationKey: SessionCreationKeyV1Schema.parse('setup-copy-again') },
+                { surface: 'ui', authority: 'present_user', serverId: home!.home.id, actionRequestId: 'setup-copy-again' });
+        });
+        expect(secondRefusal).toMatchObject({ ok: false, error: 'credential_scope_denied', failureCause: { httpStatus: 403 } });
+        expect(sessionBirthRequests, JSON.stringify(secondRefusal)).toBe(2);
+        expect(presets).toEqual([savedPreset]);
+        expect(home.boundary.list()).toHaveLength(2);
         await screen.unmount();
     });
     it('shows the admitted release owner and sharing in preview and copy controls without creating a copy or reading inventories', async () => {
@@ -335,8 +380,10 @@ describe('recipient template page', () => {
         // This route opens inside an authenticated app whose empty draft collection is already hydrated.
         storage.setState({ isSessionDraftsReady: true });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Grow herbs' },
-                skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [{ key: 'issues', name: 'Issues',
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [{ key: 'issues', name: 'Issues',
                     serviceId: 'happier.service.github/github', requirement: 'required', purpose: 'Read repository issues',
                     skipConsequence: 'Cannot read issues' }], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
@@ -404,7 +451,9 @@ describe('recipient template page', () => {
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
             content: { v: 1, identity: { name: 'Garden', description: 'Garden advice', face: { seed: 'fallback' } },
                 pet: { name: 'Capy', source: kind === 'package' ? { kind, package: pkg } : { kind, sourceId: 'codex-pets', itemId: 'capy' } },
-                instructions: { markdown: 'Grow herbs' }, skills: [], memoryRules: [],
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'pet-template', ownerAccountId: 'artifact-account', access: 'owner',
@@ -448,8 +497,10 @@ describe('recipient template page', () => {
             handleRequest: async path => path === '/v2/account/session-drafts/read' ? Response.json({ status: 'absent' }) : null });
         storage.setState({ isSessionDraftsReady: true });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Grow herbs' },
-                skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'phone-template', ownerAccountId: 'artifact-account', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,

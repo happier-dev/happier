@@ -60,3 +60,29 @@ it('retains contribution point identities without projecting their unused schema
         clones.mockRestore();
     }
 });
+
+it('short-circuits primitive author fields before checking schema ownership during definePlugin capture', async () => {
+    const schemaMod = await import('../../protocol/src/plugins/actions/protocolComposableSchema.js');
+    const ownedSpy = vi.spyOn(schemaMod, 'isOwnedProtocolComposableSchema');
+    try {
+        const plugin = definePlugin({
+            id: 'test.primitive-short-circuit',
+            version: '1.0.0',
+            actions: {
+                ping: {
+                    title: 'Ping',
+                    description: 'Ping action',
+                    surfaces: ['plugin'] as const,
+                    dangerLevel: 'safe',
+                    readOnly: true,
+                    run: () => ({ ok: true }),
+                },
+            },
+        });
+        const primitiveChecks = ownedSpy.mock.calls.filter(([arg]) => arg === null || typeof arg !== 'object');
+        expect(primitiveChecks).toHaveLength(0);
+        expect(plugin.actionContracts.ping.localId).toBe('ping');
+    } finally {
+        ownedSpy.mockRestore();
+    }
+});

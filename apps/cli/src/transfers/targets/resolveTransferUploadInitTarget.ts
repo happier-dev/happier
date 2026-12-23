@@ -3,10 +3,10 @@ import { ensureAttachmentIgnoreRule } from './ensureAttachmentIgnoreRule';
 import {
   buildAttachmentUploadPath,
   normalizeAttachmentWorkspaceRootPath,
-  resolveConfiguredAttachmentTransferTarget,
   resolveAttachmentTransferConfigFromRequest,
   type AttachmentTransferConfig,
 } from './resolveAttachmentTransferTarget';
+import { createSessionMediaTransferTargetResolver } from './resolveSessionMediaTransferTarget';
 import {
   resolveWorkspaceFileUploadTarget,
   type WorkspaceFinalizeFileOperationsFactory,
@@ -62,6 +62,7 @@ export type ResolveTransferUploadInitTargetResult =
   | Readonly<{
       success: true;
       target: ResolvedTransferUploadTarget;
+      directoryPaths?: readonly string[];
       sha256Expected?: string;
       diagnosticContext: TransferLifecycleDiagnosticContext;
     }>
@@ -70,17 +71,23 @@ export type ResolveTransferUploadInitTargetResult =
       error: string;
     }>;
 
-export async function resolveTransferUploadInitTarget(params: Readonly<{
-  workingDirectory: string;
-  accessPolicy?: FilesystemAccessPolicy;
-  request: TransferUploadInitRequest;
-  tempUploadRoot: string;
-  additionalAllowedWriteDirs?: readonly string[];
-  sessionRpcTransferMaxBytes?: number | null;
-  attachmentUpload?: TransferUploadInitAttachmentDeps;
-  composerMediaStage?: ComposerMediaStageUploadTargetDeps;
-  finalizeFileOperations?: WorkspaceFinalizeFileOperationsFactory;
-}>): Promise<ResolveTransferUploadInitTargetResult> {
+export function createTransferUploadInitTargetResolver() {
+  return resolveTransferUploadInitTarget.bind(null, createSessionMediaTransferTargetResolver());
+}
+
+async function resolveTransferUploadInitTarget(
+  resolveSessionMediaTarget: ReturnType<typeof createSessionMediaTransferTargetResolver>,
+  params: Readonly<{
+    workingDirectory: string;
+    accessPolicy?: FilesystemAccessPolicy;
+    request: TransferUploadInitRequest;
+    additionalAllowedWriteDirs?: readonly string[];
+    sessionRpcTransferMaxBytes?: number | null;
+    attachmentUpload?: TransferUploadInitAttachmentDeps;
+    composerMediaStage?: ComposerMediaStageUploadTargetDeps;
+    finalizeFileOperations?: WorkspaceFinalizeFileOperationsFactory;
+  }>,
+): Promise<ResolveTransferUploadInitTargetResult> {
   if (params.request.t === 'composer_media_stage_upload_v1') {
     if (!params.composerMediaStage) {
       return { success: false, error: 'Composer media staging is unavailable' };
@@ -123,22 +130,22 @@ export async function resolveTransferUploadInitTarget(params: Readonly<{
       return { success: false, error: 'Invalid workspaceRelativeDir' };
     }
 
-    const resolvedTarget = resolveConfiguredAttachmentTransferTarget({
-      config,
-      tempUploadRoot: params.tempUploadRoot,
-      workingDirectory: attachmentWorkingDirectory,
-      accessPolicy: params.accessPolicy,
-    });
-    if (!resolvedTarget.success) {
-      return { success: false, error: resolvedTarget.error };
-    }
-
     const messageLocalId = normalizeSessionMediaPathId(request.messageLocalId);
     if (!messageLocalId) {
       return { success: false, error: 'Invalid messageLocalId' };
     }
     if (typeof request.fileName !== 'string' || request.fileName.trim().length === 0) {
       return { success: false, error: 'Missing fileName' };
+    }
+
+    const resolvedTarget = resolveSessionMediaTarget({
+      config,
+      workingDirectory: attachmentWorkingDirectory,
+      category: 'messages',
+      accessPolicy: params.accessPolicy ?? { kind: 'restrictedRoots', roots: [attachmentWorkingDirectory] },
+    });
+    if (!resolvedTarget.success) {
+      return resolvedTarget;
     }
 
     let path: string;
@@ -200,6 +207,7 @@ export async function resolveTransferUploadInitTarget(params: Readonly<{
     const directoryTargets = directoryPaths;
     return {
       success: true,
+      ...(directoryTargets === null ? {} : { directoryPaths: directoryTargets }),
       target: directoryTargets === null ? target.target : { ...target.target,
         finalizeUpload: async ({ tempPath }) => {
           for (const directoryPath of directoryTargets) await mkdir(directoryPath, { recursive: true });

@@ -1623,7 +1623,7 @@ describe('createCliActionExecutor', () => {
       'review.start',
       {
         sessionId: 'sess-1',
-        engineIds: ['coderabbit'],
+        reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
         instructions: 'Review this change.',
         permissionMode: 'read_only',
         changeType: 'committed',

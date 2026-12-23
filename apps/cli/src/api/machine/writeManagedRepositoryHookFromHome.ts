@@ -1,5 +1,5 @@
-import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { UnauthorizedError, SdkHttpError } from "@/mcp/sdk/client";
 import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
@@ -33,6 +33,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
     rpc: RpcHandlerRegistrar;
     readCredentials(): Promise<StoredCredentials | null>;
     connectMcpEventServer?: MachineMcpEventConnector;
+    awaitMcpEventSourcesReady?: () => Promise<void>;
 }>) {
     input.rpc.registerHandler<ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1>(
         MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
@@ -67,6 +68,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                     if (encrypted && request.sourceInstanceId !== definition.data.sourceInstanceId) {
                         return { kind: 'unavailable', code: 'mcp_webhook_source_identity_mismatch' };
                     }
+                    if (input.awaitMcpEventSourcesReady) await raceWithAbort(input.awaitMcpEventSourcesReady(), signal);
                     const lease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
                     try {
                         const declaration = lease.registry.contributes.automationEligibleEvents?.find(({ event }) =>
@@ -121,10 +123,10 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                 if (request.kind === 'subscribeSep3415') {
                     if (isRemoteMcpRequestAuthFailure(error)) return { kind: 'unavailable', code: error.code };
                     if (error instanceof RemoteMcpAuthenticationRequiredError || error instanceof UnauthorizedError
-                        || error instanceof StreamableHTTPError && error.code === 401) {
+                        || error instanceof SdkHttpError && error.status === 401) {
                         return { kind: 'unavailable', code: 'mcp_sign_in_required' };
                     }
-                    if (error instanceof StreamableHTTPError && error.code === 403) {
+                    if (error instanceof SdkHttpError && error.status === 403) {
                         return { kind: 'unavailable', code: 'mcp_webhook_subscription_forbidden' };
                     }
                 }

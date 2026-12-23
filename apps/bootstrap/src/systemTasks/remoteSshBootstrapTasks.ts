@@ -2,6 +2,7 @@ import {
   extractFirstScannedSshKnownHostLine,
   resolveSshKnownHostTrust,
   RemoteBootstrapMachineParams,
+  type RemoteSshBootstrapMachineDeps,
   RemoteHostTrustResolution,
   SystemTaskSshConnectionConfig,
   buildRemoteBootstrapCommand,
@@ -175,22 +176,9 @@ export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
   });
 }
 
-export async function runRemoteBootstrapCommandDefault(params: Readonly<{
-  label:
-    | 'auth.status'
-    | 'daemon.status'
-    | 'server.configure'
-    | 'daemon.service.list'
-    | 'daemon.service.install'
-    | 'daemon.service.uninstallAll'
-    | 'daemon.service.start'
-    | 'relay.runtime.install';
-  parsed: RemoteBootstrapMachineParams;
-  auth: Readonly<{ mode: 'agent' } | { mode: 'keyFile'; privateKeyPath: string } | { mode: 'password'; password: string }>;
-  knownHostsMode: 'app' | 'system';
-  data?: Record<string, unknown>;
-  signal?: AbortSignal;
-}>): Promise<Readonly<{ ok: boolean; data: Record<string, unknown> }>> {
+export async function runRemoteBootstrapCommandDefault(
+  params: Parameters<RemoteSshBootstrapMachineDeps['runRemoteCommand']>[0],
+): Promise<Readonly<{ ok: boolean; data: Record<string, unknown> }>> {
   const ssh = buildRemoteSshConnection(params.parsed.ssh, params.auth);
   const serverUrl = (params.parsed.relay.publicRelayUrl ?? params.parsed.relay.relayUrl).trim();
   const webappUrl = (params.parsed.relay.webappUrl ?? serverUrl).trim();

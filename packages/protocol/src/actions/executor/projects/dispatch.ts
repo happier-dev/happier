@@ -1,3 +1,4 @@
+import { PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { createProjectFromStarter } from './starters.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '../../specs/projectStartersActionIdsV1.js';
 import type { ProjectStarterCreateInputV1 } from '../../../projects/starters/createV1.js';
@@ -52,7 +53,7 @@ export async function dispatchProjectsDispatch1(inv: Pick<CoreInvocation, 'actio
         return source;
       },
       readArtifact: async (artifactId, projectSourceId) => {
-        const opened = await ctx.hostReviewedChild?.invoke({ action: 'artifact.get', role: 'read_published_setup',
+        const opened = await ctx.hostReviewedChild?.invoke({ action: 'artifact.get', role: PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1,
           input: { artifactId, projectSourceId } });
         if (!opened) throw createActionExecuteFailureError({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
         if (!opened.ok) throw createActionExecuteFailureError(opened);

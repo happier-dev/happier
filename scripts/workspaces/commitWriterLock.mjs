@@ -1,20 +1,23 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
-import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { readProcessInstanceFingerprintSync } from '../../packages/cli-common/processInstance.mjs';
-import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
+import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
+import {
+  hasRetainedJsonOwnerFileLockPosition, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock,
+} from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
 import { gitIn } from './commitProducerClosure.mjs';
 
 export const PUBLICATION_LOCK_WAIT_NOTICE_MS = 3000;
 
-const MAX_COMMIT_PREPARATIONS = 4;
-const PREPARATIONS_PER_CLASS = MAX_COMMIT_PREPARATIONS / 2;
+const LEGACY_PREPARATIONS = 4;
+const RENDER_PREPARATIONS = 2;
+const QUICK_PREPARATIONS = 16;
 
 // The two ordinary seats may overlap one scoped borrower and the rolling writer.
 // These observations size parallel work only. They never hold up a publication.
@@ -22,7 +25,7 @@ export function projectionInspectionConcurrency({
   cpus = availableParallelism(), availableBytes = process.availableMemory(),
   readMemory = process.platform === 'linux' ? readLinuxAdmissionMemory : undefined,
 } = {}) {
-  const renders = PREPARATIONS_PER_CLASS + 1 + 1;
+  const renders = RENDER_PREPARATIONS + 1 + 1;
   const cores = Math.max(1, Math.floor(cpus / renders));
   const fallback = Math.min(cores, 2);
   if (!readMemory || !Number.isFinite(availableBytes)) return fallback;
@@ -42,9 +45,17 @@ export function projectionInspectionConcurrency({
 
 const preparationOwner = /^active-(\d+)-[a-f0-9-]+$/u;
 const isQuickPreparation = name => name.endsWith('-0');
+const isBundledReplay = name => name.endsWith('-1');
+const replayMetadataPath = marker => marker + '.publication';
 
-function preparationHolders(dir) {
+function removePreparationMarker(marker) {
+  rmSync(marker, { force: true });
+  if (isBundledReplay(marker)) rmSync(replayMetadataPath(marker), { force: true });
+}
+
+function preparationHolders(dir, relevant = () => true) {
   return readdirSync(dir).filter(name => {
+    if (!relevant(name)) return false;
     const pid = Number(preparationOwner.exec(name)?.[1]);
     if (!pid) return false;
     const path = join(dir, name);
@@ -52,7 +63,7 @@ function preparationHolders(dir) {
       const expected = readFileSync(path, 'utf8');
       const observed = expected && readProcessInstanceFingerprintSync(pid, { expectedFingerprint: expected });
       if ((observed && observed !== expected) || observePidLiveness(pid).status === 'dead') {
-        rmSync(path, { force: true });
+        removePreparationMarker(path);
         return false;
       }
       return true;
@@ -63,53 +74,151 @@ function preparationHolders(dir) {
   });
 }
 
-export async function acquireCommitPreparation({ repo, onWait, render }) {
-  const dir = commitGateLockPath(repo) + '.prepare';
-  mkdirSync(dir, { recursive: true });
-  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + (render === false ? '-0' : ''));
-  // Only the FIFO head of each class watches for a seat. Legacy markers
-  // count as renders during cutover. Queued packets have no capture on disk.
-  await withJsonOwnerFileLock(async () => {
-    const observer = createFileChangeObserver([dir], {
-      isRelevant: (_directory, name) => name == null || preparationOwner.test(String(name)),
-    });
-    try {
-      const readSnapshot = () => preparationHolders(dir).sort().join('\n');
-      for (;;) {
-        const holders = preparationHolders(dir);
-        const inClass = holders.filter(name => isQuickPreparation(name) === (render === false));
-        // Old render holders may still fill their former seats during a
-        // reload. Count them against renders, leaving both quick seats usable.
-        if (render === undefined ? holders.length < MAX_COMMIT_PREPARATIONS
-          : inClass.length < PREPARATIONS_PER_CLASS) break;
-        onWait?.();
-        await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
-          maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
-      }
-      writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
-    } finally {
-      observer.close();
+async function waitForPreparation(dir, available, onWait) {
+  const observer = createFileChangeObserver([dir], {
+    isRelevant: (_directory, name) => name == null || preparationOwner.test(String(name)),
+  });
+  try {
+    const readSnapshot = () => preparationHolders(dir).sort().join('\n');
+    for (;;) {
+      const holders = preparationHolders(dir);
+      if (available(holders)) return;
+      onWait?.();
+      await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
+        maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
     }
-  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait });
-  return () => {
+  } finally {
+    observer.close();
+  }
+}
+
+const preparationAdmission = (dir, render) => join(dir, render === false ? 'quick-admission.lock' : 'admission.lock');
+
+export async function acquireCommitPreparation({
+  repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render, queueFirst, wait = true, queuePosition, onRetryRank,
+}) {
+  mkdirSync(dir, { recursive: true });
+  try {
+    return await withJsonOwnerFileLock(({ position, reusedPosition, ordinal }) => {
+      const release = markPreparation(dir, render, undefined, position);
+      if (reusedPosition) onRetryRank?.('preparation-rank-restored', ordinal);
+      if (position) {
+        release.retainRefusedRank = () => {
+          try {
+            position.refuse();
+            onRetryRank?.('preparation-rank-retained', ordinal);
+          } catch (error) {
+            console.error(`WARNING commit preparation could not retain refused rank: ${error.message}`);
+          }
+        };
+      }
+      return release;
+    }, {
+      lockPath: preparationAdmission(dir, render), timeoutMs: Infinity, staleAfterMs: 240_000,
+      onWait, queueFirst, wait, queuePosition,
+      isReadinessChange: name => preparationOwner.test(name),
+      canGrant() {
+        const holders = preparationHolders(dir);
+        // Old render holders still count against render preparations after a reload.
+        if (render === undefined) return holders.length < LEGACY_PREPARATIONS;
+        const quick = render === false;
+        const limit = quick ? QUICK_PREPARATIONS : RENDER_PREPARATIONS;
+        return holders.filter(name => isQuickPreparation(name) === quick).length < limit;
+      },
+    });
+  } catch (error) {
+    if (wait || error.code !== JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) throw error;
+  }
+}
+
+function markPreparation(dir, render, suffix = render === false ? '-0' : '', position, protection) {
+  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + suffix);
+  try {
+    // Publish the companion first. Older publishers still read the active
+    // marker as a raw process fingerprint.
+    if (protection) writeFileSync(replayMetadataPath(marker), JSON.stringify(protection), { flag: 'wx' });
+    writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
+  } catch (error) {
+    removePreparationMarker(marker);
+    throw error;
+  }
+  const release = () => {
     try {
-      rmSync(marker, { force: true });
+      removePreparationMarker(marker);
+      position?.release();
     } catch (error) {
       // The next admission can retire a dead holder. Never hide a publication
       // or skip index reconciliation because its marker could not be removed.
       console.error(`WARNING commit preparation release failed for ${marker}: ${error.message}`);
     }
   };
+  if (protection) release.protection = basename(marker);
+  return release;
+}
+
+async function settlePreparation(run, release) {
+  const result = await run();
+  if (result?.gate?.verdict === 'refused') release.retainRefusedRank?.();
+  return result;
+}
+
+// An admitted peer may finish, but a succession of faster full renders can
+// invalidate the same slow writer indefinitely. Reserve the next opening
+// without waiting for a peer that may itself be replaying.
+export function reserveRenderReplay(repo, { bundled = false, protection } = {}) {
+  const dir = commitGateLockPath(repo) + '.prepare';
+  if (protection && activeRenderReplay(dir, protection.ref)) return;
+  return markPreparation(dir, true, bundled ? '-1' : '', undefined, protection);
+}
+
+// The ref writer calls this while holding the existing publication lock.
+export function activeRenderReplay(dir, ref) {
+  try {
+    for (const marker of preparationHolders(dir, isBundledReplay)) {
+      try {
+        const protection = JSON.parse(readFileSync(replayMetadataPath(join(dir, marker)), 'utf8'));
+        if (protection.ref === ref) return { marker, ...protection };
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+export function waitForRenderReplay(dir, marker) {
+  return waitForPreparation(dir, holders => !holders.includes(marker));
 }
 
 export async function withCommitPreparation(options, run, publication) {
   // A scoped packet can win an ordinary render seat. Keep it across
   // tooling reloads just like any other holder of the same class.
   if (publication?.releasePreparation) {
-    if ((publication.preparationRender ?? true) === options.render) return await run();
+    if ((publication.preparationRender ?? true) === options.render) {
+      return await settlePreparation(run, publication.releasePreparation);
+    }
     publication.releasePreparation();
     delete publication.releasePreparation;
   }
+  const lock = commitGateLockPath(options.repo);
+  const dir = lock + '.prepare';
+  // Only the replay worker's direct publisher may enter. Its detached
+  // rolling follow-ups inherit the environment but are new publications.
+  const [worker, marker, pool] = (process.env.HAPPIER_COMMIT_REPLAY ?? '').split(':');
+  const replay = worker === String(process.ppid) && Boolean(marker && pool);
+  let cutover;
+  try {
+    cutover = readFileSync(lock + '.cutover', 'utf8').trim();
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (cutover !== undefined && (!replay || marker !== cutover)) {
+    throw Object.assign(new Error('publication_intake_closed: controller move ' + cutover + ', retry after reopening'),
+      { code: 'publication_intake_closed', cutover });
+  }
+  const refusal = await options.beforeQueue?.();
+  if (refusal) return refusal;
   // The scoped lock and either seat describe one wait to the publisher.
   let reported = false;
   const reportWait = () => {
@@ -117,28 +226,51 @@ export async function withCommitPreparation(options, run, publication) {
     reported = true;
     options.onWait?.();
   };
-  if (options.scoped) {
-    const dir = commitGateLockPath(options.repo) + '.prepare';
-    mkdirSync(dir, { recursive: true });
-    // Prefer normal render capacity. This is a placement hint only, and the
-    // existing admission lock still enforces the limit for the chosen pool.
-    if (preparationHolders(dir).filter(name => !isQuickPreparation(name)).length >= PREPARATIONS_PER_CLASS) {
-      // Only one borrower joins quick admission. Another cannot occupy the
-      // last quick seat or block its head waiter.
-      const result = await withJsonOwnerFileLock(() => withCommitPreparation(
-        { ...options, render: false, scoped: false, onWait: reportWait }, () => run(true),
-      ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
-      if (!result?.requiresFullPreparation) return result;
+  const packet = options.packet;
+  const queuePosition = packet && {
+    key: createHash('sha256').update(JSON.stringify([packet.lane, packet.subject, [...packet.paths].sort()])).digest('hex'),
+    revision: packet.revision,
+  };
+  const admission = { dir, render: options.render, onWait: reportWait, queuePosition, onRetryRank: options.onRetryRank };
+  const queueFirst = !replay && options.queueFirst;
+  // Full FIFO replays and explicitly prioritized renders get their turn in the full queue.
+  if (options.scoped && !queueFirst && !(replay && pool === 'admission')) {
+    const keepRenderRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, true), queuePosition);
+    const keepQuickRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, false), queuePosition);
+    if (keepRenderRank && keepQuickRank) admission.queuePosition = undefined;
+    else if (keepRenderRank) {
+      const release = await acquireCommitPreparation(admission);
+      return runPreparation(release, true, run, publication);
     }
+    // A departing render can leave a vacant seat already owed to the FIFO.
+    // Take it only if both admission and the seat are available immediately.
+    if (!keepQuickRank || keepRenderRank) {
+      const release = await acquireCommitPreparation({ ...admission, render: true, wait: false });
+      if (release) return runPreparation(release, true, run, publication);
+    }
+    // Only one borrower joins quick admission. Another cannot occupy the
+    // last quick seat or block its head waiter.
+    // Legacy broad replays still require draining plugin borrowers. A scoped
+    // reservation decides overlap at the final ref write, after replay.
+    if (options.pluginEdit) await waitForPreparation(dir, holders => !holders.some(name =>
+      isBundledReplay(name) && !existsSync(replayMetadataPath(join(dir, name)))), reportWait);
+    const result = await withJsonOwnerFileLock(async () => runPreparation(
+      await acquireCommitPreparation({ ...admission, render: false }), false, () => run(true),
+    ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
+    if (!result?.requiresFullPreparation) return result;
   }
-  const release = await acquireCommitPreparation({ ...options, onWait: reportWait });
+  const release = await acquireCommitPreparation({ ...admission, queueFirst });
+  return runPreparation(release, options.render, run, publication);
+}
+
+async function runPreparation(release, render, run, publication) {
   if (publication) {
-    publication.preparationRender = options.render;
+    publication.preparationRender = render;
     publication.releasePreparation = release;
-    return await run();
+    return await settlePreparation(run, release);
   }
   try {
-    return await run();
+    return await settlePreparation(run, release);
   } finally {
     release();
   }
@@ -188,7 +320,7 @@ async function withRefLock({ repo, lane }, flag, run) {
     } finally {
       clearTimeout(waiting);
     }
-    return await run();
+    return await run({ exclusive: marked });
   } finally {
     try {
       if (marked) rmSync(marker, { force: true });

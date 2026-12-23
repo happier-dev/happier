@@ -16,7 +16,10 @@ describe('bundled Bot template releases', () => {
     expect(release.content.workedExample).toBeDefined();
     expect(release.content.firstTask).toBeTruthy();
     expect(release.content.memoryRules).not.toHaveLength(0);
-    expect(release.content.skills).not.toHaveLength(0);
+    expect(release.content.startsAs.preset.name).toBe(name);
+    expect(release.content.startsAs.role).toMatchObject({ name, runsAs: { kind: 'session' } });
+    expect(release.content.startsAs.role.instructions).not.toHaveLength(0);
+    expect(release.content.startsAs.skills).not.toHaveLength(0);
     expect(release.content.pausedWorkflows?.filter(workflow => workflow.kind === 'memoryUpkeep')).toHaveLength(1);
   });
 });

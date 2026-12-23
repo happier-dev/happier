@@ -32,7 +32,7 @@ describe('Team setup shared fixture control', () => {
       .toMatchObject({ ok: true });
     expect(await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt),
       { invocationId: 'fixture-control' })).toContain(prompt);
-  }, 0);
+  });
 
   it('runs a selected ACP Agent turn and uses its non-native Goal continuation controls', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'team-setup-acp-control-'));
@@ -65,5 +65,5 @@ describe('Team setup shared fixture control', () => {
       presentUserConfirmation: { actionId: 'workflow.trigger.add' } })).toMatchObject({ ok: true });
     expect(await account.execute('session.goal.clear', { sessionId: control.sessionId },
       { presentUserConfirmation: { actionId: 'session.goal.clear' } })).toMatchObject({ ok: true });
-  }, 0);
+  });
 });

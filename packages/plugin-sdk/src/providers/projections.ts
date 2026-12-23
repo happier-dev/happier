@@ -6,6 +6,8 @@
  * SDK-owned registration, managed-runtime, and service contracts. Publication
  * remains owned by the normal-surface export gate.
  */
+export { formatProviderRequestRoutingV1, PROVIDER_REQUEST_ROUTING_FORMATS_V1 } from '@happier-dev/protocol/providers/requestRoutingV1';
+
 import type {
     DaemonProviderBindingStatusRequestV1,
     DaemonProviderBindingStatusResponseV1,
@@ -63,6 +65,7 @@ export const ProviderBatchResultSchema: BatchSchema<ProviderBatchResultV1> = can
 export { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 export { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 export { projectAnthropicNativeBasePath } from '@happier-dev/protocol/providers/safety/url';
+export { isLiteralInlineConfigCredential } from './inlineConfigCredential.js';
 export { normalizeProviderCredentialHeaderName } from '@happier-dev/protocol/providers/credential-headers';
 export {
     ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1,
@@ -73,7 +76,9 @@ export {
 export {
     PROVIDER_REASONING_EFFORT_LEVELS_V1,
     PROVIDER_REASONING_EFFORT_OPTION_ID,
+    buildProviderThinkingControlBody,
     buildProviderReasoningModelOptions,
+    isProviderThinkingSwitchValue,
     readProviderReasoningEffortOption,
     readProviderReasoningEffortSelection,
 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -90,6 +95,16 @@ export const ProviderContributionV1Schema: Readonly<{
 }> = canonicalProviderContributionV1Schema;
 export { ProviderEndpointUrlSyntaxSchema } from '@happier-dev/protocol/providers/endpoint-url';
 export { ProviderPublicHeadersV1Schema } from '@happier-dev/protocol/providers/public-headers';
+
+/** Public Happier attribution used by gateway Provider contributions. */
+export const HAPPIER_PROVIDER_ATTRIBUTION_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+    'http-referer': 'https://happier.dev',
+    'x-title': 'Happier',
+});
+
+export function isHappierProviderAttributionHeader(name: string, value: unknown): boolean {
+    return typeof value === 'string' && HAPPIER_PROVIDER_ATTRIBUTION_HEADERS[name.toLowerCase()] === value;
+}
 export { SessionModelSelectionResolutionError, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 export type {
     SessionModelSelectionResolutionErrorCode,

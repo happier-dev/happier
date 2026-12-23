@@ -396,6 +396,29 @@ describe('useNewSessionActionOperationReconciliation', () => {
         expect(router.replace).not.toHaveBeenCalled();
     });
 
+    it('opens the committed Session with its failed-send row when the terminal receipt has no first-input result', async () => {
+        const custody = await acquireSpawnAttemptCustody({
+            scope: draftScope, machineId: 'machine-a', targetFingerprint: 'target-with-first-input', userAttemptId: 'request-1',
+        });
+        if (custody.status !== 'acquired') throw new Error('The launch fixture could not acquire custody');
+        mergeOperations([operation('succeeded', { result: { type: 'success', sessionId: 'session-created' } })]);
+        const presentationOrder: string[] = [];
+        preserveCreatedDraftMock.mockImplementationOnce(() => { presentationOrder.push('keep'); });
+        upsertPendingMessageMock.mockImplementationOnce(() => { presentationOrder.push('show'); });
+        const router = { replace: vi.fn(() => { presentationOrder.push('open'); }) };
+
+        await renderHook(() => useNewSessionActionOperationReconciliation({
+            draftId: 'draft-a', requestId: 'request-1', draftScope, localCreationInFlight: false,
+            disableDraftPersistence: vi.fn(), resetLaunchRequestId: vi.fn(), router,
+        }));
+
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledOnce());
+        expect(upsertPendingMessageMock).toHaveBeenCalledWith('session-created', expect.objectContaining({
+            localId: custody.record.firstTurnLocalId, text: 'Persisted first turn', sendState: 'failed',
+        }));
+        expect(presentationOrder).toEqual(['keep', 'show', 'open']);
+    });
+
     it('ignores a colliding request from another account', async () => {
         mergeOperations([operation('running', {
             scope: { accountId: 'account-b', machineId: 'machine-a' },

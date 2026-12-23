@@ -11,7 +11,8 @@ import '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { createHappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
-import { InboxRowSelectionScope } from './InboxSelection';
+import { InboxRowSelectionScope, InboxSplitDetailFocusReturn } from './InboxSelection';
+import type { InboxItem } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
@@ -31,6 +32,37 @@ afterEach(async () => {
 });
 
 const NAME = 'NLDW4-5-40-40 is short on memory';
+
+it.each([true, false])('returns focus on pane close only while the Inbox row remains visible (%s)', async (retained) => {
+    const focus = { kind: 'approval', serverId: 'home', id: 'approval-a' } as const;
+    const item = { key: 'approval-a', focus } satisfies Pick<InboxItem, 'key' | 'focus'>;
+    const store = createHappierListMultiSelectionStore({ scopeKey: 'inbox', visibleOrderedKeys: [item.key] });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    function InboxPane(props: Readonly<{ open: boolean; visible: boolean }>) {
+        return <CollectionRowSelectionScope store={store}>
+            <InboxSplitDetailFocusReturn focus={props.open ? focus : null} items={props.visible ? [item] : []} />
+            {props.visible ? <InboxRowSelectionScope item={item} store={store}>
+                <InboxWorkRow testID="approval-a" title="Approval A" onPress={() => {}} />
+            </InboxRowSelectionScope> : null}
+            {props.open ? <button data-testid="detail-close">Close</button> : null}
+            <button data-testid="inbox-filter">Filter</button>
+        </CollectionRowSelectionScope>;
+    }
+
+    await act(async () => root!.render(<InboxPane open visible />));
+    host.querySelector<HTMLElement>('[data-testid="detail-close"]')!.focus();
+    await act(async () => root!.render(<InboxPane open={false} visible={retained} />));
+    if (retained) {
+        expect(document.activeElement).toBe(host.querySelector('[data-testid="approval-a"]'));
+    } else {
+        const filter = host.querySelector<HTMLElement>('[data-testid="inbox-filter"]')!;
+        filter.focus();
+        await act(async () => root!.render(<InboxPane open={false} visible />));
+        expect(document.activeElement).toBe(filter);
+    }
+});
 
 /**
  * A narrow Inbox row in a phone sheet at a large text size (FIN-QA-LARGETEXT F9): beside its mark and ⋯ the

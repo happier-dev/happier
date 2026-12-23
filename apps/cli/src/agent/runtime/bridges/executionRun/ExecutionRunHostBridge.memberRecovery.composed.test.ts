@@ -14,6 +14,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { completeExecutionRunServiceActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
@@ -50,6 +51,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import type { ResolvedRolesSnapshotV1 } from '@happier-dev/protocol';
 import { ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
 import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -64,11 +66,14 @@ import nacl from 'tweetnacl';
 it.each([
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: false, cliIngress: false },
+  { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true },
+  { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, unavailableParentEngine: true },
+  { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, foreignSessionOwner: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true, hosted: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true, agentIngress: true },
-])('starts a new Review round with retained requester and authored Role under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress }) => {
+])('admits a new Review round only with requester custody under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress, foreign owner $foreignSessionOwner, unavailable parent Engine $unavailableParentEngine)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress, foreignSessionOwner, unavailableParentEngine }) => {
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-round-account-' });
   let reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
   const comments = createReviewRunCommentService({ cwd: repository.rootPath,
@@ -79,7 +84,7 @@ it.each([
     },
     // Comment HTTP is unused while preparing a round; records and SCM owners remain real.
     execute: async () => { throw new Error('Unexpected comment publication during round preparation'); } });
-  const roleArtifact = { name: 'Writable review', instructions: 'Inspect the selected comparison.',
+  const roleArtifact = { name: 'Writable review', instructions: roleInstructionsFromTextV1('Inspect the selected comparison.'),
     runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } satisfies RoleArtifactV1;
   let roleAvailable = true;
   try {
@@ -103,12 +108,10 @@ it.each([
         settle: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.settle(input)),
       };
       const requester = fixture.requesterWorkAttributionV1;
-      const role = resolveRoleSelectionV1({ roleId: 'custom-review', settingsRoles: { 'custom-review': {
-        name: 'Writable review', instructions: 'Inspect the selected comparison.', runsAs: { kind: 'background_run', intent: 'review' },
-        workspaceWrites: 'allow', secondOpinion: 'off', enabled: true,
-      } } });
+      const runtimeAccountId = agentIngress || foreignSessionOwner ? 'custodian' : requester.accountId;
+      const role = resolveRoleSelectionV1({ roleId: 'custom-review', settingsRoles: { 'custom-review': roleArtifact } });
       if (!role.ok) throw new Error('Fixture custom Review Role is unavailable');
-      const sessionId = agentIngress || ambientAccountId && !machineIngress ? fixture.session.sessionId : null;
+      const sessionId = agentIngress || sessionOwnerIngress || ambientAccountId && !machineIngress ? fixture.session.sessionId : null;
       const useRequesterModelReader = machineIngress && !agentIngress;
       const locator = { providerId: 'github', repository: 'example/reviewer', number: 1 };
       const directHostedIngress = hosted && cliIngress;
@@ -146,13 +149,22 @@ it.each([
       await fixture.bridge!.waitForTerminal(started.runId);
       await writeFile(join(repository.rootPath, repository.trackedPath), 'A fresh comparison for round two.\n');
       let currentRoles: ResolvedRolesSnapshotV1 = { [role.selection.roleId]: role.selection };
+      const backendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}` });
+      const liveStartContext = unavailableParentEngine ? createCliActionDeps({
+        token: fixture.credentials.token, credentials: fixture.credentials, sessionId: fixture.session.sessionId,
+        serverId: requester.serverId, serverHttpBaseUrl: fixture.serverHttpBaseUrl, mode: 'plain', ctx: null,
+        rawSession: { machineId: requester.machineId, path: repository.rootPath, workDepth: 0 },
+        getCurrentSessionBackendTarget: () => backendTarget,
+        getCurrentAppliedChildSelection: () => ({ status: 'unavailable' }),
+      }).resolveAgentStartContext : undefined;
       // Account Role content and Session metadata are storage snapshots.
       const sessionContext: Parameters<typeof createExecutionRunRpcActionDeps>[0]['context'] = {
-        sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId: requester.accountId,
-        resolveAgentStartContext: async context => resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
-          machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
-          backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}` }),
-          callerPermissionMode: context.callerPermissionMode ?? 'read-only', starterDepth: 0, turnDepth: 0, settings: null }),
+        sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId,
+        resolveAgentStartContext: async (context, options) => liveStartContext
+          ? await liveStartContext({ ...context, defaultSessionId: fixture.session.sessionId, callerPermissionMode: 'yolo' }, options)
+          : resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
+            machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
+            backendTarget, callerPermissionMode: context.callerPermissionMode ?? 'read-only', starterDepth: 0, turnDepth: 0, settings: null }),
       };
       const actions = createExecutionRunRpcActionDeps({ manager: fixture.bridge!, policy: resolveExecutionRunPolicy(),
         isExecutionRunsEnabled: () => true, context: sessionContext });
@@ -227,6 +239,15 @@ it.each([
         const rpc = new RpcHandlerManager({ scopePrefix: requester.machineId, localMachineId: requester.machineId, encryptionMode: 'plain' });
         registerExecutionRunActionRpcHandlers(rpc, { executor: machineActions, defaultSessionId: null,
           machineId: requester.machineId, serverId: requester.serverId });
+        const sessionRpc = sessionId && sessionOwnerIngress ? new RpcHandlerManager({
+          scopePrefix: sessionId, localMachineId: requester.machineId, encryptionMode: 'plain',
+        }) : null;
+        if (sessionRpc) registerExecutionRunActionRpcHandlers(sessionRpc, {
+          executor: createExecutionRunRpcActionExecutor({ manager: fixture.bridge!, policy: resolveExecutionRunPolicy(),
+            isExecutionRunsEnabled: () => true, context: sessionContext }),
+          defaultSessionId: sessionId, machineId: requester.machineId, serverId: requester.serverId,
+          runtimeAccountId,
+        });
         const privateKey = nacl.sign.keyPair().secretKey;
         let carryApprovalSigner = true;
         const cli = cliIngress ? createCliActionDeps({ token: fixture.credentials.token, credentials: fixture.credentials,
@@ -252,6 +273,12 @@ it.each([
         // The real RPC adapter continues the admitted root and projects its
         // private requester into the public executor's ordinary authorization.
         const startRound = async () => {
+          if (sessionRpc && sessionId) return await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
+            ...request, input: { fresh: false, scope: 'all_changes' },
+          }, {
+            verifiedPeerAuthority: 'present_user',
+            admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
+          });
           if (cli) {
             try {
               const roundContext: ActionExecutorContext = directHostedIngress && carryApprovalSigner
@@ -288,10 +315,25 @@ it.each([
         };
         const executeRound = () => ambientAccountId ? runWithScmAccountScope(ambientAccountId, startRound) : startRound();
         const roundResult = await executeRound();
+        if (unavailableParentEngine) {
+          expect(roundResult).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+            details: { executionRunStart: { runCreation: 'noRunCreated', refusal: { code: 'engine_unavailable', phase: 'agent_start_context' } } } });
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toMatchObject([
+            { ordinal: 1, comparisonId: captured.comparison.id },
+          ]);
+          return;
+        }
         const next = ExecutionRunActionResponseSchema.safeParse(roundResult);
         expect(next.success, JSON.stringify(roundResult)).toBe(true);
         if (!next.success) throw next.error;
         const response = next.data;
+        if (foreignSessionOwner) {
+          expect(response).toMatchObject({ ok: false, errorCode: 'DIFF_UNAVAILABLE' });
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toMatchObject([
+            { ordinal: 1, comparisonId: captured.comparison.id },
+          ]);
+          return;
+        }
         expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { runId: expect.any(String), reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 2 } } });
         if (!response.ok || !response.result || typeof response.result !== 'object' || !('runId' in response.result) || typeof response.result.runId !== 'string') {
           throw new Error('New round did not return its Run');
@@ -316,8 +358,15 @@ it.each([
         const input = child?.intentInput;
         if (!input || typeof input !== 'object' || !('comparisonId' in input) || typeof input.comparisonId !== 'string') throw new Error('Child comparison is missing');
         const comparisonId = input.comparisonId;
-        await expect(runWithScmAccountScope(requester.accountId, () => readCapturedScmComparison({
-          cwd: repository.rootPath, ...(sessionId ? { sessionId } : {}), comparisonId }))).resolves.toMatchObject({ comparison: { id: comparisonId } });
+        const reopened = await runWithScmAccountScope(requester.accountId, () => readCapturedScmComparison({
+          cwd: repository.rootPath, ...(sessionId ? { sessionId } : {}), comparisonId }));
+        expect(reopened).toMatchObject({ comparison: { id: comparisonId } });
+        if (sessionOwnerIngress || agentIngress) {
+          expect(comparisonId).not.toBe(captured.comparison.id);
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toMatchObject([
+            { ordinal: 1, comparisonId: captured.comparison.id }, { ordinal: 2, comparisonId },
+          ]);
+        }
         if (directHostedIngress) {
           carryApprovalSigner = false;
           expect(await executeRound()).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false });
@@ -351,11 +400,13 @@ it.each([
           })).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
           expect(readNativeOfferedModel).toHaveBeenCalledTimes(3);
         }
-        currentRoles = {};
-        roleAvailable = false;
-        // Typed Account lookup failures take precedence over missing start context.
-        expect(await executeRound()).toMatchObject({ ok: false,
-          ...(agentIngress ? {} : { errorCode: 'account_role_overrides_unavailable' }) });
+        if (!sessionOwnerIngress) {
+          currentRoles = {};
+          roleAvailable = false;
+          // Typed Account lookup failures take precedence over missing start context.
+          expect(await executeRound()).toMatchObject({ ok: false,
+            ...(agentIngress ? {} : { errorCode: 'account_role_overrides_unavailable' }) });
+        }
       } finally {
         restoreTransport?.();
         actionAutomationPort.dispose();
@@ -437,7 +488,7 @@ it('requires retained requester custody for detached Workflow origin evidence', 
 });
 
 it('restores member evidence and requester publication authority after sealed Run recovery', async () => {
-  await withAdmittedSessionRun({ resume: true, run: async fixture => {
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, run: async fixture => {
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-member-resume-' });
     const registration = createGitScmBackendRuntimeRegistration();
     const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({

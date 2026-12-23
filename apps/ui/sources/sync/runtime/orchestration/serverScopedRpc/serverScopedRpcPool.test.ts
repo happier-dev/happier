@@ -64,7 +64,7 @@ describe('resolveScopedMachineTransport', () => {
             signal: controllers[index]!.signal,
             decryptEncryptionKey: value => {
                 logicalOpens += 1;
-                return encryption.decryptEncryptionKey(value, { signal: controllers[index]!.signal, workClass: 'interactive' });
+                return encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined, signal: controllers[index]!.signal, workClass: 'interactive' });
             },
         });
         const pending = controllers.map((_, index) => read(index));
@@ -135,7 +135,7 @@ describe('resolveScopedMachineTransport', () => {
         const pending = resolveScopedMachineTransport({ ...scope, encryption: first,
             // Hold the device crypto boundary after the authenticated row arrives.
             decryptEncryptionKey: async (value) => {
-                const key = await first.decryptEncryptionKey(value);
+                const key = await first.decryptEncryptionKey(value, { dataKeyPurpose: undefined });
                 opening.resolve(); await release.promise; return key;
             },
         });
@@ -144,7 +144,7 @@ describe('resolveScopedMachineTransport', () => {
             metadataVersion = 2;
             // Separate callers reach row setup with independently reduced budgets.
             const next = await resolveScopedMachineTransport({ ...scope, encryption: second, timeoutMs: 29_999,
-                decryptEncryptionKey: second.decryptEncryptionKey.bind(second) });
+                decryptEncryptionKey: value => second.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }) });
             expect(next).toMatchObject({ mode: 'e2ee', dataKey });
             release.resolve();
             const original = await pending;
@@ -153,7 +153,7 @@ describe('resolveScopedMachineTransport', () => {
             expect(next?.context?.isCurrent()).toBe(true);
             metadataVersion = 1;
             expect(await resolveScopedMachineTransport({ ...scope, encryption: second,
-                decryptEncryptionKey: second.decryptEncryptionKey.bind(second) })).toBeNull();
+                decryptEncryptionKey: value => second.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }) })).toBeNull();
         } finally { release.resolve(); await pending; }
     });
     it('preserves a Machine-row transport failure instead of reporting missing encryption', async () => {
@@ -298,9 +298,9 @@ describe('resolveScopedMachineTransport', () => {
             return Response.json({ machine: { id: 'machine-1', dataEncryptionKey: oldEnvelope } });
         }));
         const scope = { serverId: 'home-1', serverUrl: 'https://home-1.example.test', token: 'token-1', machineId: 'machine-1' };
-        const firstRead = resolveScopedMachineTransport({ ...scope, encryption: first, decryptEncryptionKey: first.decryptEncryptionKey.bind(first) });
+        const firstRead = resolveScopedMachineTransport({ ...scope, encryption: first, decryptEncryptionKey: value => first.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }) });
         await entered.promise;
-        const joinedRead = resolveScopedMachineTransport({ ...scope, encryption: joined, decryptEncryptionKey: joined.decryptEncryptionKey.bind(joined) });
+        const joinedRead = resolveScopedMachineTransport({ ...scope, encryption: joined, decryptEncryptionKey: value => joined.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }) });
         joined.captureMachineEncryptionContext('machine-1', { dataEncryptionKey: nextEnvelope, expectedDataEncryptionKey: nextEnvelope });
         await joined.initializeMachines(new Map([['machine-1', new Uint8Array(32).fill(24)]]));
         const cipher = joined.getMachineEncryption('machine-1');
@@ -324,7 +324,7 @@ describe('resolveScopedMachineTransport', () => {
         const pending = resolveScopedMachineTransport({
             serverId: 'home-1', serverUrl: 'https://home-1.example.test', token: 'token-1',
             machineId: 'machine-1', encryption,
-            decryptEncryptionKey: encryption.decryptEncryptionKey.bind(encryption),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }),
         });
         await entered.promise;
         encryption.captureMachineEncryptionContext('machine-1', { dataEncryptionKey: nextEnvelope, expectedDataEncryptionKey: nextEnvelope });
@@ -348,14 +348,14 @@ describe('resolveScopedMachineTransport', () => {
         const scope = { serverId: 'home-1', serverUrl: 'https://home-1.example.test', token: 'token-1', machineId: 'machine-1', accountId: 'viewer', encryption };
         const pending = resolveScopedMachineTransport({ ...scope, timeoutMs: 1_000,
             decryptEncryptionKey: async (value) => {
-                const key = await encryption.decryptEncryptionKey(value);
+                const key = await encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined });
                 opened.resolve(); await release.promise; return key;
             },
         });
         await opened.promise;
         accessState = 'key_pending';
         expect(await resolveScopedMachineTransport({ ...scope, timeoutMs: 5_000,
-            decryptEncryptionKey: encryption.decryptEncryptionKey.bind(encryption),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }),
         })).toBeNull();
         release.resolve();
         expect(await pending).toBeNull();
@@ -387,11 +387,11 @@ describe('resolveScopedMachineTransport', () => {
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ machine: { id: 'machine-1', dataEncryptionKey: envelope } })));
         const scope = { serverId: 'home-1', serverUrl: 'https://home-1.example.test', token: 'token-1', machineId: 'machine-1' };
         const old = await resolveScopedMachineTransport({ ...scope, encryption: firstEncryption,
-            decryptEncryptionKey: firstEncryption.decryptEncryptionKey.bind(firstEncryption) });
+            decryptEncryptionKey: value => firstEncryption.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }) });
         expect(old?.context?.isCurrent()).toBe(true);
         envelope = nextEnvelope;
         const next = await resolveScopedMachineTransport({ ...scope, encryption: nextEncryption,
-            decryptEncryptionKey: nextEncryption.decryptEncryptionKey.bind(nextEncryption) });
+            decryptEncryptionKey: value => nextEncryption.decryptEncryptionKey(value, { dataKeyPurpose: 'machine' }) });
         expect(next).toMatchObject({ mode: 'e2ee', dataKey: nextKey });
         expect(old?.context?.isCurrent()).toBe(false);
         expect(next?.context?.isCurrent()).toBe(true);
@@ -411,7 +411,7 @@ describe('resolveScopedMachineTransport', () => {
             serverId: 'home-1', serverUrl: 'https://home-1.example.test', token: 'token-1',
             machineId: 'machine-1', encryption,
             decryptEncryptionKey: async (value) => {
-                const key = await encryption.decryptEncryptionKey(value);
+                const key = await encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined });
                 opened.resolve();
                 await release.promise;
                 return key;
@@ -739,7 +739,7 @@ describe('resolveScopedMachineTransport', () => {
             token: 'token-b',
             machineId: 'machine-1',
             encryption,
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
         });
         const second = await resolveScopedMachineTransport({
             serverId: 'server-b',
@@ -747,7 +747,7 @@ describe('resolveScopedMachineTransport', () => {
             token: 'token-b',
             machineId: 'machine-1',
             encryption,
-            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value),
+            decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
         });
 
         expect(first).toMatchObject({ mode: 'e2ee', dataKey });

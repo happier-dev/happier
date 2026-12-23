@@ -6,41 +6,43 @@
  * basis, and a refused save keeps the draft on screen until the person chooses to refresh from disk.
  */
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { DesignLintResultV1Schema, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiContextEnrichmentV1, PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
-  type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+  type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import { DiscussionDetailsResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
-import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
-import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
-import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
-import { DesignStoreUpdate } from './DesignStoreUpdate.js';
+import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
-import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
+import type { DesignLibraryContents, DesignLibraryDestination, DesignLibraryDestinationPage, DesignLibraryInsertItem, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
-import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef } from '../actions/designRepoContracts.js';
-import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview,
+import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
+import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
+import { DesignProposalCreateInputSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
-import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
+import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import {
   decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
@@ -53,15 +55,17 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
-import type { DesignLayerInsertTarget } from './editor/designLayerCommands.js';
+import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
   designLayerEditChangesBrandLock,
   editDesignWorkLayers,
+  setDesignWorkViewports,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
   type DesignWorkV1,
@@ -70,6 +74,7 @@ import type { connectMountedDesignRender } from '../render/mountedDesignRender.j
 import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
+  type DesignChipAnchor,
   type DesignEditOptions,
   type DesignEditorChrome,
   type DesignShareChoice,
@@ -90,6 +95,7 @@ import {
   type DesignCommentInput,
   type DesignCommentSubmissionResult,
   type DesignCommentModeration,
+  type DesignProposalReviewItem,
   type DesignCommentThread,
   type DesignPresenceSnapshot,
   type DesignReactionChange,
@@ -99,22 +105,22 @@ import {
   type DesignLinkReviewHistoryEntry,
   type PublicReviewDiscussionHistoryPage,
 } from './editor/designLinkReviewHistory.js';
-import { DesignMixDraftObserver } from './editor/designEditorParts.js';
-import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
-import { errorMessage, failureText, presentDesignActionFailure, readDesignHandoff } from './designMessages.js';
+import { errorMessage, failureText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
+import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
-  designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
-  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignViewportsChange,
+  designFormatRows, designMarkupHandoff, designPanelFrames, designPanelStartInput,
+  designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 
 type ExecuteAction = (
   actionId: string,
   input: JsonValue,
-  options: { signal: AbortSignal; requestId?: string; file?: Blob },
+  options: Pick<PluginUiActionExecutionOptions, 'externalActionTarget' | 'requestId' | 'file'> & { signal: AbortSignal },
 ) => Promise<unknown>;
 
 export type DesignOperationProgressV1 = NonNullable<NonNullable<
@@ -147,12 +153,22 @@ export type DesignArtifactEditorOpened = Readonly<{
   canEdit?: boolean;
 }>;
 
+export type DesignRefinementNote = Readonly<{
+  text: string;
+  frameId: string;
+  nodeId: string;
+  parentMessageRef: DiscussionOpenedMessageV1['messageRef'];
+}>;
+
 export type DesignEditorMountInput = Readonly<{
   binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead'>>;
   element: HTMLElement;
   executeAction: ExecuteAction;
+  initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
+  waitForMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) =>
+    Promise<unknown>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
@@ -162,11 +178,12 @@ export type DesignEditorMountInput = Readonly<{
   readProjectLibrary?(signal: AbortSignal): Promise<string | undefined>;
   /** Reads another Work the person can open, to preview it as a template. */
   readTemplate?(artifactId: string, signal: AbortSignal): Promise<DesignInsertTemplateWork>;
-  reopen?(): Promise<DesignArtifactEditorOpened>;
+  reopen?(revision?: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
+  refinement?: boolean;
   readHistoricalWork?(revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
-  onStatus: (message: string, action?: Readonly<{ label: string; run(): Promise<void> }>) => void;
+  onStatus: (message: string, action?: Readonly<{ label?: string; run(): Promise<void> }>, busy?: boolean) => void;
   presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
   openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }, anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
@@ -174,6 +191,8 @@ export type DesignEditorMountInput = Readonly<{
   onStoreReplace?(): void;
   openWorkShare?(anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   openSourceControl?(): Promise<void>;
+  repoProjectName?: string;
+  openRepoFile?(): Promise<void>;
   copyToRepo?: Readonly<{ checkout: CopyRepoCheckout; onCopied(ref: DesignRepoRef): Promise<void> }>;
   /** The host's pushed room for this work (`hostApi.watchPresence`); absent where the host does not offer it. */
   watchPresence?: (
@@ -186,6 +205,12 @@ export type DesignEditorMountInput = Readonly<{
     onInvalidated: (messageSeqs?: readonly number[]) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
+  /** Follow the Work's Discussions, so a proposal or comment made elsewhere arrives while the Work is open. */
+  watchDiscussions?(
+    artifactId: string,
+    onInvalidated: () => void,
+    options: { signal: AbortSignal },
+  ): Promise<{ dispose(): void | Promise<void> }>;
   /** Follow the revision of a System referenced by this Work. */
   watchLibrary?(
     systemId: string,
@@ -195,7 +220,7 @@ export type DesignEditorMountInput = Readonly<{
   /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
   watchBackgroundRemoval?(
     requestId: string,
-    onProgress: (progress: DesignOperationProgressV1) => void,
+    onProgress: (progress: DesignOperationProgressV1 | undefined, stop?: () => Promise<unknown>) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Live host appearance source (color scheme + docked Side Chat state). */
@@ -206,15 +231,25 @@ export type DesignEditorMountInput = Readonly<{
   selfAccountId?: string | null;
   /** The Session a Details pane belongs to: where Ask agent sends a thread. */
   sessionId?: string | null;
+  readSessionEngine?: ReadDesignSessionEngine;
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialTool' | 'initialMix' | 'onRegenerate' | 'onBack' | 'onDuplicate'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onBack' | 'backLabel' | 'onDuplicate'>;
+  /** Check Refine against the full revision rendered by this editor. */
+  onRefine?(displayedRevision: ArtifactRevisionV1): Promise<void>;
+  onRefineNote?(displayedRevision: ArtifactRevisionV1, note: DesignRefinementNote): Promise<void>;
+  initialLayerLock?: Readonly<{ frameId: string; layerId: string; lock: 'full' | null }>;
+  /** Remember the exact receipt of a successful save, including header-only and accepted proposal edits. */
+  onSavedRevision?(revision: ArtifactRevisionV1): Promise<void>;
+  retainSavedRevision?: boolean;
+  startRefinement?: true | DesignRefinementNote;
+  initialProposalResult?: unknown;
+  /** The saved proposal this open shows for review while it is still waiting for a decision. */
+  initialProposalRef?: DiscussionOpenedMessageV1['messageRef'];
+  onInitialProposalDisposition?(result: { kind: 'accepted'; revision: ArtifactRevisionV1 } | { kind: 'declined' }): void;
   /** Implement a frame from the Work and revision this editor has saved. */
   onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string): Promise<void>;
-  applyMix?(work: DesignWorkV1, pinned: Parameters<typeof designMixApplyInput>[1], parts: readonly DesignMixPart[], prompt: string): Promise<void>;
-  onProposalThread?(thread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | null): void;
-  onMixDraft?(parts: readonly DesignMixPart[], prompt: string): void;
   figmaImport?: Readonly<{
     projectKey?: string;
     projectSourceId?: string;
@@ -254,6 +289,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const repo = 'ref' in opened ? {
     ref: opened.ref,
     basis: opened.repoSaveBasis,
+    revision: undefined as string | undefined,
     diagnostics: opened.diagnostics,
     confirmedFiles: new Set<string>(),
     failure: undefined as DesignRepoEditorFailure | undefined,
@@ -261,12 +297,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     refreshing: false,
   } : undefined;
   const mediaCheckout = repo?.ref ?? input.copyToRepo?.checkout;
+  const draftDevice = input.hostApi?.deviceState?.bind(input.hostApi);
   function artifactBasis() {
     if (!artifact) throw new Error('This Design action needs a Work in Happier Home.');
     return artifact;
   }
   const workRef = repo?.ref ?? artifactBasis().ref;
   const recordId = artifact?.ref.artifactId ?? (repo ? JSON.stringify([repo.ref.machineId, repo.ref.workspaceId, repo.ref.path]) : '');
+  const markupDraftDevice = draftDevice && !input.frozenPreview && !input.readOnly
+    ? { request: draftDevice, key: `designMarkup:${JSON.stringify([input.serverId, artifact ? 'artifact' : 'repo', recordId])}` }
+    : undefined;
   const options = { signal: input.signal };
   let committed: DesignWorkV1 | undefined = input.opened.work;
   let work = input.opened.work;
@@ -301,7 +341,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   let writes = 0;
   let bgRemovalState: NonNullable<Parameters<typeof DesignCanvasEditor>[0]['removeBackground']>['state'] = null;
-  let bgRemovalAbort: AbortController | null = null;
+  let bgRemovalStop: (() => Promise<unknown>) | undefined;
+  let bgRemovalTarget: PluginUiActionExecutionOptions['externalActionTarget'];
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh;
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
@@ -331,12 +372,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     first: DiscussionOpenedMessageV1;
     messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage>>;
     throughSeq?: number;
+    /** The newest message the Discussion list has reported. */
+    listedSeq?: number;
     resolved: boolean;
     canRestore: boolean;
     projection: ReturnType<typeof projectDesignDiscussionRead>;
   };
   const discussions = new Map<string, Discussion>();
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
+  let initialProposal: DiscussionOpenedMessageV1['messageRef'] | undefined;
   const cursors: Record<'active' | 'archived', string | null> = { active: null, archived: null };
   const discussionErrors: Partial<Record<'active' | 'archived', string>> = {};
   let discussionState: 'active' | 'archived' = 'active';
@@ -345,7 +389,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     proposals: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['proposals']> };
   let projected: typeof emptyProjection | undefined = emptyProjection;
   let projectedWork = work;
-  let projectedBodyVersion = artifact?.revision.bodyVersion;
+  let projectedRevision = artifact?.revision;
   // Guest comments on all associated preview links of this Work: read when the comment list opens and after the owner acts on one.
   type LinkReview = Readonly<{ link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[]; discussionId?: string }>;
   let linkReview: readonly LinkReview[] = [];
@@ -397,6 +441,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const messages = [...discussion.messages.values()].sort((left, right) => left.row.seq - right.row.seq);
     discussion.projection = projectDesignDiscussionRead(discussion.first, messages, ref, work, revision);
     projected = undefined;
+    reportInitialProposalDisposition(discussion);
+  }
+
+  function reportInitialProposalDisposition(discussion: Discussion) {
+    if (!initialProposal || initialProposal.discussion.discussionId !== discussion.first.discussionId) return;
+    const outcome = discussion.messages.get(initialProposal.messageId)?.row.docEditProposalDispositionV1;
+    if (!outcome || outcome.state === 'open') return;
+    initialProposal = undefined;
+    input.onInitialProposalDisposition?.(outcome.state === 'accepted'
+      ? { kind: 'accepted', revision: outcome.acceptedRevision } : { kind: 'declined' });
   }
 
   function addDiscussion(first: DiscussionOpenedMessageV1, resolved = false, canRestore = false) {
@@ -409,7 +463,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     projected = undefined;
   }
 
-  async function loadDiscussions() {
+  async function loadDiscussions(initial?: DesignEditorMountInput['initialDiscussions']) {
     if (!artifact || loadingPage || !root || input.signal.aborted) return;
     const { ref } = artifact;
     loadingPage = true;
@@ -417,21 +471,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     delete discussionErrors[state];
     render();
     try {
-      const page = DiscussionListResultV1Schema.parse(await input.executeAction('discussion.list', {
-        state, anchorCanvasArtifactId: ref.artifactId, ...(cursors[state] === null ? {} : { cursor: cursors[state] }),
-      }, { signal: observationSignal }));
-      if (!root || input.signal.aborted || page.serverId !== ref.serverId) return;
-      for (const thread of page.discussions) {
-        const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
-        if (canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage) {
-          addDiscussion(thread.firstMessage, thread.archivedAt !== null, thread.capabilities.restore);
-        }
-      }
-      cursors[state] = page.nextCursor;
+      const page = await (initial ?? readDesignCanvasDiscussions(input.executeAction, ref, { state, cursor: cursors[state] }, observationSignal));
+      if (!root || input.signal.aborted || !page) return;
+      for (const thread of page.threads) adoptListedDiscussion(thread);
+      cursors[state] = page.next;
     } catch (error) {
       if (root && !input.signal.aborted) {
-        discussionErrors[state] = errorMessage(error, 'Design discussions could not be read.');
-        input.onStatus(discussionErrors[state]!);
+        const message = await failureText(error, 'Design discussions could not be read.', input.presentFailure, observationSignal);
+        if (root && !observationSignal.aborted) discussionErrors[state] = message;
       }
     } finally {
       loadingPage = false;
@@ -439,6 +486,38 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (state !== discussionState) void loadDiscussions();
         render();
       }
+    }
+  }
+
+  function adoptListedDiscussion(thread: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]) {
+    addDiscussion(thread.first, thread.archived, thread.canRestore);
+    const discussion = discussions.get(thread.first.discussionId);
+    if (!discussion) return;
+    const known = discussion.listedSeq;
+    discussion.listedSeq = Math.max(known ?? 0, thread.messageSeq);
+    // An open thread follows its own messages.
+    if (known === undefined || selectedThread?.discussion.discussionId === thread.first.discussionId) return;
+    const added = Array.from({ length: Math.max(0, thread.messageSeq - known) }, (_, index) => known + 1 + index);
+    if (added.length) void refreshEditedMessages(discussion, added, observationSignal);
+  }
+
+  let readingChanges = false;
+  let changedAgain = false;
+  /** Read the newest page again. Threads that are already here keep what they show. */
+  async function readChangedDiscussions() {
+    if (!artifact || !root || observationSignal.aborted) return;
+    if (readingChanges) { changedAgain = true; return; }
+    readingChanges = true;
+    try {
+      const page = await readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'active', cursor: null }, observationSignal);
+      if (!root || observationSignal.aborted || !page) return;
+      for (const thread of page.threads) adoptListedDiscussion(thread);
+      render();
+    } catch {
+      // The next change, or opening Comments, reads them again.
+    } finally {
+      readingChanges = false;
+      if (changedAgain) { changedAgain = false; void readChangedDiscussions(); }
     }
   }
 
@@ -451,12 +530,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function openThread(discussionId: string) {
-    const { ref } = artifactBasis();
-    const opened = discussions.get(discussionId);
-    if (!opened) return;
-    const discussion = opened;
+    const discussion = discussions.get(discussionId);
+    if (!discussion) return;
     selectedThread = discussion.first.messageRef;
-    input.onProposalThread?.(selectedThread);
+    const { ref } = artifactBasis();
     const lifetime = new AbortController();
     const signal = AbortSignal.any([observationSignal, lifetime.signal]);
     const active = () => root && !signal.aborted && discussions.get(discussionId) === discussion;
@@ -465,7 +542,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let invalidated = false;
     let summaryInvalidated = false;
 
-    async function refresh(readSummary = false) {
+    const refresh = async (readSummary = false) => {
       if (!active()) return;
       summaryInvalidated ||= readSummary;
       if (reading) { invalidated = true; return; }
@@ -511,13 +588,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             selection = { discussionId, afterSeq: newest, throughSeq };
           } else break;
         }
-        for (const message of messages) {
-          const present = discussion.messages.get(message.id)?.row;
-          // A lookup started before a local decision can return its earlier open state.
-          if (present?.docEditProposalDispositionV1 && present.docEditProposalDispositionV1.state !== 'open'
-              && message.docEditProposalDispositionV1?.state === 'open') continue;
-          discussion.messages.set(message.id, projectDesignDiscussionMessage(message));
-        }
+        for (const message of messages) storeReadMessage(discussion, message);
         discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, throughSeq ?? 0);
         if (messages.length) { projectDiscussion(discussion); render(); }
       } catch (error) {
@@ -526,7 +597,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         reading = false;
         if (invalidated) { invalidated = false; void refresh(); }
       }
-    }
+    };
 
     const finish = (subscription: { dispose(): void | Promise<void> }) => {
       void Promise.resolve().then(() => subscription.dispose()).catch(error => {
@@ -538,7 +609,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!sequences) void refresh(true);
         else if (discussion.throughSeq === undefined || sequences.some(seq => seq > discussion.throughSeq!)) void refresh();
         const held = sequences?.filter(seq => discussion.throughSeq !== undefined && seq <= discussion.throughSeq);
-        if (held?.length) void refreshEditedMessages(held);
+        if (held?.length) void refreshEditedMessages(discussion, held, signal);
       }, { signal }).then(subscription => {
         if (active()) dispose = () => finish(subscription);
         else finish(subscription);
@@ -549,23 +620,56 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       void refresh();
     }
     return () => { lifetime.abort(); void dispose?.(); };
+  }
 
-    async function refreshEditedMessages(sequences: readonly number[]) {
-      try {
-        const pages = await Promise.all([...new Set(sequences)].map(async seq => DiscussionReadResultV1Schema.parse(
-          await input.executeAction('discussion.read', { discussionId, afterSeq: seq - 1, throughSeq: seq }, { signal }))));
-        if (!active()) return;
-        for (const page of pages) {
-          if (page.serverId !== ref.serverId || page.discussionId !== discussionId) continue;
-          for (const row of page.messages) discussion.messages.set(row.id, projectDesignDiscussionMessage(row));
-        }
-        projectDiscussion(discussion);
-        render();
-      } catch (error) {
-        if (active()) input.onStatus(errorMessage(error, 'This discussion could not be refreshed.'));
+  function storeReadMessage(discussion: Discussion, message: DiscussionOpenedMessageV1) {
+    const present = discussion.messages.get(message.id)?.row.docEditProposalDispositionV1;
+    // A read begun before the local decision can return the earlier open state.
+    if (present && present.state !== 'open' && message.docEditProposalDispositionV1?.state === 'open') return;
+    discussion.messages.set(message.id, projectDesignDiscussionMessage(message));
+  }
+
+  async function refreshEditedMessages(discussion: Discussion, sequences: readonly number[], signal: AbortSignal) {
+    const { ref } = artifactBasis();
+    const { discussionId } = discussion.first;
+    const active = () => root && !signal.aborted && discussions.get(discussionId) === discussion;
+    try {
+      const pages = await Promise.all([...new Set(sequences)].map(async seq => DiscussionReadResultV1Schema.parse(
+        await input.executeAction('discussion.read', { discussionId, afterSeq: seq - 1, throughSeq: seq }, { signal }))));
+      if (!active()) return;
+      for (const page of pages) {
+        if (page.serverId !== ref.serverId || page.discussionId !== discussionId) continue;
+        for (const row of page.messages) storeReadMessage(discussion, row);
       }
+      projectDiscussion(discussion);
+      render();
+    } catch (error) {
+      if (active()) input.onStatus(errorMessage(error, 'This discussion could not be refreshed.'));
     }
   }
+
+  function refreshInitialProposal() {
+    if (!initialProposal) return;
+    const discussion = discussions.get(initialProposal.discussion.discussionId);
+    const message = discussion?.messages.get(initialProposal.messageId);
+    if (discussion && message) void refreshEditedMessages(discussion, [message.row.seq], observationSignal);
+  }
+
+  async function openInitialProposal(ref: DiscussionOpenedMessageV1['messageRef']) {
+    const { discussion: { discussionId }, messageId } = ref;
+    const discussion = discussions.get(discussionId);
+    if (!discussion) return;
+    if (!discussion.messages.has(messageId)) {
+      const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', { discussionId, messageId }, { signal: observationSignal }));
+      if (!root || observationSignal.aborted || page.serverId !== input.serverId || page.discussionId !== discussionId) return;
+      for (const message of page.messages) storeReadMessage(discussion, message);
+      projectDiscussion(discussion);
+    }
+    initialProposal = ref;
+    reportInitialProposalDisposition(discussion);
+    render();
+  }
+
   function loadMoreDiscussions() { void loadDiscussions(); }
 
   async function changeReaction(discussionId: string, messageId: string, change: DesignReactionChange) {
@@ -626,23 +730,37 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews]
       .map(({ artifactId, ...preview }) => ({ artifactId, ...('cloudDestination' in preview ? { cloudDestination: preview.cloudDestination } : {}) }));
     const previewArtifactIds = previews.map(({ artifactId }) => artifactId);
-    const reviews: LinkReview[] = [];
-    const activeDiscussions = new Map<string, DesignLinkReviewLink>();
-    let cloudFailure: { cause: unknown } | undefined;
-    for (const publication of publications) {
+    type PublicationOutcome =
+      | { kind: 'ok'; entries: { link: DesignLinkReviewLink; comments: DesignLinkReviewComment[]; observedDiscussionId: string | undefined }[] }
+      | { kind: 'cloud_failure'; cause: unknown };
+    const outcomes = await Promise.all(publications.map(async (publication): Promise<PublicationOutcome> => {
       try {
         const { publicShares } = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(
           await input.executeAction('artifact.public_link.list', publication, { signal }));
-        for (const share of publicShares) {
+        if (signal.aborted) return { kind: 'ok', entries: [] };
+        const entries = await Promise.all(publicShares.map(async (share) => {
           const link: DesignLinkReviewLink = { ...publication, shareId: share.id };
           const { comments, discussionId } = await readLinkReviewComments(link, signal);
           const observedDiscussionId = publication.cloudDestination ? undefined : discussionId;
-          if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
-          if (comments.length) reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
-        }
+          return { link, comments, observedDiscussionId };
+        }));
+        return { kind: 'ok', entries };
       } catch (cause) {
         if (!publication.cloudDestination || signal.aborted) throw cause;
-        cloudFailure ??= { cause };
+        return { kind: 'cloud_failure', cause };
+      }
+    }));
+    const reviews: LinkReview[] = [];
+    const activeDiscussions = new Map<string, DesignLinkReviewLink>();
+    let cloudFailure: { cause: unknown } | undefined;
+    for (const outcome of outcomes) {
+      if (outcome.kind === 'cloud_failure') {
+        cloudFailure ??= { cause: outcome.cause };
+        continue;
+      }
+      for (const { link, comments, observedDiscussionId } of outcome.entries) {
+        if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
+        if (comments.length) reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
       }
     }
     return { previewArtifactIds, reviews, activeDiscussions, cloudFailure };
@@ -680,31 +798,39 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string, sequences: readonly number[] | undefined, signal: AbortSignal) {
+  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string | undefined, sequences: readonly number[] | undefined, signal: AbortSignal) {
     try {
       let comments: readonly DesignLinkReviewComment[];
       if (sequences === undefined) {
         // A whole-Discussion invalidation can remove a message, so replace this link's retained comments.
         const review = await readLinkReviewComments(link, signal);
-        if (review.discussionId !== discussionId) return;
+        if (discussionId !== undefined && review.discussionId !== discussionId) return;
         comments = review.comments;
       } else {
         const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
           await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
         const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
         if (!changes.length) return;
-        const retained = linkReview.find(review => review.link.shareId === link.shareId);
+        const retained = linkReview.find(review => pluginJsonValuesEqual(review.link, link));
         const byId = new Map((retained?.comments ?? []).map(comment => [comment.id, comment]));
         for (const comment of changes) byId.set(comment.id, comment);
         comments = [...byId.values()];
       }
       if (!root || signal.aborted) return;
-      linkReview = [...linkReview.filter(review => review.link.shareId !== link.shareId), { link, discussionId, comments }];
+      const currentIndex = linkReview.findIndex(review => pluginJsonValuesEqual(review.link, link));
+      const next = { link, discussionId, comments };
+      linkReview = currentIndex < 0 ? [...linkReview, next]
+        : linkReview.map((review, index) => index === currentIndex ? next : review);
       projected = undefined;
       render();
     } catch (error) {
-      if (root && !signal.aborted) input.onStatus(errorMessage(error, 'Comments on the preview link could not be refreshed.'));
+      if (root && !signal.aborted) await presentActionFailure(error, 'Comments on the preview link could not be refreshed.');
     }
+  }
+  function refreshChangedLinkReview({ artifactId, shareId, cloudDestination }: DesignLinkReviewLink) {
+    const target = { artifactId, shareId, ...(cloudDestination ? { cloudDestination } : {}) };
+    const review = linkReview.find(({ link }) => pluginJsonValuesEqual(link, target));
+    if (review) void refreshLinkReviewComments(review.link, review.discussionId, undefined, observationSignal);
   }
   async function loadPreviousLinkReviewsPage(append: boolean) {
     const fetchHistory = input.fetchPublicReviewDiscussions;
@@ -713,20 +839,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     previousLinkReviewError = null;
     render();
     try {
-      const nextEntries: DesignLinkReviewHistoryEntry[] = [];
       const nextCursors = append ? new Map(previousLinkReviewNextByArtifact) : new Map<string, string | null>();
-      for (const previewArtifactId of previousLinkReviewArtifactIds) {
+      const targets = previousLinkReviewArtifactIds.flatMap((previewArtifactId) => {
         const after = append ? (previousLinkReviewNextByArtifact.get(previewArtifactId) ?? undefined) : undefined;
-        if (append && !after) continue;
-        const page = await loadDesignStudioPreviousLinkReviews({
+        return append && !after ? [] : [{ previewArtifactId, after }];
+      });
+      const pages = await Promise.all(targets.map(async ({ previewArtifactId, after }) => ({
+        previewArtifactId,
+        page: await loadDesignStudioPreviousLinkReviews({
           artifactId: previewArtifactId,
           activeDiscussionIds: previousLinkReviewActiveIds,
           fetchHistory: (query) => fetchHistory(query, { signal: observationSignal }),
           executeAction: input.executeAction,
           signal: observationSignal,
           ...(after ? { after } : {}),
-        });
-        if (!root || input.signal.aborted) return;
+        }),
+      })));
+      if (!root || input.signal.aborted) return;
+      const nextEntries: DesignLinkReviewHistoryEntry[] = [];
+      for (const { previewArtifactId, page } of pages) {
         nextEntries.push(...page.entries);
         nextCursors.set(previewArtifactId, page.next);
       }
@@ -780,14 +911,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   async function presentActionFailure(error: unknown, fallback: string) {
     if (!root || input.signal.aborted) return;
-    const presented = isPluginError(error)
-      ? await input.presentFailure?.(error, input.signal).catch(() => undefined)
-      : undefined;
-    const message = presented ?? errorMessage(error, fallback);
+    const message = await failureText(error, fallback, input.presentFailure, input.signal);
     if (root && !input.signal.aborted) input.onStatus(message);
     return message;
   }
-  let preparedComment: { key: string; action: ReturnType<typeof prepareCanvasDiscussionMutationV1> } | undefined;
+  let preparedComment: { key: string; action: ReturnType<typeof prepareDesignComment> } | undefined;
   let preparedLinkReply: { key: string; action: JsonValue } | undefined;
   function clearPreparedComment() { preparedComment = undefined; preparedLinkReply = undefined; }
   async function replyOnLink(parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<DesignCommentSubmissionResult | undefined> {
@@ -815,7 +943,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       preparedLinkReply = undefined;
       input.onStatus('');
-      openLinkReview();
+      refreshChangedLinkReview(parent);
       return { accepted: true };
     } catch (error) {
       await presentActionFailure(error, 'The reply was not posted.');
@@ -829,7 +957,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     void input.executeAction(change === 'delete' ? 'artifact.public_link.comments.delete' : 'artifact.public_link.comments.set_hidden',
       change === 'delete' ? target : { ...target, hidden: change === 'hide' }, options).then(result => {
       if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
-      openLinkReview();
+      refreshChangedLinkReview(parent);
     }).catch((error: unknown) => {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment could not be changed.');
     });
@@ -866,7 +994,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (discussion) discussion.resolved = true;
     if (selectedThread?.discussion.discussionId === discussionId) {
       selectedThread = undefined;
-      input.onProposalThread?.(null);
     }
     projected = undefined;
     render();
@@ -916,44 +1043,45 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** A layer of a frame, pinned to the exact revision it was seen at (`CanvasNodeRefV1`). */
-  function nodeRef(target: Readonly<{ frameId: string; nodeId: string }>) {
-    const { ref, revision } = artifactBasis();
-    const frame = work.frames[target.frameId];
-    return {
-      v: 1, ref, baseRevision: revision, frameId: target.frameId, frameRevision: frame?.frameRevision ?? 1, nodeId: target.nodeId,
-      ...(frame?.viewportId ? { viewportId: frame.viewportId } : {}), ...(frame?.modeId ? { modeId: frame.modeId } : {}),
-    };
+  function nodeRef(target: Readonly<{ frameId: string; nodeId: string }>): CanvasNodeRefV1 {
+    return designCanvasNodeRef(work, artifactBasis(), target);
   }
-  function applyPostedMessage(result: unknown) {
-    const post = DiscussionPostResultV1Schema.parse(result);
+  function applyPostedMessage(post: ReturnType<typeof DiscussionPostResultV1Schema.parse>) {
     if (post.serverId !== input.serverId) return;
     const discussion = discussions.get(post.message.discussionId);
-    if (!discussion) return;
+    if (!discussion) return post.message.messageRef;
     discussion.messages.set(post.message.id, projectDesignDiscussionMessage(post.message));
     // Only extend a covered window when the acknowledgement is the next sequence.
     if (discussion.throughSeq !== undefined && post.message.seq === discussion.throughSeq + 1) discussion.throughSeq = post.message.seq;
     projectDiscussion(discussion);
+    return post.message.messageRef;
   }
+  function applyProposalResult(result: unknown) {
+    const receipt = DesignProposalDiscussionReceiptSchema.parse(result);
+    if ('firstMessage' in receipt) {
+      if (receipt.serverId !== input.serverId) return;
+      const { firstMessage } = receipt;
+      addDiscussion(firstMessage);
+      return firstMessage.messageRef;
+    }
+    return applyPostedMessage(receipt);
+  }
+
   async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) {
     try {
       const key = JSON.stringify([target, parent, draft]);
-      if (preparedComment?.key !== key) preparedComment = { key, action: prepareCanvasDiscussionMutationV1({
-        target: nodeRef(target), localId: globalThis.crypto.randomUUID(),
-        content: { v: 1, parts: buildDesignCommentParts(draft) },
-        ...(parent ? { parentMessageRef: parent } : {}),
-      }, input.serverId) };
-      const { action } = preparedComment;
-      const result = await input.executeAction(action.actionId, projectNativeJsonValueForTransport(action.input), options);
+      if (preparedComment?.key !== key) preparedComment = { key, action: prepareDesignComment(nodeRef(target), draft, parent, input.serverId) };
+      const posted = await postDesignComment(input.executeAction, preparedComment.action, parent, options);
       if (!root || input.signal.aborted) return;
-      if (isPluginActionApprovalRequestCreated(result)) {
+      if (posted.kind === 'approval') {
         input.onStatus('Approve the request to post this comment.');
         return;
       }
-      const created = parent ? undefined : DiscussionCreateResultV1Schema.parse(result);
+      const created = posted.kind === 'thread' ? posted.created : undefined;
       if (created) {
         if (created.serverId !== input.serverId) return;
         addDiscussion(created.firstMessage);
-      } else applyPostedMessage(result);
+      } else if (posted.kind === 'reply') applyPostedMessage(posted.post);
       preparedComment = undefined;
       input.onStatus('');
       render();
@@ -962,22 +1090,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await presentActionFailure(error, 'The comment was not posted.');
     }
   }
-  async function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>, selection?: Readonly<Record<string, JsonValue>>) {
-    const saved = await savedWork().catch((error: unknown) => {
+  const refinementRecord = { kind: 'design-work', id: recordId };
+
+  async function existingRefinementSession() {
+    const result = SideChatListResultSchema.parse(await input.executeAction(SIDE_CHAT_ACTION_IDS.list, {
+      serverId: input.serverId, record: refinementRecord,
+    }, { signal: observationSignal }));
+    if (result.status !== 'ready' || !('sessions' in result)) throw new Error('The previous Side Chats could not be read.');
+    return result.sessions[0];
+  }
+
+  async function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>,
+    { pinWork = false, selection }: { pinWork?: boolean; selection?: Readonly<Record<string, JsonValue>> } = {}) {
+    const saved = pinWork ? undefined : await savedWork().catch((error: unknown) => {
       if (error instanceof Error && isPluginError(error.cause)) throw error.cause;
       throw error;
     });
-    if (!saved) return;
-    const basis = saved.basis;
+    if (!pinWork && !saved) return;
     const frameId = selection?.frameId;
-    const frame = typeof frameId === 'string' ? saved.work.frames[frameId] : undefined;
+    const frame = typeof frameId === 'string' ? saved?.work.frames[frameId] : undefined;
     if (selection && !frame) throw new Error('The selected frame is no longer in the Work.');
-    const selected = selection && frame ? { ...basis, ...selection, expectedFrameRevision: frame.frameRevision } : undefined;
-    const contextDetail = { ...basis, ...(projectKey ? { projectKey } : {}), ...detail,
+    const selected = selection && frame ? { ...saved?.basis, ...selection, expectedFrameRevision: frame.frameRevision } : undefined;
+    const contextDetail = { ...saved?.basis, ...(projectKey ? { projectKey } : {}), ...detail,
       ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
     };
     const revisionLabel = artifact ? `revision ${artifact.revision.bodyVersion}` : repo ? `checkout ${repo.basis.manifestHash}` : '';
-    return input.hostApi?.openSideChat({ kind: 'seed', seed: {
+    const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', ...(pinWork ? { record: refinementRecord } : {}), seed: {
       prompt,
       ...(selected ? { attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value: {
         value: selected,
@@ -985,21 +1123,44 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         presentation: { label: 'Design selection', icon: 'preview' },
       } }] } : {}),
       currentUiContext: {
-        navigation: { area: 'design', screen: 'work', title: `${title.trim() || 'Design'} · ${revisionLabel}`, presentation: 'screen' },
+        navigation: { area: 'design', screen: 'work', presentation: 'screen' as const,
+          ...(!pinWork ? { title: `${title.trim() || 'Design'} · ${revisionLabel}` } : {}) },
         entity: { kind: 'design-work', label: title.trim() || 'Design', reference: workRef },
         detail: contextDetail,
         commands: [],
       },
-    } });
+    } };
+    return pinWork ? input.hostApi?.openSideChat(request, { signal: observationSignal }) : input.hostApi?.openSideChat(request);
+  }
+
+  function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+    return openAgent(prompt, {
+      target, selection: [target.nodeId], ...(parentMessageRef ? { parentMessageRef } : {}),
+      guidance: 'Use the published “Propose a change” command. If unavailable, use proposals/create on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.',
+    }, { pinWork: true });
+  }
+
+  async function tellAgent(target: { frameId: string; nodeId: string }, note: string): Promise<DesignCommentSubmissionResult | undefined> {
+    if (input.signal.aborted) return;
+    try {
+      const handoff = await tellDesignAgent(input.executeAction, { serverId: input.serverId,
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}), title, work, target: nodeRef(target), note }, options);
+      if (!root || input.signal.aborted) return;
+      input.onStatus(handoff.outcome);
+      return { accepted: handoff.delivered && handoff.sendResult !== undefined, handoff };
+    } catch (error) {
+      await presentActionFailure(error, 'The feedback was not sent.');
+      return { accepted: false };
+    }
   }
 
   async function askAgent(target: { frameId: string; nodeId: string }, draft: DesignCommentInput, parent: unknown): Promise<DesignCommentSubmissionResult | undefined> {
     if (!input.hostApi || !root || input.signal.aborted) return;
-    const text = designCommentInputText(draft);
+    const text = designCommentInputText(draft).trim();
     if (isDesignLinkReviewParent(parent)) {
       try {
         const linkThread = projected?.comments.find(entry => entry.source === 'link' && entry.parent === parent);
-        await openAgent(text.trim() || 'Please look at this guest review comment.', {
+        await openAgent(text || 'Please look at this guest review comment.', {
           target: nodeRef(target),
           untrustedLinkReview: {
             artifactId: parent.artifactId,
@@ -1018,13 +1179,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return undefined;
     }
-    const hasDraft = buildDesignCommentParts(draft).length > 0;
-    const created = !parent && hasDraft ? await comment(target, draft, null) : undefined;
-    const committedParent = DiscussionMessageRefV1Schema.safeParse(parent ?? created?.messageRef);
-    const result = { accepted: false, ...(created?.threadId ? { threadId: created.threadId } : {}) };
+    const committedParent = DiscussionMessageRefV1Schema.safeParse(parent);
+    if (!committedParent.success) return text ? tellAgent(target, text) : { accepted: false };
+    const result = { accepted: false };
     if (committedParent.success && root && !input.signal.aborted) {
       try {
-        await openAgent(parent && text ? text : 'Please look at this Design comment.', {
+        await openAgent(text || 'Please look at this Design comment.', {
           target: nodeRef(target), parentMessageRef: committedParent.data,
         });
         result.accepted = Boolean(root && !input.signal.aborted);
@@ -1035,28 +1195,38 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return result;
   }
 
-  function mix(parts: readonly DesignMixPart[], prompt: string) {
-    const { ref, revision } = artifactBasis();
-    const pinned = { ref, revision };
-    if (input.applyMix) {
-      void input.applyMix(work, pinned, parts, prompt).catch(error => input.onStatus(error instanceof Error ? error.message : 'The Design mix could not be applied.'));
-      return;
+  async function askForAnotherChange(proposal: DesignProposalReviewItem, text: string): Promise<DesignCommentSubmissionResult | undefined> {
+    const host = input.hostApi;
+    const nodeId = work.frames[proposal.frameId]?.layerTree.roots[0];
+    if (!host || !nodeId || observationSignal.aborted) return;
+    let handoff: ReturnType<typeof readDesignHandoff>;
+    try {
+      if (!proposal.producerSessionId) {
+        const target = nodeRef({ frameId: proposal.frameId, nodeId });
+        await openRefinementDraft(text, target, proposal.ref);
+        return { accepted: Boolean(root && !observationSignal.aborted) };
+      }
+      handoff = readDesignHandoff(await input.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+        v: 1,
+        sessionChoice: { kind: 'existing', session: { selector: 'sessions',
+          addresses: [{ serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId }] } },
+        delivery: 'send',
+        input: { text },
+        idempotencyKey: `design-refinement:${globalThis.crypto.randomUUID()}`,
+      }, { signal: observationSignal }));
+    } catch (error) {
+      await presentActionFailure(error, 'The request could not be sent.');
+      return { accepted: false };
     }
-    const applied = designMixApplyInput(work, pinned, parts, prompt, {
-      ...(selectedThread ? { proposal: { parentMessageRef: selectedThread, localId: globalThis.crypto.randomUUID() } } : {}),
-    });
-    if (!applied) {
-      input.onStatus('Pick parts from at least two variants to mix them.');
-      return;
+    const accepted = handoff.delivered && handoff.sendResult !== undefined;
+    if (accepted && handoff.session && root && !observationSignal.aborted) {
+      try {
+        await host.openSideChat({ kind: 'existing', ...handoff.session, record: refinementRecord }, { signal: observationSignal });
+      } catch (error) {
+        await presentActionFailure(error, 'The request was sent, but Side Chat could not be opened.');
+      }
     }
-    enqueue(async (_snapshot, refuse) => {
-      const result = await input.executeAction(DESIGN_ACTION_IDS.mixApply, applied as unknown as JsonValue, options);
-      if (!root || input.signal.aborted || awaitingApproval(result, 'mix', 'applying', refuse)) return;
-      if (isRecord(result) && result.kind === 'proposed') {
-        applyPostedMessage(result.result);
-        input.onStatus('The mix was proposed in the Design discussion.');
-      } else await reopen();
-    });
+    return { accepted, handoff };
   }
 
   function decideProposal(proposalRef: unknown, decision: 'accept' | 'decline') {
@@ -1069,13 +1239,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const discussion = discussions.get(proposalRef.discussion.discussionId);
       const message = discussion?.messages.get(proposalRef.messageId);
       if (!discussion || !message) return docEditProposalDispositionV1;
-      discussion.messages.set(message.row.id, { ...message, row: { ...message.row, docEditProposalDispositionV1 } });
+      discussion.messages.set(message.row.id, projectDesignDiscussionMessage({ ...message.row, docEditProposalDispositionV1 }));
       projectDiscussion(discussion);
       return docEditProposalDispositionV1;
     }
     if (decision === 'accept') enqueue(async (_snapshot, refuse) => {
       const disposition = await applyDecision(refuse);
-      if (disposition?.state === 'accepted') await reopen();
+      if (disposition?.state === 'accepted') await adoptMutation({ revision: disposition.acceptedRevision }, 'proposal');
     });
     else void applyDecision().then(disposition => { if (disposition) render(); }).catch(error => {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The proposal could not be decided.');
@@ -1179,11 +1349,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
-  /** Take one scene write's result: the saved Work of a checkout, or an Artifact Work reopened with what landed. */
-  async function adoptMutation(result: unknown, what: string, refuse: RefuseSave) {
-    const waiting = awaitingApproval(result, what, 'adding', refuse);
-    if (!repo) await reopen();
-    else if (!waiting) acceptMutation(result);
+  /** Adopt the saved checkout or the exact Artifact receipt before an optional scene reload. */
+  async function adoptMutation(result: unknown, what?: string, refresh?: boolean | { frameId: string; frameRevision: number }, refuse?: RefuseSave) {
+    if (what && awaitingApproval(result, what, 'adding', refuse)) {
+      if (!repo && refresh !== false) await reopen();
+      return false;
+    }
+    if (repo) {
+      acceptRepoMutation(result);
+      return true;
+    }
+    const revision = readRevision(result);
+    artifactBasis().revision = revision;
+    if (root && !input.signal.aborted) await input.onSavedRevision?.(revision);
+    if (refresh ?? what) await reopen(undefined, typeof refresh === 'object' ? refresh : undefined, revision);
+    return true;
   }
 
   function mutationBasis(): Record<string, JsonValue> {
@@ -1195,14 +1375,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { ref, expectedRevision: revision };
   }
 
-  function acceptMutation(result: unknown) {
-    if (!repo) {
-      artifactBasis().revision = readRevision(result);
-      return;
-    }
+  function acceptRepoSave(basis: DesignRepoSaveBasis, workspaceFileWrite: unknown) {
+    if (!repo) return;
+    const receipt = DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(workspaceFileWrite).data;
+    if (receipt || basis.manifestHash !== repo.basis.manifestHash) repo.revision = receipt?.hash;
+    repo.basis = basis;
+  }
+
+  function acceptRepoMutation(result: unknown) {
+    if (!repo) return;
     if (!isRecord(result)) throw new Error('The saved Design work could not be read.');
     const next = DesignWorkV1Schema.parse(result.work);
-    repo.basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+    acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
     committed = next;
   }
 
@@ -1213,7 +1397,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       nodes: { ...snapshot.nodes, [pageId]: { kind: 'screen', title: `Page ${snapshot.roots.length + 1}`, children: [] } },
     }, options);
     if (awaitingApproval(result, 'page', 'adding', refuse)) return null;
-    acceptMutation(result);
+    await adoptMutation(result);
     return pageId;
   }
 
@@ -1239,25 +1423,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...mutationBasis(), frame: { frameId, layerTree: layerTree ?? { roots: [], nodes: {} }, stylesheet: '', styles: {} },
         title: `Frame ${Object.keys(snapshot.frames).length + 1}`, parentId,
       } as unknown as JsonValue, options);
-      await adoptMutation(result, 'frame', refuse);
+      await adoptMutation(result, 'frame', undefined, refuse);
     }).then(() => (work.frames[frameId] ? frameId : undefined));
   }
 
   function addViewport() {
-    enqueue(async (snapshot, refuse) => {
-      // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
-      const viewports = designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] });
-      const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      await adoptMutation(result, 'viewport', refuse);
-    });
+    // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
+    updateViewports(snapshot => designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] }));
   }
 
   /**
    * Read each placed System through the Library Action and refresh it when the host signals a revision change.
    * Keep the observation scoped to the current Work's placements.
    */
-  const libraries = new Map<string, DesignLibrarySnapshot>();
-  const libraryReads = new Map<string, Promise<DesignLibrarySnapshot>>();
+  type OpenedLibrary = DesignLibrarySnapshot & DesignLibraryContents;
+  const libraries = new Map<string, OpenedLibrary>();
+  const libraryReads = new Map<string, Promise<OpenedLibrary>>();
   const libraryWatches = new Map<string, AbortController>();
   let libraryBasis: DesignWorkV1 | undefined;
   let libraryPlacements: readonly DesignLibraryPlacement[] = [];
@@ -1314,13 +1495,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function swapTargetsForSystem(systemId: string) {
     const library = libraries.get(systemId);
-    if (!library) return [];
-    return library.blocks.map((block) => ({
-      systemId,
-      blockId: block.id,
-      title: block.title,
-      ...(block.category ? { category: block.category } : {}),
-    }));
+    if (!library) return;
+    return {
+      targets: library.blocks.map(block => ({
+        systemId,
+        blockId: block.id,
+        title: block.title,
+        ...(block.category ? { category: block.category } : {}),
+      })),
+      readPreviews: library.readPreviews,
+    };
   }
 
   function refreshLibraryPlacement(
@@ -1349,7 +1533,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(result) || typeof result.frameRevision !== 'number') {
         throw new Error('The library block change could not be read.');
       }
-      acceptMutation(result);
+      await adoptMutation(result);
       const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
       await reopen();
       if (committed?.frames[placement.frameId]?.frameRevision !== result.frameRevision) return;
@@ -1417,13 +1601,52 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { blocks: result.blocks.map(readLibraryBlock).filter(block => block !== undefined) };
   }
 
-  function readLibrary(artifactId: string): Promise<DesignLibrarySnapshot> {
+  function openLibrary(artifactId: string, blocks: DesignLibrarySnapshot['blocks'], revision: ArtifactRevisionV1): OpenedLibrary {
+    let document: ReturnType<typeof readDesignSystemDocument> | undefined;
+    const previews = new Map<number | '100%', Promise<ReadonlyMap<string, ReactNode>>>();
+    function readDocument() {
+      if (document) return document;
+      const binary = input.binary?.read && input.binary.releaseRead
+        ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
+        : undefined;
+      document = readDesignSystemDocument(input.executeAction, binary, artifactId, { revision, includeAssets: true }, options).catch(error => {
+        document = undefined;
+        throw error;
+      });
+      return document;
+    }
+    return {
+      blocks,
+      bodyVersion: revision.bodyVersion,
+      readPreviews(height) {
+        const previous = previews.get(height);
+        if (previous) return previous;
+        const projection = readDocument().then(opened =>
+          new Map(designLibraryPreviews(opened, height).map(row => [row.id, row.preview])),
+        ).catch(error => {
+          previews.delete(height);
+          throw error;
+        });
+        previews.set(height, projection);
+        return projection;
+      },
+      async readImages() {
+        const opened = await readDocument();
+        const resolve = designImageResolver(() => opened.media?.assets);
+        return [...opened.media?.assets.values() ?? []].filter(asset => DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime))
+          .map(asset => ({ assetId: asset.assetId, title: opened.system.assetRoles?.[asset.assetId]?.label ?? asset.assetId,
+            preview: <img src={resolve(asset.assetId) ?? undefined} alt="" /> }));
+      },
+    };
+  }
+
+  function readLibrary(artifactId: string): Promise<OpenedLibrary> {
     const pending = libraryReads.get(artifactId);
     if (pending) return pending;
     const read = input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, {
       ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false,
     }, options).then(result => {
-      const snapshot = readLibrarySnapshot(result);
+      const snapshot = openLibrary(artifactId, readLibrarySnapshot(result).blocks, readRevision(result));
       if (libraryReads.get(artifactId) === read) libraries.set(artifactId, snapshot);
       return libraries.get(artifactId) ?? snapshot;
     }).catch(error => {
@@ -1463,7 +1686,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, options);
       if (awaitingApproval(result, 'library update', 'adding', refuse)) return;
       const frames = readLayerHistorySteps(result);
-      acceptMutation(result);
+      await adoptMutation(result);
       await reopen();
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
@@ -1482,41 +1705,80 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       entry ? { label: 'Undo', run: async () => { await replay('undo', entry); } } : undefined);
   }
 
-  /** Every page of readable Systems, ordered with the attached Project and personal library first. */
-  async function listLibrarySystems(signal: AbortSignal) {
-    const rows: DesignCatalogRow[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = readDesignCatalogPage('system', await listDesignArtifacts(input.executeAction, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-        cursor ? { cursor } : {}, { signal }), 'Your design systems could not be listed.');
-      rows.push(...page.rows);
-      cursor = page.cursor;
-    } while (cursor);
-    return rows;
-  }
-
-  async function libraryCatalog(signal: AbortSignal) {
-    const [rows, projectSystemId] = await Promise.all([
-      listLibrarySystems(signal),
-      input.readProjectLibrary?.(signal),
-    ]);
-    const attached = rows.find(row => row.id === projectSystemId);
-    const personal = rows.find(row => row.personalLibrary);
-    const toEntry = (row: DesignCatalogRow) => ({
+  function describeLibrary(row: DesignCatalogRow, projectSystemId?: string) {
+    const attached = row.id === projectSystemId;
+    return {
       destination: {
         artifactId: row.id,
         title: row.title,
-        ...(row === attached ? { context: 'Project library' }
+        ...(attached ? { context: 'Project library' }
           : row.team ? { context: 'Shared with Team' } : row.projectKey ? { context: 'Linked to a Project' } : {}),
       },
       writable: row.writable,
       personal: row.personalLibrary,
-      attached: row === attached,
-    });
-    const catalog = rows.filter(row => row !== attached && row !== personal).map(toEntry);
-    if (personal && personal !== attached) catalog.unshift(toEntry(personal));
-    if (attached) catalog.unshift(toEntry(attached));
-    return catalog;
+      attached,
+    };
+  }
+
+  const libraryListFailure = 'Your design systems could not be listed.';
+  async function listLibraryPage(signal: AbortSignal, cursor?: string, limit?: number) {
+    return readDesignCatalogPage('system', await listDesignArtifacts(input.executeAction, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+      { ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit }) }, { signal }), libraryListFailure);
+  }
+
+  function orderDefaultLibraries(rows: readonly DesignCatalogRow[], projectSystemId?: string) {
+    const attached = rows.find(row => row.id === projectSystemId);
+    const personal = rows.find(row => row.personalLibrary);
+    const ordered = rows.filter(row => row !== attached && row !== personal);
+    if (personal && personal !== attached) ordered.unshift(personal);
+    if (attached) ordered.unshift(attached);
+    return ordered;
+  }
+
+  async function listLibrarySystems(signal: AbortSignal, defaultFound?: (row: DesignCatalogRow) => boolean) {
+    const rows: DesignCatalogRow[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await listLibraryPage(signal, cursor, defaultFound ? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 : undefined);
+      rows.push(...page.rows);
+      cursor = page.cursor;
+      if (defaultFound && page.rows.some(defaultFound)) break;
+    } while (cursor);
+    return { rows, cursor };
+  }
+
+  async function libraryCatalog(signal: AbortSignal) {
+    const [{ rows }, projectSystemId] = await Promise.all([listLibrarySystems(signal), input.readProjectLibrary?.(signal)]);
+    return orderDefaultLibraries(rows, projectSystemId).map(row => describeLibrary(row, projectSystemId));
+  }
+
+  async function openLibraryDestinations(signal: AbortSignal): Promise<DesignLibraryDestinationPage> {
+    const projectSystemId = await input.readProjectLibrary?.(signal);
+    function destinationPage(rows: readonly DesignCatalogRow[], next?: DesignLibraryDestinationPage['next']): DesignLibraryDestinationPage {
+      return {
+        destinations: rows.map(row => describeLibrary(row, projectSystemId).destination),
+        ...(next ? { next } : {}),
+      };
+    }
+    const nextPage = (cursor?: string, exclude?: string) => async (request: AbortSignal): Promise<DesignLibraryDestinationPage> => {
+      const page = await listLibraryPage(request, cursor, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
+      return destinationPage(page.rows.filter(row => row.id !== exclude), page.cursor ? nextPage(page.cursor, exclude) : undefined);
+    };
+    if (projectSystemId) {
+      // Exact header lookup keeps the attached System independent of inventory position.
+      const listed = await input.executeAction('artifact.list', { artifactIds: [projectSystemId] }, { signal }).catch(error => {
+        if (!isPluginError(error) || error.code !== 'content_unavailable') throw error;
+        return { items: [] };
+      });
+      const items = isRecord(listed) && Array.isArray(listed.items)
+        ? listed.items.filter(item => isRecord(item) && isRecord(item.header) && item.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
+        : undefined;
+      const attached = readDesignCatalogPage('system', { items }, libraryListFailure).rows.find(row => row.id === projectSystemId);
+      if (attached) return destinationPage([attached], nextPage(undefined, attached.id));
+    }
+    // Personal membership is private header metadata and cannot be selected by title.
+    const { rows, cursor } = await listLibrarySystems(signal, row => row.personalLibrary === true || row.id === projectSystemId);
+    return destinationPage(orderDefaultLibraries(rows, projectSystemId), cursor ? nextPage(cursor) : undefined);
   }
 
   /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
@@ -1557,7 +1819,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (libraryId && !artifactId) folderWarning = await fileDesignArtifact(folderHost, folderId, libraryId, input.signal);
       const block = readLibraryBlock(result.block);
       if (libraryId && block && !request.forkFromId) {
-        const snapshot = { blocks: [...blocks, block] };
+        const snapshot = openLibrary(libraryId, [...blocks, block], readRevision(result));
         libraryReads.set(libraryId, Promise.resolve(snapshot));
         libraries.set(libraryId, snapshot);
         libraryBasis = undefined;
@@ -1568,31 +1830,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.onStatus(folderWarning ? `${saved} ${folderWarning}` : saved);
   }
 
-  async function readBlockPreviews(systemId: string, height: number | '100%' = 48) {
-    const binary = input.binary?.read && input.binary.releaseRead
-      ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
-      : undefined;
-    const opened = await readDesignSystemDocument(input.executeAction, binary, systemId, { includeAssets: true }, options);
-    return designLibraryPreviews(opened, height);
-  }
-
   const libraryInsert = {
-    async destinations(signal: AbortSignal) {
-      return (await libraryCatalog(signal)).map(row => row.destination);
-    },
-    async blocks(destination: DesignLibraryDestination) {
-      return destination.artifactId ? (await readLibrary(destination.artifactId)).blocks : [];
-    },
-    async onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>) {
+    destinations: openLibraryDestinations,
+    open: readLibrary,
+    async onInsert(target: DesignLayerInsertTarget, block: DesignLibraryInsertItem) {
       let landed = false;
       await enqueue(async (_snapshot, refuse) => {
-        const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.insert, {
-          ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null, blockId: block.blockId,
+        const image = 'assetId' in block;
+        const result = await input.executeAction(image ? DESIGN_BLOCK_ACTION_IDS.insertImage : DESIGN_BLOCK_ACTION_IDS.insert, {
+          ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null,
+          ...(image ? { assetId: block.assetId, alt: block.alt } : { blockId: block.blockId }),
           systemRef: { serverId: input.serverId, artifactId: block.systemId },
         }, options);
         if (awaitingApproval(result, 'library block', 'adding', refuse)) return;
         if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error('The library block could not be inserted.');
-        acceptMutation(result);
+        await adoptMutation(result);
         const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
         await reopen();
         if (committed?.frames[target.frameId]?.frameRevision === result.frameRevision) {
@@ -1646,7 +1898,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, options);
       const waiting = awaitingApproval(result, 'template', 'adding', refuse);
       if (!waiting) {
-        acceptMutation(result);
+        await adoptMutation(result);
         if (isRecord(result) && Array.isArray(result.frameIds) && typeof result.frameIds[0] === 'string') frameId = result.frameIds[0];
       }
       if (!repo) await reopen();
@@ -1689,7 +1941,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
           }, options);
           if (awaitingApproval(result, 'design', 'adding', refuse)) return;
-          acceptMutation(result);
+          await adoptMutation(result);
           if (committed) {
             work = committed;
             title = request.title;
@@ -1704,24 +1956,37 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     const { ref, revision } = artifactBasis();
-    try {
-      const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
-        ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
-        ...(request.output ? { output: request.output } : {}),
-        ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
-        ...(projectKey ? { projectKey } : {}),
-      }, options);
-      if (awaitingApproval(result, 'design')) return;
-      const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
-      const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
-      if (typeof created !== 'string') throw new Error('The new design could not be opened.');
-      if (request.output === 'per-row' && works.length > 1) {
-        if (root && !input.signal.aborted) input.onStatus(`Created ${works.length} designs.`);
-      } else if (input.onCreatedWork) await input.onCreatedWork(created);
-      else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
-    } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
+    const sourceProjectKey = projectKey;
+    // The failed rows belong to the Work revision that produced the successful rows.
+    async function apply(request: DesignFillCreateRequest, retry = false) {
+      try {
+        const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
+          ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
+          ...(request.output ? { output: request.output } : {}),
+          ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
+          ...(sourceProjectKey ? { projectKey: sourceProjectKey } : {}),
+        }, options);
+        if (awaitingApproval(result, 'design')) return;
+        if (request.output === 'per-row' && isRecord(result) && 'outcomes' in result) {
+          const outcomes = DesignBulkRowOutcomesSchema.parse(result.outcomes);
+          if (retry || outcomes.some(outcome => outcome.status !== 'created')) return outcomes;
+        }
+        const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
+        const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
+        if (typeof created !== 'string') throw new Error('The new design could not be opened.');
+        if (request.output === 'per-row' && works.length > 1) {
+          if (root && !input.signal.aborted) input.onStatus(`Created ${works.length} designs.`);
+        } else if (input.onCreatedWork) await input.onCreatedWork(created);
+        else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
+      } catch (error) {
+        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
+        if (retry) {
+          return request.rows.map((row, rowIndex) => settleDesignBulkWriteFailure(rowIndex, row.title ?? request.title, error));
+        }
+      }
     }
+    const outcomes = await apply(request);
+    if (outcomes) return { outcomes, retry: (rows: DesignFillCreateRequest) => apply(rows, true) };
   }
   async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {
     await enqueue(async (snapshot, refuse) => {
@@ -1733,7 +1998,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
         ...mutationBasis(), frame: scene, viewport, title: viewport.name, parentId,
       }, options);
-      if (!awaitingApproval(result, 'format', 'adding', refuse)) acceptMutation(result);
+      if (!awaitingApproval(result, 'format', 'adding', refuse)) await adoptMutation(result);
       if (!repo) await reopen();
     });
   }
@@ -1776,7 +2041,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!placement) return;
     let imported: Awaited<ReturnType<typeof importDesignFigmaFile>>;
     try {
-      input.onStatus('Importing Figma…');
+      input.onStatus('Importing Figma…', undefined, true);
       const { projectKey, projectSourceId } = placement;
       imported = await importDesignFigmaFile(input.executeAction, file,
         { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, options);
@@ -1863,10 +2128,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }));
     const issues = scenes.flatMap(({ addressed, check }) => check.issues.map(issue => ({ issue, viewportId: addressed.viewportId })));
     if (scenes.some(({ check }) => check.summary.errors > 0)) return issues;
-    const captures = [];
-    for (const { addressed, check, altText } of scenes) {
-      captures.push({ result: await captureImage(addressed, filledValues), altText, designChecks: check.issues });
-    }
+    const captures = await Promise.all(scenes.map(async ({ addressed, check, altText }) => ({
+      result: await captureImage(addressed, filledValues),
+      altText,
+      designReport: check,
+    })));
     const launch = designSocialLaunch(captures, input.socialDraftText);
     if (!launch) throw new Error('The saved image could not be attached.');
     await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
@@ -1947,7 +2213,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             outcome = { kind: 'approval' };
             return;
           }
-          readRevision(result);
+          await adoptMutation(result);
           outcome = { kind: 'restored' };
         } catch (error) {
           refuse(error);
@@ -1993,157 +2259,199 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       projected = {
         comments: [...projection.flatMap(item => item.thread ? [item.thread] : []),
           ...linkReview.flatMap(review => projectDesignLinkReview(review.comments, review.link, work, review.discussionId))],
-        proposals: projection.flatMap(item => item.proposals),
+        proposals: projection.flatMap(item => item.proposals).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0)),
       };
     }
-    const body = (
+    const keepImproving = artifact && !input.frozenPreview && input.sessionId && listSessionPanelEngines
+      ? { setup: setupDetailsImprove, listEngines: listSessionPanelEngines, watchReconnect: watchPanelReconnect } : undefined;
+    const onRefine = input.onRefine && artifact ? input.onRefine.bind(undefined, artifact.revision) : undefined;
+    const discussionProjection = projected;
+    const appearance = input.appearanceSource?.current();
+    const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
-        <DesignMixDraftObserver.Provider value={input.onMixDraft ?? null}>
-          <DesignCanvasEditor
-            work={displayWork}
-            useLinkedPhotoHotlinks={!input.frozenPreview}
-            repoTokenModes={repoTokenModes}
-            {...input.editorOptions}
-            {...(input.onImplement ? { onImplement: implementFrame } : {})}
-            {...(input.appearance ? { appearance: input.appearance } : {})}
-            title={title}
-            {...(artifact && canEdit && !input.readOnly ? { place: {
-              projectKey,
-              listProjects: (signal: AbortSignal) => listDesignProjects(input.executeAction, input.serverId, signal),
-              onRename: (next: string) => updateWork({ title: next }),
-              onPlace: (project: DesignProjectChoice | null) => updateWork(project
-                ? { projectKey: project.projectKey, ...(project.sourceId ? { projectSourceId: project.sourceId } : {}) }
-                : { projectKey: null }),
-              onDuplicate: reportOperation(duplicateWork, 'This design could not be duplicated.'),
-              ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont } : {}),
-              ...(canWrite() && designThemeModesWithDark(work) ? { onAddDarkMode: addDarkMode } : {}),
-              ...(input.sessionId ? { panel: { frames: designPanelFrames(work), listEngines: listPanelEngines, watchReconnect: watchPanelReconnect, start: startPanel } } : {}),
-            } } : {})}
-            chrome={input.appearanceSource?.current().phone ? 'touch' : input.chrome}
-            {...(input.hostApi && !input.frozenPreview ? {
-              currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
-                ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis(),
-                  ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
+        <DesignCanvasEditor
+          initialProposalId={initialProposal ? `${initialProposal.discussion.discussionId}:${initialProposal.messageId}` : undefined}
+          work={displayWork}
+          useLinkedPhotoHotlinks={!input.frozenPreview}
+          repoTokenModes={repoTokenModes}
+          {...input.editorOptions}
+          {...(appearance?.back && input.hostApi?.pageBack ? { onBack: () => { void input.hostApi?.pageBack?.().catch(error => presentActionFailure(error, 'Back could not leave this page.')); } } : {})}
+          onRefine={onRefine}
+          keepImproving={keepImproving}
+          {...(input.onImplement ? { onImplement: implementFrame } : {})}
+          {...(input.appearance ? { appearance: input.appearance } : {})}
+          title={title}
+          {...(artifact && canEdit && !input.readOnly ? { place: {
+            projectKey,
+            listProjects: (signal: AbortSignal) => listDesignProjects(input.executeAction, input.serverId, signal),
+            onRename: (next: string) => updateWork({ title: next }),
+            onPlace: (project: DesignProjectChoice | null) => updateWork(project
+              ? { projectKey: project.projectKey, ...(project.sourceId ? { projectSourceId: project.sourceId } : {}) }
+              : { projectKey: null }),
+            onDuplicate: reportOperation(duplicateWork, 'This design could not be duplicated.'),
+            ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont } : {}),
+            ...(canWrite() && designThemeModesWithDark(work) ? { onAddDarkMode: addDarkMode } : {}),
+            ...(input.sessionId || input.hostApi?.selectActionInput && input.hostApi.openNewSession ? { panel: {
+              frames: designPanelFrames(work), listEngines: listPanelEngines, start: startPanel,
+              ...(input.sessionId ? { watchReconnect: watchPanelReconnect } : { choosePlacement: choosePanelPlacement }),
+            } } : {}),
+          } } : {})}
+          chrome={appearance?.phone && !(input.chrome === 'details' && appearance.pane) ? 'touch' : input.chrome}
+          {...(appearance?.headerEndInsetPx ? { headerEndInsetPx: appearance.headerEndInsetPx } : {})}
+          {...(appearance?.machine && input.hostApi?.openPageMachinePicker ? { pageMachine: { ...appearance.machine,
+            open: (anchor?: DesignChipAnchor) => { void input.hostApi?.openPageMachinePicker?.(anchor ? { anchor } : {})
+              .catch(error => presentActionFailure(error, 'The Machine picker could not open.')); },
+          } } : {})}
+          {...(input.hostApi && !input.frozenPreview ? {
+            currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
+              ...(actionResults && editable() && canWrite() ? input.refinement && artifact
+                ? { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
+                    ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
+                : { editBasis: mutationBasis(), ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
+            },
+            ...(editable() && canWrite() ? { onEditWithAgent: context => {
+              const selection = context.frameId && context.expectedFrameRevision !== undefined && context.selection.length ? {
+                frameId: context.frameId, expectedFrameRevision: context.expectedFrameRevision, nodeIds: [...context.selection],
+                ...(context.viewportId ? { viewportId: context.viewportId } : {}), ...(context.modeId ? { modeId: context.modeId } : {}),
+              } : undefined;
+              void openAgent('Help me edit this Design work.', undefined, { selection })
+                .catch(error => presentActionFailure(error, 'Could not open Side Chat.'));
+            } } : {}),
+          } : {})}
+          preferences={safeLocalStorage()}
+          resolveAsset={resolveAsset}
+          rasterMedia={media ? { assets: media.assets, fontFaces: media.fontFaces } : undefined}
+          fonts={fonts}
+          {...(input.mountedRender ? { onPresentedFrames: present } : {})}
+          onEdit={edit}
+          onEditError={input.onStatus}
+          readCode={readCode}
+          presentExportFailure={presentExportFailure}
+          {...(!input.frozenPreview ? { renderExports } : {})}
+          {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
+          exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}
+          {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
+          markupDraftDevice={markupDraftDevice}
+          {...(artifact && !input.frozenPreview && draftDevice ? {
+            commentDraftDevice: { request: draftDevice,
+              key: `designFeedback:${JSON.stringify([input.serverId, artifact.ref.artifactId])}` },
+          } : {})}
+          onCommentDraftChange={clearPreparedComment}
+          comments={discussionProjection.comments}
+          proposals={discussionProjection.proposals}
+          {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
+          {...(repo ? { checkout: {
+            ref: repo.ref, basis: repo.basis, revision: repo.revision, projectName: input.repoProjectName,
+            status: repo.failure ? 'unsaved' as const : writes > 0 ? 'saving' as const
+              : restoredCheckoutDraft() ? 'unsaved' as const : 'saved' as const,
+            onOpenFile: input.openRepoFile ? reportOperation(input.openRepoFile, 'Could not open this checkout file.') : undefined,
+          } } : {})}
+          {...(repo && input.openSourceControl && canWrite() ? {
+            onCommitCheckout: reportOperation(commitCheckout, 'Could not open Source Control for this checkout.'),
+          } : {})}
+          {...(repo && !repo.failure && !unconfirmedMarkup.length ? {
+            checkoutRefresh: { pending: repo.refreshing || writes > 0, onRefresh: () => { void refreshRepo(); } },
+          } : {})}
+          {...(repo ? { collaboration: false as const, notice: <RepoDesignEditorNotice
+            diagnostics={unconfirmedMarkup}
+            failure={repo.failure}
+            refreshing={repo.refreshing}
+            copying={copyingToHome}
+            onRefresh={() => { void refreshRepo(); }}
+            onConfirmMarkup={canEdit && !repo.refreshing ? file => { repo.confirmedFiles.add(file); render(); } : undefined}
+            onCopy={reportOperation(copyRepoToHome)}
+          /> } : input.copyToRepo && copyingToRepo ? { notice: <CopyToRepoForm
+            checkout={input.copyToRepo.checkout}
+            pending={copyingToRepo === 'saving'}
+            onCancel={() => { copyingToRepo = undefined; render(); }}
+            onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
+          /> } : storeUpdate)}
+          canEdit={editable() && (Boolean(repo?.failure) || unconfirmedMarkup.every(item => item.frameId !== undefined))}
+          readOnlyFrameIds={repo?.failure ? undefined : framesWithMarkup}
+          sideChatDocked={appearance?.sideChatDocked ?? Boolean(input.sideChatDocked)}
+          {...((artifact || (repo && editable() && canWrite())) && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
+          {...(artifact && editable() && canWrite() ? {
+            library: {
+              behind: behindLibraries(),
+              placements: allLibraryPlacements(),
+              onUpdate: async target => { await updateLibraryPlacements(target); },
+              onParameter: editLibraryParameter,
+              onReset: async (placement: DesignLibraryPlacement) => { await refreshLibraryPlacement(placement, 'reset'); },
+              onDetach: async (placement: DesignLibraryPlacement) => {
+                await refreshLibraryPlacement(placement, 'detach');
               },
-              ...(editable() && canWrite() ? { onEditWithAgent: context => {
-                const selection = context.frameId && context.expectedFrameRevision !== undefined && context.selection.length ? {
-                  frameId: context.frameId, expectedFrameRevision: context.expectedFrameRevision, nodeIds: [...context.selection],
-                  ...(context.viewportId ? { viewportId: context.viewportId } : {}), ...(context.modeId ? { modeId: context.modeId } : {}),
-                } : undefined;
-                void openAgent('Help me edit this Design work.', undefined, selection)
-                  .catch(error => presentActionFailure(error, 'Could not open Side Chat.'));
-              } } : {}),
-            } : {})}
-            preferences={safeLocalStorage()}
-            resolveAsset={resolveAsset}
-            rasterMedia={media ? { assets: media.assets, fontFaces: media.fontFaces } : undefined}
-            fonts={fonts}
-            {...(input.mountedRender ? { onPresentedFrames: present } : {})}
-            onEdit={edit}
-            onEditError={input.onStatus}
-            readCode={readCode}
-            presentExportFailure={presentExportFailure}
-            {...(!input.frozenPreview ? { renderExports } : {})}
-            {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
-            exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}
-            {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
-            onCommentDraftChange={clearPreparedComment}
-            comments={projected.comments}
-            proposals={projected.proposals}
-            {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
-            {...(repo && input.openSourceControl && canWrite() ? {
-              onCommitCheckout: reportOperation(commitCheckout, 'Could not open Source Control for this checkout.'),
-            } : {})}
-            {...(repo && !repo.failure && !unconfirmedMarkup.length ? {
-              checkoutRefresh: { pending: repo.refreshing || writes > 0, onRefresh: () => { void refreshRepo(); } },
-            } : {})}
-            {...(repo ? { collaboration: false as const, notice: <RepoDesignEditorNotice
-              diagnostics={unconfirmedMarkup}
-              failure={repo.failure}
-              refreshing={repo.refreshing}
-              copying={copyingToHome}
-              onRefresh={() => { void refreshRepo(); }}
-              onConfirmMarkup={canEdit && !repo.refreshing ? file => { repo.confirmedFiles.add(file); render(); } : undefined}
-              onCopy={reportOperation(copyRepoToHome)}
-            /> } : input.copyToRepo && copyingToRepo ? { notice: <CopyToRepoForm
-              checkout={input.copyToRepo.checkout}
-              pending={copyingToRepo === 'saving'}
-              onCancel={() => { copyingToRepo = undefined; render(); }}
-              onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
-            /> } : artifact && storeCopy && editable() && input.onStoreReplace ? { notice: <DesignStoreUpdate
-              kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
-              serverId={input.serverId} executeAction={input.executeAction} signal={input.signal}
-              onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}
-            /> } : {})}
-            canEdit={editable() && (Boolean(repo?.failure) || unconfirmedMarkup.every(item => item.frameId !== undefined))}
-            readOnlyFrameIds={repo?.failure ? undefined : framesWithMarkup}
-            sideChatDocked={input.appearanceSource ? input.appearanceSource.current().sideChatDocked : Boolean(input.sideChatDocked)}
-            {...((artifact || (repo && editable() && canWrite())) && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
-            {...(artifact && editable() && canWrite() ? {
-              library: {
-                behind: behindLibraries(),
-                placements: allLibraryPlacements(),
-                onUpdate: async (target) => { await updateLibraryPlacements(target); },
-                onParameter: editLibraryParameter,
-                onReset: async (placement: DesignLibraryPlacement) => { await refreshLibraryPlacement(placement, 'reset'); },
-                onDetach: async (placement: DesignLibraryPlacement) => {
-                  await refreshLibraryPlacement(placement, 'detach');
-                },
-                onSwap: async (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string }>) => {
-                  await refreshLibraryPlacement(placement, 'swap', target);
-                },
-                swapTargets: swapTargetsForSystem,
-                readBlockPreviews,
-                ...(librarySave ? { save: librarySave } : {}),
-                insert: libraryInsert,
+              onSwap: async (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string }>) => {
+                await refreshLibraryPlacement(placement, 'swap', target);
               },
-            } : {})}
-            {...(editable() ? {
-              ...(artifact ? { history } : {}),
-              canUndo: Boolean(undoEntry),
-              canRedo: Boolean(layerHistory.peek('redo')),
-              onUndo: async () => { await replay('undo'); },
-              onRedo: async () => { await replay('redo'); },
-              ...(canWrite() ? {
-                onInsertImage: insertImage,
-                ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
-                onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
-                insertSources,
-                ...(artifact ? {
-                  removeBackground: {
-                    state: bgRemovalState,
-                    onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
-                    onCancel: () => { bgRemovalAbort?.abort(); },
-                    ...(undoEntry && 'frameId' in undoEntry && undoEntry.cutoutNodeId ? { restore: {
-                      frameId: undoEntry.frameId, nodeId: undoEntry.cutoutNodeId, run: () => { void replay('undo', undoEntry); },
-                    } } : {}),
-                  },
-                } : {}),
-                onCreatePage: addPage,
-                onCreateFrame: createFrame,
-                onAddViewport: addViewport,
-                onSetTokens: (modeId: string, tokens: Readonly<Record<string, string>>) => enqueue(async (_snapshot, refuse) => {
-                  const result = await input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId, tokens: { ...tokens } }, options);
-                  await adoptMutation(result, 'token', refuse);
-                }),
+              swapTargets: swapTargetsForSystem,
+              ...(librarySave ? { save: librarySave } : {}),
+              insert: libraryInsert,
+            },
+          } : {})}
+          {...(editable() ? {
+            ...(artifact ? { history } : {}),
+            canUndo: Boolean(undoEntry),
+            canRedo: Boolean(layerHistory.peek('redo')),
+            onUndo: async () => { await replay('undo'); },
+            onRedo: async () => { await replay('redo'); },
+            ...(canWrite() ? {
+              onInsertImage: insertImage,
+              importAssets: { signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets },
+              ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
+              onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
+              insertSources,
+              ...(artifact ? {
+                removeBackground: {
+                  state: bgRemovalState,
+                  onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
+                  ...(input.hostApi?.selectActionInput ? { onChooseMachine: (frameId: string, nodeId: string) => {
+                    void chooseBackgroundRemovalMachine(frameId, nodeId);
+                  } } : {}),
+                  ...(bgRemovalStop ? { onCancel: () => { void stopBackgroundRemoval(); } } : {}),
+                  ...(undoEntry && 'frameId' in undoEntry && undoEntry.cutoutNodeId ? { restore: {
+                    frameId: undoEntry.frameId, nodeId: undoEntry.cutoutNodeId, run: () => { void replay('undo', undoEntry); },
+                  } } : {}),
+                },
               } : {}),
-              ...(artifact ? { onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
-                decideProposal(proposal.ref, decision) } : {}),
-            } : {})}
-            {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
-            {...(artifact ? {
-              onResolveThread: resolveThread,
-              onComment: (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => isDesignLinkReviewParent(parent)
-                ? replyOnLink(parent, draft) : comment(target, draft, parent),
-              ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
-              ...(input.hostApi ? { onAskAgent: askAgent } : {}),
-              onMix: mix,
-            } : {})}
-            {...(editable() ? { onSendMarkup: sendMarkup } : {})}
-          />
-        </DesignMixDraftObserver.Provider>
+              onCreatePage: addPage,
+              onCreateFrame: createFrame,
+              onAddViewport: addViewport,
+              onSetTokens: (modeId: string, tokens: Readonly<Record<string, string>>) => enqueue(async (_snapshot, refuse) => {
+                const result = await input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId, tokens: { ...tokens } }, options);
+                await adoptMutation(result, 'token', undefined, refuse);
+              }),
+            } : {}),
+            ...(artifact ? { onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
+              decideProposal(proposal.ref, decision),
+              ...((input.refinement || input.initialProposalRef) && input.hostApi ? { onAskForAnotherChange: askForAnotherChange } : {}),
+            } : {}),
+          } : {})}
+          {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
+          {...(artifact ? {
+            onResolveThread: resolveThread,
+            onComment: (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => isDesignLinkReviewParent(parent)
+              ? replyOnLink(parent, draft) : comment(target, draft, parent),
+            ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
+            ...(input.hostApi ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId) } : {}),
+            ...(input.onRefineNote ? { onRefineNote: (thread: DesignCommentThread) => {
+              const parent = DiscussionMessageRefV1Schema.safeParse(thread.parent);
+              if (!thread.reviewNote || !parent.success) return;
+              void input.onRefineNote?.(artifact.revision, {
+                text: thread.reviewNote, frameId: thread.frameId, nodeId: thread.nodeId, parentMessageRef: parent.data,
+              });
+            } } : {}),
+          } : {})}
+          {...(editable() ? { onSendMarkup: sendMarkup, onSettleMarkupApproval: settleMarkupApproval } : {})}
+        />
       </DesignDiscussionDemand.Provider>
     );
+    const body = !repo && !(input.copyToRepo && copyingToRepo) && artifact && storeCopy && editable() && input.onStoreReplace && appearance
+      ? <DesignStoreUpdate kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
+          serverId={input.serverId} executeAction={input.executeAction} signal={input.signal} theme={appearance.theme}
+          onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}>
+          {editor}
+        </DesignStoreUpdate>
+      : editor();
     root?.render(<DesignPresenceSource.Provider value={presence}>{body}</DesignPresenceSource.Provider>);
   }
 
@@ -2151,7 +2459,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
   }
 
-  async function reopen(error?: unknown, accepted?: { frameId: string; frameRevision: number }) {
+  async function reopen(error?: unknown, accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1) {
     const active = artifactBasis();
     const previous = committed;
     committed = undefined;
@@ -2166,7 +2474,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         error instanceof Error ? error.message : 'The edit was not saved.',
       );
     if (input.reopen) {
-      const opened = await input.reopen();
+      const opened = await input.reopen(input.retainSavedRevision ? requested : undefined);
       if (!root || input.signal.aborted) return;
       accept(opened.work);
       active.revision = opened.revision;
@@ -2213,7 +2521,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       observeLibraries();
       input.onStatus(draft ? 'Loaded the latest from the checkout. Undo can restore your draft.' : '');
     } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not refresh the checkout.'));
+      await presentActionFailure(error, 'Could not refresh the checkout.');
     } finally {
       repo.refreshing = false;
       if (root && !input.signal.aborted) render();
@@ -2225,6 +2533,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     layerHistory.invalidate(entry => 'checkoutRefresh' in entry || Boolean(repo.failure) || designHistoryOverlaps(entry, committed, current.work, acceptedFrameId));
     committed = current.work;
     repo.basis = current.repoSaveBasis;
+    repo.revision = undefined;
     repo.diagnostics = current.diagnostics;
     repo.confirmedFiles.clear();
     repo.failure = undefined;
@@ -2251,12 +2560,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Viewports: one `viewports/update` per change (a preset on or off, a size added, renamed, resized or deleted). */
-  function updateViewports(change: DesignViewportsChange) {
+  function updateViewports(change: (work: DesignWorkV1) => ReturnType<DesignViewportsChange>) {
     enqueue(async (snapshot, refuse) => {
       const viewports = change(snapshot);
       if (!viewports) return;
       const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      await adoptMutation(result, 'viewport', refuse);
+      if (!root || input.signal.aborted) return;
+      if (repo || viewports.length === 0) {
+        // Empty explicit viewports return to inherited widths. Reopen to read that external projection.
+        await adoptMutation(result, 'viewport', undefined, refuse);
+        return;
+      }
+      if (awaitingApproval(result, 'viewport', 'adding', refuse)) {
+        await reopen();
+        return;
+      }
+      const revision = readRevision(result);
+      const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
+      layerHistory.invalidate(entry => 'checkoutRefresh' in entry || designHistoryOverlaps(entry, snapshot, next));
+      committed = next;
+      artifactBasis().revision = revision;
+      await input.onSavedRevision?.(revision);
     });
   }
 
@@ -2266,7 +2590,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const themeModes = designThemeModesWithDark(snapshot);
       if (!themeModes) return;
       const result = await input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
-      await adoptMutation(result, 'mode', refuse);
+      await adoptMutation(result, 'mode', undefined, refuse);
     });
   }
 
@@ -2275,15 +2599,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     enqueue(async (_snapshot, refuse) => {
       const { ref, revision } = artifactBasis();
       const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, { artifactId: ref.artifactId, expectedRevision: revision, family }, options);
-      if (awaitingApproval(result, 'font', 'adding', refuse)) return;
-      await reopen();
+      if (!await adoptMutation(result, 'font', undefined, refuse)) return;
       if (root && !input.signal.aborted) input.onStatus(`${family} added to this Work.`);
     });
   }
 
-  async function importRepoFolder(path: string) {
+  async function importRepoFolder(path: string, svgMode: DesignSvgImportMode) {
     if (!mediaCheckout || !editable() || !canWrite()) return false;
-    const source = { kind: 'repo-folder', workspaceId: mediaCheckout.workspaceId, machineId: mediaCheckout.machineId, path };
+    const source = { kind: 'repo-folder', workspaceId: mediaCheckout.workspaceId, machineId: mediaCheckout.machineId, path,
+      ...(svgMode === 'keep-original' ? { svgMode } : {}) };
     let imported = false;
     let failure: { cause: unknown } | undefined;
     await enqueue(async (snapshot, refuse) => {
@@ -2303,9 +2627,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         throw new Error('The imported assets could not be read.');
       }
       if (repo) {
-        repo.basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+        acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
         committed = includeDesignWorkAssetIds(snapshot, result.assetIds);
-      } else await reopen();
+      } else {
+        await adoptMutation(result, undefined, true);
+      }
       if (!root || input.signal.aborted) return;
       const count = result.assetIds.length;
       input.onStatus(`Imported ${count} ${count === 1 ? 'asset' : 'assets'} into this Work.`);
@@ -2327,9 +2653,34 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, { signal });
   }
 
-  async function listPanelEngines(signal: AbortSignal) {
-    const request = designPanelEnginesRequest(input.sessionId!);
-    return designPanelEngines(await input.executeAction(request.actionId, request.input, { signal }));
+  async function choosePanelPlacement(signal: AbortSignal) {
+    const selected = await input.hostApi?.selectActionInput?.({
+      hostAction: { action: WORKFLOW_RUN_START_ACTION_ID_V1, projection: 'workflowPlacement' },
+    }, { signal });
+    return selected?.kind === 'workflowPlacement' ? selected.project : null;
+  }
+
+  const listSessionPanelEngines = input.sessionId
+    ? designPanelEngineList(input.executeAction, { sessionId: input.sessionId }, input.signal, { readSessionEngine: input.readSessionEngine }) : undefined;
+
+  function listPanelEngines(signal: AbortSignal, project?: DesignPanelProject) {
+    if (project) return designPanelEngineList(input.executeAction, { machineId: project.machineId }, input.signal)(signal);
+    return listSessionPanelEngines?.(signal) ?? Promise.resolve([]);
+  }
+
+  function setupDetailsImprove(frameId: string) {
+    const { ref } = artifactBasis();
+    const name = work.nodes[frameId]?.title ?? title;
+    return designImproveSetup({
+      executeAction: input.executeAction, sessionId: input.sessionId!, signal: input.signal,
+      presentFailure: input.presentFailure,
+      from: { brief: `Improve ${name}.` },
+      target: { ref, frameId, name, async revision() {
+        const saved = await savedWork();
+        if (!saved?.artifact || !saved.work.frames[frameId]) throw new Error('This frame is no longer in the Work.');
+        return saved.artifact.revision;
+      } },
+    });
   }
 
   /**
@@ -2350,17 +2701,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Start a Design panel: one `panel/start` for the frame at the revision this Work has once its edits are saved. */
-  async function startPanel(request: Readonly<{ brief: string; frameId: string; engines: readonly string[]; judge?: string }>) {
+  async function startPanel(request: Parameters<import('./editor/DesignWorkControls.js').DesignWorkPanel['start']>[0]) {
     const saved = await savedWork();
     if (!saved?.artifact) return;
     const { ref, revision } = saved.artifact;
     const frame = saved.work.frames[request.frameId];
-    if (!frame || !input.sessionId) throw new Error('This frame is no longer in the Work.');
-    const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, designPanelStartInput({
-      sessionId: input.sessionId, brief: request.brief, ref, revision,
+    if (!frame) throw new Error('This frame is no longer in the Work.');
+    const project = input.sessionId ? undefined : request.project;
+    const panelInput = designPanelStartInput({
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      brief: request.brief, mode: request.mode, ref, revision,
       frame: { frameId: request.frameId, frameRevision: frame.frameRevision },
       engines: request.engines, ...(request.judge ? { judge: request.judge } : {}),
-    }), options);
+    });
+    if (!input.sessionId) {
+      if (!project || !input.hostApi?.openNewSession) throw new Error('Choose where this panel runs.');
+      await input.hostApi.openNewSession({
+        placement: { kind: 'exactTarget', serverId: input.serverId, machineId: project.machineId, directory: project.directory },
+        postCreateAction: {
+          action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart },
+          input: panelInput, sessionIdPath: 'sessionId',
+        },
+      }, options);
+      if (root && !input.signal.aborted) input.onStatus('Continue in New Session to start this panel.');
+      return;
+    }
+    const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, panelInput, options);
     if (isPluginActionApprovalRequestCreated(result)) {
       input.onStatus('Approve the request to start the Design panel.');
       return;
@@ -2371,12 +2737,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Draw → Send: the note and the marked areas go to the person's Session through the one Session handoff. */
-  function sendMarkup(strokes: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>[0], note: string) {
-    const handoff = designMarkupHandoff({ title, ...(artifact ? { artifactId: artifact.ref.artifactId } : {}), note, strokes });
-    void input.executeAction(handoff.actionId, handoff.input, options).then(
-      result => { if (root && !input.signal.aborted) input.onStatus(readDesignHandoff(result).outcome); },
-      error => { if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The markup could not be sent.')); },
-    );
+  async function sendMarkup(...[strokes, note, image]: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>) {
+    const settings = await input.executeAction(DESIGN_ACTION_IDS.settings, {}, options);
+    input.signal.throwIfAborted();
+    const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
+    const handoff = designMarkupHandoff({ title: image.title, artifactId: recordId, note, strokes, image, redesignSessionId });
+    let result: DesignHandoff;
+    try {
+      result = readDesignHandoff(await input.executeAction(handoff.actionId, handoff.input, options));
+    } catch (error) {
+      result = await presentDesignMarkupFailure(input.hostApi, error, 'The markup could not be sent.', input.signal, input.presentFailure);
+      if (root && !input.signal.aborted) input.onStatus(result.outcome);
+      return result;
+    }
+    const presented = await presentDesignHandoff(input.hostApi, result, input.signal);
+    if (root && !input.signal.aborted) input.onStatus(presented.outcome);
+    return presented;
+  }
+
+  async function settleMarkupApproval(approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) {
+    if (!input.waitForMarkupApproval) throw new Error('Check Inbox for the request before retrying.');
+    const observation = readDesignMarkupApproval(await input.waitForMarkupApproval(approval, signal));
+    const presented = await presentDesignHandoff(input.hostApi, observation.handoff, signal);
+    if (observation.settled && root && !signal.aborted && !input.signal.aborted) input.onStatus(presented.outcome);
+    return { settled: observation.settled, handoff: presented };
   }
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
@@ -2387,14 +2771,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     enqueue(async (_snapshot, refuse) => {
       const result = await input.executeAction(DESIGN_ACTION_IDS.update, { ...mutationBasis(), ...patch }, options);
       if (awaitingApproval(result, 'design', 'updating', refuse)) return reopen();
-      artifactBasis().revision = readRevision(result);
+      await adoptMutation(result);
     });
   }
 
-  async function saveRestoredCheckoutDraft(draft: DesignWorkV1, refuse: RefuseSave) {
+  async function saveRestoredCheckoutDraft(
+    draft: DesignWorkV1,
+    refuse: RefuseSave,
+    edit?: Readonly<{ frameId: string; operations: readonly DesignLayerEditV1[]; revision: number }>,
+  ) {
     const pendingDraft = restoredCheckoutDraft();
     if (!pendingDraft || !committed) return false;
-    const merged = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
+    const recovered = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
+    const applied = edit && editDesignWorkLayers(recovered, edit.frameId, edit.operations, edit.revision);
+    const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);
     const needed = new Set(merged.assets.filter(assetId => !existing.has(assetId)));
     const newMedia = needed.size && media ? encodeDesignRepoActionMedia({
@@ -2405,8 +2795,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...mutationBasis(), draft: merged as unknown as JsonValue, ...(newMedia ? { media: newMedia } : {}),
     }, options);
     if (!root || input.signal.aborted || awaitingApproval(result, 'draft', 'adding', refuse)) return false;
-    acceptMutation(result);
+    await adoptMutation(result);
     layerHistory.invalidate(entry => entry === pendingDraft);
+    if (edit && applied) layerHistory.record({ frameId: edit.frameId, inverse: applied.inverse });
     input.onStatus('');
     return true;
   }
@@ -2456,19 +2847,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The work could not be reopened.');
     }).finally(() => {
       writes--;
-      if (writes === 0 && repo?.failure) {
-        render();
-      } else if (writes === 0 && committed && !restoredCheckoutDraft()) {
+      if (writes > 0) return;
+      if (!repo?.failure && committed && !restoredCheckoutDraft()) {
         work = committed;
         observeLibraries();
-        if (artifact && (projectedWork !== work || projectedBodyVersion !== artifact.revision.bodyVersion)) {
+        if (artifact && (projectedWork !== work || projectedRevision !== artifact.revision)) {
           projectedWork = work;
-          projectedBodyVersion = artifact.revision.bodyVersion;
+          projectedRevision = artifact.revision;
           for (const discussion of discussions.values()) projectDiscussion(discussion);
           projected = undefined;
         }
-        render();
       }
+      if (repo || committed) render();
     });
     const outcome = settled.then(() => failure);
     pending = outcome.then(async own => (ongoing ? await previous : undefined) ?? own);
@@ -2539,7 +2929,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return [id, revision === frame.frameRevision ? frame : { ...frame, frameRevision: revision }];
         }));
         committed = { ...next, frames };
-        repo.basis = nextBasis;
+        acceptRepoSave(nextBasis, result.workspaceFileWrite);
       } else {
         if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) return false;
         const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
@@ -2552,14 +2942,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           && Object.entries(sceneBasis.files).every(([file, hash]) => nextBasis.files[file] === hash);
         installRepoWork(matches ? { ...current, repoSaveBasis: nextBasis } : current, matches ? frameId : undefined);
         if (!matches) return false;
+        acceptRepoSave(nextBasis, result.workspaceFileWrite);
       }
     } else if (draft && result.rebased === false) {
       const nextRevision = readRevision(result);
       committed = foldLayerWrite(frameId, draft, nextRevision.bodyVersion);
-      artifactBasis().revision = nextRevision;
+      await adoptMutation(result);
     } else {
       // Reopen to load IDs materialized by the Action before making its inverse available.
-      await reopen(undefined, { frameId, frameRevision });
+      if (draft || cutoutNodeId) await adoptMutation(result, undefined, { frameId, frameRevision });
+      else await reopen(undefined, { frameId, frameRevision });
       if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
     }
     const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
@@ -2582,7 +2974,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function receiveMountedAction(event: Parameters<Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0]>[0]) {
-    if (observationSignal.aborted || restoredCheckoutDraft() || event.action !== DESIGN_ACTION_IDS.edit || !isRecord(event.input)
+    if (observationSignal.aborted || restoredCheckoutDraft()) return;
+    if (event.action === DESIGN_ACTION_IDS.proposalsCreate) {
+      const proposed = DesignProposalCreateInputSchema.safeParse(event.input);
+      if (!input.refinement || !proposed.success || !pluginJsonValuesEqual(proposed.data.target.ref, workRef)) return;
+      if (isPluginActionApprovalRequestCreated(event.result)) return;
+      try {
+        applyProposalResult(event.result);
+        render();
+      } catch (error) {
+        input.onStatus(errorMessage(error, 'The Design proposal could not be opened.'));
+      }
+      return;
+    }
+    if (event.action !== DESIGN_ACTION_IDS.edit || !isRecord(event.input)
         || !isRecord(event.result) || typeof event.result.frameRevision !== 'number') return;
     const { ref, frameId, allowLocked, mutationId, operations } = event.input;
     const result = event.result;
@@ -2630,7 +3035,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (entry) repo?.pendingEdits.add(entry);
       enqueue(async (snapshot, refuse) => {
         if (local && restoredCheckoutDraft()) {
-          if (await saveRestoredCheckoutDraft(local.work, refuse) && entry) layerHistory.record(entry);
+          await saveRestoredCheckoutDraft(draftBasis, refuse, { frameId, operations, revision: draftVersion });
           if (entry) repo?.pendingEdits.delete(entry);
           return;
         }
@@ -2708,7 +3113,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, options);
       if (awaitingApproval(result, 'edit', 'adding', refuse)) return;
       const inverse = readLayerHistorySteps(result);
-      acceptMutation(result);
+      await adoptMutation(result);
       await reopen();
       if (!inverse.every(step => committed?.frames[step.frameId]?.frameRevision === step.frameRevision)) return;
       const first = inverse[0];
@@ -2737,35 +3142,77 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       : `${label}…`;
   }
 
+  async function chooseBackgroundRemovalMachine(frameId: string, nodeId: string) {
+    try {
+      const selected = await input.hostApi?.selectActionInput?.({
+        hostAction: { action: 'externalActionTarget', projection: 'machineTarget' },
+      }, { signal: input.signal });
+      if (!root || input.signal.aborted || selected?.kind !== 'machineTarget') return;
+      bgRemovalTarget = { kind: 'machine', machineId: selected.target.machineId };
+      await removeBackground(frameId, nodeId);
+    } catch (error) {
+      const presented = isPluginError(error)
+        ? await input.presentFailure?.(error, input.signal).catch(() => undefined)
+        : undefined;
+      if (!root || input.signal.aborted) return;
+      bgRemovalState = { frameId, nodeId, busy: false, machineOffline: true,
+        error: presented ?? formatBackgroundRemovalError(error) };
+      render();
+    }
+  }
+
+  async function stopBackgroundRemoval() {
+    const stop = bgRemovalStop;
+    if (!stop || !bgRemovalState?.busy) return;
+    try {
+      const result = await stop();
+      if (!root || input.signal.aborted) return;
+      if (awaitingApproval(result, 'background removal cancellation')) return;
+      if (isRecord(result) && (result.kind === 'unsupported' || result.kind === 'not_found')) {
+        input.onStatus(result.kind === 'unsupported'
+          ? 'This background removal cannot be stopped.'
+          : 'This background removal is no longer available to stop.');
+      }
+      // Stop admission is not settlement. The original Action owns the result and progress lifetime.
+    } catch (error) {
+      if (!root || input.signal.aborted) return;
+      const presented = isPluginError(error)
+        ? await input.presentFailure?.(error, input.signal).catch(() => undefined) : undefined;
+      if (root && !input.signal.aborted) input.onStatus(presented ?? formatBackgroundRemovalError(error));
+    }
+  }
+
   async function removeBackground(frameId: string, nodeId: string) {
     if (!artifact || !editable() || !canWrite() || bgRemovalState?.busy) return;
     const controller = new AbortController();
-    bgRemovalAbort = controller;
+    bgRemovalStop = undefined;
     bgRemovalState = { frameId, nodeId, busy: true, progressLabel: 'Removing background…', error: null };
     render();
     let disposeOperationWatch: (() => void | Promise<void>) | undefined;
-    const runSignal = AbortSignal.any([input.signal, controller.signal]);
+    const runSignal = AbortSignal.any([observationSignal, controller.signal]);
     let entry: DesignLayerHistoryEntry | undefined;
     try {
       await enqueue(async (_snapshot, refuse) => {
         runSignal.throwIfAborted();
         const requestId = globalThis.crypto.randomUUID();
         if (input.watchBackgroundRemoval) {
-          try {
-            const sub = await input.watchBackgroundRemoval(requestId, progress => {
-              if (!root || input.signal.aborted || controller.signal.aborted || !bgRemovalState?.busy) return;
-              const progressLabel = formatBackgroundRemovalProgress(progress);
-              const transfer = progress.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
-              if (bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
-                  || bgRemovalState.transfer?.total !== transfer?.total) {
-                bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
-                render();
-              }
-            }, { signal: runSignal });
+          void input.watchBackgroundRemoval(requestId, (progress, stop) => {
+            if (!root || runSignal.aborted || !bgRemovalState?.busy) return;
+            const stopChanged = Boolean(bgRemovalStop) !== Boolean(stop);
+            bgRemovalStop = stop;
+            const progressLabel = progress ? formatBackgroundRemovalProgress(progress) : bgRemovalState.progressLabel;
+            const transfer = progress?.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
+            if (stopChanged || bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
+                || bgRemovalState.transfer?.total !== transfer?.total) {
+              bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
+              render();
+            }
+          }, { signal: runSignal }).then(sub => {
+            if (runSignal.aborted) return sub.dispose();
             disposeOperationWatch = () => sub.dispose();
-          } catch {
-            // Best-effort inline progress subscription; action execution continues regardless.
-          }
+          }).catch(() => {
+            // Observation must never delay admission or replace the finite Action's result.
+          });
         }
         runSignal.throwIfAborted();
         const result = await input.executeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
@@ -2773,7 +3220,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           expectedRevision: artifact.revision,
           frameId,
           nodeId,
-        }, { signal: runSignal, requestId });
+        }, { signal: runSignal, requestId, ...(bgRemovalTarget ? { externalActionTarget: bgRemovalTarget } : {}) });
         if (!root || input.signal.aborted) return;
         if (!awaitingApproval(result, 'background removal', 'adding', refuse) && await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
           const recorded = layerHistory.peek('undo');
@@ -2781,13 +3228,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
       }, false, async error => {
         if (!root || input.signal.aborted || controller.signal.aborted
-            || (isPluginError(error) && error.code === 'plugin_operation_aborted')) return;
+            || (isPluginError(error) && (error.code === 'plugin_operation_aborted' || error.code === 'cancelled'))) return;
         const presented = isPluginError(error)
           ? await input.presentFailure?.(error, runSignal).catch(() => undefined)
           : undefined;
         if (root && !runSignal.aborted) {
           bgRemovalState = {
             frameId, nodeId, busy: false, progressLabel: null, error: presented ?? formatBackgroundRemovalError(error),
+            ...(isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')
+              ? { machineOffline: true } : {}),
           };
         }
       });
@@ -2799,7 +3248,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     } finally {
       void disposeOperationWatch?.();
-      if (bgRemovalAbort === controller) bgRemovalAbort = null;
+      controller.abort();
+      bgRemovalStop = undefined;
     }
   }
 
@@ -2827,6 +3277,53 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     target?: DesignLayerInsertTarget,
     { pickedFile, workAssetId }: { pickedFile?: File; workAssetId?: string } = {},
   ): Promise<readonly string[] | undefined> {
+    try {
+      // An image swaps for one picture, so SVG art keeps its original bytes there.
+      const prepared = createDesignMediaLayers(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
+      return await insertPreparedMedia(prepared, target, { pickedFile, workAssetId });
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The asset could not be inserted.');
+    }
+  }
+
+  async function insertLocalAssets(
+    items: readonly Readonly<{ prepared: ReturnType<typeof createDesignMediaLayers>; originalFile?: File }>[],
+    target: DesignLayerInsertTarget,
+  ): Promise<readonly string[] | undefined> {
+    const inserted: string[] = [];
+    const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
+    let offset = 0;
+    while (offset < items.length) {
+      const { prepared, originalFile } = items[offset++]!;
+      const additionalLayers: DesignLayerTreeV1[] = [];
+      if (!target.replace) {
+        // Following editable SVGs need no additional upload. Stop at the next binary item.
+        while (additionalLayers.length + 1 < DESIGN_LAYER_EDIT_BATCH_LIMIT_V1) {
+          const next = items[offset]?.prepared;
+          if (!next || next.asset) break;
+          additionalLayers.push(next.layerTree);
+          offset++;
+        }
+      }
+      const file = canStageFile && prepared.asset
+        ? originalFile ?? new File([new Uint8Array(prepared.asset.bytes)], 'imported-image', { type: prepared.asset.mime })
+        : undefined;
+      const ids = await insertPreparedMedia(prepared, target, { pickedFile: file, additionalLayers });
+      if (!ids?.length) throw new Error(inserted.length
+        ? `${inserted.length} layers were imported before the next asset could be placed.`
+        : 'The assets could not be placed in this Work.');
+      inserted.push(...ids);
+    }
+    return inserted;
+  }
+
+  async function insertPreparedMedia(
+    { asset, layerTree }: ReturnType<typeof createDesignMediaLayers>,
+    target?: DesignLayerInsertTarget,
+    { pickedFile, workAssetId, additionalLayers = [] }: {
+      pickedFile?: File | undefined; workAssetId?: string | undefined; additionalLayers?: readonly DesignLayerTreeV1[];
+    } = {},
+  ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
     if (!frameId) {
@@ -2834,44 +3331,42 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     let inserted: readonly string[] | undefined;
-    try {
-      const replace = target?.replace;
-      // An image swaps for one picture, so SVG art keeps its original bytes there.
-      const { asset, layerTree } = createDesignMediaLayers(replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
-      const operation: DesignLayerEditV1 = replace && asset
-        ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
-        : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
-      const operations: DesignLayerEditV1[] = [operation];
-      await enqueue(async (snapshot, refuse) => {
-        if (!editable()) return;
-        const frame = snapshot.frames[frameId];
-        if (!frame) throw new Error('The selected frame is missing.');
-        if (replace) {
-          const previous = frame.layerTree.nodes[replace];
-          const next = layerTree.nodes[layerTree.roots[0]!];
-          const attributes = previous?.kind === 'element' && next?.kind === 'element' ? Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES
-            .filter(name => previous.attributes[name] !== next.attributes[name])
-            .map(name => [name, next.attributes[name] ?? null] as const)) : {};
-          if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId: replace, attributes });
-        }
-        const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
-        const suppliedAsset = alreadyOpened ? undefined : asset;
-        const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
-        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
-          asset: suppliedAsset,
-          ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
-          ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
-        })) {
-          inserted = replace ? [replace] : layerTree.roots;
-        }
-      });
-    } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The asset could not be inserted.');
-    }
+    const replace = target?.replace;
+    const layers = [layerTree, ...additionalLayers];
+    const operations: DesignLayerEditV1[] = replace && asset
+      ? [{ op: 'set_asset', nodeId: replace, assetId: asset.assetId }]
+      : layers.map(layerTree => ({ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }));
+    await enqueue(async (snapshot, refuse) => {
+      if (!editable()) return;
+      const frame = snapshot.frames[frameId];
+      if (!frame) throw new Error('The selected frame is missing.');
+      if (replace) {
+        const previous = frame.layerTree.nodes[replace];
+        const next = layerTree.nodes[layerTree.roots[0]!];
+        const attributes = previous?.kind === 'element' && next?.kind === 'element' ? Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES
+          .filter(name => previous.attributes[name] !== next.attributes[name])
+          .map(name => [name, next.attributes[name] ?? null] as const)) : {};
+        if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId: replace, attributes });
+      }
+      const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
+      const suppliedAsset = alreadyOpened ? undefined : asset;
+      const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
+      if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, refuse, {
+        asset: suppliedAsset,
+        ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
+        ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
+      })) {
+        inserted = replace ? [replace] : layers.flatMap(tree => tree.roots);
+      }
+    });
     return inserted;
   }
 
   render();
+  if (input.initialLayerLock) {
+    const { frameId, layerId, lock } = input.initialLayerLock;
+    edit(frameId, designLockEdits([layerId], lock), lock === null ? { allowLocked: true } : undefined);
+  }
   void input.initialBreakpointProjection?.then(projection => {
     if (!root || input.signal.aborted || work.breakpoints !== input.opened.work.breakpoints || breakpointProjection) return;
     breakpointProjection = projection;
@@ -2891,7 +3386,49 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
     }).catch(() => undefined);
   }
-  if (artifact && !input.frozenPreview) void loadDiscussions();
+  if (artifact && !input.frozenPreview && !input.readOnly && input.watchDiscussions) {
+    void input.watchDiscussions(artifact.ref.artifactId, () => { void readChangedDiscussions(); }, { signal: observationSignal })
+      .catch(() => undefined);
+  }
+  if (artifact && !input.frozenPreview) void loadDiscussions(input.initialDiscussions).then(async () => {
+    if (observationSignal.aborted) return;
+    if (input.initialProposalResult !== undefined) {
+      try {
+        initialProposal = applyProposalResult(input.initialProposalResult);
+        const discussion = initialProposal && discussions.get(initialProposal.discussion.discussionId);
+        if (discussion) reportInitialProposalDisposition(discussion);
+        if (initialProposal) input.element.ownerDocument.defaultView?.addEventListener('focus', refreshInitialProposal, { signal: observationSignal });
+        render();
+      } catch (error) {
+        input.onStatus(errorMessage(error, 'The Design proposal could not be opened.'));
+      }
+    }
+    if (input.initialProposalRef) {
+      try {
+        await openInitialProposal(input.initialProposalRef);
+      } catch (error) {
+        if (!observationSignal.aborted) input.onStatus(errorMessage(error, 'The Design proposal could not be opened.'));
+      }
+    }
+  });
+  const refinementSelection = input.editorOptions?.initialSelection;
+  const refinementHost = input.hostApi;
+  if (artifact && !input.frozenPreview && input.startRefinement && refinementSelection && refinementHost && !observationSignal.aborted) void (async () => {
+    try {
+      if (typeof input.startRefinement === 'object') {
+        const note = input.startRefinement;
+        await openRefinementDraft(note.text, nodeRef(note), note.parentMessageRef);
+        return;
+      }
+      const session = await existingRefinementSession();
+      if (observationSignal.aborted) return;
+      if (session) await refinementHost.openSideChat({ kind: 'existing', serverId: session.serverId, sessionId: session.sessionId,
+        record: refinementRecord }, { signal: observationSignal });
+      else await openRefinementDraft('Help me refine this Design.', nodeRef({ frameId: refinementSelection.frameId, nodeId: refinementSelection.layerId }));
+    } catch (error) {
+      if (!observationSignal.aborted) await presentActionFailure(error, 'Could not open Side Chat.');
+    }
+  })();
   return () => {
     unsubscribeAppearance?.();
     observationLifetime.abort();

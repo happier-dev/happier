@@ -2,9 +2,11 @@ import * as React from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useActiveServerAccountScope, useIsDataReady, useSetting } from '@/sync/domains/state/storage';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
+import { apiSocket } from '@/sync/api/session/apiSocket';
 import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS, scheduleDebouncedPendingSettingsFlush } from '@/sync/engine/pending/pendingSettings';
@@ -63,9 +65,11 @@ export function useWorkspaceTabSync(input: Readonly<{
     const scope = useActiveServerAccountScope();
     const server = useActiveServerSnapshot(input.enabled && credentials !== null);
     const carrier = credentials ? getActiveServerHomeCarrier() : null;
+    const certificateEndpoint = credentials ? getActiveServerCertificateEndpoint() : null;
     const singletonPolicyKey = React.useMemo(() => JSON.stringify([...workspaceSingletonDestinationIds(input.catalog)].sort()), [input.catalog]);
     const binding = JSON.stringify([scope?.serverId, scope?.accountId, server.serverId, server.serverUrl,
-        server.generation, server.runtimeOrigin, server.carrier, credentials?.token, input.local.windowId,
+        server.generation, server.runtimeOrigin, server.carrier, certificateEndpoint?.endpoint.leaseId,
+        credentials?.token, input.local.windowId,
         input.enabled, input.local.isReady, dataReady, syncEnabled]);
     const latest = React.useRef({ ...input, binding, credentials });
     latest.current = { ...input, binding, credentials };
@@ -86,7 +90,8 @@ export function useWorkspaceTabSync(input: Readonly<{
         runtime.current = null;
         setPublished({ binding, credentials, snapshot: { status: 'pending', record: null }, source: null });
         if (!input.enabled || !dataReady || !input.local.isReady || !scope || !credentials
-            || credentialAccountId !== scope.accountId || scope.serverId !== server.serverId || !server.serverUrl || !input.local.windowId) {
+            || credentialAccountId !== scope.accountId || scope.serverId !== server.serverId || !server.serverUrl || !input.local.windowId
+            || !isServerRuntimeTransportPublished(server)) {
             setPublished({ binding, credentials, snapshot: { status: 'unavailable', record: null }, source: null });
             return;
         }
@@ -101,18 +106,28 @@ export function useWorkspaceTabSync(input: Readonly<{
             return !stopped && lifetime.isCurrent() && latest.current.binding === binding && latest.current.credentials === credentials
                 && current.serverId === server.serverId && current.serverUrl === server.serverUrl
                 && current.generation === server.generation && current.runtimeOrigin === server.runtimeOrigin
-                && current.carrier === server.carrier && getActiveServerHomeCarrier() === carrier;
+                && current.carrier === server.carrier && getActiveServerHomeCarrier() === carrier
+                && getActiveServerCertificateEndpoint() === certificateEndpoint;
         };
         const accountEncryptionObservation = captureAccountEncryptionObservationForHome({
             serverId: server.serverId, endpointUrl: server.serverUrl, credentials, isCurrent: shouldContinue,
         });
         const request = createServerFetchAtEndpoint({ endpointUrl: server.serverUrl, serverId: server.serverId,
             ...(server.runtimeOrigin ? { runtimeOrigin: server.runtimeOrigin } : {}),
-            ...(carrier ? { homeCarrier: carrier } : {}), credentials, isCurrent: shouldContinue, accountEncryptionObservation });
+            ...(carrier ? { homeCarrier: carrier } : {}),
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
+            credentials, isCurrent: shouldContinue, accountEncryptionObservation });
         const normalizeRecord = (record: SharedWorkspaceTabs) => normalizeWorkspaceSingletonTabs(record, latest.current.catalog,
             latest.current.local.getState().tabs);
         const controller = syncEnabled ? createWorkspaceTabsSync({
-            transport: createAccountKvJsonTransport({ credentials, request, key: 'workspace:tabs:v1', shouldContinue }),
+            transport: createAccountKvJsonTransport({
+                credentials, request, key: 'workspace:tabs:v1', shouldContinue,
+                readTransport: apiSocket.createReadTransportForCapturedAccount({
+                    endpoint: server.serverUrl, serverId: server.serverId, generation: server.generation,
+                    runtimeOrigin: server.runtimeOrigin, carrier: server.carrier, homeCarrier: carrier,
+                    certificateEndpoint: certificateEndpoint ?? undefined, credentials,
+                }),
+            }),
             shouldContinue, normalizeRecord,
             destinationIdentity: target => workspaceRestoredSessionKey(target, scope)
                 ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
@@ -227,7 +242,7 @@ export function useWorkspaceTabSync(input: Readonly<{
             sharedSync.stop(); handoffSync.stop(); controller?.stop(); publisher?.stop();
             unsubscribeKv();
         };
-    }, [binding, carrier, credentials]);
+    }, [binding, carrier, certificateEndpoint, credentials]);
 
     React.useLayoutEffect(() => { runtime.current?.policyChanged(); }, [singletonPolicyKey]);
 

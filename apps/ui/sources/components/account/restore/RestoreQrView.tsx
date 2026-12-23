@@ -5,6 +5,7 @@ import type { StyleProp, ViewStyle } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
@@ -25,6 +26,7 @@ import {
 import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import { RequesterCodeCard } from './RequesterCodeCard';
 import { PairingLinkDisclosure } from '@/components/auth/pairing/PairingLinkDisclosure';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { cancelFirstArrivalStep, holdFirstArrivalStep } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -33,7 +35,8 @@ import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthent
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
 import { STEP_DOOR_WIDTH_PX, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
-import { StepRowBackButton, StepRowWayButton, useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
+import { useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
+import { stepRowBackWay, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 
 const RESTORE_MANUAL_TEST_ID = 'restore-open-manual';
 
@@ -113,6 +116,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     embeddedRequesterCode: {
         alignItems: 'center',
+    },
+    embeddedLinkSurface: {
+        width: '100%',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: theme.borderRadius.lg,
     },
     // The Home the code is for, one quiet line over the code (direction A keeps the step's heading as its title).
     embeddedTargetName: {
@@ -200,7 +208,7 @@ export type RestoreQrViewProps = Readonly<{
     /** The welcome model's ways for this step, following the controls for the active pairing. */
     renderAdditionalSignInWays?: (
         onLeave?: () => void,
-        leading?: React.ReactNode,
+        leading?: readonly StepWay[],
         onOpenTerminalLink?: () => void,
         approvalVisible?: boolean,
     ) => React.ReactNode;
@@ -211,9 +219,10 @@ export type RestoreQrViewProps = Readonly<{
 }>;
 
 export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrViewProps) {
-    useUnistyles();
+    const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
+    const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const moveToRoute = useFirstRunRouteMove();
     const firstRun = useFirstRunWorkflowMotion();
     const auth = useAuth();
@@ -340,8 +349,9 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
             router.replace('/settings/account');
             return;
         }
+        if (signInEntry && shellNavigationRequested === 'opened') return;
         resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
-    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested]);
+    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested, signInEntry]);
 
     React.useEffect(() => () => {
         openGenerationRef.current += 1;
@@ -358,6 +368,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     }, [params]);
 
     useEffect(() => {
+        if (embedded) return;
         let mounted = true;
         fireAndForget((async () => {
             const features = await getReadyServerFeatures();
@@ -367,7 +378,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         return () => {
             mounted = false;
         };
-    }, []);
+    }, [embedded]);
 
     const rowBack = useStepRowBack();
     const [pairingLinkShown, setPairingLinkShown] = React.useState(false);
@@ -464,13 +475,17 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                             />
                         </View>
                     ) : null}
-                    {pairing.phase === 'ready' && (!embedded || pairingLinkShown) ? (
-                        <PairingLinkDisclosure
-                            testIDPrefix="restore-requester-link"
-                            link={pairing.link}
-                            // Embedded, the link opens from its mark on the ways row (lab Approve has no Details block).
-                            open={embedded ? true : undefined}
-                        />
+                    {pairing.phase === 'ready' && !embedded ? (
+                        <PairingLinkDisclosure testIDPrefix="restore-requester-link" link={pairing.link} />
+                    ) : null}
+                    {/* Embedded, the link opens from its mark on the ways row (lab Approve has no Details block). The
+                        step column may run over the planet (owner 2026-11-27), so the opened link stands on the
+                        column's glass as its other Elements do. */}
+                    {pairing.phase === 'ready' && embedded && pairingLinkShown ? (
+                        <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
+                            style={[styles.embeddedLinkSurface, { borderColor: theme.colors.border.default }]}>
+                            <PairingLinkDisclosure testIDPrefix="restore-requester-link" link={pairing.link} open />
+                        </GlassSurface>
                     ) : null}
                 </View>}
 
@@ -487,33 +502,29 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         {/* The ways row (owner 2026-11-19): Back on a computer, the recovery key (its own step), the
                             code's pairing link, then the model's ways with "New account" last. Leaving cancels the code. */}
                         {(() => {
-                            const leading = <>
-                                {rowBack ? <StepRowBackButton disabled={approvalVisible} onPress={() => { void reversePairing.cancel(); rowBack(); }} /> : null}
-                                {!props.repairAccountId ? <StepRowWayButton
-                                    testID={RESTORE_MANUAL_TEST_ID}
-                                    nativeID={Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID}
-                                    accessibilityLabel={t('connect.secretKeyInputLabel')}
-                                    tooltip={t('connect.secretKeyInputLabel')}
-                                    iconName="key"
-                                    disabled={approvalVisible}
-                                    onPress={openSecretKeyLogin}
-                                /> : null}
-                                {/* Reserve the way during generation. The secret is only available while the code is ready. */}
-                                {pendingCode || pairing.phase === 'ready' ? (
-                                    <StepRowWayButton
-                                        testID="restore-requester-link-details"
-                                        accessibilityLabel={t('connect.showPairingLink')}
-                                        tooltip={t('connect.showPairingLink')}
-                                        iconName="link"
-                                        expanded={pairingLinkShown}
-                                        disabled={pendingCode}
-                                        onPress={() => setPairingLinkShown((shown) => !shown)}
-                                    />
-                                ) : null}
-                            </>;
+                            const leading: StepWay[] = [
+                                ...(rowBack ? [stepRowBackWay(() => { void reversePairing.cancel(); rowBack(); }, approvalVisible)] : []),
+                                ...(!props.repairAccountId ? [{
+                                    testID: RESTORE_MANUAL_TEST_ID,
+                                    nativeID: Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID,
+                                    title: t('connect.secretKeyInputLabel'),
+                                    iconName: 'key',
+                                    disabled: approvalVisible,
+                                    onPress: openSecretKeyLogin,
+                                } satisfies StepWay] : []),
+                                // Reserve the way during generation. The secret is only available while the code is ready.
+                                ...(pendingCode || pairing.phase === 'ready' ? [{
+                                    testID: 'restore-requester-link-details',
+                                    title: t('connect.showPairingLink'),
+                                    iconName: 'link',
+                                    expanded: pairingLinkShown,
+                                    disabled: pendingCode,
+                                    onPress: () => setPairingLinkShown((shown) => !shown),
+                                } satisfies StepWay] : []),
+                            ];
                             return props.renderAdditionalSignInWays
                                 ? props.renderAdditionalSignInWays(() => { void reversePairing.cancel(); }, leading, props.onOpenTerminalLink, approvalVisible)
-                                : <StepWaysRow>{leading}</StepWaysRow>;
+                                : <StepWaysRow ways={leading} />;
                         })()}
                     </View>
                 ) : null}

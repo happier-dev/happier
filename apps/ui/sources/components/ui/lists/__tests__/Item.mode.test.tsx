@@ -5,12 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findTestInstanceByTypeWithProps, flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { installUiListsCommonModuleMocks } from '../uiListsTestHelpers';
 import { lightTheme } from '@/theme';
-import { ITEM_ICON_GLYPH_SIZE } from '@/components/ui/lists/itemDensityMetrics';
+import { ITEM_ICON_BOX_SIZE, ITEM_ICON_GLYPH_SIZE } from '@/components/ui/lists/itemDensityMetrics';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let uiItemDensitySetting: 'comfortable' | 'cozy' | 'compact' = 'comfortable';
+let uiFontScaleSetting = 1;
 
 function findTextNode(screen: Pick<ReactTestRenderer | ReactTestInstance, 'findAllByType'>, text: string) {
     return findTestInstanceByTypeWithProps(screen, 'Text' as any, { children: text });
@@ -72,7 +73,7 @@ vi.mock('expo-clipboard', () => ({
 vi.mock('@/sync/store/settingsReadHooks', () => ({
     useLocalSetting: (key: string) => {
         if (key === 'uiItemDensity') return uiItemDensitySetting;
-        if (key === 'uiFontScale') return 1;
+        if (key === 'uiFontScale') return uiFontScaleSetting;
         return null;
     },
 }));
@@ -230,6 +231,27 @@ describe('Item mode prop', () => {
         const leftIcon = screen.findAllByProps({ name: 'stack' })[0];
         expect(leftIcon?.props?.size).toBe(ITEM_ICON_GLYPH_SIZE.cozy);
         uiItemDensitySetting = 'comfortable';
+    });
+
+    it('grows the glyph column with the text scale, so the larger glyph beside the title keeps its box', async () => {
+        const { Item } = await import('../Item');
+        uiFontScaleSetting = 1.5;
+        try {
+            const screen = await renderScreen(<>
+                <Item title="Glyph row" icon={React.createElement('Ionicons', { name: 'stack' })} />
+                <Item title="Mark row" leftElement={React.createElement('Avatar', { name: 'mark' })} />
+            </>);
+            const column = (name: string) => {
+                let node: ReactTestInstance | null = screen.findAllByProps({ name })[0] ?? null;
+                while (node && (node.type as unknown) !== 'View') node = node.parent;
+                return flattenTestStyle(node?.props.style);
+            };
+            expect(column('stack')).toMatchObject({ minWidth: Math.round(ITEM_ICON_BOX_SIZE.comfortable * 1.5) });
+            // An identity mark keeps its own box: only a glyph beside the title grows.
+            expect(column('mark').minWidth).not.toBe(Math.round(ITEM_ICON_BOX_SIZE.comfortable * 1.5));
+        } finally {
+            uiFontScaleSetting = 1;
+        }
     });
 
     it('forces chevron size to the resolved density size', async () => {

@@ -18,6 +18,7 @@ import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { t } from '@/text';
 
 const restoreHarness = await warmLocalVoiceEngineHarnessGraph();
@@ -124,6 +125,45 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       currentToolSessionAddress: { serverId: localVoiceHomeId, sessionId: 's1' },
       voiceAgentSessions, ...options });
   }
+
+  it.each(['off', 'on_demand', 'automatic'] as const)('projects current File facts to the Local provider with See and use set to %s', async mode => {
+    await prepareSession();
+    const storage = await getStorage();
+    const setMode = (currentUiContextMode: typeof mode) => {
+      const settings = storage.getState().settings;
+      storage.__setState({
+        settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, currentUiContextMode } } },
+      });
+      expect(readVoicePrivacySettings(storage.getState().settings).currentUiContextMode).toBe(currentUiContextMode);
+    };
+    setMode(mode === 'off' ? 'on_demand' : mode);
+    const { registerFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+    const unregister = registerFileViewActionOwner('local-provider-file-view', () => ({
+      tabId: 'file:private.ts', active: true, serverId: localVoiceHomeId, accountId: 'account-a',
+      mode: 'changes', blame: true, availableModes: ['view', 'changes'],
+      blameAvailable: true, changesScopeAvailable: false, set: () => false,
+    }));
+    try {
+      queueAction('read-current-file', { t: 'action_execute', args: { actionId: 'file.view.get', input: {} } });
+      queueFinal('Done.');
+      await run('How is the current File displayed?', {
+        onToolResults: ({ toolResults }) => {
+          expect(toolResults[0]?.result).toMatchObject({ ok: true, result: { mode: 'changes', blame: true } });
+          // Withdraw an admitted read's disclosure before the provider receives it.
+          if (mode === 'off') setMode('off');
+        },
+      });
+      expect(wireTurns).toHaveLength(2);
+      const followUp = wireTurns[1]?.displayMessage;
+      expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({
+        toolResults: [{ t: 'action_execute', args: null, result: mode === 'off'
+          ? { ok: false, errorCode: 'privacy_disabled' }
+          : { ok: true, result: { mode: 'changes', blame: true } } }],
+      });
+      expect(followUp).not.toContain('private.ts');
+      if (mode === 'off') expect(followUp).not.toContain('"mode":"changes"');
+    } finally { unregister(); }
+  });
 
   it('presents the created Session outcome instead of the model follow-up narration', async () => {
     await prepareSession();
@@ -291,6 +331,29 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(targetPendingRequests()).toEqual([]);
   });
 
+  it('cancels a later Session send when the same response is refused by the Browser owner', async () => {
+    await prepareSession();
+    localVoicePendingEnqueue.mockImplementation(async request => acknowledgeLocalVoicePendingEnqueue(request));
+    turns.push(streamId => [
+      { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0,
+        effectId: 'unshared-browser', action: { t: 'action_execute',
+          args: { actionId: 'browser.automation.click', input: {
+            payload: { reviewedClick: { locator: 'submit', field: { locator: 'field', value: 'ready' } } }, timeoutMs: 1000,
+          } } } } },
+      { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 1,
+        effectId: 'following-send', action: { t: 'sendSessionMessage', args: { message: 'Must not send' } } } },
+      finalEvent(streamId, 2),
+    ]);
+    queueFinal();
+    const outcome = await run();
+    expect(outcome.toolResultBatches[0]).toMatchObject([
+      { result: { ok: false, errorCode: 'target_unavailable' } },
+      { result: { ok: false, errorCode: 'tool_cancelled' } },
+    ]);
+    expect(targetPendingRequests()).toEqual([]);
+    expect(getRetainedLocalVoiceEffectOutcomes(VOICE_AGENT_GLOBAL_SESSION_ID).has('following-send')).toBe(false);
+  });
+
 
   it('refuses a malformed canonical wire effect without a stable id before outward mutation', async () => {
     await prepareSession();
@@ -345,8 +408,10 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     await prepareSession();
     const retainedOutcomes = getRetainedLocalVoiceEffectOutcomes(VOICE_AGENT_GLOBAL_SESSION_ID);
     for (let index = 0; index < 8_192; index++) retainedOutcomes.set('effect-' + index, {
-      fingerprint: 'settled-effect-' + index, outcome: Promise.resolve({ t: 'sendSessionMessage',
-        args: { message: 'Message ' + index }, result: { ok: true } }),
+      fingerprint: 'settled-effect-' + index, outcome: Promise.resolve({
+        result: { t: 'sendSessionMessage', args: { message: 'Message ' + index }, result: { ok: true } },
+        permitsNextEffect: true,
+      }),
     });
     queueSend('effect-8192', 'Message 8192'); queueFinal();
     const result = await run('send all');

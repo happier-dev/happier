@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { Message } from '@happier-dev/session-core/messages';
 import { SessionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { composeSessionWorkerUpdateHeadlineV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -345,7 +346,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
       );
       expect(hook.getCurrent()).toEqual({
         source: 'worker_update',
-        text: `${t('sessionWork.workerUpdate.state.settled')} · New worker report`,
+        text: joinHappierFacts(t('sessionWork.workerUpdate.state.finished'), 'New worker report'),
         atMs: 20,
         workerSessionId: WORKER_SESSION_ID,
       });
@@ -386,7 +387,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
         }),
       );
       expect(remounted.getCurrent()?.text).toBe(
-        `${t('sessionWork.workerUpdate.state.settled')} · Account B report`,
+        joinHappierFacts(t('sessionWork.workerUpdate.state.finished'), 'Account B report'),
       );
       await remounted.unmount();
     } finally {
@@ -427,7 +428,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
       const hook = await renderHook(() => useSessionRecap(address));
       expect(hook.getCurrent()).toEqual({
         source: 'worker_update',
-        text: `${t('sessionWork.workerUpdate.state.settled')} · Runbook published`,
+        text: joinHappierFacts(t('sessionWork.workerUpdate.state.finished'), 'Runbook published'),
         atMs: 500,
         workerSessionId: WORKER_SESSION_ID,
       });
@@ -435,7 +436,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
       const reloaded = await renderHook(() => useSessionRecap(address));
       expect(reloaded.getCurrent()).toEqual({
         source: 'worker_update',
-        text: `${t('sessionWork.workerUpdate.state.settled')} · Runbook published`,
+        text: joinHappierFacts(t('sessionWork.workerUpdate.state.finished'), 'Runbook published'),
         atMs: 500,
         workerSessionId: WORKER_SESSION_ID,
       });
@@ -453,7 +454,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
       });
       expect(reloaded.getCurrent()).toEqual({
         source: 'worker_update',
-        text: `${t('sessionWork.workerUpdate.state.settled')} · Next report`,
+        text: joinHappierFacts(t('sessionWork.workerUpdate.state.finished'), 'Next report'),
         atMs: 1100,
         workerSessionId: WORKER_SESSION_ID,
       });
@@ -464,7 +465,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
   });
 
   it.each([
-    { ownerState: 'settled', summary: null, stateKey: 'settled' },
+    { ownerState: 'settled', summary: null, stateKey: 'finished' },
     { ownerState: 'failed', summary: null, stateKey: 'failed' },
     { ownerState: 'failed', summary: '2 findings', stateKey: 'failed' },
   ] as const)(
@@ -502,7 +503,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
         );
         expect(hook.getCurrent()).toEqual({
           source: 'worker_update',
-          text: summary ? `${localized} · ${summary}` : localized,
+          text: joinHappierFacts(localized, summary),
           atMs: 10,
           workerSessionId: WORKER_SESSION_ID,
         });
@@ -534,7 +535,7 @@ describe('useSessionRecap delivered transcript fallback', () => {
       expect(hook.getCurrent()).toBeNull();
       await hook.rerender(address);
       expect(hook.getCurrent()?.text).toBe(
-        `${t('sessionWork.workerUpdate.state.settled')} · Private report`,
+        joinHappierFacts(t('sessionWork.workerUpdate.state.finished'), 'Private report'),
       );
       await act(async () => {
         storage.setState({

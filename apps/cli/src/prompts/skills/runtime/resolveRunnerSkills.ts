@@ -223,7 +223,8 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
       selection, agentAcceptsUserMcp: false }).skills;
     const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
     reach = { context, rules, featureEnabled, catalog: selectedCatalog, ...(inheritedProject ? { inheritedProject } : {}) };
-    if (input.lifecycle === 'observe') return { reach, selectedIds, plan: emptyPlan, indexItems: [] };
+    const lifecycle = input.lifecycle ?? 'start';
+    if (lifecycle === 'observe') return { reach, selectedIds, plan: emptyPlan, indexItems: [] };
     const requiredPluginIds = selectedIds.filter(isPluginSkillIdV1);
     const settings = snapshot.settings;
     const [pluginSkills, additionalProjectDirectories] = await Promise.all([
@@ -239,12 +240,12 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     await current();
     unavailableReason = 'skill_plan_unavailable';
     const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
-      purpose: input.lifecycle ?? 'start', agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
+      purpose: lifecycle, agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
       additionalProjectDirectories, home: input.home, assertCurrent: current }));
     await current();
     if (nativeSkills === null) return { reach, selectedIds, plan, indexItems: [] };
     // Startup can deliver readable items, but a failed live read cannot withdraw the retained folder's content.
-    if (input.lifecycle === 'reapply' && plan.items.some(item => item.reason === 'content_unreadable')) {
+    if (lifecycle === 'reapply' && plan.items.some(item => item.reason === 'content_unreadable')) {
       return { reach, plan, indexItems: [], unavailable: true, unavailableReason: 'content_unreadable' };
     }
     const delivered = () => plan.items.filter(item => item.state === 'delivered');

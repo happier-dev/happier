@@ -32,7 +32,7 @@ export function readTestRendererRoot(instance: unknown): () => CountedFiber {
 }
 
 /** Observe committed React DOM work without replacing any component or subscription owner. */
-export function createCommittedFiberRenderCounter() {
+export function createCommittedFiberRenderCounter(onRender?: (name: string, props: Readonly<Record<string, unknown>>) => void) {
     const state = { enabled: false, commits: 0, renders: new Map<string, number>(), componentCommits: new Map<unknown, number>(), componentRenders: new Map<unknown, number>(), renderedMessageIds: new Map<string, number>(), changedProps: new Map<string, number>(), mounts: new Map<string, number>() };
     const componentTags = new Set([0, 1, 11, 14, 15]);
     const performedWork = 1;
@@ -72,6 +72,7 @@ export function createCommittedFiberRenderCounter() {
                         state.componentRenders.set(componentIdentity(child.type), (state.componentRenders.get(componentIdentity(child.type)) ?? 0) + 1);
                         const name = componentName(child.type);
                         state.renders.set(name, (state.renders.get(name) ?? 0) + 1);
+                        if (onRender && child.memoizedProps) onRender(name, child.memoizedProps);
                         const message = child.memoizedProps?.message as { id?: unknown } | undefined;
                         if (name.startsWith('MessageView') && typeof message?.id === 'string') {
                             // The public row and its inner view can both render in one commit.

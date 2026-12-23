@@ -5,6 +5,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
 import { StoreCatalogChips } from './StoreCatalogChips';
 import { storeCommunityFacts } from './catalog/storeCommunityFacts';
+import { storeCuratedRegistryCategories, storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -19,7 +20,7 @@ import {
 import { HAPPIER_PICKS_SOURCE_ID, type RegistrySourceDescriptorV1, type RegistryKindV1 } from '@happier-dev/protocol/registries';
 import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 
-import { RegistryShelfAddControl } from '@/components/capabilities/add/RegistryShelf';
+import { RegistryShelfAddControl, registryShelfAddControlEndInset } from '@/components/capabilities/add/RegistryShelf';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -53,7 +54,6 @@ import {
 import {
   type StoreKindList,
 } from './StoreKindScreen';
-import { storeEditorialGroupKey } from './catalog/storeColumnAdapter';
 import { useStoreFilterFields } from './catalog/useStoreFilterFields';
 import { StoreDirectory as StoreQueryDirectory, StoreSearch, useSourceCatalogOf, type SourceCatalog, type StoreSearchState } from './StoreSearch';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
@@ -373,44 +373,47 @@ export function StoreKindFrameBody(props: Readonly<{
   children: React.ReactNode;
 }>): React.ReactNode {
   const paneOpen = React.useContext(StoreListingPaneOpenContext);
-  // With a listing open beside the directory, what narrows the page leaves the toolbar for the band ("what narrows
-  // the page sits in its band"): the catalog choice is the filter menu's Source condition, and the project scope
-  // chip stands in the band's filter row, so the toolbar keeps one row at 1440 (PAGE-ACCEPT-176 R3-D5).
-  const scopeInBand = paneOpen && props.scoped && !props.stacked;
-  const accessory = props.accessory ?? (paneOpen ? scopeInBand ? props.scopeChip : undefined : props.registrySelect);
-  const headerScope = scopeInBand ? null : props.scopeChip;
+  // With a listing open beside the directory, the catalog choice leaves the band for the search's filter menu (its
+  // Source condition), so the head keeps its rows (PAGE-ACCEPT-176 R3-D5).
+  const catalogs = props.accessory ?? (paneOpen ? undefined : props.registrySelect);
+  // The project scope is the chip under the title at every width (S40 Store "scope below title"; DESIGN Catalogs §1),
+  // never a control beside the search; the title row keeps only the kind's one create entry, which a pushed phone
+  // page folds into its bar's "⋯" (DESIGN-ACCEPT-STORE-S10-1218 fix 6).
+  const scope = props.scoped ? props.scopeChip : null;
+  const hasBand = scope != null || catalogs != null || props.condition != null;
   return (
     <ItemList pageColumn="wide" testID={`store.kind.${props.kind}`}>
       <PageContentColumn>
-        {/* The main-screen head every main page draws (ruling 11-13): its search behind the magnifier like any main
-            page, the funnel ending the field; what narrows the page (catalog, Machine, conditions) sits in its band. */}
+        {/* The main-screen head every main page draws (ruling 11-13), its search open across the column as the Store's
+            pages are search-first (owner 12-19), the funnel ending the field; what narrows the page (scope, catalog,
+            conditions) sits in the band under it. */}
         <MainScreenHeader
           testID={`store.kind.${props.kind}.header`}
           title={props.title}
           description={props.description}
-          {...(props.stacked ? {} : props.scoped && headerScope ? { actions: props.createEntry
-            ? <View style={styles.headerActions}>{props.createEntry}{headerScope}</View> : headerScope } : props.createEntry ? { actions: props.createEntry } : {})}
+          {...(props.createEntry ? { actions: props.createEntry } : {})}
           search={{
             value: props.query,
             onChangeText: props.onQueryChange,
             placeholder: props.search,
             testID: `store.kind.${props.kind}.search`,
+            open: true,
             ...(props.filter?.filterButton ? { trailing: props.filter.filterButton } : {}),
           }}
-          band={props.stacked || accessory || props.condition ? <>
-            {props.stacked ? <>
-              {/* The catalog chips take their own row under the scope and wrap, rather than squeezing beside it. */}
-              <View style={styles.phoneScope}>{props.scoped ? props.scopeChip : null}{props.accessory ?? null}{props.createEntry}</View>
-              {props.accessory === undefined && accessory ? <View style={styles.phoneCatalogs}>{accessory}</View> : null}
-              {props.condition ?? null}
-            </> : accessory || props.condition ? (
-              // One filter row: what narrows the page by catalog leads, the kind's either-or ends it, on one line.
-              <View style={styles.filterRow}>
-                {accessory}
-                {props.condition ? <View style={styles.filterRowEnd}>{props.condition}</View> : null}
-              </View>
-            ) : null}
-          </> : undefined}
+          band={!hasBand ? undefined : props.stacked ? <>
+            {/* A phone: the scope chip under the title, then the catalogs on their own strip, then the kind's either-or. */}
+            {scope != null || props.accessory !== undefined
+              ? <View style={styles.phoneScope}>{scope}{props.accessory ?? null}</View> : null}
+            {props.accessory === undefined && catalogs ? <View style={styles.phoneCatalogs}>{catalogs}</View> : null}
+            {props.condition ?? null}
+          </> : (
+            // One filter row: the scope chip leads, then what narrows the page by catalog, the kind's either-or ends it.
+            <View style={styles.filterRow}>
+              {scope}
+              {catalogs}
+              {props.condition ? <View style={styles.filterRowEnd}>{props.condition}</View> : null}
+            </View>
+          )}
           conditions={props.filter?.tokenRow}
         />
         {props.children}
@@ -480,7 +483,6 @@ const SOURCE_GROUP_PREFIX = 'source:';
 export const isStoreOwnSourceGroup = (row: Readonly<{ group: string; item?: RegistryCatalogItemSummary }>) =>
   row.item !== undefined && row.group === `${SOURCE_GROUP_PREFIX}${row.item.sourceId}`;
 const EMPTY_CURATED: readonly RegistryCatalogItemSummary[] = [];
-const curatedIdentity = (item: RegistryCatalogItemSummary) => JSON.stringify([item.sourceId, item.itemId]);
 
 type ThemeDirectoryRow = DirectoryRow & Readonly<{ card: StoreThemeCardView }>;
 
@@ -643,19 +645,11 @@ function CreatePetEntry(): React.ReactNode {
     onPress={() => fireAndForget(createPet(), { tag: 'StoreKindPage.createPet' })} />;
 }
 
-/** A kind's curated items as summaries, from the words the catalog's curation already holds. */
-function curatedSummaries(curation: RegistryList['curation'], kind: RegistryCatalogItemSummary['kind']): readonly RegistryCatalogItemSummary[] {
-  const seen = new Set<string>();
-  return curation.flatMap(page => page.discovery.items.flatMap((item): RegistryCatalogItemSummary[] => {
-    const reference = item.reference;
-    if (reference.type !== 'registryItem' || reference.kind !== kind) return [];
-    const identity = JSON.stringify([reference.sourceId, reference.itemId]);
-    if (seen.has(identity)) return [];
-    seen.add(identity);
-    return [{ sourceId: reference.sourceId, itemId: reference.itemId, kind, title: item.title,
-      ...(item.description === undefined ? {} : { description: item.description }),
-      ...(reference.version === undefined ? {} : { version: reference.version }), flags: { pick: true } }];
-  }));
+/** A Community listing's card names its creator and the index's counts, as its listing header does. */
+function communityRowFacts(item: RegistryCatalogItemSummary): Pick<DirectoryRow, 'facts'> {
+  const { creator, counts } = storeCommunityFacts(item);
+  const extra = [...creator, ...counts];
+  return extra.length > 0 ? { facts: { extra } } : {};
 }
 
 /** Happier picks lead, then native App catalogs; within each tier, curated categories precede other catalogs. */
@@ -680,40 +674,11 @@ export function useRegistryRows(
     item: RegistryCatalogItemSummary; group: string; added: boolean; addable: boolean; row: DirectoryRow;
   }>>>(new Map());
   const published = React.useRef<Readonly<{ rows: readonly DirectoryRow[]; groups: readonly DirectoryGroup[] }> | null>(null);
-  const curatedItems = React.useMemo(() => list.curatedKind ? curatedSummaries(list.curation, list.curatedKind) : EMPTY_CURATED,
+  const curatedItems = React.useMemo(() => list.curatedKind ? Array.from(storeCuratedRegistryItems(list.curation, list.curatedKind)) : EMPTY_CURATED,
     [list.curation, list.curatedKind]);
+  const { categories, categoryByIdentity } = React.useMemo(() => storeCuratedRegistryCategories(list.curation), [list.curation]);
   return React.useMemo(() => {
-    const curatedByIdentity = new Map(curatedItems.map(item => [curatedIdentity(item), item]));
-    const categories = new Map<
-      string,
-      Readonly<{ title: string; description?: string; members: Set<string>; category: NonNullable<DirectoryGroup['category']> }>
-    >();
-    for (const page of list.curation) {
-      const byId = new Map(
-        page.discovery.items.map((item) => [item.id, item.reference]),
-      );
-      for (const category of page.discovery.categories) {
-        const members = new Set<string>();
-        for (const id of category.items) {
-          const ref = byId.get(id);
-          if (ref?.type === 'registryItem')
-            members.add(JSON.stringify([ref.sourceId, ref.itemId]));
-        }
-        categories.set(storeEditorialGroupKey(page.sourceId, category.id), {
-          title: category.title,
-          ...(category.description
-            ? { description: category.description }
-            : {}),
-          members, category: { categoryId: category.id, catalogSourceId: page.sourceId, total: category.items.length },
-        });
-      }
-    }
-    // A source both Discover's and the kind's reads carry keeps the edition set last, members and heading together.
-    // Only then is an item's category looked up once: the first finished category that lists it, in editorial order.
-    const categoryByIdentity = new Map<string, string>();
-    for (const [key, value] of categories) {
-      for (const identity of value.members) if (!categoryByIdentity.has(identity)) categoryByIdentity.set(identity, key);
-    }
+    const curatedByIdentity = new Map(curatedItems.map(item => [storeRegistryCurationIdentity(item), item]));
     const nativeAppSources = new Set((list.sources ?? []).filter(source =>
       source.format === 'happier-catalog' && source.kinds.includes('app')).map(source => source.id));
     const nativeAppGroups = new Set<string>();
@@ -721,14 +686,13 @@ export function useRegistryRows(
     const next = new Map<string, Readonly<{
       item: RegistryCatalogItemSummary; group: string; added: boolean; addable: boolean; row: DirectoryRow;
     }>>();
-    const loaded = new Map(list.items.map(item => [curatedIdentity(item), item]));
+    const loaded = new Map(list.items.map(item => [storeRegistryCurationIdentity(item), item]));
     // Hydration retains the authored pin in its editorial slot; it never appends that row elsewhere.
-    const items = [...curatedItems.map(item => hydrateStoreRegistryIdentity(item, loaded.get(curatedIdentity(item)))),
-      ...list.items.filter(item => !curatedByIdentity.has(curatedIdentity(item)))];
+    const items = [...curatedItems.map(item => hydrateStoreRegistryIdentity(item, loaded.get(storeRegistryCurationIdentity(item)))),
+      ...list.items.filter(item => !curatedByIdentity.has(storeRegistryCurationIdentity(item)))];
     const rows = items.map((item): DirectoryRow => {
-      const identity = JSON.stringify([item.sourceId, item.itemId]);
-      const categoryKey = item.sourceId === HAPPIER_PICKS_SOURCE_ID ? undefined : categoryByIdentity.get(identity);
-      const category = categoryKey === undefined ? null : [categoryKey, categories.get(categoryKey)!] as const;
+      const identity = storeRegistryCurationIdentity(item);
+      const category = categoryByIdentity.get(identity);
       const group: DirectoryGroup =
         item.sourceId === HAPPIER_PICKS_SOURCE_ID || (!category && curatedByIdentity.has(identity))
           ? {
@@ -738,11 +702,11 @@ export function useRegistryRows(
             }
           : category
             ? {
-                key: `category:${category[0]}`,
-                title: category[1].title,
-                category: category[1].category,
-                ...(category[1].description
-                  ? { description: category[1].description }
+                key: `category:${category.key}`,
+                title: category.title,
+                category: category.category,
+                ...(category.description
+                  ? { description: category.description }
                   : {}),
               }
             : {
@@ -759,9 +723,6 @@ export function useRegistryRows(
       // Curation owns the visible words as well as their positions; hydration supplies native facts and artwork.
       const presentation = curatedByIdentity.get(identity) ?? item;
       const description = presentation.description?.trim() || null;
-      // A Community listing's card names its creator and the index's counts, as its listing header does.
-      const community = storeCommunityFacts(item);
-      const communityFacts = [...community.creator, ...community.counts];
       const previous = held.current.get(key);
       const row: DirectoryRow = previous && previous.item === item && previous.group === group.key
         && previous.added === added && previous.addable === addable
@@ -773,7 +734,7 @@ export function useRegistryRows(
         item,
         open: () => latest.current.open(item),
         ...(addable ? { add: () => latest.current.add?.(item) } : {}),
-        ...(communityFacts.length > 0 ? { facts: { extra: communityFacts } } : {}),
+        ...communityRowFacts(item),
         added,
         // The item's one mark (its listing's artwork, else its kind glyph), as Discover and Search draw it.
         // Curation carries no artwork: a curated row reads it the way Discover does, until its catalog page arrives.
@@ -786,7 +747,8 @@ export function useRegistryRows(
       next.set(key, { item, group: group.key, added, addable, row });
       return row;
     });
-    held.current = next;
+    // A new query empties the list until its own results arrive. The rows built before still serve the items that return.
+    if (next.size > 0) held.current = next;
     // Happier picks lead (lab siaCatalog m1, DR4 D10); then native App catalogs precede imported tools. Editorial order
     // within each tier is independent of arrival order.
     const editorialOrder = new Map(['picks', ...[...categories.keys()].map(key => `category:${key}`)]
@@ -803,7 +765,7 @@ export function useRegistryRows(
     if (same) return before;
     published.current = { rows, groups: orderedGroups };
     return published.current;
-  }, [list.curation, list.items, list.sources, curatedItems, open, sourceTitle, isAdded, add]);
+  }, [categories, categoryByIdentity, list.items, list.sources, curatedItems, open, sourceTitle, isAdded, add]);
 }
 
 /** Catalog facts and names share the Account's existing source subscription. */
@@ -1195,15 +1157,20 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   });
   const addLabel = props.addLabel ?? t('capabilities.store.add');
   const onwardColor = useUnistyles().theme.colors.text.secondary;
+  // One description line keeps a desktop list's rows one height, beside a listing too; a phone row has room for two.
+  const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
   const anatomy = React.useMemo(
     (): CollectionAnatomy<Row> =>
       buildCapabilityCollectionAnatomy<Row>({
         title: (row) => row.title,
         description: (row) => row.description,
+        descriptionLines,
         mark: (row) => row.mark,
         facts: (row) => row.facts ?? {},
         // The + is its own target: it opens the same Add owner the row does, never a second Add.
         // A row with nothing to add opens its own page: it points onward, as a navigation row does.
+        actionContentEndInset: row => row.addable === false ? 0
+          : registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
         action: (row) => row.addable === false ? (
           <Icon name="caret-right" size={ITEM_CHEVRON_SIZE.comfortable} color={onwardColor} />
         ) : (
@@ -1220,7 +1187,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
         accessibilityLabel: (row) => row.title,
         testID: (row) => `store.kind.${props.kind}.row.${row.key}`,
       }),
-    [addLabel, onwardColor, props.kind],
+    [addLabel, descriptionLines, onwardColor, props.kind],
   );
   const [loadingMore, setLoadingMore] = React.useState(false);
   const loadMore = props.list.nextPage;

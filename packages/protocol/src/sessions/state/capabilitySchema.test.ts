@@ -57,6 +57,7 @@ describe('SessionStateCapabilitiesV1Schema', () => {
       'intent.acpConfigOption',
       'display.title',
       'display.statusReason',
+      'display.statusProgress',
       'display.bot',
       'display.botFace',
       'runtime.workState',

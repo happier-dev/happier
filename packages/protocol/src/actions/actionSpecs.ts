@@ -1,8 +1,9 @@
 import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
-import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
+import { ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS, ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_OPTIONS_SOURCE_IDS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
 import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './externalActionApi.js';
 
 
@@ -61,7 +62,8 @@ import { HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1, HOME_RUNTIME_ACTION_OUTPUT_SCHEMA
 import { REMOTE_HOST_ACTION_INPUT_SCHEMAS_V1, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1, type RemoteHostActionIdV1 } from '../remoteHosts/remoteHostActionsV1.js';
 import { ARTIFACT_FOLDER_ACTION_SPECS_V1 } from './specs/artifactFolders.js';
 import { ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 } from '../prompts/library/promptFolderActionSchemasV1.js';
-import type { ArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 } from '../artifacts/artifactSharedFolderV1.js';
+import type { ArtifactFolderActionIdV1, SharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { PROFILE_ACTION_INPUT_SCHEMAS_V1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, type ProfileActionIdV1 } from '../profiles/profileActionsV1.js';
 import { MANAGED_MACHINE_ACTION_SPECS } from './specs/managedMachines.js';
 import { ManagedMachineActionInputSchemasV1, ManagedMachineActionResultSchemasV1, type ManagedMachineActionIdV1 } from '../machines/managed/actionsV1.js';
@@ -169,6 +171,8 @@ import {
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
+  isCurrentUiContextActionId,
+  isReviewAgentRunActionIdV1,
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
@@ -184,6 +188,8 @@ import {
   PLUGIN_SURFACE_EXCLUSION_REASONS,
   PluginInvocableActionIdSchema,
   isPluginSurfaceExcludedActionId,
+  isWorkflowStepOnlyActionIdV1,
+  type AppInvocationOnlyActionId,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
   type PluginInvocableActionId,
@@ -237,9 +243,13 @@ import {
   AccountEmailChangeRequestResponseV1Schema,
   AccountEmailChangeRequestV1Schema,
   AccountPasswordChangeRequestV1Schema,
+  AccountIdentityConnectActionInputV1Schema,
+  AccountIdentityConnectActionOutputV1Schema,
   AccountPasswordEnrollRequestV1Schema,
   AccountPasswordMutationResponseV1Schema,
   AccountPasswordRemoveRequestV1Schema,
+  AccountIdentityDisconnectActionInputV1Schema,
+  AccountIdentityDisconnectActionOutputV1Schema,
   AccountSecurityGetRequestV1Schema,
   AccountSecurityGetResponseV1Schema
 } from '../auth/accountSecurity.js';
@@ -301,6 +311,8 @@ import { MACHINE_GUARD_ACTION_SPECS } from './specs/machineGuard.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { SHARED_SAVED_SECRET_ACTION_SPECS } from './specs/sharedSavedSecrets.js';
 import { HOSTED_DATA_VIEW_ACTION_SPECS } from './specs/hostedDataViews.js';
+import { COPIED_STOCK_MEDIA_ACTION_SPECS_V1 } from './specs/copiedStockMedia.js';
+import { UNSPLASH_MEDIA_ACTION_SPECS_V1 } from './specs/unsplashMedia.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS } from './specs/connectedServices.js';
 import { USAGE_SOURCE_ACTION_SPECS } from './specs/usageSources.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS, type UsageSourceActionId } from '../usage/usageSources.js';
@@ -395,6 +407,7 @@ import { UI_CONTEXT_ACTION_SPECS } from './specs/uiContext.js';
 export { CurrentUiContextReadInputSchema, type CurrentUiContextReadInput,
   CurrentUiContextCommandInvokeInputSchema, CurrentUiContextCommandInvokeOutputSchema,
   type CurrentUiContextCommandInvokeInput, type CurrentUiContextCommandInvokeOutput } from './specs/uiContext.js';
+import { CREW_ACTION_SPECS_V1 } from './specs/crews.js';
 import { ROLE_ACTION_SPECS } from './specs/roles.js';
 import { ACTION_POLICY_SPECS, SETTINGS_ADMINISTRATION_ACTION_SPECS } from './specs/settings.js';
 import { MACHINE_PRESET_ACTION_SPECS, EPHEMERAL_RUNNER_ACTION_SPECS, MACHINE_POOL_ACTION_SPECS } from './specs/managedMachines.js';
@@ -540,6 +553,8 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof TEAM_ACTION_SPECS)[number]
   | (typeof SHARED_SAVED_SECRET_ACTION_SPECS)[number]
   | (typeof HOSTED_DATA_VIEW_ACTION_SPECS)[number]
+  | (typeof COPIED_STOCK_MEDIA_ACTION_SPECS_V1)[number]
+  | (typeof UNSPLASH_MEDIA_ACTION_SPECS_V1)[number]
   | (typeof CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS)[number]
   | (typeof USAGE_SOURCE_ACTION_SPECS)[number]
   | (typeof PROFILE_ACTION_SPECS_V1)[number]
@@ -599,6 +614,8 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...TEAM_ACTION_SPECS,
   ...SHARED_SAVED_SECRET_ACTION_SPECS,
   ...HOSTED_DATA_VIEW_ACTION_SPECS,
+  ...COPIED_STOCK_MEDIA_ACTION_SPECS_V1,
+  ...UNSPLASH_MEDIA_ACTION_SPECS_V1,
   ...CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS,
   ...USAGE_SOURCE_ACTION_SPECS,
   ...PROFILE_ACTION_SPECS_V1,
@@ -732,6 +749,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   typeof SETTINGS_ADMINISTRATION_ACTION_SPECS,
   typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE,
   typeof ROLE_ACTION_SPECS,
+  typeof CREW_ACTION_SPECS_V1,
   ReturnType<typeof createPluginDevLoopActionSpec>[],
   typeof NPM_REGISTRY_PROFILE_ACTION_SPECS_V1,
   typeof PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS,
@@ -753,6 +771,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   ...(SETTINGS_ADMINISTRATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE satisfies readonly PreNormalizedActionSpec[]),
   ...(ROLE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(CREW_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_DEV_LOOP_ACTION_IDS_V1.map(createPluginDevLoopActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...(NPM_REGISTRY_PROFILE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -1025,6 +1044,7 @@ export type SignedRootActionId = Exclude<
   ActionId,
   InternalActionId
     | HumanSecretApiExcludedActionId
+    | AppInvocationOnlyActionId
 >;
 
 // Declarations by id, so one lookup normalizes one Action, not the catalog
@@ -1094,6 +1114,12 @@ type CanonicalActionSchemaDefinition<
   surfaceBindings?: TSurfaceBindings;
   requiredAuthority: TRequiredAuthority;
 }>;
+
+type SharedArtifactFolderActionSpecDefinition = {
+  [Id in SharedArtifactFolderActionIdV1]: CanonicalActionSchemaDefinition<Id,
+    (typeof ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1)[Id],
+    (typeof ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1)[Id]>;
+}[SharedArtifactFolderActionIdV1];
 
 type LiteralActionSpecDefinition<TSpec> = TSpec extends Readonly<{
   id: infer TActionId;
@@ -1165,7 +1191,7 @@ type NonRuntimeActionSpecDefinition<TSpec> = TSpec extends Readonly<{
   // row factories must not reintroduce widened schema unions into the catalog.
   ? TActionId extends RuntimeActionIdV1 | SessionTerminalActionId | SessionAgentTransitionActionId | SessionWorkspaceReturnActionIdV1 | ThemeActionId | MachineTerminalActionId | WorkspaceActionId | ProjectDefinitionActionId
     | WidgetInstanceActionIdV1 | WidgetDefinitionActionIdV1 | WidgetLayoutFragmentActionIdV1 | PluginCollectionSharingActionIdV1
-    | ArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId | AutomationOccurrenceActionId
+    | ArtifactFolderActionIdV1 | SharedArtifactFolderActionIdV1 | ProfileActionIdV1 | ProviderActionIdV1 | RemoteHostActionIdV1 | HomeRuntimeActionIdV1 | ProjectActionIdV1 | WorkflowEffectActionIdV1 | UsageSourceActionId | AutomationOccurrenceActionId
     | typeof PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID
     ? never
     : TSpec
@@ -1514,6 +1540,16 @@ type AccountSecurityActionSpecDefinition =
       typeof AutomationV3HostedEscrowSettingSchema
     >
   | CanonicalActionSchemaDefinition<
+      'account.identity.connect',
+      typeof AccountIdentityConnectActionInputV1Schema,
+      typeof AccountIdentityConnectActionOutputV1Schema
+    >
+  | CanonicalActionSchemaDefinition<
+      'account.identity.disconnect',
+      typeof AccountIdentityDisconnectActionInputV1Schema,
+      typeof AccountIdentityDisconnectActionOutputV1Schema
+    >
+  | CanonicalActionSchemaDefinition<
       'account.security.get',
       typeof AccountSecurityGetRequestV1Schema,
       typeof AccountSecurityGetResponseV1Schema
@@ -1568,6 +1604,8 @@ export type CanonicalActionSpecDefinition =
     }[HomeRuntimeActionIdV1]
   | (typeof USAGE_ACTION_SPECS)[number]
   | (typeof USAGE_COACH_ACTION_SPECS)[number]
+  | (typeof COPIED_STOCK_MEDIA_ACTION_SPECS_V1)[number]
+  | (typeof UNSPLASH_MEDIA_ACTION_SPECS_V1)[number]
   | { [Id in UsageSourceActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof USAGE_SOURCE_ACTION_INPUT_SCHEMAS)[Id],
       (typeof USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS)[Id]> }[UsageSourceActionId]
@@ -1580,6 +1618,7 @@ export type CanonicalActionSpecDefinition =
   | { [Id in ArtifactFolderActionIdV1]: CanonicalActionSchemaDefinition<Id,
       (typeof ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1)[Id], (typeof ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1)[Id], never, 'account_automation'>
     }[ArtifactFolderActionIdV1]
+  | SharedArtifactFolderActionSpecDefinition
   | { [Id in ProfileActionIdV1]: CanonicalActionSchemaDefinition<Id,
       (typeof PROFILE_ACTION_INPUT_SCHEMAS_V1)[Id], (typeof PROFILE_ACTION_OUTPUT_SCHEMAS_V1)[Id], never, 'account_automation'>
     }[ProfileActionIdV1]
@@ -1969,10 +2008,18 @@ function createSignedRootActionIds() {
 
 export const SIGNED_ROOT_ACTION_IDS: ReturnType<typeof createSignedRootActionIds> = lazyActionSpecArray(createSignedRootActionIds);
 
-const SIGNED_ROOT_ACTION_ID_SET = memoizeActionSpecValue(() => new Set<string>(SIGNED_ROOT_ACTION_IDS));
+function readNormalizedPublicExposureActionSpec(actionId: string): NormalizedActionSpec | undefined {
+  if (!KNOWN_ACTION_IDS().has(actionId)) return undefined;
+  const declaration = readActionSpecDeclaration(actionId as ActionId);
+  return declaration ? readActionSpecWithPublicExposure(declaration) : undefined;
+}
 
 export const SignedRootActionIdSchema = lazyZodSchema(() => z.custom<SignedRootActionId>(
-  (actionId) => typeof actionId === 'string' && SIGNED_ROOT_ACTION_ID_SET().has(actionId),
+  (actionId) => {
+    if (typeof actionId !== 'string') return false;
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec !== undefined && isSignedRootActionSpec(spec);
+  },
   { message: 'Action is not available to the signed interactive root' },
 ));
 
@@ -1993,11 +2040,13 @@ function createPublicActionIds() {
 
 export const PUBLIC_ACTION_IDS: ReturnType<typeof createPublicActionIds> = lazyActionSpecArray(createPublicActionIds);
 
-const PUBLIC_ACTION_ID_SET = memoizeActionSpecValue(() => new Set<string>(PUBLIC_ACTION_IDS));
-
 /** Runtime parser for the ActionSpec rows explicitly surfaced to authenticated API callers. */
 export const PublicActionIdSchema = lazyZodSchema(() => z.custom<PublicActionId>(
-  (actionId) => typeof actionId === 'string' && PUBLIC_ACTION_ID_SET().has(actionId),
+  (actionId) => {
+    if (typeof actionId !== 'string') return false;
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec !== undefined && isSignedRootActionSpec(spec) && spec.surfaces.api === true;
+  },
   { message: 'Action is not available on the public API surface' },
 ));
 
@@ -2044,15 +2093,39 @@ function projectPublicActionOutputSchemas(
   })));
 }
 
-/** Runtime result projection for signed interactive root execution. */
-export const SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(
-  SIGNED_ROOT_ACTION_SPECS,
-  'signed-root',
-));
+function readActionInputSchemaFromSpec(spec: ActionSpecWithoutApproval): unknown {
+  const surfaceBindings = 'surfaceBindings' in spec ? spec.surfaceBindings : undefined;
+  const apiBinding = surfaceBindings && 'api' in surfaceBindings ? surfaceBindings.api : undefined;
+  return apiBinding?.inputSchema ?? spec.inputSchema;
+}
 
-export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionInputSchemaById> = lazyActionSpecRecord(() => projectPublicActionInputSchemas(
-  PUBLIC_ACTION_SPECS,
-));
+function readActionOutputSchemaFromSpec(spec: ActionSpecWithoutApproval): unknown {
+  const surfaceBindings = 'surfaceBindings' in spec ? spec.surfaceBindings : undefined;
+  const apiBinding = surfaceBindings && 'api' in surfaceBindings ? surfaceBindings.api : undefined;
+  const apiOutputSchema = apiBinding && 'outputSchema' in apiBinding ? apiBinding.outputSchema : undefined;
+  return apiOutputSchema ?? spec.outputSchema;
+}
+
+/** Runtime result projection for signed interactive root execution. */
+export const SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(
+  () => projectPublicActionOutputSchemas(SIGNED_ROOT_ACTION_SPECS, 'signed-root'),
+  (actionId) => {
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec && isSignedRootActionSpec(spec)
+      ? { found: true, value: readActionOutputSchemaFromSpec(spec) }
+      : { found: false };
+  },
+);
+
+export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionInputSchemaById> = lazyActionSpecRecord(
+  () => projectPublicActionInputSchemas(PUBLIC_ACTION_SPECS),
+  (actionId) => {
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec && isSignedRootActionSpec(spec) && spec.surfaces.api === true
+      ? { found: true, value: readActionInputSchemaFromSpec(spec) }
+      : { found: false };
+  },
+);
 
 type ExternalRequesterContentDemandInput = Readonly<{
   actionId: string;
@@ -2064,12 +2137,15 @@ type ExternalRequesterContentDemandInput = Readonly<{
 export function readExternalActionRequesterAccountContentDemandV1(
   request: ExternalRequesterContentDemandInput,
 ): RequesterAccountContentDemand {
-  const actionId = PublicActionIdSchema.safeParse(request.actionId);
-  if (!actionId.success) return false;
-  const inputSchema: z.ZodMiniType = PUBLIC_ACTION_INPUT_SCHEMAS[actionId.data];
+  const spec = readNormalizedPublicExposureActionSpec(request.actionId);
+  if (!spec || !isSignedRootActionSpec(spec) || spec.surfaces.api !== true) return false;
+  if (!spec.requesterAccountContentDemandForInput) return false;
+  const surfaceBindings = 'surfaceBindings' in spec ? spec.surfaceBindings : undefined;
+  const apiBinding = surfaceBindings && 'api' in surfaceBindings ? surfaceBindings.api : undefined;
+  const inputSchema: z.ZodMiniType = apiBinding?.inputSchema ?? spec.inputSchema;
   const input = inputSchema.safeParse(request.input);
   if (!input.success) return false;
-  return getActionSpec(actionId.data).requesterAccountContentDemandForInput?.(input.data, {
+  return spec.requesterAccountContentDemandForInput(input.data, {
     ...(request.target ? { externalActionTarget: request.target } : {}),
     ...(request.target?.kind === 'session' ? { defaultSessionId: request.target.sessionId } : {}),
   }) ?? false;
@@ -2079,10 +2155,15 @@ export function doesExternalActionConsumeRequesterAccountContentV1(request: Exte
   return readExternalActionRequesterAccountContentDemandV1(request) === true;
 }
 
-export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(
-  PUBLIC_ACTION_SPECS,
-  'public',
-));
+export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = lazyActionSpecRecord(
+  () => projectPublicActionOutputSchemas(PUBLIC_ACTION_SPECS, 'public'),
+  (actionId) => {
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec && isSignedRootActionSpec(spec) && spec.surfaces.api === true
+      ? { found: true, value: readActionOutputSchemaFromSpec(spec) }
+      : { found: false };
+  },
+);
 
 function readActionSpec(id: ActionId): ActionSpec | undefined {
   const cached = readCachedActionSpec(id);
@@ -2097,6 +2178,24 @@ export const ACTION_SPECS: readonly ActionSpec[] = lazyActionSpecArray(() => Obj
 
 export function listActionSpecs(): readonly ActionSpec[] {
   return ACTION_SPECS;
+}
+
+const REGISTERED_ACTION_OPTIONS_SOURCE_IDS = memoizeActionSpecValue(() => {
+  if (ACTION_SPEC_OPTIONS_SOURCE_IDS.length > 0) {
+    return new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID, ...ACTION_SPEC_OPTIONS_SOURCE_IDS]);
+  }
+  const ids = new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID]);
+  for (const spec of ACTION_SPECS_WITHOUT_APPROVAL as readonly PreNormalizedActionSpec[]) {
+    for (const field of spec.inputHints?.fields ?? []) {
+      if (field.optionsSourceId) ids.add(field.optionsSourceId);
+    }
+  }
+  return ids;
+});
+
+/** True when any catalog Action declares or derives this options source, without evaluating Action families. */
+export function hasRegisteredActionOptionsSourceId(optionsSourceId: string): boolean {
+  return REGISTERED_ACTION_OPTIONS_SOURCE_IDS().has(optionsSourceId);
 }
 
 /** UI-surfaced Actions that declare one placement, in catalog order, read through their families only. */
@@ -2132,6 +2231,11 @@ export function listActionSpecMcpToolBindings(): readonly (readonly [name: strin
   // The generator derives every id from this catalog (actionSpecFamilies.test.ts checks it); typing the
   // ~1,200 literals against the ActionId union in place exceeds TypeScript's union limit (TS2590).
   return ACTION_SPEC_MCP_TOOL_BINDINGS as readonly (readonly [name: string, id: ActionId])[];
+}
+
+/** Candidate bindings only. Admission still applies the current surface, settings and policy. */
+export function listDefaultDirectMcpToolActionIds(surface: 'agent' | 'mcp'): readonly ActionId[] {
+  return ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS[surface];
 }
 
 export { listActionSpecRpcRegistrations, type ActionSpecRpcRegistration } from './actionRpcRegistrations.generated.js';
@@ -2188,15 +2292,15 @@ export function isSessionTargetPreparationAction(id: ActionId): boolean {
  */
 export function isActionAboutSessionV1(request: Readonly<{
   actionId: string; input: unknown; target?: ExternalActionTargetV1;
+  caller?: Readonly<{ kind: string }>; surface?: keyof ActionSurfaces | null;
 }>): boolean {
   if (isRuntimeActionIdV1(request.actionId)) return false;
   if (request.target?.kind === 'session') return true;
   const parsed = ActionIdSchema.safeParse(request.actionId);
   if (!parsed.success) return false;
-  // Its operand is the approval an Agent on that Machine asked for, not the Session it asked from.
-  if (parsed.data === 'approval.request.decide') return true;
   const spec = getActionSpec(parsed.data);
-  if (spec.executionPlacement === 'session') return true;
+  if (spec.executionPlacement === 'session'
+    && resolveActionExecutionPlacementForInput(spec, request.input, request.caller, request.surface ?? 'rpc') !== 'machine') return true;
   // An Account Action only reaches a Machine for the Session it names, as Delete does.
   const field = spec.sessionTarget?.field
     ?? (spec.contextualDefaults?.sessionId === 'current_session' || spec.executionPlacement === 'account' ? 'sessionId' : undefined);
@@ -2216,6 +2320,15 @@ export function getActionContextualDefaults(
     })()
     : action;
   if (!spec) return null;
+  const defaults = spec.contextualDefaults;
+  if (defaults?.sessionId === 'current_session'
+    && isReviewAgentRunActionIdV1(spec.id)
+    && spec.executionPlacement === 'session'
+    && spec.executionPlacementForInput?.(input, undefined, 'mcp') === 'machine') {
+    // The Review's explicit detached target already selected Machine placement.
+    const { sessionId: _sessionId, ...remaining } = defaults;
+    return remaining;
+  }
   if (isSourceQualifiedLocalServicePreviewActionInput(spec.id, input)) return null;
   // An exact registered preview already owns its scope. Defaulting the caller's
   // Session here would reinterpret a user-owned registration as Session-owned;
@@ -2223,7 +2336,7 @@ export function getActionContextualDefaults(
   if (spec.id === 'localServices.preview.openOrCreate' && input && typeof input === 'object' && !Array.isArray(input)
     && (('launchTargetId' in input && typeof input.launchTargetId === 'string')
       || ('managedServiceId' in input && typeof input.managedServiceId === 'string'))) return null;
-  return spec.contextualDefaults ?? null;
+  return defaults ?? null;
 }
 
 /**
@@ -2297,7 +2410,46 @@ const readActionCliCommandDeclarations = memoizeActionSpecValue(() => {
 });
 
 export function listVoiceToolActionSpecs(): readonly ActionSpec[] {
-  return listActionSpecsForSurface('voice').filter((spec) => Boolean(spec.bindings?.voiceClientToolName));
+  return readNamedVoiceActionSpecs();
+}
+
+const readNamedVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze(
+  listActionSpecsForSurface('voice').filter(spec => resolveVoiceActionDisposition(spec, 'mounted_client') === 'named'),
+));
+
+const readVoiceActionsByToolName = memoizeActionSpecValue(() => new Map(
+  listVoiceToolActionSpecs().map(spec => [spec.bindings!.voiceClientToolName!, spec] as const),
+));
+
+export type VoiceActionTransport = 'mounted_client' | 'named_only';
+
+/** Current UI Actions require an answering client even when they have a named tool. */
+function resolveVoiceActionDisposition(
+  spec: Pick<ActionSpec, 'id' | 'surfaces' | 'bindings'>,
+  transport: VoiceActionTransport,
+): 'named' | 'by_id' | undefined {
+  if (!spec.surfaces.voice) return undefined;
+  if (transport === 'named_only' && isCurrentUiContextActionId(spec.id)) return undefined;
+  if (spec.bindings?.voiceClientToolName) return 'named';
+  if (transport === 'mounted_client' && spec.bindings?.voiceActionById) return 'by_id';
+  return undefined;
+}
+
+export function findVoiceExecutionActionSpec(
+  actionId: string,
+  transport: VoiceActionTransport = 'mounted_client',
+): ActionSpec | undefined {
+  const spec = findActionSpec(actionId);
+  return spec && resolveVoiceActionDisposition(spec, transport) ? spec : undefined;
+}
+
+export function findVoiceExecutionActionSpecByName(
+  name: string,
+  transport: VoiceActionTransport = 'mounted_client',
+): ActionSpec | undefined {
+  const normalized = name.trim();
+  const spec = readVoiceActionsByToolName().get(normalized) ?? findActionSpec(normalized);
+  return spec && resolveVoiceActionDisposition(spec, transport) ? spec : undefined;
 }
 
 export { describeActionForVoiceTool } from './actionVoiceToolSummary.js';
@@ -2318,7 +2470,9 @@ export function isWorkflowStepActionSpecV1(spec: Readonly<{
   surfaces: Readonly<{ agent: boolean }>;
   executionPlacement?: ActionSpec['executionPlacement'];
 }>): boolean {
-  if (!spec.surfaces.agent || spec.executionPlacement === 'client') return false;
+  if (spec.executionPlacement === 'client') return false;
+  if (isWorkflowStepOnlyActionIdV1(spec.id)) return true;
+  if (!spec.surfaces.agent) return false;
   return parseQualifiedPluginActionId(spec.id)
     ? spec.executionPlacement === 'machine' || spec.executionPlacement === 'account'
     : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunSummaryActionIdV1(spec.id);
@@ -2350,8 +2504,16 @@ export function listVoicePromptHotPathSpecs(): readonly ActionSpec[] {
   return listVoiceToolActionSpecs().filter(isVoicePromptHotPathSpec);
 }
 
-export function listVoiceActionBlockSpecs(): readonly ActionSpec[] {
-  return listVoiceToolActionSpecs();
+const readVoiceActionBlockSpecs = memoizeActionSpecValue(() => Object.freeze(
+  listActionSpecsForSurface('voice').filter(spec => resolveVoiceActionDisposition(spec, 'mounted_client') !== undefined),
+));
+
+const readNamedOnlyVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze(
+  readNamedVoiceActionSpecs().filter(spec => resolveVoiceActionDisposition(spec, 'named_only') === 'named'),
+));
+
+export function listVoiceActionBlockSpecs(transport: VoiceActionTransport = 'mounted_client'): readonly ActionSpec[] {
+  return transport === 'named_only' ? readNamedOnlyVoiceActionSpecs() : readVoiceActionBlockSpecs();
 }
 
 export function listVoiceClientToolNames(): readonly string[] {
@@ -2363,16 +2525,7 @@ export function listVoiceClientToolNames(): readonly string[] {
 }
 
 export function resolveVoiceClientToolNameAlias(value: string): string | null {
-  const normalized = String(value ?? '').trim();
-  if (!normalized) return null;
-
-  for (const spec of listVoiceToolActionSpecs()) {
-    const toolName = String(spec.bindings?.voiceClientToolName ?? '').trim();
-    if (!toolName) continue;
-    if (toolName === normalized || spec.id === normalized) return toolName;
-  }
-
-  return null;
+  return findVoiceExecutionActionSpecByName(String(value ?? ''))?.bindings?.voiceClientToolName ?? null;
 }
 export { requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from './scmGitActionSpecs.js';
 export { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js';
@@ -2380,6 +2533,8 @@ export { isExecutionRunStartRpcPurpose } from './executionRunStartRpcPurpose.js'
 registerLoadedActionSpecsModule({
   findActionSpec,
   getActionSpec,
+  findVoiceExecutionActionSpec,
+  findVoiceExecutionActionSpecByName,
   listVoiceActionBlockSpecs,
   resolveVoiceClientToolNameAlias,
 });

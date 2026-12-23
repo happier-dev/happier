@@ -84,6 +84,22 @@ describe('public CollectionSavedViewsStrip', () => {
     } finally { view.unmount(); }
   });
 
+  it('names every tab while two views draw the same glyph, on the page strip and the host bar alike', () => {
+    const alike = [{ id: 'mine', label: 'Mine', icon: 'pin' as const }, { id: 'team', label: 'Team', icon: 'pin' as const }];
+    const view = mount(<CollectionSavedViewsStrip scope="account-a" items={alike} selectedId="mine" labels={LABELS} onSelect={() => {}} />);
+    try {
+      expect([...view.container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(['Mine', 'Team']);
+    } finally { view.unmount(); }
+    const hostLabels: unknown[] = [];
+    const host = { renderTabs: (tabs: Parameters<NonNullable<PluginUiPresentationHost['collectionSpacesStrip']>['renderTabs']>[0]) => {
+      hostLabels.push(tabs.labels);
+      return null;
+    } };
+    mount(<CollectionSavedViewsStrip scope="account-a" items={alike} selectedId="mine" labels={LABELS} onSelect={() => {}} />, host).unmount();
+    mount(<CollectionSavedViewsStrip scope="account-a" items={VIEWS} selectedId="mine" labels={LABELS} onSelect={() => {}} />, host).unmount();
+    expect([hostLabels[0], hostLabels.at(-1)]).toEqual(['all', 'none']);
+  });
+
   it('reaches the host for its bar, shortcuts, labels, swipe and drag', () => {
     const onSelect = vi.fn();
     const onReorder = vi.fn(async () => true);

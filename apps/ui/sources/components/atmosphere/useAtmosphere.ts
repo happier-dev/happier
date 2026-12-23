@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useAtmospherePictureCatalog } from './useAtmospherePictureCatalog';
-import { useSetting, useProjectAtmosphere } from '@/sync/store/hooks';
+import { buildSessionListRowLeafSubscriptionPaths, useProjectAtmosphere, useSetting, useStoragePathsSelector } from '@/sync/store/hooks';
 import { useGlassReduceTransparency } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { useReduceTransparency } from '@/hooks/ui/useReduceTransparency';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -14,12 +14,12 @@ import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyView
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { readProjectAtmosphere } from '@/sync/store/domains/projectAccountRows';
-import { useShallow } from 'zustand/react/shallow';
+import { shallow } from 'zustand/shallow';
 import { readAtmosphereProject } from './atmosphereContext';
-import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 
-const EMPTY_ATMOSPHERE_HOME_KEYS: readonly string[] = Object.freeze([]);
-const NON_SESSION_ATMOSPHERE_SCOPE = Object.freeze({ sessionListRowsByServerId: EMPTY_ATMOSPHERE_HOME_KEYS });
+const EMPTY_ATMOSPHERE_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([]);
 
 export { resolveAtmosphere } from './resolveAtmosphere';
 export type { AtmosphereSurface, AtmosphereTarget, ResolvedAtmosphere } from './resolveAtmosphere';
@@ -28,18 +28,23 @@ export type { AtmosphereSurface, AtmosphereTarget, ResolvedAtmosphere } from './
 export function useAtmosphere(surface: AtmosphereTarget, enabled = true) {
     const pictures = useAtmospherePictureCatalog();
     const home = useSetting('homeAtmosphere');
+    const profileGeneration = useServerProfilesGeneration();
+    const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
     const sessionServerId = typeof surface === 'object' && 'session' in surface ? surface.session.serverId : null;
-    const projectScope = React.useMemo(
-        () => (sessionServerId
-            ? {
-                sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(sessionServerId),
-                projectAccountRows: true as const,
-                profileScope: true as const,
-            }
-            : NON_SESSION_ATMOSPHERE_SCOPE),
-        [sessionServerId],
-    );
-    const project = useStorage(useShallow(state => readAtmosphereProject(state, surface)), projectScope);
+    const sessionId = typeof surface === 'object' && 'session' in surface ? surface.session.sessionId : null;
+    const projectPaths = React.useMemo<readonly (readonly PropertyKey[])[]>(() => {
+        if (!sessionServerId || !sessionId) return EMPTY_ATMOSPHERE_PATHS;
+        return [
+            ...buildSessionListRowLeafSubscriptionPaths(
+                [{ serverId: sessionServerId, sessionId }],
+                resolveScopeId,
+                false,
+            ),
+            ['state', 'projectAccountRows'],
+            ['state', 'profileScope'],
+        ];
+    }, [resolveScopeId, sessionId, sessionServerId]);
+    const project = useStoragePathsSelector(projectPaths, (state) => readAtmosphereProject(state, surface), shallow);
     const projectOverride = useProjectAtmosphere(project ?? undefined);
     // A cold Session has no accepted Home inheritance until its membership and override are known.
     const resolvedContext = enabled && project !== undefined;

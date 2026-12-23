@@ -8,7 +8,7 @@ import {
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
-import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import {
@@ -20,7 +20,7 @@ import {
 
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
-import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { eventRouter } from "@/app/events/eventRouter";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
@@ -38,6 +38,7 @@ import {
     buildSep3415EventSourceIdentityV1,
     evaluateSep3415WebhookSubscriptionRenewalV1,
     renewManagedSep3415WebhooksOnMachineOnline,
+    renewSep3415WebhookSubscriptionOverHttpV1,
     setupSep3415WebhookSubscriptionV1,
     sweepSep3415WebhookSubscriptionRenewalsV1,
 } from "./sep3415WebhookIngress";
@@ -163,6 +164,23 @@ async function seedOfflineAutomationTriggerFixture(
         },
     });
     return { account, machineId, automation, triggerId, sourceSelectorId, eventRef };
+}
+
+async function readWebhookTriggerFromAutomationList(
+    app: ReturnType<typeof createAuthenticatedTestApp>,
+    fixture: Awaited<ReturnType<typeof seedOfflineAutomationTriggerFixture>>,
+) {
+    const response = await app.inject({
+        method: "GET",
+        url: "/v3/automations",
+        headers: { "x-test-user-id": fixture.account.id },
+    });
+    expect(response.statusCode).toBe(200);
+    const { automations } = AutomationDefinitionListResponseSchema.parse(response.json());
+    const trigger = automations.find(({ id }) => id === fixture.automation.id)?.triggers
+        .find(({ id }) => id === fixture.triggerId);
+    expect(trigger).toBeDefined();
+    return trigger;
 }
 
 describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
@@ -518,7 +536,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     definitionEnvelope,
                 },
             });
-            return { account, automation, triggerId, opaqueRouteId, endpointId, sourceIdentity };
+            return { account, automation, triggerId, opaqueRouteId, endpointId, sourceIdentity, machineId };
         };
 
         const app = createAuthenticatedTestApp();
@@ -637,6 +655,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect(noAssignmentRes.statusCode).toBe(503);
             expect(await db.automationRun.findMany({ where: { automationId: noAssignmentFixture.automation.id } })).toHaveLength(0);
+            await expect(db.automationTriggerDisposition.findMany({
+                where: { triggerId: noAssignmentFixture.triggerId },
+                select: { sourceMachineId: true, reasonCode: true, runId: true },
+            })).resolves.toEqual([{
+                sourceMachineId: noAssignmentFixture.machineId, reasonCode: "noEnabledAssignment", runId: null,
+            }]);
 
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({
@@ -750,6 +774,319 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             },
         });
     });
+
+    it("MCP round two: fresh and no-expiry endpoints cannot starve the retained due grant in a one-row renewal sweep", async () => {
+        const now = new Date("2025-11-18T10:00:00.000Z");
+        const endpointIds: string[] = [];
+        for (const id of ["round-two-a", "round-two-b", "round-two-c", "round-two-d"]) {
+            const fixture = await seedOfflineAutomationTriggerFixture();
+            const endpoint = await setupSep3415WebhookSubscriptionV1({
+                accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+                triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened",
+                publicBaseUrl: "https://home.happier.example",
+                subscribe: async () => ({ subscription: { id, refreshBefore: null }, requiresMachineOnlySecret: false }),
+            });
+            endpointIds.push(endpoint.endpointId);
+        }
+
+        // Match the database's endpoint order so the ineligible grants precede the due one.
+        const endpoints = await db.pluginWebhookEndpoint.findMany({
+            where: { id: { in: endpointIds } }, orderBy: { id: "asc" },
+            select: { id: true, routingPolicy: true },
+        });
+        const [fresh, noExpiry, malformed, due] = endpoints;
+        if (!fresh || !noExpiry || !malformed || !due) throw new Error("Missing sweep fixture endpoints");
+        const storeRetainedExpiry = async (endpoint: (typeof endpoints)[number], expiresAt: string) => {
+            const policy = endpoint.routingPolicy;
+            if (!policy || typeof policy !== "object" || Array.isArray(policy)) throw new Error("Missing fixture routing policy");
+            const subscription = policy.sep3415Subscription;
+            if (!subscription || typeof subscription !== "object" || Array.isArray(subscription)) {
+                throw new Error("Missing fixture subscription");
+            }
+            const stored = await db.pluginWebhookEndpoint.update({
+                where: { id: endpoint.id },
+                data: { routingPolicy: { ...policy, sep3415Subscription: { ...subscription, expiresAt } } },
+                select: { routingPolicy: true },
+            });
+            expect(stored.routingPolicy).toHaveProperty("sep3415Subscription.expiresAt", expiresAt);
+        };
+        expect(noExpiry.routingPolicy).not.toHaveProperty("sep3415Subscription.expiresAt");
+        await storeRetainedExpiry(fresh, "2025-11-18T10:15:00.001Z");
+        await storeRetainedExpiry(malformed, "not-an-iso-deadline");
+        // Preserve the retained offset spelling even if setup starts normalizing new writes.
+        await storeRetainedExpiry(due, "2025-11-18T11:15:00+01:00");
+
+        const extendedExpiry = "2025-11-19T10:00:00.000Z";
+        const renewSubscription = vi.fn(async () => ({ expiresAt: extendedExpiry }));
+        const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 1, now, renewSubscription });
+        const first = await sweep();
+        expect(renewSubscription).toHaveBeenCalledTimes(1);
+        expect(renewSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpointId: due.id }));
+        expect(first).toMatchObject({ examined: 1, renewed: 1, warned: 0 });
+        await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: due.id } })).resolves.toMatchObject({
+            routingPolicy: { sep3415Subscription: { expiresAt: extendedExpiry } },
+        });
+        renewSubscription.mockClear();
+        await expect(sweep()).resolves.toEqual({ examined: 0, renewed: 0, warned: 0 });
+        expect(renewSubscription).not.toHaveBeenCalled();
+    });
+
+    it("MCP round two: truncated initial setup shows Trigger Health history gap without admitting a Run", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
+            const endpoint = await setupSep3415WebhookSubscriptionV1({
+                accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+                triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened",
+                publicBaseUrl: "https://home.happier.example",
+                subscribe: async () => ({
+                    subscription: { id: "round-two-setup-gap", refreshBefore: null, cursor: "setup-cursor", truncated: true },
+                    requiresMachineOnlySecret: false,
+                }),
+            });
+            expect(await readWebhookTriggerFromAutomationList(app, fixture)).toHaveProperty("webhookDeliveryAttention", "historyGap");
+            await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).resolves.toMatchObject({
+                routingPolicy: { sep3415ReplayCursor: "setup-cursor" },
+            });
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+        });
+    });
+
+    it("MCP round two: a truncated Home refresh shows Trigger Health history gap and a null grant clears expiry", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const now = new Date("2025-11-17T10:00:00.000Z");
+        const endpointUrl = "https://mcp.linear.example/mcp";
+        const setup = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+            triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            subscribe: async () => ({
+                subscription: { id: "round-two-home", refreshBefore: "2025-11-17T10:01:00.000Z", cursor: "setup-cursor" },
+                requiresMachineOnlySecret: false,
+                homeRenewalUrl: endpointUrl,
+            }),
+        });
+        const readPolicy = async () => (await db.pluginWebhookEndpoint.findUniqueOrThrow({
+            where: { id: setup.endpointId }, select: { routingPolicy: true },
+        })).routingPolicy;
+        const receivedCursors: string[] = [];
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+            expect(String(url)).toBe(endpointUrl);
+            const request = JSON.parse(String(init?.body)) as { id: string; params: { cursor: string } };
+            receivedCursors.push(request.params.cursor);
+            return Response.json({
+                jsonrpc: "2.0", id: request.id,
+                result: receivedCursors.length === 1
+                    ? { resultType: "complete", id: "round-two-home", refreshBefore: "2025-11-17T10:03:00.000Z", cursor: "renewed-cursor", truncated: true }
+                    : { resultType: "complete", id: "round-two-home", refreshBefore: null, expiresAt: "2025-11-18T10:00:00.000Z", cursor: "final-cursor" },
+            });
+        });
+        try {
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+                const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({
+                    batchSize: 10, now, renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
+                });
+                expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
+                await sweep();
+                expect(receivedCursors).toEqual(["setup-cursor"]);
+                expect.soft(await readWebhookTriggerFromAutomationList(app, fixture)).toHaveProperty("webhookDeliveryAttention", "historyGap");
+                await sweep();
+                expect(receivedCursors).toEqual(["setup-cursor", "renewed-cursor"]);
+                const routingPolicy = await readPolicy();
+                expect(routingPolicy).toHaveProperty("sep3415ReplayCursor", "final-cursor");
+                expect(routingPolicy).not.toHaveProperty("sep3415Subscription.expiresAt");
+                await sweep();
+                expect(receivedCursors).toHaveLength(2);
+                await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+            });
+        } finally {
+            fetchSpy.mockRestore();
+        }
+    });
+
+    it("MCP round two: reconnect forwards independent due Machine grants together and preserves each result", async () => {
+        const first = await seedOfflineAutomationTriggerFixture();
+        const second = await seedOfflineAutomationTriggerFixture(null, first.account);
+        const target = { accountId: first.account.id, machineId: first.machineId, installationId: "declaring-installation" };
+        const expiry = new Date(Date.now() + 60_000).toISOString();
+        const setup = async (fixture: typeof first, eventName: string) => await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1,
+            serverId: "linear-server", eventName, publicBaseUrl: "https://home.happier.example",
+            target: { ...target, materializationId: "declaring-materialization" },
+            subscribe: async () => ({
+                subscription: { id: fixture.triggerId, refreshBefore: expiry, cursor: "older-cursor" }, requiresMachineOnlySecret: true,
+            }),
+        });
+        const firstSub = await setup(first, "issues.opened");
+        const secondSub = await setup(second, "issues.updated");
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            for (const fixture of [first, second]) {
+                expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
+            }
+            let active = 0;
+            let peakActive = 0;
+            const calls: string[] = [];
+            await renewManagedSep3415WebhooksOnMachineOnline({
+                target,
+                forward: async (request) => {
+                    expect(request.target).toEqual(target);
+                    expect(request.operation).toMatchObject({ kind: "subscribeSep3415", cursor: "older-cursor" });
+                    calls.push(request.operation.endpointId);
+                    peakActive = Math.max(peakActive, ++active);
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    active -= 1;
+                    const subscriptionId = request.operation.endpointId === firstSub.endpointId ? first.triggerId : second.triggerId;
+                    return {
+                        kind: "subscribedSep3415",
+                        subscription: { id: subscriptionId, refreshBefore: null, cursor: `new-${subscriptionId}`, truncated: true },
+                        requiresMachineOnlySecret: true,
+                    };
+                },
+            });
+            expect(calls.sort()).toEqual([firstSub.endpointId, secondSub.endpointId].sort());
+            expect.soft(peakActive).toBe(2);
+            for (const fixture of [first, second]) {
+                expect.soft(await readWebhookTriggerFromAutomationList(app, fixture)).toHaveProperty("webhookDeliveryAttention", "historyGap");
+            }
+            await expect(db.automationRun.count({
+                where: { automationId: { in: [first.automation.id, second.automation.id] } },
+            })).resolves.toBe(0);
+            const policies = await db.pluginWebhookEndpoint.findMany({
+                where: { id: { in: [firstSub.endpointId, secondSub.endpointId] } },
+                select: { routingPolicy: true },
+            });
+            expect(policies.map(({ routingPolicy }) => routingPolicy)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ sep3415ReplayCursor: `new-${first.triggerId}` }),
+                expect.objectContaining({ sep3415ReplayCursor: `new-${second.triggerId}` }),
+            ]));
+            for (const { routingPolicy } of policies) expect(routingPolicy).not.toHaveProperty("sep3415Subscription.expiresAt");
+        });
+    });
+
+    it("MCP round two: verified gap and termination update Trigger Health without admitting a Run", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        let signingSecret = "";
+        const subscriptionId = "round-two-controls";
+        const now = new Date("2024-01-01T10:00:00.000Z");
+        const endpoint = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+            triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            subscribe: async (request) => {
+                signingSecret = request.signingSecret;
+                return {
+                    subscription: { id: subscriptionId, refreshBefore: "2024-01-01T10:01:00.000Z", cursor: "old-cursor" },
+                    requiresMachineOnlySecret: false,
+                };
+            },
+        });
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            processAdmission: createPluginWebhookProcessAdmissionV1({ maxRequests: 4, maxWorkingBytes: chargePluginWebhookWorkingBytesV1(4_096) }),
+            distributedAdmission: { acquire: async () => ({ ok: true as const, release: async () => {} }) },
+        });
+        const post = async (control: Record<string, unknown>, webhookId: string, signature?: string) => {
+            const rawBody = Buffer.from(JSON.stringify(control));
+            const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
+            return await app.inject({
+                method: "POST", url: `/v1/plugins/webhooks/${endpoint.opaqueRouteId}`,
+                headers: {
+                    "content-type": "application/json", "content-length": String(rawBody.byteLength),
+                    "webhook-id": webhookId, "webhook-timestamp": webhookTimestamp, "x-mcp-subscription-id": subscriptionId,
+                    "webhook-signature": signature ?? signStandardWebhook({
+                        keyBytes: Buffer.from(signingSecret.slice("whsec_".length), "base64"), webhookId, webhookTimestamp, rawBody,
+                    }),
+                },
+                payload: rawBody,
+            });
+        };
+        const readTrigger = async (attention: string) => {
+            const response = await app.inject({ method: "GET", url: "/v3/automations", headers: { "x-test-user-id": fixture.account.id } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ automations: [{ triggers: [{ id: fixture.triggerId, webhookDeliveryAttention: attention }] }] });
+            expect(response.body).not.toContain("provider-private-details");
+        };
+        try {
+            const gap = { type: "gap", cursor: "provider-baseline" };
+            expect((await post(gap, "msg_gap_invalid", "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")).statusCode).toBe(401);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
+                .toHaveProperty("sep3415ReplayCursor", "old-cursor");
+            expect((await post(gap, "msg_gap_round_two")).statusCode).toBe(202);
+            expect((await post(gap, "msg_gap_round_two")).statusCode).toBe(202);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
+                .toHaveProperty("sep3415ReplayCursor", "provider-baseline");
+            const laterGap = { type: "gap", cursor: "later-provider-baseline" };
+            expect((await post(laterGap, "msg_gap_round_two_later")).statusCode).toBe(202);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
+                .toHaveProperty("sep3415ReplayCursor", "later-provider-baseline");
+            expect((await post(gap, "msg_gap_round_two")).statusCode).toBe(202);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
+                .toHaveProperty("sep3415ReplayCursor", "later-provider-baseline");
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+            await readTrigger("historyGap");
+            const renewSubscription = vi.fn(async () => ({ expiresAt: "2024-01-01T10:03:00.000Z", cursor: "after-gap" }));
+            const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 10, now, renewSubscription });
+            await expect(sweep()).resolves.toMatchObject({ examined: 1, renewed: 1 });
+            expect((await post(laterGap, "msg_gap_round_two_later")).statusCode).toBe(202);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
+                .toHaveProperty("sep3415ReplayCursor", "after-gap");
+            const ended = { type: "terminated", error: { code: -32024, message: "provider-private-details" } };
+            expect((await post(ended, "msg_terminated_round_two")).statusCode).toBe(202);
+            await readTrigger("terminated");
+            renewSubscription.mockClear();
+            await expect(sweep()).resolves.toEqual({ examined: 0, renewed: 0, warned: 0 });
+            expect(renewSubscription).not.toHaveBeenCalled();
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["malformed expiry", "unreadable metadata"] as const)(
+        "retires a saved SEP-3415 route and reports unconfirmed provider cleanup for %s",
+        async (storedGrant) => {
+            const fixture = await seedOfflineAutomationTriggerFixture();
+            const refreshBefore = new Date(Date.now() + 60_000).toISOString();
+            const sub = await setupSep3415WebhookSubscriptionV1({
+                accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1,
+                serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+                subscribe: async () => ({ subscription: { id: "retained-grant", refreshBefore }, requiresMachineOnlySecret: false }),
+            });
+            const where = { id: sub.endpointId };
+            const { providerRepositoryHookId, routeId, routingPolicy } = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where });
+            expect(providerRepositoryHookId).toBe(sub.subscriptionId);
+            if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
+                throw new Error("Expected persisted webhook routing policy");
+            }
+            const grant = routingPolicy.sep3415Subscription;
+            if (!grant || typeof grant !== "object" || Array.isArray(grant)) throw new Error("Expected persisted SEP-3415 grant");
+            expect(grant.expiresAt).toBe(refreshBefore);
+            await db.pluginWebhookEndpoint.update({
+                where,
+                data: { routingPolicy: { ...routingPolicy, sep3415Subscription: storedGrant === "malformed expiry"
+                    ? { ...grant, expiresAt: "not-an-expiry" } : "unreadable-grant" } },
+            });
+
+            const forward = vi.fn(async () => { throw new Error("Unexpected Machine cleanup"); });
+            await withAuthenticatedTestApp(app => {
+                app.decorate("forwardManagedPluginWebhookToMachine", forward);
+                registerAutomationV3Routes(app);
+            }, async app => {
+                const deleted = await app.inject({
+                    method: "DELETE", url: `/v3/automations/${fixture.automation.id}/triggers`,
+                    headers: { "x-test-user-id": fixture.account.id },
+                    payload: { triggerId: fixture.triggerId, expectedRevision: 1 },
+                });
+                expect(deleted.statusCode, deleted.body).toBe(200);
+                expect(deleted.json().triggers).toEqual([]);
+                expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where }))
+                    .toMatchObject({ enabled: false, revokedAt: expect.any(Date) });
+                expect(await resolveActivePluginWebhookEndpointV1({ routeId, routingKind: "accountEndpoint" })).toBeNull();
+                expect(forward).not.toHaveBeenCalled();
+                expect(deleted.json().managedGithubRepositoryHookRemovalError).toBe("mcp_webhook_removal_unconfirmed");
+            });
+        },
+    );
 
     it("keeps the refreshed expiry when a previously started Home sweep finishes after Machine reconnect", async () => {
         const home = await seedOfflineAutomationTriggerFixture();

@@ -30,9 +30,9 @@ import { Modal } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { UsageBodyProps } from './usageBodyKit';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
-import { ChartDatum, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactValue, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { storage } from '@/sync/domains/state/storageStore';
 
@@ -243,6 +243,37 @@ it('leads with the period sentence and adds the fastest merge from the PR timest
   // One fact row carries the streak and usage figures; the bests the report adds sit under Highlights (77B V12/V13).
   expect(screen.findByTestId('recap.facts')).toBeTruthy();
   expect(screen.findByTestId('recap.highlights')).toBeTruthy();
+});
+
+it.each([0, 1234])('shows exact model-switch details only for a positive compact count (%i)', async count => {
+  const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 86_400_000 }, agents: ['codex'],
+    breakdown: ['agent'], includeInsights: true, includeLeaders: true });
+  // One Codex Session on one engine can alternate two models on successive events.
+  const eventCount = count + 1;
+  const totals = { eventCount,
+    tokens: { input: 10 * eventCount, output: 2 * eventCount, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 * eventCount },
+    cost: { reportedUsd: 3 * eventCount, estimatedUsd: 0, currency: 'USD' as const } };
+  const reading: UsageAnalyticsQueryResponse = { v: 1, totals, breakdowns: { agent: [{ key: 'codex', ...totals }] },
+    insights: {
+      activeDays: 1, longestStreakDays: 1, sessionsUsed: 1, messagesUsed: eventCount, modelsTried: count === 0 ? 1 : 2,
+      favoriteModel: { key: 'gpt-5.4', label: 'gpt-5.4' }, favoriteModelChangeCount: count,
+    },
+    leaders: { engines: [{ key: 'codex:appServer', eventCount }] },
+  };
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: reading, status: 'available' }] },
+    bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await mount(false, undefined, true, query, 'available', reading, slice);
+  expect(screen.getTextContent()).toContain('Codex App Server');
+  const fact = screen.findByTestId('usage-recap-model-card');
+  expect(fact).toBeTruthy();
+  const detail = screen.findAllByType(ChartDatum).find(node => node.props.testID === 'usage-recap-model-card.detail');
+  if (count === 0) {
+    expect(detail).toBeUndefined();
+  } else {
+    const exact = formatHappierDataExactValue(count, getPreferredLanguage());
+    expect(screen.getTextContent()).not.toContain(exact);
+    expect(detail?.props.datum.value).toBe(t('usage.modelSwitchesCount', { count, shown: exact }));
+  }
 });
 
 describe('Recap table/text controls through the admitted export Action', () => {

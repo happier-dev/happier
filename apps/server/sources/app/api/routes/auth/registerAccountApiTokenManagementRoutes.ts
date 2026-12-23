@@ -1,7 +1,13 @@
-import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
-import { AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { FastifyRequest } from 'fastify';
 import { db } from '@/storage/db';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
+import { hasVerifiedMachineBinding } from '@/app/auth/accountSignIns';
 
 import {
     auth,
@@ -12,20 +18,28 @@ import {
 } from "@/app/auth/auth";
 import {
     isNonMachinePresentUserSignIn,
+    isPresentUserAuthTokenKind,
     PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
-    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { isApprovalProfileBindingRefusal } from '@/app/auth/apiTokenApprovalProfile';
 import { eventRouter } from '@/app/events/eventRouter';
 
 import { type Fastify } from "../../types";
+
+function isDirectTerminalApiTokenSignIn(request: FastifyRequest): boolean {
+    return request.authTokenKind === 'terminal' && request.authTokenLegacy === false
+        && request.authSignInId !== undefined && request.authTerminalCredential === undefined
+        && !request.externalActionExecutionAuthorized;
+}
 
 function serializeApiTokenSummary(token: ApiTokenSummary) {
     return {
         tokenId: token.tokenId,
         label: token.label,
+        ...(token.labelSource === undefined ? {} : { labelSource: token.labelSource }),
         displayPrefix: token.displayPrefix,
         createdAt: token.createdAt.toISOString(),
         lastUsedAt: token.lastUsedAt?.toISOString() ?? null,
@@ -36,6 +50,7 @@ function serializeApiTokenSummary(token: ApiTokenSummary) {
         parentTokenId: token.parentTokenId,
         activeChildCount: token.activeChildCount,
         embedConfig: token.embedConfig,
+        ...(token.embedSessionRecipient ? { embedSessionRecipient: token.embedSessionRecipient } : {}),
     };
 }
 
@@ -70,9 +85,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            const directTerminalSignIn = request.authTokenKind === "terminal"
-                && request.authTokenLegacy === false && request.authSignInId !== undefined
-                && request.authTerminalCredential === undefined && !request.externalActionExecutionAuthorized;
+            const directTerminalSignIn = isDirectTerminalApiTokenSignIn(request);
             if (!directTerminalSignIn && !isNonMachinePresentUserSignIn(request)) {
                 return await reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
             }
@@ -121,7 +134,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 if (error instanceof ApiTokenOperationError && error.code === "account-disabled") {
                     return await reply.code(403).send({ error: "account-disabled" });
                 }
-                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
+                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code)
+                    || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
                     return await reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && (
@@ -140,6 +154,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     || error.code === "api_token_encryption_not_ready"
                     || error.code === "credential_authentication_evidence_limit"
                     || error.code === "credential_authentication_evidence_unavailable"
+                    || error.code === EMBED_SESSION_BINDING_REQUIRED_ERROR
                 )) {
                     return await reply.code(409).send({ error: error.code });
                 }
@@ -194,7 +209,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             preHandler: app.authenticate,
             attachValidation: true,
             schema: {
-                body: AccountApiTokensListActionInputV1Schema,
+                body: AccountApiTokensListHttpInputV1Schema,
                 querystring: z.strictObject({}),
                 response: {
                     200: AccountApiTokensListActionOutputV1Schema,
@@ -208,10 +223,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
 
-            const tokens = await auth.listApiTokens(request.userId, {
-                includeChildren: request.body.includeChildren === true,
-                ...(request.body.tokenId === undefined ? {} : { tokenId: request.body.tokenId }),
-            });
+            const tokens = await auth.listApiTokens(request.userId, request.body);
             return await reply.send({ tokens: tokens.map(serializeApiTokenSummary) });
         },
     );
@@ -274,13 +286,22 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
 
     app.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn], attachValidation: true,
+        preHandler: app.authenticate, attachValidation: true,
         schema: { body: AccountApiTokensUpdateHttpInputV1Schema, response: {
             200: AccountApiTokensUpdateActionOutputV1Schema, 400: AccountApiTokensServerErrorV1Schema,
-            401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),
+            403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),
             409: AccountApiTokensServerErrorV1Schema,
         } },
     }, async (request, reply) => {
+        // Only the profile operation can spend its already-admitted signed effect or a direct CLI sign-in.
+        const profileAuthorized = request.body?.profileUpdate !== undefined && (request.externalActionExecutionAuthorized
+            ? isPresentUserAuthTokenKind(request.authTokenKind)
+                && isAccountApiTokenApprovalProfileActionIdV1(request.externalActionEffectActionId ?? '')
+            : isDirectTerminalApiTokenSignIn(request) && !hasVerifiedMachineBinding(request.authMachineId)
+                && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined);
+        if (!profileAuthorized && !isNonMachinePresentUserSignIn(request)) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         try {
             if (request.body.authorizeUnattendedTeamAccess === true && !request.authTokenAuthenticationEvidence?.length) {
@@ -299,10 +320,14 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (result.embedConfigChanged && !result.grantChanged) eventRouter.emitApiTokenEmbedConfigChanged({ accountId: request.userId, tokenId: request.body.tokenId });
             return reply.send({ apiToken: serializeApiTokenSummary(result.apiToken) });
         } catch (error) {
-            if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: error.code });
-            if (error instanceof ApiTokenOperationError && error.code === 'credential_scope_denied') return reply.code(403).send({ error: error.code });
+            // The selected key is gone or belongs to another Account. 401 is only the caller's own sign-in.
+            if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(403).send({ error: "api_token_required" });
+            if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code))) {
+                return reply.code(403).send({ error: error.code });
+            }
             if (error instanceof ApiTokenOperationError && (error.code === "credential_authentication_evidence_unavailable"
-                || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable")) {
+                || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable"
+                || error.code === EMBED_SESSION_BINDING_REQUIRED_ERROR)) {
                 return reply.code(409).send({ error: error.code });
             }
             throw error;
@@ -310,7 +335,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
     });
 
     app.post(ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, {
-        config: { allowApiToken: true, allowScopedApiToken: true,
+        config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: AccountApiTokenChildCreateRequestV1Schema, response: {
@@ -341,7 +366,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
     });
 
     app.post(ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, {
-        config: { allowApiToken: true, allowScopedApiToken: true,
+        config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: AccountApiTokenChildRevokeRequestV1Schema, response: {
@@ -362,19 +387,39 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
     });
 
     app.get(ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, {
-        config: { allowApiToken: true, allowScopedApiToken: true,
+        config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read") },
         preHandler: app.authenticate,
-        schema: { response: { 200: AccountApiTokenSelfV1Schema, 403: AccountApiTokensServerErrorV1Schema,
-            401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 409: AccountApiTokensServerErrorV1Schema } },
+        attachValidation: true,
+        schema: { querystring: AccountApiTokenSelfQueryV1Schema, response: {
+            200: AccountApiTokenSelfResponseV1Schema, 400: AccountApiTokensServerErrorV1Schema,
+            401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 403: AccountApiTokensServerErrorV1Schema,
+            409: AccountApiTokensServerErrorV1Schema,
+        } },
     }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         const principal = request.apiTokenPrincipal;
         if (request.authTokenKind !== "api_token" || !principal) return reply.code(403).send({ error: "api_token_required" });
-        const account = await db.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: { encryptionMode: true } });
-        return reply.header("cache-control", "no-store").send(AccountApiTokenSelfV1Schema.parse({ accountId: principal.accountId, credentialId: principal.credentialId,
-            accountEncryptionMode: account.encryptionMode,
-            parentTokenId: principal.parentTokenId, grant: principal.grant,
-            expiresAt: principal.expiresAt?.toISOString() ?? null, embedConfig: principal.embedConfig,
-        }));
+        const includeChildRecipient = request.query?.recipient !== undefined;
+        const projectSelf = async (tx: Tx) => {
+            const account = await tx.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: { encryptionMode: true } });
+            const self = { accountId: principal.accountId, credentialId: principal.credentialId,
+                accountEncryptionMode: account.encryptionMode,
+                parentTokenId: principal.parentTokenId, grant: principal.grant,
+                expiresAt: principal.expiresAt?.toISOString() ?? null, embedConfig: principal.embedConfig,
+            };
+            if (!includeChildRecipient || account.encryptionMode !== "e2ee") return self;
+            return { ...self, childLabelRecipient: await auth.projectEmbedChildLabelRecipientInTx(tx, principal) };
+        };
+        try {
+            const self = includeChildRecipient ? await inReadSnapshot(projectSelf) : await projectSelf(db);
+            return reply.header("cache-control", "no-store").send(admitResponse(AccountApiTokenSelfResponseV1Schema, self));
+        } catch (error) {
+            if (error instanceof ApiTokenOperationError) {
+                if (error.code === "credential_scope_denied") return reply.code(403).send({ error: error.code });
+                if (error.code === "api_token_encryption_not_ready") return reply.code(409).send({ error: error.code });
+            }
+            throw error;
+        }
     });
 }

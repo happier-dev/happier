@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import type { AgentSessionConfigurationSnapshotV1 } from '../../runtime/agentSessionConfigurationV1.js';
 
 export const CODEX_BACKEND_MODES = ['acp', 'appServer'] as const;
 export type CodexBackendMode = (typeof CODEX_BACKEND_MODES)[number];
@@ -75,6 +76,22 @@ export function createAcpConfigOptionOverridesV1Schema(zod: typeof z) {
 
 export const AcpConfigOptionOverridesV1Schema = createAcpConfigOptionOverridesV1Schema(z);
 export type AcpConfigOptionOverridesV1 = z.infer<typeof AcpConfigOptionOverridesV1Schema>;
+
+/** Projects the canonical Session configuration onto its portable option selection. */
+export function buildSessionConfigOptionOverridesFromServerStart(
+  configuration: AgentSessionConfigurationSnapshotV1,
+): AcpConfigOptionOverridesV1 | null {
+  const entries = Object.entries(configuration.options);
+  if (entries.length === 0) return null;
+  return AcpConfigOptionOverridesV1Schema.parse({
+    v: 1,
+    updatedAt: Math.max(...entries.map(([, option]) => option.updatedAtMs)),
+    overrides: Object.fromEntries(entries.map(([key, option]) => [key, {
+      value: option.value,
+      updatedAt: option.updatedAtMs,
+    }])),
+  });
+}
 
 export function buildAcpConfigOptionOverridesV1(params: Readonly<{
   updatedAt: number;

@@ -6,6 +6,7 @@ import {
   IrohProviderBrokerHandshakeV1Schema,
   ProviderBrokerOpenRequestV1Schema,
   ProviderBrokerOpenResponseV1Schema,
+  ProviderBrokerRequestFactsV1Schema,
   ProviderBrokerRequestAdmissionV1Schema,
   ProviderBrokerRequestAdmissionResponseV1Schema,
   ProviderBrokerModelCatalogAuthorizationV1Schema,
@@ -138,6 +139,36 @@ describe('Provider broker authority V1', () => {
   it('signs no model id: the model is a current request fact (L10/04:270)', () => {
     expect(ProviderBrokerRouteGrantPayloadV1Schema.safeParse(payload).success).toBe(true);
     expect(ProviderBrokerRouteGrantPayloadV1Schema.safeParse({ ...payload, modelId: 'gpt-5' }).success).toBe(false);
+  });
+
+  it('uses the canonical Provider model-id contract in signed pool, open, and request facts', () => {
+    const open = {
+      v: 1,
+      resourceId: 'resource', expectedResourceRevision: 3,
+      modelId: 'Vendor/模型', sourceRevision: 'source-revision-3', initiatorMachineId: 'worker',
+      consumer: { kind: 'session' as const, sessionId: 'session' }, application: payload.application,
+    };
+    const requestFacts = {
+      generation: true,
+      routeKind: 'openai_responses' as const,
+      modelId: 'Vendor/模型',
+      reasoningEffort: null,
+    };
+    expect(ProviderBrokerModelRouteGrantPayloadV1Schema.parse({
+      ...payload,
+      poolRequest: { resourceId: 'resource', usageEventId: 'usage', modelId: 'Vendor/模型', turnId: null },
+    }).poolRequest?.modelId).toBe('Vendor/模型');
+    expect(ProviderBrokerOpenRequestV1Schema.parse(open).modelId).toBe('Vendor/模型');
+    expect(ProviderBrokerRequestFactsV1Schema.parse(requestFacts).modelId).toBe('Vendor/模型');
+
+    for (const malformed of ['Vendor/Model With Space\r\n', 'Model\u0085Id']) {
+      expect(ProviderBrokerModelRouteGrantPayloadV1Schema.safeParse({
+        ...payload,
+        poolRequest: { resourceId: 'resource', usageEventId: 'usage', modelId: malformed, turnId: null },
+      }).success).toBe(false);
+      expect(ProviderBrokerOpenRequestV1Schema.safeParse({ ...open, modelId: malformed }).success).toBe(false);
+      expect(ProviderBrokerRequestFactsV1Schema.safeParse({ ...requestFacts, modelId: malformed }).success).toBe(false);
+    }
   });
 
   it('requires the opaque original placement without disclosing Pool identity', () => {

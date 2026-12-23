@@ -1,7 +1,10 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerHooks } from 'node:module';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { installExpoGlassEffectRequireStub } from '@/dev/testkit/mocks/expoGlassEffect';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
@@ -26,14 +29,29 @@ vi.mock('react-native-screens', async () => {
     const { createNativeScreensMock } = await import('@/dev/testkit/mocks/nativeScreens');
     return createNativeScreensMock();
 });
-// Node has no Metro platform resolver. Run the installed native scene implementation,
-// including its retained routes, rather than native-stack's web scene implementation.
-vi.mock('expo-router/build/react-navigation/native-stack/views/NativeStackView', async () =>
-    vi.importActual('expo-router/build/react-navigation/native-stack/views/NativeStackView.native'));
-vi.mock('expo-router/build/react-navigation/native-stack/views/FontProcessor', async () =>
-    vi.importActual('expo-router/build/react-navigation/native-stack/views/FontProcessor.native'));
-
-
+// Exercise the iOS resolver without the device's JSI binding. The production
+// Base64 owner and inventory decoding still run against real encoded bytes.
+vi.mock('react-native-quick-base64', () => ({
+    toByteArray: (value: string) => new Uint8Array(Buffer.from(value, 'base64')),
+    fromByteArray: (value: Uint8Array, urlSafe?: boolean) => Buffer.from(value).toString(urlSafe ? 'base64url' : 'base64'),
+}));
+// Expose the native scene to the installed SDK's CommonJS module edge.
+const expoNativeSceneResolver = registerHooks({
+    resolve(specifier, context, next) {
+        const parent = context.parentURL ?? '';
+        if (parent.includes('/expo-router/build/react-navigation/native-stack/')) {
+            if (specifier === '../views/NativeStackView' || specifier === './views/NativeStackView' || specifier === './FontProcessor') {
+                return next(specifier + '.native.js', context);
+            }
+        }
+        return next(specifier, context);
+    },
+});
+const restoreExpoGlassEffect = installExpoGlassEffectRequireStub({ isAvailable: () => false });
+afterAll(() => {
+    restoreExpoGlassEffect();
+    expoNativeSceneResolver.deregister();
+});
 await initializeArtifactInventoryDemandHarness();
 
 describe('Sync native route Artifact inventory demand', () => {
@@ -74,9 +92,6 @@ describe('Sync native route Artifact inventory demand', () => {
         fixture.holdList = signal => { requestStarted.resolve(signal); return release.promise; };
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            // Resolve the SDK scene before mounting; a platform import failure must
-            // reject this test directly rather than strand a suspended browser.
-            await vi.importActual('expo-router/build/react-navigation/native-stack/views/NativeStackView.native');
             const context = getMockContext({
                 _layout: () => <Stack screenOptions={{ headerShown: false }} />,
                 browser: BrowserRoute,

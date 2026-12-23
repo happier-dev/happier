@@ -57,6 +57,7 @@ export type ActivePluginAccountPackageAssetReaderDependencies = Readonly<{
     getServerSnapshot: () => PackageAssetServerSnapshot;
     captureRequestAuthority: (input: Readonly<{
         scope: ServerAccountScope;
+        signal: AbortSignal;
         activeRequest: (path: string, init?: RequestInit) => Promise<Response>;
     }>) => Promise<PackageAssetRequestAuthority>;
     readAccountIdentity: (input: Readonly<{
@@ -95,16 +96,17 @@ function defaultDependencies(): ActivePluginAccountPackageAssetReaderDependencie
                 generation: snapshot.generation,
             };
         },
-        captureRequestAuthority: async ({ scope, activeRequest }) => {
-            const authority = await captureServerRequestAuthorityForServerAccountScope({ scope, activeRequest });
+        captureRequestAuthority: async ({ scope, signal, activeRequest }) => {
+            const authority = await captureServerRequestAuthorityForServerAccountScope({ scope, signal, activeRequest });
+            const { encryption } = authority.context;
             return Object.freeze({
                 request: authority.request,
                 ...(authority.readTransport ? { readTransport: authority.readTransport } : {}),
                 release: authority.release,
                 ...(authority.context.credentials ? { credentials: authority.context.credentials } : {}),
-                ...(authority.context.encryption ? {
+                ...(encryption ? {
                     decryptDataEncryptionKey: (value: string) =>
-                        authority.context.encryption!.decryptEncryptionKey(value),
+                        encryption.decryptEncryptionKey(value, { ...scope, signal, dataKeyPurpose: 'artifact', workClass: 'interactive' }),
                 } : {}),
             });
         },
@@ -182,6 +184,7 @@ export function createActivePluginAccountPackageAssetSource(
         try {
             authority = await dependencies.captureRequestAuthority({
                 scope: requestedLifetime.scope,
+                signal: controller.signal,
                 activeRequest: (path, init) => apiSocket.request(path, init),
             });
             if (!isCurrent({ requestedLifetime, capturedLifetime, serverSnapshot, getServerSnapshot: dependencies.getServerSnapshot }) || controller.signal.aborted) return null;

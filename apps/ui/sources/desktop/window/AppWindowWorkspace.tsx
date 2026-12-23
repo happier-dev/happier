@@ -116,7 +116,7 @@ export function AppWindowWorkspace(props: Readonly<{
     React.useEffect(() => {
         if (!record || record.chrome !== 'full' || !scope || switching.current
             || (record.homeId === scope.serverId && record.accountId === scope.accountId)) return;
-        const next: AppWindowRecord = { ...record, homeId: scope.serverId, accountId: scope.accountId, selectedAddress: { kind: 'home' } };
+        const next: AppWindowRecord = { ...record, homeId: scope.serverId, accountId: scope.accountId, selectedAddress: { kind: 'home' }, backTarget: undefined };
         fireAndForget(invokeDesktopHost('desktop_app_window_update', { record: next }).then(() => {
             setContext({ record: next, target: { kind: 'newTab', params: {} } });
         }).catch(() => { setFailed(true); }), { tag: 'AppWindowWorkspace.home' });

@@ -41,7 +41,7 @@ export async function startMachineAgentSignIn(
     if (operations.signal?.aborted) return cancelled;
     if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
   }
-  const terminalKey = machineAgentSignInTerminalKey(machineId, request.agentId);
+  const terminalKey = machineAgentSignInTerminalKey(machineId, request.agentId, request.definitionId);
   // Acquisition must retain its response even after cancellation: only that
   // response identifies the process that needs closing. The daemon owns reuse
   // and initial dimensions; visual attachment is not launch admission.
@@ -75,7 +75,7 @@ export async function cancelMachineAgentSignIn(
   operations.signal?.throwIfAborted();
   if (!listed) return { ok: false, errorCode: 'sign_in_unavailable', error: 'Terminal listing is unavailable.' };
   if (!listed.ok) return listed;
-  const key = machineAgentSignInTerminalKey(input.machineId, input.agentId);
+  const key = machineAgentSignInTerminalKey(input.machineId, input.agentId, input.definitionId);
   if (!listed.terminals.some((terminal) => terminal.terminalId === input.terminalId && terminal.terminalKey === key)) {
     return { ok: false, errorCode: 'sign_in_terminal_changed', error: 'The acquired sign-in terminal is no longer current.' };
   }
@@ -89,5 +89,6 @@ export async function restartMachineAgentSignIn(
   const closed = await cancelMachineAgentSignIn(input, operations);
   if (!closed.ok) return closed;
   return await startMachineAgentSignIn({ machineId: input.machineId, agentId: input.agentId, method: 'native',
+    ...(input.definitionId === undefined ? {} : { definitionId: input.definitionId }),
     ...(input.launchId ? { launchId: input.launchId } : {}) }, operations);
 }

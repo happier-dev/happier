@@ -1,8 +1,6 @@
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
   frameSessionDataKeyBundle,
   parseSessionDataKeyValue,
@@ -12,9 +10,11 @@ import {
   SESSION_DATA_KEY_NONCE_BYTES,
 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import type { SessionContentEncryption } from '@happier-dev/sync-client';
 
 import { HappierTransportError } from '../errors.js';
+import { openAccountRecipientDataKeyEnvelope } from '../openAccountRecipientDataKeyEnvelope.js';
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
@@ -26,9 +26,10 @@ type SessionDataKeyMaterial = Readonly<{
   contentRoot?: Uint8Array;
 }>;
 
-/** The viewer envelope is opened only with the Account's scoped content material. */
+/** Opens the viewer envelope with the credential admitted for that projection. */
 export async function openSessionDataKey(
   envelope: unknown, material: SessionDataKeyMaterial, signal?: AbortSignal,
+  embed?: Readonly<{ recipient: XWingDraft11Recipient; context: Uint8Array }>,
 ): Promise<Uint8Array> {
   signal?.throwIfAborted();
   const locked = () => new HappierTransportError('The Session data key could not be opened.', { code: 'session_content_locked' });
@@ -40,13 +41,17 @@ export async function openSessionDataKey(
   let key: Uint8Array | null;
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, recipientSecretKeyOrSeed: material.machineKey });
+  } else if (embed) {
+    if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) throw locked();
+    const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, ...embed, purpose: 'session', kem: await loadXWingDraft11() });
   } else {
     if (!contentRoot) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
       code: 'api_token_content_reissue_required',
     });
     key = tag === ENCRYPTED_DATA_KEY_SELF_TAG
       ? openEncryptedDataKeyEnvelopeV1({ envelope: bytes, contentRoot, purpose: 'session' })
-      : await openOtherSessionDataKey(bytes, contentRoot, signal);
+      : await openAccountRecipientDataKeyEnvelope(bytes, contentRoot, 'session', signal);
   }
   if (signal?.aborted) {
     key?.fill(0);
@@ -56,22 +61,12 @@ export async function openSessionDataKey(
   return key;
 }
 
-async function openOtherSessionDataKey(
-  envelope: Uint8Array, contentRoot: Uint8Array, signal?: AbortSignal,
+export async function openSharedMachineDataKey(
+  envelope: string, contentRoot: Uint8Array, signal?: AbortSignal,
 ): Promise<Uint8Array | null> {
-  const seed = deriveAccountXWingSeedV1(contentRoot);
-  try {
-    const kem = await loadXWingDraft11();
-    signal?.throwIfAborted();
-    const recipient = await createXWingDraft11Recipient(seed);
-    try {
-      signal?.throwIfAborted();
-      return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, kem, purpose: 'session' });
-    } finally { recipient.secretKey.fill(0); }
-  } catch {
-    signal?.throwIfAborted();
-    return null;
-  } finally { seed.fill(0); }
+  const bytes = decodeEncryptedDataKeyEnvelopeV1Base64(envelope);
+  return bytes?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG
+    ? await openAccountRecipientDataKeyEnvelope(bytes, contentRoot, 'machine', signal) : null;
 }
 
 function webCryptoBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {

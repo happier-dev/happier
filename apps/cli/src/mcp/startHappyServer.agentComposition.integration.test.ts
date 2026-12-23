@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Metadata, PermissionMode } from '@/api/types';
@@ -363,6 +362,12 @@ async function linkCanonicalPublicRuntimePackages(projectRoot: string): Promise<
   sdkPackageJson.exports = rewriteSourceExport(sdkPackageJson.exports);
   await writeFile(join(sdkRoot, 'package.json'), `${JSON.stringify(sdkPackageJson)}\n`, 'utf8');
   await cp(join(canonicalPluginSdkRoot, 'src'), join(sdkRoot, 'src'), { recursive: true });
+  // Copying source moves dependency resolution; retain the SDK's installed dependency closure.
+  await symlink(
+    join(canonicalPluginSdkRoot, 'node_modules'),
+    join(sdkRoot, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
 }
 
 async function createTrustedLocalLinkInstall(params: Readonly<{
@@ -574,6 +579,7 @@ async function runComposedTurn(params: Readonly<{
     setCurrentPermissionMode: () => undefined,
     setCurrentPermissionModeUpdatedAt: () => undefined,
     resolveAgentCompositionBeforeDispatch: async ({ signal }) => {
+
       resolution = await resolveAgentCompositionThroughRuntimeRegistry(params.runtimeRegistry, {
         sessionId: session.sessionId,
         agentId: params.agentId,

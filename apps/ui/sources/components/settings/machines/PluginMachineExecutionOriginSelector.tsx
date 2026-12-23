@@ -26,7 +26,7 @@ import type {
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
-import { PluginMachineExecutionChipFitContext } from './pluginMachineExecutionChipFit';
+import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext } from './pluginMachineExecutionChipFit';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -203,6 +203,9 @@ function buildOriginGroups(
 ): readonly ServerScopedMachineGroup<PresentedPluginOrigin>[] {
     const groups = new Map<string, PresentedPluginOrigin[]>();
     for (const [index, candidate] of candidates.entries()) {
+        // An installation record whose Machine the settled inventory no longer has is not a Machine to offer.
+        // A saved choice of one still reads through the chip's own unavailable state.
+        if (candidate.validation.kind === 'rejected' && candidate.validation.reason === 'missing') continue;
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
         const ref = getPluginMachineExecutionOriginRef(origin);
         const labels = resolveMachineAdministrationTargetLabel({ target: { serverIdentityId: origin.serverIdentityId, machineId: ref.machineId }, candidates: machineCandidates })!;
@@ -360,6 +363,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const { theme } = useUnistyles();
     const localPickerState = React.useState(false);
     const toolbarFit = React.useContext(PluginMachineExecutionChipFitContext);
+    const placePending = React.useContext(PluginMachineExecutionChipPlacePendingContext);
     const railFit = toolbarFit && 'rail' in toolbarFit ? toolbarFit : undefined;
     const rail = railFit !== undefined;
     const publishLeading = railFit?.publishLeading;
@@ -455,17 +459,33 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
         publishLeading?.(leading);
         return () => publishLeading?.(undefined);
     }, [leading, publishLeading]);
+    // A canvas page draws this chip in its own header: the host publishes what the chip says and opens the
+    // same picker, anchored where the page drew it.
+    const canvasFit = toolbarFit && 'canvas' in toolbarFit ? toolbarFit : undefined;
+    const publishCanvas = canvasFit?.publish;
+    const chipName = props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
+    const canvasLabel = chipName !== undefined || hasCandidates || Boolean(storedTarget) ? chipName ?? groupTitle : undefined;
+    const canvasNote = current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : undefined;
+    const openCanvasPicker = React.useCallback(() => setPickerOpen(true), [setPickerOpen]);
+    React.useLayoutEffect(() => {
+        publishCanvas?.(canvasLabel === undefined ? undefined
+            : { label: canvasLabel, ...(canvasNote ? { note: canvasNote } : {}), open: openCanvasPicker });
+    }, [canvasLabel, canvasNote, openCanvasPicker, publishCanvas]);
+    React.useLayoutEffect(() => () => publishCanvas?.(undefined), [publishCanvas]);
 
     if (props.presentation === 'chip') {
-        const valueLabel = rail && current.needsPerson
-            ? current.presence === 'offline' ? t('settingsPlugins.surfaces.runOnMachineOffline')
-                : storedTarget ? current.title : t('settingsPlugins.surfaces.runOnAutoUnavailable')
-            : props.selection.state.kind === 'unavailable' && !hasChoice ? undefined : current.titleParts?.name ?? current.title;
+        // What Run-on can do now, when a person must act: the rail always says it, and a plain chip says
+        // it in place of a name it does not have. The reason and its recovery stay with the body.
+        const attentionLabel = !current.needsPerson ? undefined
+            : current.presence === 'offline' ? t('settingsPlugins.surfaces.runOnMachineOffline')
+                : storedTarget ? current.title : t('settingsPlugins.surfaces.runOnAutoUnavailable');
+        const valueLabel = rail && current.needsPerson ? attentionLabel : chipName ?? attentionLabel;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
-        const showsChip = rail ? current.needsPerson || pickerOpen
-            : valueLabel !== undefined || hasCandidates || Boolean(storedTarget);
+        const showsChip = canvasFit ? pickerOpen : rail ? current.needsPerson || pickerOpen
+            : (!placePending || pickerOpen)
+                && (chipName !== undefined || hasCandidates || Boolean(storedTarget));
         return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
-            {...(rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{
+            {...(canvasFit ? { externalAnchor: canvasFit.anchor } : rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{
             id: 'plugin-execution',
             open: pickerOpen,
             onOpenChange: setPickerOpen,

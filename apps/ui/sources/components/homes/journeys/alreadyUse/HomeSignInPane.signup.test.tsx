@@ -5,8 +5,20 @@ import { installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.te
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const certificate = vi.hoisted(() => ({ origin: '' }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === certificate.origin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'signup-certificate', capability: 'approved-route', port: 49152 }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 installTokenStorageTestIsolation('home-sign-in-signup');
 await initializeAuthRouteRuntimeForTests();
 const { Modal } = await import('@/modal');
@@ -14,19 +26,21 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { HomeSignInPane } = await import('./HomeSignInPane');
-const { onboardingAuthHistoryState } = await import('@/sync/domains/state/onboardingUiState');
+const { lastSignInMethodState, onboardingAuthHistoryState } = await import('@/sync/domains/state/onboardingUiState');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
 afterEach(async () => {
     await standardCleanup();
+    certificate.origin = '';
     resetRuntimeFetch();
     resetServerFeaturesClientForTests();
     vi.clearAllMocks();
 });
 
-it.each(['success', 'refusal', 'leave'] as const)('one First time click settles without replay after %s', async (outcome) => {
+it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time click settles without replay after %s', async (outcome) => {
     onboardingAuthHistoryState.remove('completed');
     const profile = await profiles.upsertServerProfile({ serverUrl: 'https://signup-loop.example.test', name: 'Signup test' });
+    if (outcome === 'certificate') certificate.origin = profile.serverUrl;
     await profiles.setServerProfileIdentityForUrl(profile.serverUrl, 'srv_signup_loop');
     const saved = profiles.getServerProfileById('srv_signup_loop')!;
     const base = createRootLayoutFeaturesResponse();
@@ -49,12 +63,23 @@ it.each(['success', 'refusal', 'leave'] as const)('one First time click settles 
     let signupSignal: AbortSignal | null | undefined;
     const pendingSignup = createDeferred<Response>();
     const requests: string[] = [];
+    const featuresRequestsBeforeSignup: string[] = [];
+    let signupStarted = false;
+    let signupUsedCertificate = false;
     const token = `x.${Buffer.from(JSON.stringify({ sub: 'signup-loop-account' })).toString('base64url')}.sig`;
     setRuntimeFetch(async (input, init) => {
-        const path = new URL(String(input)).pathname;
+        const url = new URL(String(input));
+        const path = url.pathname;
         requests.push(path);
-        if (path === '/v1/features') return Response.json(features);
+        const usedCertificate = url.origin === 'http://127.0.0.1:49152'
+            && new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'approved-route';
+        if (path === '/v1/features') {
+            if (!signupStarted) featuresRequestsBeforeSignup.push(usedCertificate ? 'certificate' : 'ordinary');
+            return Response.json(features);
+        }
         if (path === '/v1/auth' && init?.method === 'POST') {
+            signupStarted = true;
+            signupUsedCertificate = usedCertificate;
             posts++;
             signupSignal = init.signal;
             // Stop the defective path at the fake network boundary, without creating real Accounts.
@@ -97,4 +122,136 @@ it.each(['success', 'refusal', 'leave'] as const)('one First time click settles 
     await vi.waitFor(() => expect(done.mock.calls.length > 0 || posts > 1, JSON.stringify(requests)).toBe(true));
     expect(posts).toBe(1);
     expect(done).toHaveBeenCalledOnce();
+    if (outcome === 'certificate') {
+        expect(signupUsedCertificate).toBe(true);
+        expect(featuresRequestsBeforeSignup).toEqual(['certificate']);
+    }
+});
+
+it('keeps the entered recovery key when the last-used way moves to the first row', async () => {
+    onboardingAuthHistoryState.set('completed', true);
+    lastSignInMethodState.set('method', 'github');
+    const origin = 'https://recovery-way-order.example.test';
+    const identity = 'srv_recovery_way_order';
+    const profile = await profiles.upsertServerProfile({ serverUrl: origin, name: 'Another Home' });
+    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, identity);
+    const saved = profiles.getServerProfileById(identity)!;
+    const base = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({
+        features: { encryption: { plaintextStorage: { enabled: true } } },
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+            auth: {
+                ...base.capabilities.auth,
+                keyChallenge: { v2: false },
+                methods: [
+                    { id: 'github', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] },
+                    { id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
+                ],
+            },
+        },
+    });
+    const redeem = createDeferred<Response>();
+    const token = `x.${Buffer.from(JSON.stringify({ sub: 'exact-recovery-account' })).toString('base64url')}.sig`;
+    let pendingRedemption = false;
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+        if (url.origin !== origin) return new Response(null, { status: 404 });
+        if (url.pathname === '/v1/features') return Response.json(features);
+        if (url.pathname === '/v1/auth' && init?.method === 'POST') {
+            pendingRedemption = true;
+            return redeem.promise;
+        }
+        if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        return new Response(null, { status: 404 });
+    });
+    const done = vi.fn();
+    const primary = vi.fn<(value: JourneyPanePrimary | null) => void>();
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <JourneyPanePresentationContext.Provider value="sheet">
+                <HomeSignInPane profile={saved} onBack={() => {}} onDone={done} onPrimaryChange={primary} />
+            </JourneyPanePresentationContext.Provider>
+        </AuthProvider>,
+    );
+    try {
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('welcome-way-provider-github')).toBeTruthy();
+            expect(screen.findByTestId('welcome-way-key-entry')).toBeTruthy();
+        });
+        React.act(() => { screen.pressByTestId('welcome-way-key-entry'); });
+        const keyInput = 'restore-manual-secret-input';
+        await vi.waitFor(() => expect(screen.findByTestId(keyInput)).toBeTruthy());
+        const recoveryKey = 'A'.repeat(43);
+        React.act(() => { screen.changeTextByTestId(keyInput, recoveryKey); });
+        expect(screen.findByTestId(keyInput)?.props.value).toBe(recoveryKey);
+        React.act(() => { primary.mock.lastCall?.[0]?.onPress(); });
+        await vi.waitFor(() => expect(pendingRedemption, 'the selected Recovery way started its Home request').toBe(true));
+        // The device remembers a successful Recovery sign-in while this Home is still answering.
+        React.act(() => { lastSignInMethodState.set('method', 'key_challenge'); });
+        expect(screen.findByTestId(keyInput)?.props.value, 'the admitted Recovery form keeps the entered key').toBe(recoveryKey);
+        await React.act(async () => { redeem.resolve(Response.json({ token })); });
+        await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.getCredentialsForServerUrl(origin, { serverId: identity })).toMatchObject({ token });
+    } finally {
+        redeem.resolve(Response.json({ token }));
+        await screen.unmount();
+        lastSignInMethodState.remove('method');
+        onboardingAuthHistoryState.remove('completed');
+    }
+});
+
+it.each([
+    { otherWay: false, ways: 'its only way in' },
+    { otherWay: true, ways: 'one of two ways in' },
+])('opens the recovery key from "I already use Happier" when it is $ways', async ({ otherWay }) => {
+    onboardingAuthHistoryState.remove('completed');
+    const origin = 'https://page-ways.example.test';
+    const identity = 'srv_page_ways';
+    const profile = await profiles.upsertServerProfile({ serverUrl: origin, name: 'Chosen Home' });
+    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, identity);
+    const saved = profiles.getServerProfileById(identity)!;
+    const base = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+            auth: {
+                ...base.capabilities.auth,
+                methods: [
+                    ...(otherWay ? [{ id: 'github', actions: [{ id: 'login' as const, enabled: true, mode: 'keyless' as const }] }] : []),
+                    { id: 'key_challenge', actions: [
+                        { id: 'provision', enabled: true, mode: 'keyed' },
+                        { id: 'login', enabled: true, mode: 'keyed' },
+                    ] },
+                ],
+            },
+        },
+    });
+    setRuntimeFetch(async (input) => {
+        const url = new URL(String(input));
+        return url.origin === origin && url.pathname === '/v1/features' ? Response.json(features) : new Response(null, { status: 404 });
+    });
+    const crashes: unknown[] = [];
+    class CrashRecorder extends React.Component<React.PropsWithChildren, { crashed: boolean }> {
+        state = { crashed: false };
+        static getDerivedStateFromError() { return { crashed: true }; }
+        componentDidCatch(error: unknown) { crashes.push(error); }
+        render() { return this.state.crashed ? null : this.props.children; }
+    }
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <CrashRecorder><HomeSignInPane profile={saved} onBack={() => {}} onDone={() => {}} /></CrashRecorder>
+        </AuthProvider>,
+    );
+    await vi.waitFor(() => expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy());
+    await screen.pressByTestIdAsync('welcome-scan-existing-home');
+    await vi.waitFor(() => expect(crashes.length > 0 || screen.findByTestId('welcome-home-key') !== null).toBe(true));
+    expect(crashes).toEqual([]);
+    await screen.pressByTestIdAsync('welcome-home-key');
+    await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).toBeTruthy());
 });

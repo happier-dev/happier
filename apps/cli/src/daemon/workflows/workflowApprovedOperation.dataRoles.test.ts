@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it } from 'vitest';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -14,7 +15,7 @@ import { DeploymentTargetPreparationBaseV1ProtocolSchema } from '@happier-dev/pl
 import { PLUGIN_MANIFEST as neon } from '../../../../../packages/plugins/deployment-neon/src/manifest';
 import { PLUGIN_MANIFEST as supabase } from '../../../../../packages/plugins/deployment-supabase/src/manifest';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
-import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'owner';
 const runId = '52bd37c4-99c6-41cf-90a5-3a1be2b1e031';
@@ -55,12 +56,14 @@ describe('Workflow reviewed data-role child custody', () => {
         approvedActionReplay: { artifactId: 'approval' }, presentUserApproval: { artifactId: 'approval', actionId: parent.actionId,
           requestId: 'parent-request', inputDigest: computeActionInputApprovalDigestV1(parent.actionId, parent.input), decidingAccountId: accountId } } });
     for (const encrypted of [false, true]) {
+      const secret = new Uint8Array(32).fill(7);
       const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+        material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
       const encryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
       const randomBytes = (length: number) => new Uint8Array(length).fill(3);
-      const key = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes }) : null;
+      const key = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes,
+        census: await createEncryptedWorkflowRunKeyCensusFixture({ accountId, runId, witness: encryption.witness, recoverySecret: secret, randomBytes }) }) : null;
       const mode = key ? { ...key.runCrypto, randomBytes } : { mode: 'plain' as const };
       const envelope = key?.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
       const plainCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });

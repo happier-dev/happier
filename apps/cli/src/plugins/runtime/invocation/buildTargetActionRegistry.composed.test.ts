@@ -3818,6 +3818,27 @@ describe('buildTargetActionInvocationRegistry', () => {
         } finally { target.dispose(); }
     });
 
+    it('names the Action in the stored approval when only the person\'s settings ask about it', async () => {
+        let stored: TargetActionApprovalRequestV1 | undefined;
+        const target = buildRegistry({
+            // A safe Action declares no question of its own; every reader (Inbox row, an older App) shows this summary.
+            contributes: registry({ pluginManifest: manifest() }),
+            targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7',
+                registration: { family: 'actions', localId: 'run', value: async () => ({ done: true }) } }],
+            targetActivationFacts: [fact()],
+        });
+        try {
+            await expect(target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: {}, surface: 'cli',
+                isApprovalRequiredByActionSettings: () => true,
+                requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+                    create: async request => { stored = request; return { artifactId: 'approval-by-settings' }; },
+                    read: async () => stored ?? null,
+                }) })).resolves.toEqual({ status: 'deferred', artifactId: 'approval-by-settings' });
+            expect(stored?.summary).toBe('Run');
+            expect(stored).not.toHaveProperty('detail');
+        } finally { target.dispose(); }
+    });
+
     it('carries the declared secret title into live-only approval while preserving public operands', async () => {
         let stored: TargetActionApprovalRequestV1 | undefined;
         let applied: unknown;

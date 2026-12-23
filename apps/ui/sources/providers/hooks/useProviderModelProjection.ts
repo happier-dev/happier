@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
@@ -77,12 +78,15 @@ export function useProviderModelProjection(input: Readonly<{
     /** Browsing a source is local picker state; it never changes the selected model. */
     sourceConnectionId?: string;
     connectedServices?: ConnectedServiceBindingsV2;
+    /** One picker read returns managed sources alongside saved Provider connections. */
+    includeSavedConnections?: true;
     connectedAccountSourcePurpose?: QualifiedConnectedAccountPurposeV1;
     favoriteSelections?: readonly ProviderBoundModelRef[];
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>) {
     const sharedMachine = useProviderPickerMachineIsShared(input.serverId, input.enabled ? input.machineId : null);
+    const combinedProjectionRequested = input.includeSavedConnections === true && !sharedMachine;
     // Provider projection accepts Account/native refs. A Team source is already
     // represented by its resource catalog; it must never become a native tuple.
     const currentSelection = input.currentSelection;
@@ -100,7 +104,8 @@ export function useProviderModelProjection(input: Readonly<{
     const emptyConnectedSources = input.connectedServices !== undefined
         && Object.keys(input.connectedServices.bindingsByServiceId).length === 0;
     const unselectedGuestSources = sharedMachine && ((personalProjection && !sourceConnectionId) || emptyConnectedSources);
-    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources);
+    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources
+        && (input.includeSavedConnections !== true || combinedProjectionRequested));
     const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
@@ -209,11 +214,15 @@ export function useProviderModelProjection(input: Readonly<{
                 ...(requestedSelection ? { currentSelection: requestedSelection } : {}),
                 ...(sourceConnectionId ? { sourceConnectionId } : {}),
                 ...(input.connectedServices ? { connectedServices: input.connectedServices } : {}),
+                ...(input.includeSavedConnections ? { includeSavedConnections: true as const } : {}),
                 ...(input.connectedAccountSourcePurpose ? { connectedAccountSourcePurpose: input.connectedAccountSourcePurpose } : {}),
                 ...(requestedFavorites ? { favoriteSelections: [...requestedFavorites] } : {}),
                 ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
             }, { signal: controller.signal });
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
+            if (input.includeSavedConnections && result.status === 'success' && !result.combinedProjection) {
+                throw createProviderErrorV1('provider_rpc_response_invalid');
+            }
             if (result.status === 'success') {
                 publish(result);
                 setState({
@@ -292,10 +301,32 @@ export function useProviderModelProjection(input: Readonly<{
 
     const readOnOpen = React.useCallback(async () => {
         const latest = latestRead.current;
-        const covering = latest?.scopeKey === scopeKey && latest.content === readKeyRef.current.catalogContent
-            && latest.upstream === readKeyRef.current.upstream ? latest.result : null;
-        return (await (covering ?? refreshWithResult(false)))?.status === 'success';
-    }, [refreshWithResult, scopeKey]);
+        if (latest?.scopeKey === scopeKey && latest.upstream === readKeyRef.current.upstream) {
+            if (latest.content === readKeyRef.current.catalogContent) {
+                return (await latest.result)?.status === 'success';
+            }
+            // The first Home publication can describe the same catalog that the
+            // concurrent Machine open already used. A newer revision still reprojects.
+            if (input.includeSavedConnections && latest.content === DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
+                && getProviderCatalogSnapshot(binding?.scope)?.catalog.status === 'ready') {
+                const result = await latest.result;
+                if (latestRead.current !== latest) {
+                    const successor = latestRead.current;
+                    return successor?.scopeKey === scopeKey && (await successor.result)?.status === 'success';
+                }
+                if (latest.upstream !== readKeyRef.current.upstream) return false;
+                const current = getProviderCatalogSnapshot(binding?.scope)?.catalog;
+                const saved = result?.status === 'success' ? result.combinedProjection?.savedConnections : undefined;
+                if (current?.status === 'ready' && typeof current.revision === 'number'
+                    && current.catalog === readKeyRef.current.catalogContent
+                    && saved?.status === 'success' && saved.catalogRevision === current.revision) {
+                    latest.content = current.catalog;
+                    return true;
+                }
+            }
+        }
+        return (await refreshWithResult(false))?.status === 'success';
+    }, [binding, input.includeSavedConnections, refreshWithResult, scopeKey]);
     const cancelRead = React.useCallback(() => {
         generation.current += 1;
         latestRead.current = null;
@@ -319,7 +350,8 @@ export function useProviderModelProjection(input: Readonly<{
     return React.useMemo(() => ({
         data, error,
         refreshFailures: data?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
+        combinedProjectionRequested,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
-    }), [data, error, loading, status, refresh, refreshWithResult, pendingApproval]);
+    }), [data, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
 }

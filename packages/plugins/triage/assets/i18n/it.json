@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Collega una pull request o una issue, o avvia una sessione da una di esse. Resta qui con stato e commenti, a un tocco dai dettagli.",
   "plugins.triage.sessionLinks.browse": "Sfoglia PRs & Issues",
   "plugins.triage.widget.needYou": "{count} richiedono te",
+  "plugins.triage.widget.summary.needsYou": "richiede te",
+  "plugins.triage.widget.summary.needYou": "richiedono te",
   "plugins.triage.widget.latest": "Novità per te",
+  "plugins.triage.widget.more": "Altri {count}",
+  "plugins.triage.widget.byRepository": "Per repository",
   "plugins.triage.widget.loading": "Caricamento delle voci più recenti",
   "plugins.triage.widget.empty": "Niente di nuovo per ora",
   "plugins.triage.widget.empty.description": "Pull request, issue e avvisi compaiono qui appena arrivano.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Attivo",
   "plugins.triage.surface.row.state.resolved": "Risolto",
   "plugins.triage.surface.row.state.closed": "Chiuso",
+  "plugins.triage.surface.row.state.ignored": "Ignorato",
   "plugins.triage.surface.row.state.suppressed": "Silenziato",
   "plugins.triage.surface.row.state.unknown": "Stato sconosciuto",
   "plugins.triage.surface.row.stale": "Non aggiornato",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Pulizia anteprima interrotta",
   "plugins.triage.preview.badge.removed": "Anteprima rimossa",
   "plugins.triage.preview.badge.outdated": "Anteprima indietro",
-  "plugins.triage.preview.badge.unavailable": "Anteprima non disponibile"
+  "plugins.triage.preview.badge.unavailable": "Anteprima non disponibile",
+  "plugins.triage.surface.detail.taskDeleted": "Questa attività è stata eliminata."
 }

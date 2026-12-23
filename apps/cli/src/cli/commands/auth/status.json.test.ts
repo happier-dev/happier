@@ -69,6 +69,60 @@ describe('happier auth status --json', () => {
     }
   });
 
+  it.each(['valid', 'revoked'] as const)('reports the retained sign-in after the refresh owner runs (%s)', async (refresh) => {
+    const prevExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await withTempDir('happier-auth-status-retained-', async home => {
+        const output = captureConsoleText();
+        try {
+          const origin = 'http://127.0.0.1:39123';
+          envScope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: origin,
+            HAPPIER_WEBAPP_URL: origin, HAPPIER_ACTIVE_SERVER_ID: 'stack_retained__id_default' });
+          reloadConfiguration();
+          const tokenAt = (offset: number) => `e30.${Buffer.from(JSON.stringify({
+            sub: 'account', sid: 'sign-in', exp: Math.floor(Date.now() / 1000) + offset,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+          })).toString('base64url')}.fixture`;
+          const current = tokenAt(3600);
+          await writeCredentialsTokenOnly({ token: tokenAt(-300), refreshCredential: 'hpr1.signin.fixture' });
+          let refreshRequests = 0;
+          vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+            if (String(url) === `${origin}/v1/auth/refresh-credential`) {
+              refreshRequests += 1;
+              return refresh === 'valid'
+                ? Response.json({ token: current, refreshCredential: 'hpr1.signin.rotated' })
+                : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+            }
+            if (String(url).startsWith(`${origin}/v1/account/profile`)) {
+              return new Headers(init?.headers).get('Authorization') === `Bearer ${current}`
+                ? Response.json({ id: 'account' })
+                : new Response(null, { status: 401 });
+            }
+            return new Response(null, { status: 404 });
+          }));
+          await handleAuthCommand(['status', '--json']);
+          const raw = output.text().trim();
+          const result: unknown = JSON.parse(raw);
+          if (refresh === 'valid') {
+            expect(AuthStatusEnvelopeSchema.parse(result)).toMatchObject({ ok: true, data: { authenticated: true, accountId: 'account' } });
+          } else {
+            expect(result).toMatchObject({ ok: false, error: { code: 'not_authenticated', credentialState: 'invalid' } });
+          }
+          expect(raw.includes(current)).toBe(false);
+          expect(refreshRequests).toBe(1);
+        } finally {
+          output.restore();
+        }
+      });
+    } finally {
+      envScope.restore();
+      envScope = createEnvKeyScope(envKeys);
+      reloadConfiguration();
+      process.exitCode = prevExitCode;
+    }
+  });
+
   it('prints the token account ID in an auth_status JSON envelope without including the bearer token', async () => {
     const prevExitCode = process.exitCode;
     process.exitCode = undefined;
@@ -244,7 +298,7 @@ describe('happier auth status --json', () => {
       await withTempDir('happier-auth-status-json-invalid-token-', async (home) => {
         const output = captureConsoleText();
         const server = createServer((req, res) => {
-          if (req.url !== '/v1/account/profile') {
+          if (req.url !== '/v1/account/profile?projection=self') {
             res.statusCode = 404;
             res.end('not-found');
             return;
@@ -326,7 +380,7 @@ describe('happier auth status --json', () => {
           });
           reloadConfiguration();
           const fetchMock = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
-            expect(String(input)).toBe('https://api.happier.dev/v1/account/profile');
+            expect(String(input)).toBe('https://api.happier.dev/v1/account/profile?projection=self');
             return new Response(JSON.stringify({ id: 'acc-selected-server' }), {
               status: 200,
               headers: { 'content-type': 'application/json' },

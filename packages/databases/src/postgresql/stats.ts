@@ -64,7 +64,8 @@ export function compilePostgresqlStatsV1(
                 AND s.userid::text = ${bind(hiddenIdentity[2]!)} AND ${topLevel}::text = ${bind(hiddenIdentity[3]!)})`
             : '';
         const predicate = exact ? ` AND ${hidden ? `(${exact}${hidden})` : exact}` : '';
-        const preferExact = hiddenIdentity ? 's.queryid IS NULL, ' : '';
+        // Rank visible statements before masked placeholders. Keep coverage for the whole ranked demand.
+        const visibilityRestricted = selected === undefined ? 'pg_catalog.bool_or(s.queryid IS NULL) OVER ()' : 's.queryid IS NULL';
         const order = { totalTime: time, calls: 's.calls', rows: 's.rows' }[operation.selection.order];
         const pagination = page();
         const info = minor >= 9 ? `LEFT JOIN ${namespace}."pg_stat_statements_info" info ON TRUE` : '';
@@ -75,7 +76,7 @@ export function compilePostgresqlStatsV1(
         return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT r.*, ${extensionMetadata}
             FROM (SELECT 1) available ${info}
             LEFT JOIN LATERAL (SELECT ${key} AS key, current_database() AS database, s.userid::text AS user_id,
-                ${topLevel} AS top_level, s.query, s.queryid IS NULL AS visibility_restricted, s.calls::text AS calls,
+                ${topLevel} AS top_level, s.query, ${visibilityRestricted} AS visibility_restricted, s.calls::text AS calls,
                 ${time} AS total_time_ms, s.rows::text AS rows, s.shared_blks_read::text AS blocks_read,
                 s.shared_blks_hit::text AS blocks_hit, s.temp_blks_written::text AS temp_blocks_written
                 ${minor >= 8 ? ', s.total_plan_time AS planning_time_ms' : ''}
@@ -83,7 +84,7 @@ export function compilePostgresqlStatsV1(
                 FROM ${namespace}."pg_stat_statements" s WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
                 AND pg_catalog.left(s.query, ${POSTGRESQL_WORKBENCH_READ_PREFIX.length}) IS DISTINCT FROM ${workbenchPrefix}
                 AND (s.query ~* ${transactionControlPattern}) IS NOT TRUE
-                ${predicate} ORDER BY ${preferExact}${order} DESC, s.dbid, s.userid, s.queryid${minor >= 9 ? ', s.toplevel' : ''}${pagination}) r ON TRUE
+                ${predicate} ORDER BY s.queryid IS NULL, ${order} DESC, s.dbid, s.userid, s.queryid${minor >= 9 ? ', s.toplevel' : ''}${pagination}) r ON TRUE
             `), parameters }, rows => rows.filter(row => row.key !== undefined).map(row => ({
             key: statsText(row, 'key'), database: statsText(row, 'database'), ...statsOptional('user', statsText(row, 'user_id')),
             topLevel: statsBoolean(row, 'top_level'), ...statsShape(statsText(row, 'query'), normalizePostgresqlStatement),
@@ -119,17 +120,22 @@ export function compilePostgresqlStatsV1(
     if (operation.group === 'indexes') {
         const predicate = selectedRelation('n.nspname', 't.relname');
         const pagination = page();
-        return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT i.oid::text AS key,n.nspname AS schema_name,t.relname AS relation_name,i.relname AS index_name,
-            to_json(ARRAY(SELECT a.attname FROM unnest(ix.indkey) WITH ORDINALITY k(attnum,position)
-                LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=ix.indrelid AND a.attnum=k.attnum ORDER BY k.position)) AS columns,
-            pg_catalog.pg_get_indexdef(i.oid) AS definition,pg_catalog.pg_get_expr(ix.indpred,ix.indrelid) AS predicate,
-            ix.indisunique AS is_unique,ix.indisprimary AS is_primary,
-            EXISTS(SELECT 1 FROM pg_catalog.pg_constraint co WHERE co.conindid=i.oid) AS is_constraint,
-            s.idx_scan::text AS scans,s.idx_tup_read::text AS tuples_read,s.idx_tup_fetch::text AS tuples_fetched,
-            ${postgresqlEstimatedBytes('i.relpages')} AS size_bytes,${metadata}
-            FROM pg_catalog.pg_stat_user_indexes s JOIN pg_catalog.pg_class i ON i.oid=s.indexrelid
-            JOIN pg_catalog.pg_index ix ON ix.indexrelid=i.oid JOIN pg_catalog.pg_class t ON t.oid=ix.indrelid
-            JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace WHERE ${predicate} ORDER BY n.nspname,t.relname,i.relname${pagination}`), parameters }, rows => rows.map(row => ({
+        return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT r.oid::text AS key,r.schema_name,r.relation_name,r.index_name,
+            to_json(ARRAY(SELECT a.attname FROM unnest(r.indkey) WITH ORDINALITY k(attnum,position)
+                LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=r.indrelid AND a.attnum=k.attnum ORDER BY k.position)) AS columns,
+            pg_catalog.pg_get_indexdef(r.oid) AS definition,pg_catalog.pg_get_expr(r.indpred,r.indrelid) AS predicate,
+            r.indisunique AS is_unique,r.indisprimary AS is_primary,
+            EXISTS(SELECT 1 FROM pg_catalog.pg_constraint co WHERE co.conindid=r.oid) AS is_constraint,
+            r.idx_scan::text AS scans,r.idx_tup_read::text AS tuples_read,r.idx_tup_fetch::text AS tuples_fetched,
+            ${postgresqlEstimatedBytes('r.relpages')} AS size_bytes,${metadata}
+            FROM (SELECT i.oid,n.nspname AS schema_name,t.relname AS relation_name,i.relname AS index_name,
+                ix.indkey,ix.indrelid,ix.indpred,ix.indisunique,ix.indisprimary,
+                s.idx_scan,s.idx_tup_read,s.idx_tup_fetch,i.relpages
+                FROM pg_catalog.pg_stat_user_indexes s JOIN pg_catalog.pg_class i ON i.oid=s.indexrelid
+                JOIN pg_catalog.pg_index ix ON ix.indexrelid=i.oid JOIN pg_catalog.pg_class t ON t.oid=ix.indrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace WHERE ${predicate}
+                ORDER BY n.nspname,t.relname,i.relname${pagination}) r
+            ORDER BY r.schema_name,r.relation_name,r.index_name`), parameters }, rows => rows.map(row => ({
             relation: statsRelation(row), name: statsText(row,'index_name'), columns: statsJsonArray(row.columns),
             ...statsOptional('definition', diagnosticShape(statsText(row, 'definition'))),
             ...statsOptional('predicate', diagnosticShape(statsText(row, 'predicate') ? `SELECT ${statsText(row, 'predicate')}` : undefined)),
@@ -142,14 +148,15 @@ export function compilePostgresqlStatsV1(
     const predicate = activityKey === undefined ? '' : ` AND a.pid = ${bind(activityKey)}::integer`;
     const pagination = page();
     const workbenchApplication = bind(POSTGRESQL_WORKBENCH_APPLICATION_NAME);
-    return statsSqlPlan('postgresql', operation, {sql:postgresqlWorkbenchReadSql(`SELECT a.pid::text AS key,a.state,a.query,a.wait_event_type AS wait_class,a.wait_event,
-        a.xact_start::text AS transaction_started_at,a.query_start::text AS query_started_at,
-        a.state IS NULL AS visibility_restricted,to_json(pg_catalog.pg_blocking_pids(a.pid)) AS blocking_keys,
+    return statsSqlPlan('postgresql', operation, {sql:postgresqlWorkbenchReadSql(`SELECT r.pid::text AS key,r.state,r.query,r.wait_event_type AS wait_class,r.wait_event,
+        r.xact_start::text AS transaction_started_at,r.query_start::text AS query_started_at,
+        r.state IS NULL AS visibility_restricted,to_json(pg_catalog.pg_blocking_pids(r.pid)) AS blocking_keys,
         (SELECT json_agg(json_build_object('relation',c.relname,'mode',l.mode,'granted',l.granted))
-            FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_class c ON c.oid=l.relation WHERE l.pid=a.pid) AS locks,
-        ${metadata} FROM pg_catalog.pg_stat_activity a WHERE a.datname=current_database()
-        AND a.pid <> pg_catalog.pg_backend_pid() AND a.application_name IS DISTINCT FROM ${workbenchApplication}${predicate}
-        ORDER BY a.pid${pagination}`),parameters}, rows=>rows.map(row=>({key:statsText(row,'key'),
+            FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_class c ON c.oid=l.relation WHERE l.pid=r.pid) AS locks,
+        ${metadata} FROM (SELECT a.pid,a.state,a.query,a.wait_event_type,a.wait_event,a.xact_start,a.query_start
+            FROM pg_catalog.pg_stat_activity a WHERE a.datname=current_database()
+            AND a.pid <> pg_catalog.pg_backend_pid() AND a.application_name IS DISTINCT FROM ${workbenchApplication}${predicate}
+            ORDER BY a.pid${pagination}) r ORDER BY r.pid`),parameters}, rows=>rows.map(row=>({key:statsText(row,'key'),
         ...statsOptional('state',statsText(row,'state')),...statsShape(statsText(row,'query'),normalizePostgresqlStatement),
         ...statsOptional('waitClass',statsText(row,'wait_class')),...statsOptional('waitEvent',statsText(row,'wait_event')),
         ...statsOptional('transactionStartedAt',statsText(row,'transaction_started_at')),...statsOptional('queryStartedAt',statsText(row,'query_started_at')),

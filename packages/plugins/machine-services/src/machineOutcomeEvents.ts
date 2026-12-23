@@ -24,8 +24,8 @@ const sourceSchema = defineProtocolObject({ v: defineProtocolLiteral(1), serverI
     machineId: id.optional(), environmentId: id.optional() }, { policy: 'closed' });
 type Source = ReturnType<typeof sourceSchema.parse>;
 const descriptors = {
-    'backup-failed': { subjectKinds: ['backup', 'environment', 'machine'], scope: 'backup', completionOutcome: 'failed', completesActionIds: [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1], key: 'backupFailed', title: 'Backup failed', description: 'A backup run settled as failed.', schema: BackupOutcomeEventV1ProtocolSchema },
-    'backup-succeeded': { subjectKinds: ['backup', 'environment', 'machine'], scope: 'backup', completionOutcome: 'succeeded', completesActionIds: [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1], key: 'backupSucceeded', title: 'Backup succeeded', description: 'A backup run settled successfully.', schema: BackupOutcomeEventV1ProtocolSchema },
+    'backup-failed': { subjectKinds: ['backup', 'environment', 'machine'], scope: 'backup', completionOutcome: 'failed', completesActionIds: [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1], key: 'backupFailed', title: 'Backup failed', description: 'A backup could not finish.', schema: BackupOutcomeEventV1ProtocolSchema },
+    'backup-succeeded': { subjectKinds: ['backup', 'environment', 'machine'], scope: 'backup', completionOutcome: 'succeeded', completesActionIds: [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1], key: 'backupSucceeded', title: 'Backup succeeded', description: 'A backup completed without an error.', schema: BackupOutcomeEventV1ProtocolSchema },
     'machine-pressure-changed': { subjectKinds: ['machine'], scope: 'machine', key: 'machinePressureChanged', title: 'Machine pressure changed',
         description: 'An enabled memory, CPU or disk alert fired or recovered.', schema: MachinePressureEventV1ProtocolSchema },
     'worktree-created': { subjectKinds: ['machine', 'project'], scope: 'machine', completionOutcome: 'succeeded', completesActionIds: [SCM_WORKTREE_CREATE_ACTION_ID_V1], key: 'worktreeCreated', title: 'Worktree created',
@@ -33,11 +33,11 @@ const descriptors = {
     'worktree-removed': { subjectKinds: ['machine', 'project'], scope: 'machine', completionOutcome: 'succeeded', completesActionIds: [SCM_WORKTREE_REMOVE_ACTION_ID_V1], key: 'worktreeRemoved', title: 'Worktree removed',
         description: 'An accepted worktree was deleted or retired.', schema: WorktreeRemovedEventV1ProtocolSchema },
     'guard-stopped': { subjectKinds: ['machine', 'session'], scope: 'machine', key: 'guardStopped', title: 'Guard stopped a Session',
-        description: 'The Machine Guard retained a stopped Session fact.', schema: GuardStoppedEventV1ProtocolSchema },
+        description: 'Machine Guard stopped a Session to protect the Machine.', schema: GuardStoppedEventV1ProtocolSchema },
     'connected-account-quota-changed': { subjectKinds: ['machine'], scope: 'machine', key: 'connectedAccountQuotaChanged', title: 'Connected Account quota changed',
         description: 'A Connected Account group became blocked or recovered.', schema: ConnectedServiceQuotaEventV1ProtocolSchema },
     'connected-account-credential-attention': { subjectKinds: ['machine'], scope: 'machine', key: 'connectedAccountCredentialAttention', title: 'Connected Account needs attention',
-        description: 'Persisted credential health entered or changed an attention state.', schema: ConnectedServiceCredentialHealthEventV1ProtocolSchema },
+        description: 'A connected Account needs you to check its sign-in.', schema: ConnectedServiceCredentialHealthEventV1ProtocolSchema },
     'project-setup-finished': { subjectKinds: ['project', 'machine'], scope: 'machine', completionOutcome: 'succeeded', completesActionIds: [PROJECT_PREPARE_ACTION_ID_V1], key: 'projectSetupFinished', title: 'Project setup finished',
         description: 'An accepted Project setup finished.', schema: ProjectSetupSettledEventV1ProtocolSchema },
     'project-script-failed': { subjectKinds: ['project', 'machine'], scope: 'machine', completionOutcome: 'failed',

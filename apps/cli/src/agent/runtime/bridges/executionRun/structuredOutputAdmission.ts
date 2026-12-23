@@ -10,6 +10,7 @@ import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
 import { readExecutionRunErrorCode } from './errors';
+import type { AgentSessionProviderBinding } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { resolveModelStructuredOutputSupport, type AgentModelDescriptor } from '@happier-dev/protocol/models/descriptor';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -21,7 +22,10 @@ type ModelAdmissionParams = Pick<ExecutionRunManagerStartParams,
   | 'accountSettings' | 'promptCredentials' | 'runtimeDescriptorV1' | 'readNativeOfferedModel' | 'nativeOfferedModel'
   | 'connectedServices' | 'secretReferenceOverlay' | 'signal'> & Readonly<{
     /** Already prepared for this exact Provider/Team runtime; never a new acquisition. */
-    prepared?: Readonly<{ providerBinding?: Readonly<{ model: AgentModelDescriptor }> }>;
+    prepared?: Readonly<{ providerBinding?: Readonly<{
+      model: AgentSessionProviderBinding['model'];
+      upstream?: Pick<AgentSessionProviderBinding['upstream'], 'protocol'>;
+    }> }>;
   }>;
 
 export function usesExecutionRunProviderModel(params: Pick<ModelAdmissionParams, 'modelSelection' | 'teamCredentialModel'>): boolean {
@@ -144,7 +148,8 @@ export async function readExecutionRunOfferedModel(params: ModelAdmissionParams)
 export async function assertExecutionRunStructuredOutputModelAllowed(params: ModelAdmissionParams): Promise<void> {
   const modelId = params.teamCredentialModel?.modelId ?? params.modelSelection?.modelId ?? params.modelId ?? 'default';
   const model = await readExecutionRunOfferedModel(params);
-  const support = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model) });
+  const support = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model),
+    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol ?? null });
   if (support !== 'supported') {
     const code = 'model_structured_output_unsupported';
     throw Object.assign(new Error('The selected model does not establish structured JSON output support.'), {
@@ -169,5 +174,6 @@ export async function readExecutionRunSelectedModelStructuredOutputSupport(param
     && !getAgentStaticModels(resolveExecutionRunRuntimeBackendId(params.backendTarget), { catalogOnly: true })
       .some(model => model.id === modelId)) return false;
   const model = params.prepared?.providerBinding?.model ?? await readExecutionRunOfferedModel(params);
-  return model?.capabilities?.structuredOutput === 'supported';
+  return resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model),
+    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol ?? null }) === 'supported';
 }

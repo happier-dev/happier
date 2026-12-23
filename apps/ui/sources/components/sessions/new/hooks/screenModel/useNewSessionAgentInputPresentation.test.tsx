@@ -165,6 +165,20 @@ describe('useNewSessionAgentInputPresentation', () => {
             text: 'machineRequester.keyPending(machine=Host one)', isPulsing: false, recovery: 'machine',
         });
         expect(canAttemptMachineSpawn({ scope, selectedMachineId: 'm1', machine, spawnReadiness: readiness })).toBe(false);
+        const availableMachine = machine;
+        const sharedAccess = {
+            custodian: { accountId: 'owner-account', displayName: 'Owner' },
+            role: 'use', resourceMode: 'e2ee', accessState: 'key_pending', reason: 'recipient_key_pending',
+        } as const;
+        machine = { ...availableMachine, isShared: true, metadata: null, access: sharedAccess,
+            availability: { kind: 'locked', reason: 'recipient_key_pending' } };
+        readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine });
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus).toMatchObject({ text: 'errors.machineKeyPending', recovery: 'machine' });
+        machine = { ...machine, access: { ...sharedAccess, reason: 'encryption_material_unavailable' } };
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus?.text).toBe('machineRequester.keyPending(machine=machine.thisMachineInSentence)');
+        machine = availableMachine;
         // A machine whose details this device cannot read is "this machine" in the sentence, never its raw id.
         const readableMachine = machine;
         machine = { ...machine, metadata: null, availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } as unknown as Machine;
@@ -316,6 +330,85 @@ describe('useNewSessionAgentInputPresentation', () => {
         await hook.rerender();
         expect(hook.getCurrent().connectionStatus).toMatchObject({ text: absent.word, recovery: 'machine' });
         await hook.unmount();
+    });
+
+    it('hands the checkout actions to the same-folder hint', async () => {
+        const { useNewSessionAgentInputPresentation } = await import('./useNewSessionAgentInputPresentation');
+        const routerMock = createExpoRouterMock();
+        const setSessionPrompt = vi.fn();
+        const quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null> = { current: null };
+        const setCheckoutCreationDraft = vi.fn();
+        const router = {
+            back: () => routerMock.state.router.back(),
+            canGoBack: vi.fn(() => false),
+            push: (value: any) => routerMock.state.router.push(value),
+            navigate: vi.fn<ImperativeRouter['navigate']>(),
+            replace: (value: any) => routerMock.state.router.replace(value),
+            dismiss: vi.fn<ImperativeRouter['dismiss']>(),
+            dismissTo: vi.fn<ImperativeRouter['dismissTo']>(),
+            dismissAll: vi.fn<ImperativeRouter['dismissAll']>(),
+            canDismiss: vi.fn(() => false),
+            setParams: vi.fn() as any,
+            reload: vi.fn<ImperativeRouter['reload']>(),
+            prefetch: vi.fn<ImperativeRouter['prefetch']>(),
+        } as unknown as ImperativeRouter;
+
+        const hook = await renderHook(() => useNewSessionAgentInputPresentation({
+            theme: {
+                colors: {
+                    state: {
+                        success: { foreground: '#0f0', textForeground: '#075' },
+                        danger: { foreground: '#f00', textForeground: '#800' },
+                    },
+                },
+            },
+            selectedMachine: null,
+            repoScmSnapshot: { repo: { isRepo: true, backendId: 'git' }, branch: { head: 'main' } } as never,
+            checkoutChipModel: {
+                selectedOptionId: 'current_path',
+                options: [{ id: 'current_path', kind: 'current_path', path: '/repo' }],
+            },
+            checkoutPickerOpen: false,
+            setCheckoutPickerOpen: vi.fn(),
+            checkoutCreationDraft: null,
+            selectedMachineId: 'm1',
+            selectedPath: '/repo',
+            setSelectedPath: vi.fn(),
+            setCheckoutCreationDraft,
+            quickCreateWorktreeRef,
+            pendingGitWorktreeBaseRefRef: { current: null },
+            pendingGitWorktreeSourceKindRef: { current: 'current' },
+            shouldReconcileInitialHydratedCheckoutCreationDraftRef: { current: false },
+            router,
+            promptStore: createNewSessionPromptStore('hello'),
+            setSessionPrompt,
+            handleCreateSession: vi.fn(),
+            backendTarget: { kind: 'backend', backendId: 'claude' },
+            agentType: 'claude',
+            staticAgentId: 'claude',
+            runtimeCarrierAgentId: 'claude',
+            agentOptionState: null,
+            setAgentOptionStateForCurrentAgent: vi.fn(),
+            connectedServicesAuthChip: null,
+            showServerPickerChip: false,
+            targetServerId: 'srv',
+            targetServerName: 'Server A',
+            capabilitiesChip: null,
+            externalSessionsFeatureEnabled: false,
+            supportsDirectTranscriptStorage: false,
+            transcriptStorage: 'persisted',
+            hasUserSelectedTranscriptStorageRef: { current: false },
+            setTranscriptStorage: vi.fn(),
+            selectedMachineIsWindows: false,
+            effectiveWindowsRemoteSessionLaunchMode: null,
+            windowsTerminalAvailable: false,
+            setWindowsRemoteSessionLaunchModeOverride: vi.fn(),
+        }));
+
+        expect(hook.getCurrent().agentInputExtraActionChips.length).toBeGreaterThan(0);
+        expect(quickCreateWorktreeRef.current).toBeTypeOf('function');
+        await act(async () => quickCreateWorktreeRef.current?.());
+        expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
     });
 
     it('adds a link-file chip that appends the selected file path into the draft prompt', async () => {

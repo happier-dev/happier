@@ -203,9 +203,22 @@ describe('plugin manifest v2 root contract', () => {
     const parse = (value: unknown) => PluginManifestV2Schema.safeParse(manifest({ contributes: { roles: [value] } }));
     const result = parse(role);
     expect(result.success).toBe(true);
-    expect(result.success && result.data.contributes).toMatchObject({ roles: [role] });
+    const structuredRole = {
+      ...role,
+      instructions: [
+        { kind: 'inline', id: 'inline', scope: 'session', text: role.instructions },
+        { kind: 'inline', id: 'second', scope: 'session', text: 'Include supporting evidence.' },
+      ],
+    };
+    expect(result.success && result.data.contributes.roles).toEqual([{
+      ...role, instructions: [structuredRole.instructions[0]],
+    }]);
+    const structured = parse(structuredRole);
+    expect(structured.success && structured.data.contributes.roles).toEqual([structuredRole]);
     for (const invalid of [
       { ...role, id: 'plugin:com.acme.fixture/security-reviewer' },
+      { ...role, instructions: null },
+      { ...role, instructions: [{ ...structuredRole.instructions[0], unexpected: true }] },
       { ...role, unexpected: true },
       { ...role, canDelegateToOtherRoles: 'yes' },
       { ...role, engine: { ...role.engine, fallback: 'other' } },

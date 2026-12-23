@@ -63,7 +63,7 @@ import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination
     confirmOwnServerNativeRestore, recoverOwnServerNativeRestore, type OwnServerNativeRestoreInputFactory, type OwnServerNativeRestoreInput, type OwnServerNativeUploadRestoreInput,
     type OwnServerNativeRestoreRecoveryInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
-import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost } from './backup';
+import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost, type AdmittedBackupExecutionForHost } from './backup';
 import { executeManagedPostgresBackupForHost, executeManagedPostgresRestoreForHost } from '../managedPostgresBackup';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
@@ -175,6 +175,32 @@ async function settleCleanup(step: string, dispose: (() => unknown) | undefined)
 export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTargetHostInput): OwnServerDeploymentTargetForHost {
     const publishSettlementNotice = createDeploymentSettlementNotices(host);
     const publishBackupSettlementNotice = createBackupSettlementNotices(host);
+    type RestoreNotice = Omit<Parameters<typeof publishBackupSettlementNotice>[0], 'check' | 'outcome'>;
+    type RestoreExecutionResult = Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>;
+    const publishVerifiedRestoreRecovery = async (result: Readonly<{ verified: boolean }>, settlement: RestoreNotice) => {
+        if (result.verified) await publishBackupSettlementNotice({ ...settlement, check: 'restore', outcome: 'succeeded' });
+    };
+    async function settleRestore<Result extends RestoreExecutionResult>(
+        admitted: Omit<RestoreNotice, 'delivery'>,
+        signal: AbortSignal,
+        execute: (delivery: RestoreNotice['delivery']) => Promise<Result>,
+    ): Promise<Result> {
+        const delivery = await readEnvironmentAlertDeliveryForHost(host, admitted.environment.environment.id, signal);
+        const settlement = { ...admitted, delivery };
+        try {
+            const result = await execute(delivery);
+            if (result.kind === 'restored') {
+                await publishVerifiedRestoreRecovery(result, settlement);
+            } else if (result.kind !== 'prepared') {
+                await publishBackupSettlementNotice({ ...settlement, check: 'restore',
+                    outcome: backupFailureOutcome(result, result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code) });
+            }
+            return result;
+        } catch (error) {
+            await publishBackupSettlementNotice({ ...settlement, check: 'restore', outcome: backupFailureOutcome(error) });
+            throw error;
+        }
+    }
     const backupRunNotice = (environment: DeploymentEnvironmentDetailV1, targetLinkId: string,
         operationId: string, delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>,
         retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision) =>
@@ -700,6 +726,50 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
 
     async function backup(request: OwnServerBackupRequestForHost) {
         const { input, context } = request;
+        async function executeAdmittedBackup(admitted: AdmittedBackupExecutionForHost & Readonly<{
+            environment: DeploymentEnvironmentDetailV1;
+            targetLinkId: string;
+            deploymentId?: string;
+            degradedWriters?: ReadonlySet<string>;
+        }>) {
+            const { configuration, operationId, signal, environment, targetLinkId, deploymentId, degradedWriters } = admitted;
+            const check: 'run' | 'verify' | 'prune' | null = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 ? 'run'
+                : request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 ? 'verify'
+                : request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune' : null;
+            if (!check) return admitted.execute();
+            const deliverySignal = host.signal ?? new AbortController().signal;
+            const deliveryPromise = readEnvironmentAlertDeliveryForHost(host, environment.environment.id, deliverySignal);
+            const settlementBase = { environment, targetLinkId,
+                check, operationId, configRevision: configuration.configRevision,
+                ...(check === 'run' ? { retryTarget: { serverId: host.serverId, environmentId: environment.environment.id,
+                    targetLinkId, ...(deploymentId === undefined ? {} : { deploymentId }), machineId: host.machineId,
+                    installationId: input.installationId } } : {}) };
+            const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome'],
+                failedWriters?: readonly string[]) => {
+                void deliveryPromise
+                    .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome,
+                        ...(failedWriters?.length ? { degradedWriters: failedWriters } : {}) }))
+                    .catch(noticeError => {
+                        if (!deliverySignal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
+                            failureCause: projectActionFailureCauseV1(noticeError, 'deployment.notice.backup_settlement', { allowUnknownErrorCode: false }),
+                        });
+                    });
+            };
+            try {
+                const result = await admitted.execute();
+                // Keep everything returns before checking the repository and supplies no prune recovery evidence.
+                if (result.kind !== 'noop' || configuration.retention.kind !== 'keepEverything') {
+                    dispatchSettlementNotice('succeeded', degradedWriters?.size ? [...degradedWriters] : undefined);
+                }
+                return result;
+            } catch (error) {
+                dispatchSettlementNotice(
+                    backupFailureOutcome(error, failureCode(error, signal.aborted)),
+                    degradedWriters?.size ? [...degradedWriters] : undefined,
+                );
+                throw error;
+            }
+        }
         // Saved Nightly operands can predate unrelated Environment edits.
         // Backup maintenance reads the current Environment; it does not mutate it.
         const environmentRequest = request.actionId === 'deployments.backups.prune' && input.deploymentId !== undefined ? request
@@ -713,6 +783,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 request,
                 port: host.managedPostgresBackup,
                 signal: selectedSnapshot.signal,
+                executeAdmittedBackup: admitted => executeAdmittedBackup({ ...admitted,
+                    environment: selectedSnapshot.environment, targetLinkId: selectedSnapshot.link.id }),
             });
         }
         const snapshot = await readEnvironment(environmentRequest, undefined, undefined, selectedSnapshot.environment);
@@ -865,39 +937,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const recordDegradedWriters = (services: readonly string[]) => {
             for (const service of services) degradedWriters.add(service);
         };
-        const check: 'run' | 'verify' | 'prune' | null = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 ? 'run'
-            : request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 ? 'verify'
-            : request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune' : null;
-        if (!check) return execute();
-        const deliverySignal = host.signal ?? new AbortController().signal;
-        const deliveryPromise = readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, deliverySignal);
-        const settlementBase = { environment: snapshot.environment, targetLinkId: snapshot.link.id,
-            check, operationId, configRevision: configuration.configRevision,
-            ...(check === 'run' ? { retryTarget: { serverId: host.serverId, environmentId: input.environmentId,
-                targetLinkId: snapshot.link.id, deploymentId: executionDeploymentId, machineId: host.machineId,
-                installationId: input.installationId } } : {}) };
-        const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome'],
-            failedWriters?: readonly string[]) => {
-            void deliveryPromise
-                .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome,
-                    ...(failedWriters?.length ? { degradedWriters: failedWriters } : {}) }))
-                .catch(noticeError => {
-                    if (!deliverySignal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
-                        failureCause: projectActionFailureCauseV1(noticeError, 'deployment.notice.backup_settlement', { allowUnknownErrorCode: false }),
-                    });
-                });
-        };
-        try {
-            const result = await execute();
-            dispatchSettlementNotice('succeeded', degradedWriters.size ? [...degradedWriters] : undefined);
-            return result;
-        } catch (error) {
-            dispatchSettlementNotice(
-                backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)),
-                degradedWriters.size ? [...degradedWriters] : undefined,
-            );
-            throw error;
-        }
+        return executeAdmittedBackup({ configuration, operationId, signal: snapshot.signal,
+            environment: snapshot.environment, targetLinkId: snapshot.link.id, deploymentId: executionDeploymentId, degradedWriters, execute });
     }
 
     async function restore(request: OwnServerRestoreRequestForHost): Promise<OwnServerRestoreResultForHost> {
@@ -916,6 +957,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 request,
                 port: host.managedPostgresBackup,
                 signal: selectedSnapshot.signal,
+                settleConfirm: ({ operationId, configRevision }, execute) => settleRestore({
+                    environment: selectedSnapshot.environment, targetLinkId: selectedSnapshot.link.id, operationId, configRevision,
+                }, selectedSnapshot.signal, execute),
             });
         }
         const snapshot = await readEnvironment({ ...request, targetLinkScope: 'selected' },
@@ -1149,21 +1193,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
             }
         });
-        const delivery = await readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal);
-        const settlement = { environment: snapshot.environment, targetLinkId: snapshot.link.id,
-            check: 'restore' as const, operationId, delivery,
-            configRevision: request.prepared && 'configuration' in request.prepared ? request.prepared.configuration.configRevision : backup?.configuration.configRevision };
-        try {
-            const result = await execute(delivery);
-            if (result.kind !== 'prepared') await publishBackupSettlementNotice({ ...settlement,
-                outcome: result.kind === 'restored' ? 'succeeded'
-                    : backupFailureOutcome(result, result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code) });
-            return result;
-        } catch (error) {
-            await publishBackupSettlementNotice({ ...settlement,
-                outcome: backupFailureOutcome(error) });
-            throw error;
-        }
+        return settleRestore({ environment: snapshot.environment, targetLinkId: snapshot.link.id, operationId,
+            configRevision: request.prepared && 'configuration' in request.prepared
+                ? request.prepared.configuration.configRevision : backup?.configuration.configRevision }, snapshot.signal, execute);
     }
 
     function basis(request: Omit<OwnServerDeploymentRequest, 'receipt'>, snapshot: Snapshot, native: Readonly<{
@@ -1425,6 +1457,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 content: { ...receipt.content, sourceIntent: selected.content.sourceIntent,
                 ...((selected.content.previewDomain ?? receipt.content.previewDomain)
                     ? { previewDomain: selected.content.previewDomain ?? receipt.content.previewDomain } : {}),
+                domainUrlFacts: selected.content.domainUrlFacts,
                 services: selected.content.services,
                 images: selected.content.images, ownServer: selected.content.ownServer } };
             const prepared = await prepare({ ...request, materialization: restored ? { kind: 'restoration',
@@ -1733,9 +1766,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';
                                 if (integrityWarning) await prepared.stageOutput?.appendRedacted('stderr', Buffer.from(`${integrityWarning}\n`));
                                 await writeRestoreStep('succeeded', undefined, integrityWarning);
-                                await publishBackupSettlementNotice({ environment: snapshot.environment, targetLinkId: snapshot.link.id,
+                                await publishVerifiedRestoreRecovery(restored, { environment: snapshot.environment, targetLinkId: snapshot.link.id,
                                     operationId: receipt.deployment.actionOperationId, configRevision: backup.configuration.configRevision,
-                                    check: 'restore', outcome: 'succeeded', delivery });
+                                    delivery });
                             } catch (error) {
                                 const code = failureCode(error, snapshot.signal.aborted);
                                 await writeRestoreStep(code === 'outcome_unknown' ? 'outcome_unknown' : 'failed', code);

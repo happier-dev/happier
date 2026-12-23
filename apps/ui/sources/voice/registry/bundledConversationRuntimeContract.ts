@@ -343,6 +343,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   clearAttemptStatus(controlSessionId: string): void;
   createToolBarrier(input: Readonly<{
     playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
+    decisionLedger?: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger;
     controlSessionId: string;
     onSetupRequired?: (error: import('@/voice/runtime/machine/voiceMachineError').VoiceMachineError) => void;
     adapterId: string;
@@ -353,7 +354,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
       results: readonly VoiceRealtimeToolResultV1[],
       signal: AbortSignal,
     ): Promise<void>;
-    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin): Promise<void>;
+    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number): Promise<void>;
   }>): ReturnType<typeof createDefaultRealtimeToolBarrier>;
   voiceHooks: Readonly<{
     /**
@@ -408,7 +409,8 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
   runtimeActions?: Readonly<Record<string, () => Promise<void>>>;
   encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
   /** Element zero accepts input; remaining controls continue the response. */
-  encodeTextTurn(text: string): readonly VoiceRealtimeJsonValue[];
+  encodeTextTurn: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodeTextTurn'];
+  readImageTurnDestination?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['readImageTurnDestination'];
   resolveConversationBinding?(input: Readonly<{
     conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
     onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;

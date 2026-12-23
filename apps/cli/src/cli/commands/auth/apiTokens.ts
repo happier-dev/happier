@@ -1,8 +1,9 @@
 import { USAGE } from './apiTokensHelp';
-import type { ActionExecuteResult, AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorDeps, AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { StoredCredentials } from '@/persistence';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -74,7 +75,7 @@ async function openTokenLabels(
   tokens: readonly AccountApiTokenSummaryV1[],
   credentials: StoredCredentials,
   accountContentEncryptionMode: AccountEncryptionCurrentnessResponse['mode'],
-  recoveredAccountKey?: Uint8Array,
+  options?: Readonly<{ recoveredAccountKey?: Uint8Array; history?: ResourceDataKeyHistory }>,
 ): Promise<readonly OpenedAccountApiTokenSummaryV1[]> {
   const { openCliPrivateLabelForAccount } = await import('@/api/privateLabels');
   return Promise.all(tokens.map(async (token) => {
@@ -83,7 +84,8 @@ async function openTokenLabels(
       label: token.label,
       readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
       encryption: credentials.encryption,
-      ...(recoveredAccountKey ? { accountKey: recoveredAccountKey } : {}),
+      ...(options?.recoveredAccountKey ? { accountKey: options.recoveredAccountKey } : {}),
+      ...(options?.history ? { history: options.history } : {}),
     });
     if (!label) throw new ApiTokenCommandError('private_label_unavailable');
     return { ...token, label };
@@ -383,8 +385,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
       : command === 'revoke' ? 'account.apiTokens.revoke' : null;
     const liveApproval = approvalActionId ? {
-      actionId: approvalActionId, surface: 'cli' as const, signal: signal ?? new AbortController().signal,
-    } : null;
+      actionId: approvalActionId, surface: 'cli', signal: signal ?? new AbortController().signal,
+    } satisfies NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']> : null;
     const requestSignal = liveApproval?.signal ?? signal;
     const executor = createCliActionExecutorFromCredentials({
       credentials,
@@ -486,7 +488,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         }
         const openedCreated = {
           ...created,
-          apiToken: (await openTokenLabels([created.apiToken], credentials, author.currentness.mode, prepared?.recoveredAccountKey))[0]!,
+          apiToken: (await openTokenLabels([created.apiToken], credentials, author.currentness.mode, { recoveredAccountKey: prepared?.recoveredAccountKey }))[0]!,
         };
         if (prepared) {
           const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
@@ -516,7 +518,10 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
           .then(async (result) => AccountApiTokensListActionOutputV1Schema.parse(await unwrap(result))),
         runWithServerHttpBaseUrl(serverUrl, () => readApiTokenAuthorMode(credentials, serverUrl, signal)),
       ]);
-      openedListedTokens = await openTokenLabels(listed.tokens, credentials, currentness.mode);
+      const { withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
+      openedListedTokens = await withCliReadRecoveryHistory({
+        credentials, serverBaseUrl: serverUrl, admittedCurrentness: currentness, allowUnavailableHistory: true, signal,
+      }, history => openTokenLabels(listed.tokens, credentials, currentness.mode, { history }));
       data = { ...listed, tokens: openedListedTokens };
     } else if (command === 'revoke') {
       const input = AccountApiTokensRevokeActionInputV1Schema.safeParse({ tokenId: readCommandPositionals(args, { startIndex: 1 })[0] });

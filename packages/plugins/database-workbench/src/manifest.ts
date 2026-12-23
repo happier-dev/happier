@@ -33,7 +33,7 @@ import { createDatabaseWorkbenchPlacements } from './ui/placements.js';
 import { openWorkbenchActions } from './ui/surface/openWorkbench.js';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, databaseFindingEvent,
     databaseFindingEventSetupAction } from './insights/events.js';
-import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceContributionProtocolV1 } from '@happier-dev/database-protocol/v1';
+import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseInsightSourceContributionProtocolV1 } from '@happier-dev/database-protocol/v1';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1,
     CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { emitCapturedDatabaseFinding } from './insights/events.js';
@@ -112,15 +112,19 @@ const runtime = createDatabaseRuntime({
                     ...(nextCursor ? { nextCursor } : {}),
                 };
             }
-            return listDatabaseConnectionDescriptors({ accountId: requester.accountId, teamId, projectKey, cursor }, context);
+            const saved = listDatabaseConnectionDescriptors({ accountId: requester.accountId, teamId, projectKey, cursor }, context);
+            // Linked Environments belong to the personal catalogue. Its saved-connection cursor pages only saved rows.
+            if (teamId || projectKey || cursor || !context.services.deploymentDatabases) return saved;
+            const [connections, linked] = await Promise.all([saved, context.services.deploymentDatabases.listTargets(input)]);
+            return { ...connections, targets: [...connections.targets, ...linked.targets],
+                completeness: linked.completeness.complete ? connections.completeness : linked.completeness };
         }
-        return worktreeTargets.list({ input: { scope: input.scope }, ...worktreeRequest(context) });
+        return worktreeTargets.list({ input: { ...input, scope: input.scope }, ...worktreeRequest(context) });
     },
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
         if (input.target.kind === 'worktree') return worktreeTargets.resolve({ input, access, ...worktreeRequest(context) });
-        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets },
-            input.oneTimeConnection);
+        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets });
     },
     admit: admitDatabaseOperation,
     resolveSavedStatement: resolveSavedDatabaseQueryStatementForRequester,
@@ -178,6 +182,10 @@ export const plugin = definePlugin({
             id: WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'app' }, placement: { kind: 'rail' }, renderer: WORKBENCH_PAGE_RENDERER_ID,
             title: { key: 'plugins.database.page.title', fallback: 'Database' }, icon: 'database',
             description: { key: 'plugins.database.page.description', fallback: 'Browse tables, run SQL and review changes before they’re applied.' },
+        }, {
+            id: DATABASE_WORKBENCH_CHART_EDITOR_V1.localId, container: 'appPage', target: { kind: 'app' },
+            renderer: WORKBENCH_PAGE_RENDERER_ID,
+            title: { key: 'plugins.database.savedQuery.editViewChart', fallback: 'Edit chart' },
         }, {
             id: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'deploymentEnvironment' },
             renderer: WORKBENCH_PAGE_RENDERER_ID,
@@ -305,7 +313,7 @@ export const plugin = definePlugin({
                     if (context.input.target.kind === 'worktree') return worktreeTargets.resolve({ input: context.input, access: 'read',
                         identity: context, storage: context.daemonStorage, requester: resolveDatabaseRequesterKindV1(context),
                         databaseEngines: context.databaseEngines, worktreeEnvironment: context.worktreeEnvironment, signal: context.signal });
-                    return resolveConnection(context.input.target, 'read', context, context.input.oneTimeConnection);
+                    return resolveConnection(context.input.target, context.access, context, context.input.oneTimeConnection, context.verify);
                 },
             }),
         },

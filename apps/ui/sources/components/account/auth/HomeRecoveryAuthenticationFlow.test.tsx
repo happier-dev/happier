@@ -17,13 +17,14 @@ import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { initializeTerminalRouteRuntimeForTests, installTerminalRouteCommonModuleMocks } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
 import { adoptHomeProfile, upsertServerProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
-import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
 import { HomeRecoveryAuthenticationFlow } from './HomeRecoveryAuthenticationFlow';
 import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
@@ -46,7 +47,7 @@ afterEach(async () => {
     localStorage.restore();
 });
 
-async function createRecoveryHome(entryGate?: Promise<void>) {
+async function createRecoveryHome(entryGate?: Promise<void>, options: Readonly<{ named?: boolean }> = {}) {
     const fixture = createDirectoryHttpFixture();
     const state = {
         transportReady: true, featureReady: true, featureIdentityId: fixture.home.homeServerIdentityId,
@@ -74,7 +75,7 @@ async function createRecoveryHome(entryGate?: Promise<void>) {
     await upsertAndActivateServer({ serverUrl: 'https://focused-other.example.test', scope: 'device' });
     const focused = getActiveServerSnapshot();
     const selected = await adoptHomeProfile({
-        descriptor: fixture.home.connectionDescriptor, suggestedName: fixture.home.label,
+        descriptor: fixture.home.connectionDescriptor, suggestedName: options.named === false ? undefined : fixture.home.label,
         source: 'account-directory', descriptorAuthority: 'current_connection_observation',
     });
     return { fixture, state, focused, selected };
@@ -178,6 +179,26 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         expect(getActiveServerSnapshot()).toEqual(focused);
     });
 
+    it('says that another Home answers at a plain-HTTP address, and offers no Retry that cannot help', async () => {
+        const serverUrl = 'http://192.0.2.10:3005';
+        const signedPaths: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (new Headers(init?.headers).has('Authorization')) signedPaths.push(url.pathname);
+            return url.pathname === '/v1/features' ? Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: 'srv_reinstalled_home' },
+            } })) : Response.json({ status: 'ok' });
+        });
+        const saved = await adoptHomeProfile({ source: 'url', suggestedName: 'Home B',
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, homeServerIdentityId: 'srv_saved_plain_home' } });
+        const screen = await renderRecovery(saved.id);
+        await vi.waitFor(() => expect(screen.findByTestId('home-recovery-authentication-unavailable')).not.toBeNull());
+        const card = screen.findByType(SurfaceStateCard);
+        expect(card.props.reason).toBe(t('errors.homeIdentityMismatch', { home: resolveHomeDisplayLabel(saved, saved.id) }));
+        expect(card.props.action).toBeUndefined();
+        expect(signedPaths).toEqual([]);
+    });
+
     it('offers a way back when a recovery link names a Home absent from this device', async () => {
         const screen = await renderRecovery('missing-profile');
         const card = screen.findByType(SurfaceStateCard);
@@ -228,6 +249,22 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         await screen.pressByTestIdAsync('home-recovery-authentication-unavailable-action');
         await vi.waitFor(() => expect(screen.findByTestId('home-auth-key_challenge-login-keyed')).not.toBeNull());
         expect(getActiveServerSnapshot()).toEqual(focused);
+    });
+
+    it('names the unnamed current Home inside the sentence that says it cannot be reached ("connect to this Home")', async () => {
+        const { selected, state } = await createRecoveryHome(undefined, { named: false });
+        await setActiveServer({ serverId: selected.id, scope: 'device' });
+        state.transportReady = false;
+        const text = await import('@/text');
+        const translate = vi.spyOn(text, 't');
+        const screen = await renderRecovery(selected.id);
+        await vi.waitFor(() => expect(screen.findByTestId('home-recovery-authentication-unavailable')).not.toBeNull());
+        // This file's copy boundary drops parameters, so the sentence is read as the Home name it was given:
+        // the sentence form ("this Home"), never the title form that opens a line ("This Home").
+        const { resolveHomeDisplayLabel, resolveHomeSentenceLabel } = await import('@/components/settings/server/homeDisplayName');
+        expect(resolveHomeSentenceLabel(selected, selected.id)).not.toBe(resolveHomeDisplayLabel(selected, selected.id));
+        expect(translate.mock.calls.filter(([key]) => key === 'welcome.serverUnavailableBody').at(-1)?.[1])
+            .toEqual({ serverUrl: resolveHomeSentenceLabel(selected, selected.id) });
     });
 
     it('re-observes the exact saved Home features on Retry and recovers without borrowing focus', async () => {

@@ -1,5 +1,5 @@
 import { ACTION_ID_FAMILIES_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
 
 /**
  * Canonical "is this a device-inventory tool" classification, gated by the voice
@@ -19,34 +19,16 @@ const RECENT_MESSAGES_PRIVACY_ACTION_IDS: ReadonlySet<ActionId> = new Set<Action
     'session.messages.recent.get',
 ]);
 
-let voiceToolActionIdByNameCache: ReadonlyMap<string, ActionId> | null = null;
-
-function getVoiceToolActionIdByName(): ReadonlyMap<string, ActionId> {
-    if (voiceToolActionIdByNameCache) return voiceToolActionIdByNameCache;
-    const entries: Array<readonly [string, ActionId]> = [];
-    for (const spec of listVoiceToolActionSpecs()) {
-        entries.push([spec.id, spec.id as ActionId]);
-        const toolName = String(spec.bindings?.voiceClientToolName ?? '').trim();
-        if (toolName) entries.push([toolName, spec.id as ActionId]);
-    }
-    voiceToolActionIdByNameCache = new Map(entries);
-    return voiceToolActionIdByNameCache;
-}
-
 export function isInventoryPrivacyAction(actionId: ActionId): boolean {
     return INVENTORY_PRIVACY_ACTION_IDS.has(actionId);
 }
 
 export function isInventoryPrivacyVoiceToolName(toolName: string): boolean {
-    const normalized = String(toolName ?? '').trim();
-    if (!normalized) return false;
-    const actionId = getVoiceToolActionIdByName().get(normalized);
+    const actionId = findVoiceExecutionActionSpecByName(toolName)?.id as ActionId | undefined;
     return actionId ? isInventoryPrivacyAction(actionId) : false;
 }
 
 export function isRecentMessagesPrivacyVoiceToolName(toolName: string): boolean {
-    const normalized = String(toolName ?? '').trim();
-    if (!normalized) return false;
-    const actionId = getVoiceToolActionIdByName().get(normalized);
+    const actionId = findVoiceExecutionActionSpecByName(toolName)?.id as ActionId | undefined;
     return actionId ? RECENT_MESSAGES_PRIVACY_ACTION_IDS.has(actionId) : false;
 }

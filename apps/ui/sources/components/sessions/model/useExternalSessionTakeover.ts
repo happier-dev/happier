@@ -1,11 +1,14 @@
 import * as React from 'react';
-import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { captureExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-import { showExternalSessionTakeoverDialog } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
+import {
+    showExternalSessionTakeoverDialog,
+    type ExternalSessionTakeoverNativeImport,
+    type ExternalSessionTakeoverSourceIdentity,
+} from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { Modal } from '@/modal';
+import { externalSessionNeedsNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { randomUUID } from '@/platform/randomUUID';
@@ -33,14 +36,15 @@ type UseExternalSessionTakeoverParams = Readonly<{
     hasWriteAccess: boolean;
     externalSessionRuntime:
         Pick<UseExternalSessionRuntimeResult, 'externalSessionLink' | 'sessionServerId' | 'status' | 'refreshNow'>;
+    sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     targetMachineHomeDir?: string | null;
     targetDirectorySuggestion?: string | null;
     targetMachinePlatform?: string | null;
 }>;
 
 type TakeoverPreflightOptions = Readonly<{
-    importOnly?: (targetAgent?: PluginContributionIdentityV1) => unknown;
-    nativeImportTargets?: readonly ExternalSessionNativeImportTarget[];
+    importOnly?: () => unknown;
+    nativeImport?: ExternalSessionTakeoverNativeImport;
 }>;
 
 type UseExternalSessionTakeoverResult = Readonly<{
@@ -75,6 +79,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     }, [normalizedSessionId, params.externalSessionRuntime.externalSessionLink]);
     const currentTakeoverScopeKeyRef = React.useRef(takeoverScopeKey);
     currentTakeoverScopeKeyRef.current = takeoverScopeKey;
+    const sourceIdentity = params.sourceIdentity;
     const takeoverDialogTarget = React.useMemo(() => {
         const link = params.externalSessionRuntime.externalSessionLink;
         if (!link) return null;
@@ -302,10 +307,15 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         if (!isRequestCurrent()) {
             return false;
         }
+        if (externalSessionNeedsNewSession(latestStatus)) {
+            Modal.alert(t('common.error'), t('chatFooter.externalSessionLinkedContinuationUnavailable'));
+            return false;
+        }
         const resolution = await showExternalSessionTakeoverDialog({
             canTakeOverDirect: latestStatus.canTakeOverDirect,
             canTakeOverPersist: latestStatus.canTakeOverPersist,
             ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
+            sourceIdentity,
         });
         if (!isRequestCurrent()) {
             return false;
@@ -325,7 +335,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         // spawn require an explicit operation Resume, so this send attempt
         // must not emit output against the still-linked external authority.
         return false;
-    }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
+    }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     const requestTakeoverPreflight = React.useCallback((options?: TakeoverPreflightOptions): Promise<boolean> => {
         if (preflightPromiseRef.current) {
@@ -348,9 +358,11 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         let preflightPromise: Promise<boolean> | null = null;
         preflightPromise = (async (): Promise<boolean> => {
             setTakeoverPreflightInFlight(true);
+            const nativeImport = options?.nativeImport;
+            const offersNativeImport = Boolean(nativeImport?.targets.length);
 
             while (true) {
-                let latestStatus: Awaited<ReturnType<typeof readLatestStatus>>;
+                let latestStatus: Awaited<ReturnType<typeof readLatestStatus>> = null;
                 try {
                     latestStatus = await readLatestStatus();
                 } catch (error) {
@@ -360,27 +372,25 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     if (isTerminalAuthError(error)) {
                         throw error;
                     }
-                    Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-                    return false;
                 }
 
                 if (!isRequestCurrent()) {
                     return false;
                 }
-                if (!latestStatus) {
-                    Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
+                const statusUnavailableReason = !latestStatus ? t('chatFooter.externalSessionStatusUnavailable')
+                    : !latestStatus.machineOnline ? t('chatFooter.externalSessionMachineOffline')
+                        : null;
+                if (statusUnavailableReason && !offersNativeImport) {
+                    Modal.alert(t('common.error'), statusUnavailableReason);
                     return false;
                 }
-                if (!latestStatus.machineOnline) {
-                    Modal.alert(t('common.error'), t('chatFooter.externalSessionMachineOffline'));
-                    return false;
-                }
-                if (latestStatus.runnerActive) {
+                if (latestStatus?.runnerActive && !offersNativeImport) {
                     const runningResolution =
                         await showExternalSessionTakeoverDialog({
                             canTakeOverDirect: false,
                             canTakeOverPersist: false,
                             runningProcessPid: latestStatus.trustedPid ?? null,
+                            sourceIdentity,
                     });
                     if (
                         !isRequestCurrent()
@@ -390,17 +400,31 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     }
                     continue;
                 }
-                if (!latestStatus.canTakeOverDirect && !latestStatus.canTakeOverPersist) {
+                const canTakeOver = statusUnavailableReason === null && latestStatus?.runnerActive === false;
+                const canTakeOverDirect = canTakeOver && latestStatus?.canTakeOverDirect === true;
+                const canTakeOverPersist = canTakeOver && latestStatus?.canTakeOverPersist === true;
+                if (!canTakeOverDirect && !canTakeOverPersist && !offersNativeImport) {
                     Modal.alert(t('common.error'), t('chatFooter.externalSessionTakeoverBlocked'));
                     return false;
                 }
+                const directUnavailableReason = canTakeOverDirect || !offersNativeImport ? undefined
+                    : statusUnavailableReason ?? (latestStatus?.runnerActive
+                        ? t('chatFooter.externalSessionProcessRunning')
+                        : t('chatFooter.externalSessionLinkedContinuationUnavailable'));
 
                 const resolution = await showExternalSessionTakeoverDialog({
-                    canTakeOverDirect: latestStatus.canTakeOverDirect,
-                    canTakeOverPersist: latestStatus.canTakeOverPersist,
+                    canTakeOverDirect,
+                    canTakeOverPersist,
+                    ...(directUnavailableReason ? { directUnavailableReason } : {}),
                     ...(options?.importOnly ? { canImportOnly: true } : {}),
-                    ...(options?.nativeImportTargets?.length ? { nativeImportTargets: options.nativeImportTargets } : {}),
+                    ...(nativeImport && offersNativeImport ? {
+                        nativeImport: {
+                            targets: nativeImport.targets,
+                            execute: target => isRequestCurrent() ? nativeImport.execute(target) : Promise.resolve(null),
+                        },
+                    } : {}),
                     ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
+                    sourceIdentity,
                 });
                 if (
                     !isRequestCurrent()
@@ -410,7 +434,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     return false;
                 }
                 if (resolution.action === 'import') {
-                    await options?.importOnly?.(resolution.targetAgent);
+                    await options?.importOnly?.();
                     return false;
                 }
 
@@ -429,7 +453,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         preflightPromiseRef.current = preflightPromise;
         return preflightPromise;
-    }, [readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
+    }, [readLatestStatus, requestConfirmedTakeover, sourceIdentity, takeoverDialogTarget, takeoverScopeKey]);
 
     return React.useMemo(() => ({
         takeoverInFlight,

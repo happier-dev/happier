@@ -68,4 +68,4 @@ it.each(['interrupt', undefined] as const)('refuses an exact bounded interventio
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

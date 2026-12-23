@@ -92,8 +92,9 @@ function load(key: string, entry: Entry): Promise<void> {
         entry.loaded = true;
         if (restored.length > 0) {
             entry.drafts = [...restored, ...entry.drafts];
-            notify(key, 'changed');
         }
+        // Also with nothing restored: consumers may now say that a file isn't attached.
+        notify(key, 'changed');
     }).catch(async (error: unknown) => {
         const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
         const failure = new HappyError(t('attachments.alerts.recoveryFailedBody'), true, {
@@ -217,6 +218,11 @@ export function subscribeAttachmentDraftsForKey(key: string, changed: (event: Dr
     listeners.add(listener);
     void load(key, entryFor(key));
     return () => { listeners.delete(listener); release(); };
+}
+
+/** Until this device's stored files are read, a missing one is not known to be gone. */
+export function areAttachmentDraftsLoadedForKey(key: string): boolean {
+    return attachmentDraftMemoryStore.get(key)?.loaded ?? true;
 }
 
 /** Stable readonly snapshot for the mounted manager; public copy readers retain their API. */

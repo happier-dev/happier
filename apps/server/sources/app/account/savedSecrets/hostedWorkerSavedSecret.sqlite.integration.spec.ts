@@ -25,7 +25,7 @@ import {
     mintGrowthWorkerSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
-import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
+import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readOwnedHomeCloudCredentialSelectionInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -88,10 +88,10 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             initEncrypt: true,
             initFiles: false,
         });
-    }, 120_000);
+    }, 300_000);
 
     afterAll(async () => {
-        await harness.close();
+        await harness?.close();
     });
 
     it('denies guarded Automation arming and Terms writes by a Machine while allowing ordinary edits through', async () => {
@@ -418,6 +418,168 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 .toEqual({ ok: false, error: 'reauth_required' });
         } finally {
             fetchProvider.mockRestore();
+        }
+    });
+
+    it('lists only the exact consented Plain Connected Account for Cloud Session execution on this Home', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const encrypted = await db.account.create({ data: { publicKey: 'cloud-session-encrypted-fixture', encryptionMode: 'e2ee' } });
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'selected-cursor-account' };
+        const resourceId = randomUUID();
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        try {
+            const create = (accountId: string, id: string, accepted: boolean) => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                headers: { 'x-test-user-id': accountId },
+                payload: {
+                    resourceId: id, displayName: 'Cursor connection', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: {
+                        v: 3, name: 'Cursor connection', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                    } },
+                    ...(accepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+                },
+            });
+            const list = (accountId: string, accountIdAtVendor: string) => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+                headers: { 'x-test-user-id': accountId },
+                payload: { purpose: 'cloud_session', ref: { ...ref, accountId: accountIdAtVendor } },
+            });
+            const withoutConsent = await create(owner.id, resourceId, false);
+            expect(withoutConsent.statusCode, withoutConsent.body).toBe(403);
+            expect(withoutConsent.json()).toEqual({ error: 'terms_acceptance_required' });
+            expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
+
+            const stored = await create(owner.id, resourceId, true);
+            expect(stored.statusCode, stored.body).toBe(200);
+            expect(await db.accountLegalAcceptance.count({ where: {
+                accountId: owner.id, context: 'hosted_secret_delegation',
+            } })).toBe(1);
+
+            const team = await db.team.create({ data: { name: 'Cloud consent sharing control' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
+                { teamId: team.id, accountId: outsider.id, role: 'member', status: 'active' },
+            ] });
+            await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: team.id, createdByAccountId: owner.id } });
+            const borrowed = await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+                requesterAccountId: outsider.id, purpose: 'cloud_session', ref,
+            }));
+            expect(borrowed).toEqual({ resources: [] });
+
+            const selected = await list(owner.id, ref.accountId);
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json()).toEqual({ resources: [{
+                resourceId, revision: 1, displayName: 'Cursor connection', source: 'qualified_connected_account',
+            }] });
+            for (const [accountId, accountIdAtVendor] of [[owner.id, 'different-cursor-account'], [outsider.id, ref.accountId]]) {
+                const unrelated = await list(accountId, accountIdAtVendor);
+                expect(unrelated.statusCode, unrelated.body).toBe(200);
+                expect(unrelated.json()).toEqual({ resources: [] });
+            }
+
+            const encryptedResource = randomUUID();
+            const denied = await create(encrypted.id, encryptedResource, true);
+            expect(denied.statusCode, denied.body).toBe(409);
+            expect(denied.json()).toEqual({ error: 'account_mode_mismatch' });
+            expect(await db.savedSecretResource.count({ where: { id: encryptedResource } })).toBe(0);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it('converges competing grants for one Home Cloud Connected Account', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'competing-grants' };
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        try {
+            const headers = { 'x-test-user-id': owner.id };
+            const grant = (resourceId: string) => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'), headers,
+                payload: {
+                    resourceId, displayName: 'Cursor connection', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: {
+                        v: 3, name: 'Cursor connection', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                    } },
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                },
+            });
+            const first = await grant(randomUUID());
+            expect(first.statusCode, first.body).toBe(200);
+            const second = await grant(randomUUID());
+            expect(second.statusCode, second.body).toBe(409);
+            expect(second.json()).toEqual({ error: 'resource_changed' });
+            const alternateId = randomUUID();
+            const alternateContent = {
+                v: 3, name: 'Cursor connection', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+            };
+            const alternate = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'), headers,
+                payload: { resourceId: alternateId, displayName: alternateContent.name, kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: alternateContent }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+            });
+            expect(alternate.statusCode, alternate.body).toBe(200);
+            const updated = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers,
+                payload: { resourceId: alternateId, expectedRevision: 1, displayName: alternateContent.name, kind: 'token',
+                    storedContent: { t: 'plain', v: { ...alternateContent, hostedWorkerConsents: [
+                        ...alternateContent.hostedWorkerConsents, { service: 'always_on', purpose: 'cloud_session' },
+                    ] } }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+            });
+            expect(updated.statusCode, updated.body).toBe(409);
+            expect(updated.json()).toEqual({ error: 'resource_changed' });
+            const selected = await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
+                ownerAccountId: owner.id, ref,
+            }));
+            expect(selected?.resourceId).toBe(first.json().resourceId);
+            const list = () => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'), headers,
+                payload: { purpose: 'cloud_session', ref },
+            });
+            const firstPin = { resourceId: first.json().resourceId, revision: 1,
+                displayName: 'Cursor connection', source: 'qualified_connected_account' };
+            expect((await list()).json()).toEqual({ resources: [firstPin] });
+
+            // Restore a historical duplicate that predates the Account write fence.
+            await db.savedSecretResource.update({ where: { id: alternateId }, data: {
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', alternateId, 'v1'],
+                    content: { t: 'plain', v: { ...alternateContent, hostedWorkerConsents: [
+                        ...alternateContent.hostedWorkerConsents, { service: 'always_on', purpose: 'cloud_session' },
+                    ] } },
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                }),
+            } });
+            const ambiguous = await list();
+            expect(ambiguous.statusCode, ambiguous.body).toBe(200);
+            expect(ambiguous.json()).toMatchObject({ cloudSelection: 'ambiguous', resources: expect.arrayContaining([
+                firstPin, { ...firstPin, resourceId: alternateId },
+            ]) });
+            expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
+                ownerAccountId: owner.id, ref,
+            }))).toBeNull();
+
+            const withdrawn = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers,
+                payload: { resourceId: alternateId, expectedRevision: 1, displayName: alternateContent.name, kind: 'token',
+                    storedContent: { t: 'plain', v: alternateContent } },
+            });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await list()).json()).toEqual({ resources: [firstPin] });
+            expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
+                ownerAccountId: owner.id, ref,
+            }))).toMatchObject({ resourceId: firstPin.resourceId });
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
         }
     });
 

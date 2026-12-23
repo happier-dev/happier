@@ -27,6 +27,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
+import { useHomeSettingsDraft } from '../governance/HomeSettingsDraftBoundary';
 
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
 import {
@@ -54,18 +55,26 @@ import {
   useHomeSettingsWrite,
 } from '../governance/useHomeSettingsWrite';
 import {
+  HOME_CERTIFICATE_SECTION_ANCHORS,
+  homeSignInPlatformAnchor,
   homeSignInPlatformFieldTitle,
   homeSignInPlatformMark,
   homeSignInPlatformKeyNeed,
   homeSignInPlatformSummary,
   homeSignInPlatformTitle,
   selectHomeSignInPlatforms,
-  type HomeSignInPlatform,
+  type HomeSignInCredentialPlatform,
   type HomeSignInPlatformId,
 } from './homeSignInPlatforms';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from './homeSignInProvidersSettings';
+import { HomeCertificatePlatformRow } from './certificate/HomeCertificatePlatformRow';
 
 const ROW_TESTID = 'home-sign-in-platform-setting';
+/** The card's own anchor and its five settings': any of them opens the card. */
+const CERTIFICATE_ANCHORS: readonly SettingRef[] = [
+  homeSignInPlatformAnchor('certificate'),
+  ...Object.values(HOME_CERTIFICATE_SECTION_ANCHORS),
+];
 const NO_DRAFTS: Readonly<Record<string, never>> = Object.freeze({});
 
 function declared(key: string): SettingRef | undefined {
@@ -77,19 +86,15 @@ function declared(key: string): SettingRef | undefined {
 }
 
 /** The platform's own row and every key it renders: a search for any of them opens it. */
-function platformAnchors(platform: HomeSignInPlatform): SettingRef[] {
-  const own =
-    platform.id === 'github'
-      ? HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.githubSignIn
-      : HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.workos;
+function platformAnchors(platform: HomeSignInCredentialPlatform): SettingRef[] {
   return [
-    own,
+    homeSignInPlatformAnchor(platform.id),
     ...platformEntries(platform).flatMap((entry) => declared(entry.key) ?? []),
   ];
 }
 
 function platformEntries(
-  platform: HomeSignInPlatform,
+  platform: HomeSignInCredentialPlatform,
 ): readonly HomeSettingEntryV1[] {
   return [
     ...platform.primary,
@@ -106,7 +111,7 @@ function platformEntries(
  * blocks; a value the server is not running with says so first.
  */
 function platformRowWords(
-  platform: HomeSignInPlatform,
+  platform: HomeSignInCredentialPlatform,
   entry: HomeSettingEntryV1,
   callback: Readonly<{ suggested: boolean; readOnly: boolean }>,
 ): Readonly<{
@@ -182,7 +187,7 @@ function omitKey<V>(
 }
 
 type RowProps = Readonly<{
-  platform: HomeSignInPlatform;
+  platform: HomeSignInCredentialPlatform;
   entry: HomeSettingEntryV1;
   staged: HomeSettingDraftValue | undefined;
   secretDraft: HomeSecretDraft | undefined;
@@ -325,7 +330,7 @@ const PlatformKeyDisclosure = React.memo(function PlatformKeyDisclosure(
  */
 const SignInPlatformRow = React.memo(function SignInPlatformRow(
   props: Readonly<{
-    platform: HomeSignInPlatform;
+    platform: HomeSignInCredentialPlatform;
     context: HomeAdministrationContext;
     home: HomeSettingsRead;
     readOnly: boolean;
@@ -392,6 +397,7 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
     setSecretDrafts(NO_DRAFTS);
     setErrors(NO_DRAFTS);
   }, []);
+  useHomeSettingsDraft(!readOnly && dirty, cancel);
   const save = React.useCallback(async () => {
     const entries = home.settings?.entries ?? [];
     let refused = false;
@@ -542,6 +548,8 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
             {readOnly ? null : (
               <SectionContentRow showDivider={false}>
                 <SectionButtonRow
+                  children={null}
+                  footnote={footnote}
                   trailing={
                     <>
                       <RoundButton
@@ -564,11 +572,7 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
                       />
                     </>
                   }
-                >
-                  {footnote ? (
-                    <Text style={styles.footnote}>{footnote}</Text>
-                  ) : null}
-                </SectionButtonRow>
+                />
               </SectionContentRow>
             )}
           </>
@@ -641,17 +645,24 @@ export const HomeSignInPlatformsSection = React.memo(
               />
             )
           ) : (
-            platforms.map((platform, index) => (
-              <SignInPlatformRow
-                key={platform.id}
-                platform={platform}
-                context={context}
-                home={home}
-                readOnly={readOnly}
-                githubSignInOn={githubSignInOn}
-                showDivider={index < platforms.length - 1}
-              />
-            ))
+            platforms.map((platform, index) => {
+              const showDivider = index < platforms.length - 1;
+              return platform.id === 'certificate' ? (
+                <SettingAnchor key={platform.id} settings={CERTIFICATE_ANCHORS} showDivider={showDivider}>
+                  <HomeCertificatePlatformRow context={context} home={home} />
+                </SettingAnchor>
+              ) : (
+                <SignInPlatformRow
+                  key={platform.id}
+                  platform={platform}
+                  context={context}
+                  home={home}
+                  readOnly={readOnly}
+                  githubSignInOn={githubSignInOn}
+                  showDivider={showDivider}
+                />
+              );
+            })
           )}
         </ItemGroup>
       </SettingSection>
@@ -661,12 +672,6 @@ export const HomeSignInPlatformsSection = React.memo(
 
 const styles = StyleSheet.create((theme) => ({
   purpose: {
-    ...Typography.default('regular'),
-    ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
-    color: theme.colors.text.secondary,
-  },
-  footnote: {
-    flexShrink: 1,
     ...Typography.default('regular'),
     ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
     color: theme.colors.text.secondary,

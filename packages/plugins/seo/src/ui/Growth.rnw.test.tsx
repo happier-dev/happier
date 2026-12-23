@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SeoGrowthTab, type SeoGrowthProps } from './Growth.js';
 import { growthView, type SeoGrowthFilters } from './model.js';
 import { REPORT } from './fixtures.testSupport.js';
-import { mountSeo, type MountedSeo } from './mount.testSupport.js';
+import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {

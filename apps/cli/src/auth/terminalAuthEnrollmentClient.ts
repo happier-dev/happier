@@ -1,17 +1,14 @@
 import type { MachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import axios from '@/api/client/credentialAxios';
 import type { AxiosRequestConfig } from 'axios';
-import {
-  createHomeCredentialDestinationV1,
-  isHomeCredentialDestinationAllowedV1,
-  type HomeCredentialDestinationV1,
-} from '@happier-dev/protocol/auth/accountDirectory';
+import { isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { HomeConnectionDescriptorV1, HomeCredentialDestinationSelectionV1 } from '@happier-dev/protocol';
-import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { matchesObservedHomeCredentialDestination, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { formatHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 
 export type TerminalAuthEnrollmentRuntime = Readonly<{
   /** Explicit acquired runtime origin. A daemon-global publication is never consulted. */
@@ -34,6 +31,7 @@ export type TerminalAuthEnrollmentVerificationErrorCode =
   | 'HOME_FEATURES_HTTP_ERROR'
   | 'HOME_FEATURES_ENDPOINT_MISSING'
   | 'HOME_IDENTITY_MISSING'
+  | 'HOME_TOO_OLD'
   | 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED'
   | 'HOME_AUTHORITY_MISMATCH'
   | 'HOME_LEGACY_ORIGIN_MISMATCH'
@@ -174,19 +172,6 @@ export function resolveAuthenticatedExactHomeConnectionDescriptorObservation(par
   return { kind: 'available', descriptor };
 }
 
-function matchesObservedHomeCredentialDestination(
-  retained: HomeCredentialDestinationV1,
-  descriptor: HomeConnectionDescriptorV1,
-  publicFirstContact: boolean,
-): boolean {
-  const observed = createHomeCredentialDestinationV1(descriptor);
-  if (!publicFirstContact) return JSON.stringify(observed) === JSON.stringify(retained);
-  // Public discovery may omit private Iroh endpoints. Any advertised endpoint
-  // must already be pinned, and HTTPS destinations still match exactly.
-  return observed.irohEndpointIds.every(id => retained.irohEndpointIds.includes(id))
-    && JSON.stringify({ ...observed, irohEndpointIds: retained.irohEndpointIds }) === JSON.stringify(retained);
-}
-
 /**
  * Verifies the acquired first-contact runtime before request/status/claim and again after claim.
  * The loopback runtime origin is transport-only; credential authority comes from the authenticated
@@ -205,6 +190,10 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
     throw new TerminalAuthEnrollmentVerificationError(
       'HOME_IDENTITY_MISSING', 'Unable to verify the selected Home identity: the features response has no Home identity',
     );
+  }
+  // Pairing with an older Home fails after the approval, so it is refused before anyone is asked to approve.
+  if (params.phase === 'first_contact' && isOlderHome(params.snapshot)) {
+    throw new TerminalAuthEnrollmentVerificationError('HOME_TOO_OLD', OLDER_HOME_MESSAGE);
   }
   const selectedDestination = params.runtime.authenticatedCredentialDestination;
   if (!selectedDestination) {
@@ -250,7 +239,7 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
   } else if (observedDescriptor && observedDescriptor.homeServerIdentityId !== params.target.homeServerIdentityId) {
     authorityReason = 'descriptor_identity';
   } else if (observedDescriptor && !matchesObservedHomeCredentialDestination(
-    params.target.credentialDestination, observedDescriptor, publicFirstContact,
+    params.target.credentialDestination, observedDescriptor, publicFirstContact ? 'public' : 'authenticated',
   )) {
     authorityReason = 'destination';
   } else if (!isHomeCredentialDestinationAllowedV1(params.target.credentialDestination, selectedDestination)) {

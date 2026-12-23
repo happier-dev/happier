@@ -61,44 +61,39 @@ await prepareAuthenticationInventory(packaged, { manifest: cursorManifest, targe
     projectPath: 'packages/plugins/cursor', entryPath: 'packages/plugins/cursor/src/connectedAccounts/account.ts',
     packageName: '@happier-dev/plugins-cursor' });
 const cursorService = { pluginId: cursorManifest.id, localId: cursorDescriptor.id };
-const blockedManualProviders = [
+const manualProviders = [
     { name: 'Agent37', directory: 'machine-agent37', load: () => import('../../../../../../packages/plugins/machine-agent37/src/manifest') },
     { name: 'Maritime', directory: 'machine-maritime', load: () => import('../../../../../../packages/plugins/machine-maritime/src/manifest') },
     { name: 'Freestyle', directory: 'machine-freestyle', load: () => import('../../../../../../packages/plugins/machine-freestyle/src/manifest') },
     { name: 'Railway', directory: 'machine-railway', load: () => import('../../../../../../packages/plugins/machine-railway/src/manifest') },
     { name: 'Superserve', directory: 'machine-superserve', load: () => import('../../../../../../packages/plugins/machine-superserve/src/manifest') },
     { name: 'Supabase', directory: 'deployment-supabase', load: () => import('../../../../../../packages/plugins/deployment-supabase/src/manifest') },
-    { name: 'PostHog', directory: 'posthog', modeId: 'personal-api-key', load: () => import('../../../../../../packages/plugins/posthog/src/manifest') },
+    { name: 'PostHog', browserStatus: 'configurationRequired', directory: 'posthog', modeId: 'personal-api-key', load: () => import('../../../../../../packages/plugins/posthog/src/manifest') },
+    { name: 'Devin', directory: 'devin', modeId: 'personal-access-token', entry: 'connectedAccounts/account', load: () => import('../../../../../../packages/plugins/devin/src/manifest') },
     // Sentry rejects a browser Origin with HTTP 400, so its identity confirmation never runs in the browser.
     { name: 'Sentry Cloud', directory: 'sentry', modeId: 'auth-token', load: () => import('../../../../../../packages/plugins/sentry/src/manifest') },
     { name: 'Sentry self-hosted', directory: 'sentry', modeId: 'self-hosted-auth-token', load: () => import('../../../../../../packages/plugins/sentry/src/manifest') },
 ] as const;
 // Packaged app inventory is immutable after its first load. Prepare every real
 // provider before an Account activates it, rather than appending between cases.
-const blockedManualInventories: Readonly<{ name: string; modeId: string; service: typeof service }>[] = [];
-for (const provider of blockedManualProviders) {
+const manualInventories: Readonly<{ name: string; browserStatus?: 'awaitingManual' | 'configurationRequired'; modeId: string; service: typeof service }>[] = [];
+for (const provider of manualProviders) {
     const manifest = (await provider.load()).PLUGIN_MANIFEST;
-    const declared = manifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
+    const modeId = 'modeId' in provider ? provider.modeId : 'token';
+    const declared = manifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account
+        && value.authentication.modes.some(mode => mode.id === modeId));
     const target = declared?.authentication.account;
     if (!declared || !target) throw new Error('Missing actual manual Account authentication artifact');
     // The same package may contribute several modes; its inventory is prepared once.
-    if (!blockedManualInventories.some(prepared => prepared.service.pluginId === manifest.id)) {
+    if (!manualInventories.some(prepared => prepared.service.pluginId === manifest.id)) {
         await prepareAuthenticationInventory(packaged, { manifest, target,
             projectPath: `packages/plugins/${provider.directory}`,
-            entryPath: `packages/plugins/${provider.directory}/src/${['deployment-supabase', 'posthog', 'sentry'].includes(provider.directory) ? 'accountRuntime' : 'account'}.ts`,
+            entryPath: `packages/plugins/${provider.directory}/src/${'entry' in provider ? provider.entry : ['deployment-supabase', 'posthog', 'sentry'].includes(provider.directory) ? 'accountRuntime' : 'account'}.ts`,
             packageName: `@happier-dev/plugins-${provider.directory}` });
     }
-    blockedManualInventories.push({ name: provider.name, modeId: 'modeId' in provider ? provider.modeId : 'token',
+    manualInventories.push({ name: provider.name, ...('browserStatus' in provider ? { browserStatus: provider.browserStatus } : {}), modeId,
         service: { pluginId: manifest.id, localId: declared.id } });
 }
-const { PLUGIN_MANIFEST: boatManifest } = await import('../../../../../../packages/plugins/machine-boat/src/manifest');
-const boatDescriptor = boatManifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
-const boatTarget = boatDescriptor?.authentication.account;
-if (!boatDescriptor || !boatTarget) throw new Error('Actual Boat Account artifact is missing');
-await prepareAuthenticationInventory(packaged, { manifest: boatManifest, target: boatTarget,
-    projectPath: 'packages/plugins/machine-boat', entryPath: 'packages/plugins/machine-boat/src/manifest.ts',
-    packageName: '@happier-dev/plugins-machine-boat' });
-const boatService = { pluginId: boatManifest.id, localId: boatDescriptor.id };
 const { PLUGIN_MANIFEST: vercelManifest } = await import('../../../../../../packages/plugins/machine-vercel/src/manifest');
 const vercelDescriptor = vercelManifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
 const vercelTarget = vercelDescriptor?.authentication.account;
@@ -109,7 +104,15 @@ await prepareAuthenticationInventory(packaged, { manifest: vercelManifest, targe
     additionalArtifacts: [{ target: { artifactId: 'account-runtime', exportName: 'activateAccount' },
         entryPath: 'packages/plugins/machine-vercel/src/manifest.ts' }] });
 const vercelService = { pluginId: vercelManifest.id, localId: vercelDescriptor.id };
-const railwayService = blockedManualInventories.find(provider => provider.name === 'Railway')!.service;
+
+const { PLUGIN_MANIFEST: neonManifest } = await import('../../../../../../packages/plugins/deployment-neon/src/manifest');
+const neonDescriptor = neonManifest.contributes.connectedAccountDescriptors?.find(value => value.id === 'neon');
+if (!neonDescriptor?.authentication.account) throw new Error('Actual Neon Account artifact is missing');
+await prepareAuthenticationInventory(packaged, { manifest: neonManifest, target: neonDescriptor.authentication.account,
+    projectPath: 'packages/plugins/deployment-neon', entryPath: 'packages/plugins/deployment-neon/src/accountRuntime.ts',
+    packageName: '@happier-dev/plugins-deployment-neon' });
+const neonService = { pluginId: neonManifest.id, localId: neonDescriptor.id };
+
 
 const { Platform } = await import('react-native');
 const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
@@ -136,6 +139,7 @@ async function restorePlacementAccount(input: Readonly<{
     machineId?: string; supportsAuthentication?: boolean; guestRole?: 'use' | 'manage';
     deferAvailability?: boolean;
     credentialValues?: Readonly<Record<string, string>>;
+    cursorIdentityOrigin?: string;
 }> = {}) {
     const selectedService = input.service ?? service;
     const modeId = input.modeId ?? 'oauth';
@@ -162,6 +166,7 @@ async function restorePlacementAccount(input: Readonly<{
             role: input.guestRole, resourceMode: 'plain', accessState: 'ready' };
     }
     connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
+        ...(input.cursorIdentityOrigin ? { additionalRequestOrigins: [input.cursorIdentityOrigin] } : {}),
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'timeout').mockReturnValue(socket);
@@ -218,7 +223,10 @@ async function restorePlacementAccount(input: Readonly<{
         },
         request: async (input, init) => {
             const request = new URL(String(input));
-            if (request.origin !== url) { vendorRequests += 1; return new Response('{}', { status: 503 }); }
+            if (request.origin !== url) {
+                vendorRequests += 1;
+                return new Response('{}', { status: 503 });
+            }
             if (request.pathname === '/v1/machines') { bootstrap.resolve(); return Response.json(publishedMachine ? [publishedMachine] : []); }
             const machine = createPlainMachineReadHttpResponseFixture(request.pathname, init, accountId);
             if (machine) { machineReads += 1; return machine; }
@@ -255,6 +263,26 @@ async function restorePlacementAccount(input: Readonly<{
         makeContinuationUnavailable() { continuationUnavailable = true; },
         context: { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: accountId } };
 }
+
+it.each(['web', 'ios'] as const)('uses the Neon provider fallback only on the browser host (%s)', async platform => {
+    Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: platform });
+    const fixture = await restorePlacementAccount({ service: neonService, modeId: 'token', kind: 'manual' });
+    const captured = await captureLazyActionAccountContext(fixture.serverId);
+    try {
+        const host = createUiConnectedAccountAuthenticationHost(captured);
+        const modes = await host.readAccountAuthenticationModes(neonService);
+        if (platform === 'web') {
+            expect(modes).toMatchObject({ status: 'available', modeIds: [], browserRequiredModeIds: ['token'] });
+            expect(await host.authenticationCommand(undefined, { operation: 'beginConnect', service: neonService, modeId: 'token' }))
+                .toEqual({ status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' });
+        } else {
+            expect(modes).toMatchObject({ status: 'available', modeIds: ['token'] });
+            expect(modes).not.toHaveProperty('browserRequiredModeIds');
+        }
+        expect(fixture.transactions.size).toBe(0);
+        expect(fixture.vendorRequests()).toBe(0);
+    } finally { captured.dispose(); }
+});
 
 it('classifies actual Claude browser OAuth before starting an attempt', async () => {
     const fixture = await restorePlacementAccount();
@@ -411,8 +439,6 @@ it.each([
 it.each([
     { name: 'Claude', operation: 'beginConnect', selectedService: service },
     { name: 'Claude', operation: 'beginReconnect', selectedService: service },
-    { name: 'Boat', operation: 'beginConnect', selectedService: boatService },
-    { name: 'Railway', operation: 'beginConnect', selectedService: railwayService },
 ] as const)('routes $name $operation and its addressed continuation through the selected Machine', async ({ operation, selectedService }) => {
     const machineId = 'oauth-executor';
     const fixture = await restorePlacementAccount({ service: selectedService, machineId, supportsAuthentication: true });
@@ -449,7 +475,7 @@ it.each([
 });
 
 it.each([false, true])('admits the browser-blocked description fallback only with Machine authentication support (%s)', async supportsAuthentication => {
-    const selectedService = blockedManualInventories[0]!.service;
+    const selectedService = manualInventories.find(provider => !provider.browserStatus)!.service;
     const fixture = await restorePlacementAccount({ service: selectedService, modeId: 'token', kind: 'manual',
         machineId: 'description-machine', supportsAuthentication });
     const captured = await captureLazyActionAccountContext(fixture.serverId);
@@ -465,7 +491,7 @@ it.each([false, true])('admits the browser-blocked description fallback only wit
     } finally { captured.dispose(); }
 });
 
-it.each(blockedManualInventories)('routes $name manual Connect through the selected Machine and retains its attempt address', async provider => {
+it.each(manualInventories.filter(provider => !provider.browserStatus))('routes $name manual Connect through the selected Machine and retains its attempt address', async provider => {
     const selectedService = provider.service;
     const fixture = await restorePlacementAccount({ service: selectedService, modeId: provider.modeId, kind: 'manual',
         machineId: 'manual-executor', supportsAuthentication: true });
@@ -514,20 +540,33 @@ it('routes native import to the Machine even on native clients with an Account a
     } finally { captured.dispose(); }
 });
 
-it('runs the web connection test of an imported Cursor login through the selected Machine', async () => {
-    const machineId = 'cursor-probe-machine';
-    const fixture = await restorePlacementAccount({ service: cursorService, modeId: 'native-import',
-        kind: 'manual', machineId, supportsAuthentication: true,
-        credentialValues: { credentialKind: 'oauth', accessToken: 'cursor-fixture' } });
+it.each(manualInventories.filter(provider => provider.browserStatus))(
+    'starts $name manual Connect in a browser Account with no Machines', async provider => {
+        const fixture = await restorePlacementAccount({ service: provider.service, modeId: provider.modeId, kind: 'manual' });
+        const result = await createDefaultActionExecutor().execute('connectedServices.authentication.beginConnect', {
+            service: provider.service, modeId: provider.modeId,
+        }, fixture.context);
+        expect(result).toMatchObject({ ok: true, result: { status: provider.browserStatus } });
+        expect([...fixture.transactions.values()].map(({ scope }) => scope.machineId)).toEqual([undefined]);
+        expect(fixture.outgoing).toEqual([]);
+    },
+);
+
+it('tests a saved imported Cursor login in the browser Account without importing again', async () => {
+    const fixture = await restorePlacementAccount({ service: cursorService, modeId: 'native-import', kind: 'manual',
+        credentialValues: { credentialKind: 'oauth', accessToken: 'cursor-fixture' },
+        cursorIdentityOrigin: 'https://api2.cursor.sh' });
     const captured = await captureLazyActionAccountContext(fixture.serverId);
     try {
         const host = createUiConnectedAccountAuthenticationHost(captured);
-        const command = { operation: 'testConnection', account: fixture.account } as const;
-        expect(await host.controlCommand(undefined, command))
-            .toMatchObject({ status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' });
-        expect(await host.controlCommand(machineId, command))
-            .toEqual({ status: 'connectionTested', result: { status: 'ok' } });
-        expect(fixture.outgoing.map(value => value.method)).toEqual([`${machineId}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`]);
-        expect(fixture.vendorRequests()).toBe(0);
+        expect(await host.readAccountAuthenticationModes(cursorService)).toMatchObject({
+            status: 'available', machineRequiredModeIds: expect.arrayContaining(['native-import', 'subscription']),
+            browserRequiredModeIds: ['subscription'],
+        });
+        expect(await host.controlCommand(undefined, { operation: 'testConnection', account: fixture.account }))
+            .toMatchObject({ status: 'connectionTested',
+                result: { status: 'networkUnavailable', code: 'cursor_test_http_503' } });
+        expect(fixture.vendorRequests()).toBe(1);
+        expect(fixture.outgoing).toEqual([]);
     } finally { captured.dispose(); }
 });

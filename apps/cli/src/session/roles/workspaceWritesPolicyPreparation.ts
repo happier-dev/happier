@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import type { RuntimeConfigUpdateOutcomeV1 } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 
 /** Native preparation may tighten early, but relaxation waits for owner-state dispatch. */
 export function createWorkspaceWritesPolicyPreparation(params: Readonly<{

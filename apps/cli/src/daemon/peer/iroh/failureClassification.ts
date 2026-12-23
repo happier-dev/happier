@@ -17,6 +17,13 @@ export class DaemonHomeReadinessError extends Error {
   }
 }
 
+export function isMissingDaemonHomeCertificate(error: unknown): error is DaemonHomeReadinessError {
+  return error instanceof DaemonHomeReadinessError
+    && error.probe.status === 'server_unreachable'
+    && error.probe.failure?.code === 'client_certificate_unavailable'
+    && error.probe.failure.reason === 'missing';
+}
+
 /** Adapt daemon readiness outcomes; native failure policy stays shared. */
 export function classifyDaemonHomeCarrierFailure(error: unknown): HomeCarrierPolicyFailureClassification {
   if (error instanceof DaemonHomeReadinessError) {

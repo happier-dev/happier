@@ -20,7 +20,7 @@ import {
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
   PLUGIN_MANIFEST,
 } from './manifest.js';
-import { GITHUB_PROJECT_READINESS_ACTION_ID_V1, GITHUB_CI_ACTION_IDS_V1 } from './actions/actionIds.js';
+import { GITHUB_PROJECT_READINESS_ACTION_ID_V1, GITHUB_CI_ACTION_IDS_V1, githubNativeActionId } from './actions/actionIds.js';
 import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from './actions/hostingActionIds.js';
 import { GITHUB_DEPLOYMENT_MONITORING_OPEN_ACTION_ID } from './actions/deploymentMonitoring.js';
 import { GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID } from './actions/deploymentReviewProtocol.js';
@@ -28,11 +28,41 @@ import { LOCAL_ACT_ACTION_IDS } from './actions/local/contracts.js';
 import { GITHUB_CI_MOUNTED_ACTION_ID_V1 } from './actions/mounted.js';
 import { GITHUB_OVERVIEW_TARGET_ACTION_ID } from './actions/overviewContracts.js';
 import { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } from './releases/contracts.js';
-import { GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE } from './observations/githubProviderContracts.js';
+import { GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID, GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID } from './observations/githubProviderContracts.js';
+import { GITHUB_CHECKS_SETUP_ACTION_ID } from './observations/githubChecksSource.js';
+import { GITHUB_STAR_ACTIONS_V1 } from './stars/contribution.js';
 import { GITHUB_NATIVE_READ_ACTIONS } from './triage/readActions.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1 } from './triage/fileViewedContracts.js';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
 import { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 } from './repositories/directory.js';
+
+const githubAccountHttpIds = [
+  GITHUB_TRIAGE_ACTION_IDS_V1.create, GITHUB_TRIAGE_ACTION_IDS_V1.edit, GITHUB_TRIAGE_ACTION_IDS_V1.transition,
+  ...Object.values(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1),
+  GITHUB_FILE_VIEWED_ACTION_IDS_V1.set,
+  GITHUB_SECURITY_ALERT_ACTION_IDS_V1.dismissDependabot, GITHUB_SECURITY_ALERT_ACTION_IDS_V1.reopenDependabot,
+  GITHUB_SECURITY_ALERT_ACTION_IDS_V1.dismissCodeScanning, GITHUB_SECURITY_ALERT_ACTION_IDS_V1.reopenCodeScanning,
+];
+
+it('advertises finite GitHub actions to Account hosts and keeps local transfers on the daemon', () => {
+  const actions = new Map(PLUGIN_MANIFEST.contributes.actions?.map(action => [action.id, action.execution.target]));
+  const localActions: ReadonlySet<string> = new Set([
+    GITHUB_CI_ACTION_IDS_V1.downloadArtifact,
+    GITHUB_CI_ACTION_IDS_V1.downloadJobLog,
+    GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset,
+    GITHUB_TRIAGE_ACTION_IDS_V1.prepareReviewWorkspace,
+    GITHUB_TRIAGE_ACTION_IDS_V1.verifyReviewWorkspace,
+  ]);
+  const portableActions = [
+    ...githubAccountHttpIds,
+    ...Object.values(GITHUB_SECURITY_ALERT_ACTION_IDS_V1),
+    ...Object.values(GITHUB_CI_ACTION_IDS_V1),
+    ...Object.values(GITHUB_RELEASE_ACTION_IDS_V1),
+  ].filter(id => !localActions.has(id));
+
+  expect(portableActions.filter(id => actions.get(id) !== 'account')).toEqual([]);
+  expect([...localActions].filter(id => actions.get(id) !== 'daemon')).toEqual([]);
+});
 
 it('requires approval before an agent or MCP caller starts a new repository Event baseline', () => {
   const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
@@ -177,6 +207,23 @@ describe('GitHub SCM manifest', () => {
     }));
     expect(diagnostics).toEqual([]);
     expect(result.ok).toBe(true);
+  });
+
+  it('lets the GitHub checks Event select a connected Account and the exact pull request head', () => {
+    const event = PLUGIN_MANIFEST.contributes.events?.find(({ id }) => id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed);
+    expect(event?.automation?.source?.supportedObservationTransports).toEqual(['checkpointedPull']);
+    const action = PluginActionContributionV2Schema.parse(
+      PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === event?.automation?.source?.setupActionRef?.localId),
+    );
+    const fields = normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema ?? undefined)?.fields;
+    expect(fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'credentialRef', widget: 'select', connectedAccountOptions: true, required: true }),
+      expect.objectContaining({ path: 'repository', widget: 'text', required: true }),
+      expect.objectContaining({ path: 'checks.pullRequestNumber', widget: 'integer', required: true }),
+      expect.objectContaining({ path: 'checks.headSha', widget: 'text', required: true }),
+      expect.objectContaining({ path: 'checks.selection', widget: 'select', required: true }),
+    ]));
+    expect(fields?.some(({ widget }) => widget === 'json')).toBe(false);
   });
 
   it('offers the exact Connected Account in the Channels setup form', () => {
@@ -355,6 +402,7 @@ describe('GitHub SCM manifest', () => {
       GITHUB_PROJECT_READINESS_ACTION_ID_V1,
       GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1,
       GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID,
+      githubNativeActionId(GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID),
       GITHUB_DEPLOYMENT_MONITORING_OPEN_ACTION_ID,
       // Plan 07's exact selected-alert/detail reads, not global commands.
       GITHUB_SECURITY_ALERT_ACTION_IDS_V1.read,
@@ -366,6 +414,12 @@ describe('GitHub SCM manifest', () => {
       // Each read's Machine-native companion is a plugin-internal execution target
       // (surfaces: ['plugin']), never a globally placed command.
       ...Object.keys(GITHUB_NATIVE_READ_ACTIONS),
+      ...githubAccountHttpIds.map(githubNativeActionId),
+      ...Object.values(GITHUB_CI_ACTION_IDS_V1).filter(id => id !== GITHUB_CI_ACTION_IDS_V1.downloadArtifact
+        && id !== GITHUB_CI_ACTION_IDS_V1.downloadJobLog).map(githubNativeActionId),
+      ...Object.values(GITHUB_RELEASE_ACTION_IDS_V1).filter(id => id !== GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset).map(githubNativeActionId),
+      GITHUB_CHECKS_SETUP_ACTION_ID, GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID, GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID,
+      ...Object.keys(GITHUB_STAR_ACTIONS_V1),
     ];
     for (const id of mountedOnly) {
       expect(actions.get(id)?.placementBindings, id).toEqual([]);

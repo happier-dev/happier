@@ -105,6 +105,11 @@ it.each([undefined, 'paid-profile'])('previews each accepted Review participant 
   ], source: { replay } });
   expect(prepareWorkflowRunStartV1({ definition: built.definition,
     acceptedContext: { ...accepted.snapshot, materializedLeaves: [] }, replay })).not.toHaveProperty('reviewReviewers');
+  expect(prepareWorkflowRunStartV1({ definition: built.definition, replay,
+    acceptedContext: { ...accepted.snapshot, inputs: { ...accepted.snapshot.inputs,
+      reviewInput: { engineIds: ['codex'], instructions: 'Review this repository.' },
+    } },
+  })).not.toHaveProperty('reviewReviewers');
 });
 
 it('requires distinct admitted participants when the authored comparison declares a minimum', async () => {

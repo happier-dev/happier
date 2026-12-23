@@ -21,6 +21,7 @@ export {
   createPluginCollectionTableQuery,
 } from './collectionTableQuery.js';
 export { summarizeMessageReactions } from './messageReactionSummary.js';
+export { usePostedGif, type PostedGifResolution } from './usePostedGif.js';
 export type {
   PluginUiCollectionTableField,
   PluginUiCollectionTableQuery,

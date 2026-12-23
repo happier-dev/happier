@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { Duplex, PassThrough } from 'node:stream';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,7 @@ import { ACP_SESSION_HOLDER_HANDSHAKE } from '@/agent/acp/acpSessionHolderHandsh
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
-import { createSessionHolderSocketPath, SessionHolderChild } from './sessionHolder';
+import { createSessionHolderSocketPath, currentSessionHolderScope, readSessionAgentTreeScopes, SessionHolderChild } from './sessionHolder';
 import { createSessionHolderAdoption, JSON_RPC_FRAME_CODEC, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES, JSON_STREAM_CONTROL_HANDSHAKE } from './sessionHolderAdoption';
 
 /**
@@ -116,6 +117,24 @@ createInterface({ input: process.stdin }).on('line', line => {
   }, 20);
 });
 `;
+
+it('releases local Agent-tree roots when the live holder channel closes', async () => {
+    const channel = new PassThrough();
+    const holder = new SessionHolderChild('/unused-disconnect-fixture.sock');
+    holder.holderPid = process.pid;
+    Object.defineProperty(holder, 'pid', { value: process.pid + 1 });
+    holder.attachSocket(channel, () => undefined);
+    holder.trackAgentTree();
+    try {
+        expect(readSessionAgentTreeScopes([{ pid: holder.holderPid }], holder.pid)).toEqual(new Set([currentSessionHolderScope()]));
+        const disconnected = once(holder, 'holderDisconnected');
+        channel.destroy();
+        await disconnected;
+        expect(readSessionAgentTreeScopes([{ pid: holder.holderPid }], holder.pid).size).toBe(0);
+    } finally {
+        holder.detach();
+    }
+});
 
 it('uses the retained Pi session identity and drains an exited Agent without sending another command', async () => {
     const incoming = new PassThrough();

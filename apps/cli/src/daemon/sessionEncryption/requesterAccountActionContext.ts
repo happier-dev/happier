@@ -1,11 +1,13 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { StoredCredentials } from '@/persistence';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -38,6 +40,8 @@ export type RequesterAccountActionContext = Readonly<{
   accountSettingsContext: AccountSettingsContext | null;
   savedSecretOperationContext: SavedSecretOperationContextV1;
   authorization: ExternalActionExecutionAuthorizationV1;
+  /** Native Stop bound to the original installed requester admission. */
+  sessionStop?: NonNullable<ActionExecutorDeps['sessionStop']>;
   /** Invocation-local native catalog admission; never serialized or retained as Run custody. */
   readNativeOfferedModel?: ExecutionRunNativeOfferedModelReader;
   serverHttpBaseUrl: string;
@@ -60,6 +64,16 @@ export type RequesterAccountActionContext = Readonly<{
   retain(): () => Promise<void>;
   dispose(): Promise<void>;
 }>;
+
+/** Private, admitted Review custody: no Account content key or sign-in. */
+export type RequesterReviewKey = Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
+const requesterReviewKeys = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey>();
+export function retainRequesterReviewKey(authorization: ExternalActionExecutionAuthorizationV1, key: RequesterReviewKey): void {
+  requesterReviewKeys.set(authorization, key);
+}
+export function readRequesterReviewKey(authorization?: ExternalActionExecutionAuthorizationV1): RequesterReviewKey | undefined {
+  return authorization ? requesterReviewKeys.get(authorization) : undefined;
+}
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');
 
@@ -87,6 +101,19 @@ function readRequesterAccountCarrierContext(authorization?: ExternalActionExecut
     [requesterActionContext]?: RequesterAccountActionContext | RequesterAccountActionTransportContext;
   }) | undefined = authorization?.requesterAccountProjection;
   return projection?.[requesterActionContext] ?? null;
+}
+
+/**
+ * Plugin host services consume the same admitted requester as invocation attribution.
+ * A service can use only the ports present on that carrier.
+ */
+export function readPluginInvocationRequester(
+  approvalContext?: Pick<RpcActionExecutorContext, 'externalActionExecutionAuthorization' | 'callerInputAuthorization'>,
+  externalAuthorization?: ExternalActionExecutionAuthorizationV1,
+) {
+  const authorization = externalAuthorization ?? approvalContext?.externalActionExecutionAuthorization
+    ?? approvalContext?.callerInputAuthorization;
+  return { authorization, carried: readRequesterAccountCarrierContext(authorization) };
 }
 
 /** Both issuer and installed ingress expose the same admitted transport custody. */

@@ -17,6 +17,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { activate, activateAccount } from '../activate.js';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1 } from './contribution.js';
 import { runTriageScanPass } from '../../../triage/src/projection/scanPass.js';
@@ -58,6 +59,40 @@ import {
 const REPOSITORY_KEY = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`.toLowerCase();
 
 describe('registered GitHub REST → Triage source contract', () => {
+  it.each(['all lanes', 'one lane'])('reports a GitHub outage in %s without dropping successful observations', async (outage) => {
+    const transport = createStubGithubTransport({ respond: request => {
+      const url = new URL(request.url);
+      const query = url.searchParams.get('q') ?? '';
+      if (url.pathname !== '/search/issues') return undefined;
+      if (outage === 'all lanes' || query.includes('review-requested:@me')) {
+        return { status: 503, body: { message: 'Service Unavailable' } };
+      }
+      return { status: 200, body: githubSearchResponse({
+        items: query.includes('author:@me') ? [GITHUB_SEARCH_ISSUE_ITEM] : [],
+      }) };
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: await import('../activate.js'), services: {
+      http: transport.context.services.http,
+      connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const result = TriageScanResultV1Schema.parse(await plugin.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.scan,
+        { v: 1, instance: configuredInstance({ scope: 'repository' }), page: { kind: 'initial', limit: 64 } },
+        { surface: 'plugin' }));
+      expect(result.kind).toBe('complete');
+      if (result.kind !== 'complete') throw new Error('Expected settled scan');
+      if (outage === 'all lanes') {
+        expect(result.observations).toEqual([]);
+      } else {
+        expect(result.observations).toMatchObject([{ kind: 'present', localRef: { kindId: 'issue' },
+          snapshot: { title: GITHUB_SEARCH_ISSUE_ITEM.title } }]);
+      }
+      expect(result.evidence).toMatchObject({ kind: 'partial', reason: 'lane-unresolved', failure: {
+        class: 'transient', code: 'github_server_error',
+      } });
+    } finally { await plugin.dispose(); }
+  });
+
   it('returns the preserved host refusal from the registered public scan Action', async () => {
     const stub = createStubGithubTransport({ respond: () => undefined });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: await import('../activate.js'), services: {
@@ -104,10 +139,10 @@ describe('registered GitHub REST → Triage source contract', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
-  it('returns only the preview key for admitted PR rows, without a Home read', async () => {
+  it.each(['9876543210', null])('uses the durable preview key %s from the existing batch', async (fullDatabaseId) => {
     const transport = createStubGithubTransport({ respond: request => {
       const url = new URL(request.url);
-      if (url.pathname === '/graphql') return githubChecksBatchResponse(request);
+      if (url.pathname === '/graphql') return githubChecksBatchResponse(request, { fullDatabaseId, headRefName: 'feature/native-preview' });
       return { status: 200, body: githubSearchResponse({ items: [GITHUB_SEARCH_PULL_REQUEST_ITEM, GITHUB_SEARCH_ISSUE_ITEM] }) };
     } });
     const execute = vi.fn(async () => { throw new Error('Unexpected Home Action'); });
@@ -120,12 +155,16 @@ describe('registered GitHub REST → Triage source contract', () => {
     const issue = result.observations.find(row => row.kind === 'present' && row.localRef.kindId === 'issue');
     expect(issue).toBeDefined();
     expect(issue).not.toHaveProperty('snapshot.previewKey');
+    expect(issue).not.toHaveProperty('snapshot.previewHead');
     expect(execute).not.toHaveBeenCalled();
     expect(transport.requests.filter(request => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
     expect(pr).toMatchObject({ snapshot: {
-      previewKey: String(GITHUB_SEARCH_PULL_REQUEST_ITEM.number),
       reviewRevision: { baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40), nativeRevision: 'a'.repeat(40) },
     }, repository: { kind: 'github', repository: REPOSITORY_KEY } });
+    expect(pr?.kind === 'present' ? pr.snapshot.previewKey : undefined).toBe(fullDatabaseId ?? undefined);
+    expect(pr?.kind === 'present' ? pr.snapshot.previewHead : undefined).toEqual({
+      pullRequestNumber: GITHUB_SEARCH_PULL_REQUEST_ITEM.number, headBranch: 'feature/native-preview',
+    });
   });
 
   it('forwards text search from the strict scan Action to GitHub for selected repositories', async () => {
@@ -1228,8 +1267,7 @@ describe('GitHub Triage source operations', () => {
       // the generic SCM/Reviews producer remains its only grammar validator.
       pullRequest: { number: 1284, title: GITHUB_FORK_PULL_REQUEST_RESPONSE.title },
     });
-    // The source's exact configured account is still the sole credential that
-    // reaches GitHub. The generic materializer receives no account authority.
+    // Both the PR read and the Git fetch use the same selected account.
     expect(stub.materializations).toEqual([{
       purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
       account: CONFIGURED_ACCOUNT,
@@ -1246,6 +1284,7 @@ describe('GitHub Triage source operations', () => {
       {
         cwd: '/selected/repository',
         displayName: 'review-from-fork',
+        connectedAccount: { providerId: GITHUB_SCM_HOSTING_PROVIDER_ID, account: CONFIGURED_ACCOUNT },
         sourceTip: {
           repository: {
             kind: 'github',
@@ -1564,6 +1603,8 @@ describe('GitHub Triage source operations', () => {
     ['NOT_REPOSITORY', { kind: 'workspaceMismatch' }],
     ['INVALID_PATH', { kind: 'workspaceMismatch' }],
     ['REMOTE_NOT_FOUND', { kind: 'workspaceMismatch' }],
+    ['REMOTE_AUTH_REQUIRED', { kind: 'unavailable', reason: 'account',
+      failure: { class: 'authentication', code: 'REMOTE_AUTH_REQUIRED' } }],
     ['COMMAND_FAILED', { kind: 'unavailable', reason: 'scmResolver' }],
   ] as const)('projects generic local materialization %s without granting a fallback path', async (
     errorCode,

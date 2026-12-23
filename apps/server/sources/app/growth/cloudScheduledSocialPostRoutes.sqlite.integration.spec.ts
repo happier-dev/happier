@@ -328,7 +328,7 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
             nextRunAt: dueAt, scheduledAt: dueAt,
         } });
         const run = await db.automationRun.create({ data: {
-            accountId: owner.id, automationId: automation.id, state: 'running', attempt: 1, revision: 1,
+            accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, state: 'running', attempt: 1, revision: 1,
             triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: 1,
             causeOccurredAt: dueAt, causeScheduledFor: dueAt, occurrenceKey: randomBytes(32).toString('base64url'),
             scheduledAt: dueAt, dueAt, claimedAt: dueAt, startedAt: dueAt,

@@ -71,6 +71,22 @@ export function synchronousLoadHooksSupported(version = process.versions.node) {
 // TypeScript loader re-imports this module under a query (`?tsx-namespace=`),
 // and a second load hook registered then sits above tsx, replacing its output
 // with raw HEAD TypeScript (P03-ENTRY-PARSE 2026-11-18).
+export function usesCommittedToolingInstall(repoDir, env = process.env) {
+  const root = env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
+  if (root && resolve(root) === resolve(repoDir)) return true;
+
+  // Direct invocations from retained Stack controls may have no launcher pin.
+  // Their completed bundle already owns the exact installation they mounted.
+  try {
+    const record = JSON.parse(readFileSync(join(repoDir, 'source-bundle.json'), 'utf8'));
+    if (record?.component !== 'stack-control' || typeof record.dependencyRootDir !== 'string'
+      || !isAbsolute(record.dependencyRootDir)) return false;
+    return realpathSync(join(repoDir, 'node_modules')) === realpathSync(join(record.dependencyRootDir, 'node_modules'));
+  } catch {
+    return false;
+  }
+}
+
 const STACK_TOOLING_PIN = Symbol.for('happier.stack.toolingPackagePin');
 /** Bootstrap and inherited raw preloads share one registration. Bootstrap must
  * protect its dependency-custody imports before entering the source runtime. */

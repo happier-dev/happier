@@ -144,6 +144,28 @@ describe('SessionAgentsLaunchMenu — when agents cannot start here', () => {
     });
 });
 
+describe('SessionAgentsLaunchMenu — the Session’s crew', () => {
+    const rows = [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Fix blockers' },
+        { rowId: 'scout', as: 'subagent', label: 'Scout', job: 'Read CI failures' }] as const;
+    it.each([
+        ['both kinds where agents can start', {}, ['crew-row:builder', 'crew-row:scout']],
+        ['no Subagent where nobody here takes delegated work', { intents: ['review'] }, ['crew-row:builder']],
+        ['no Subagent while background agents cannot start', { unavailableReason: 'sessionInactive' }, ['crew-row:builder']],
+    ] as const)('offers %s', (_name, change, expected) => {
+        const onStart = vi.fn();
+        let tree: renderer.ReactTestRenderer | undefined;
+        act(() => {
+            tree = renderer.create(<SessionAgentsLaunchMenu launcher={{ ...launcher(), ...change } as SessionAgentLauncher}
+                crew={{ title: 'Crew', rows, serverId: 'server-a', onStart }} />);
+        });
+        const menu = readMenu(tree!);
+        expect(menu.props.items.map(item => item.id).filter(id => id.startsWith('crew-row:'))).toEqual(expected);
+        act(() => menu.props.onSelect(expected.at(-1)!));
+        expect(onStart).toHaveBeenCalledWith(expected.at(-1)!.slice('crew-row:'.length));
+        act(() => tree?.unmount());
+    });
+});
+
 describe('SessionAgentsLaunchMenu — Second opinion and Run a workflow ›', () => {
     afterEach(async () => {
         const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');

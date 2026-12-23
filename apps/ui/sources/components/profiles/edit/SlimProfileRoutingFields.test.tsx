@@ -237,7 +237,7 @@ function sameModelProviderGroup(input: Readonly<{
     };
 }
 
-describe('SlimProfileRoutingFields model visibility', () => {
+describe('saved model preference row', () => {
     const previousScope = getStorage().getState().settingsScope;
     beforeEach(() => {
         settingsState = settingsParse({});
@@ -288,24 +288,14 @@ describe('SlimProfileRoutingFields model visibility', () => {
                 modelVisibilityByRef: { [hiddenCurrentKey]: 'hidden', [hiddenNonCurrentKey]: 'hidden' },
             }).catalog,
         }, true);
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderProfileRouting(<SlimProfileRoutingFields
-            entries={[entry]}
-            machineId={null}
-            serverId="server-profile"
-            defaultPermissionModeByTargetKey={{}}
-            defaultPersistenceModeByTargetKey={{}}
-            preferredAgentTargetKey={agentTargetKey}
-            preferredModelSelection={{
+        const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
+        const screen = await renderProfileRouting(<PreferredModelRowTestHost agentId="claude" agentTargetKey={agentTargetKey} machineId={null} serverId="server-profile"
+            selection={{
                 v: 1,
                 updatedAt: 1,
                 ref: { agentTargetKey, providerConnectionId: null, modelId: current.id },
             }}
-            onPermissionDefaultsChange={vi.fn()}
-            onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={vi.fn()}
-        />);
+            onChange={vi.fn()} />);
 
         const row = preferredModelRow(screen);
         expect(row.props.subtitle).toBe(current.name);
@@ -333,22 +323,10 @@ describe('SlimProfileRoutingFields model visibility', () => {
         const entry = claudeEntry();
         const agentTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
         const selected = personal.rows[0]!.ref;
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderScreen(<SlimProfileRoutingFields
-            entries={[entry]}
-            // Account browsing: the bundled Agent declarations admit the Provider rows (an exact
-            // Machine would first need its admitted registry projection; 515cb386fa).
-            machineId={null}
-            serverId="server-profile"
-            defaultPermissionModeByTargetKey={{}}
-            defaultPersistenceModeByTargetKey={{}}
-            preferredAgentTargetKey={agentTargetKey}
-            preferredModelSelection={{ v: 1, updatedAt: 1, ref: selected }}
-            onPermissionDefaultsChange={vi.fn()}
-            onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={vi.fn()}
-        />);
+        const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
+        const screen = await renderScreen(<PreferredModelRowTestHost agentId="claude" agentTargetKey={agentTargetKey} machineId={null} serverId="server-profile"
+            selection={{ v: 1, updatedAt: 1, ref: selected }}
+            onChange={vi.fn()} />);
 
         const preferredModelRow = screen.findAll((row) => (
             typeof row.props.onPress === 'function'
@@ -384,20 +362,10 @@ describe('SlimProfileRoutingFields model visibility', () => {
                 modelName: 'Previous model',
             },
         };
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderScreen(<SlimProfileRoutingFields
-            entries={[entry]}
-            machineId="machine-profile"
-            serverId="server-profile"
-            defaultPermissionModeByTargetKey={{}}
-            defaultPersistenceModeByTargetKey={{}}
-            preferredAgentTargetKey={agentTargetKey}
-            preferredModelSelection={{ v: 1, updatedAt: 1, ref: selected }}
-            onPermissionDefaultsChange={vi.fn()}
-            onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={vi.fn()}
-        />);
+        const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
+        const screen = await renderScreen(<PreferredModelRowTestHost agentId="claude" agentTargetKey={agentTargetKey} machineId="machine-profile" serverId="server-profile"
+            selection={{ v: 1, updatedAt: 1, ref: selected }}
+            onChange={vi.fn()} />);
 
         const preferredModelRow = screen.findAll((row) => (
             typeof row.props.onPress === 'function'
@@ -416,19 +384,9 @@ describe('SlimProfileRoutingFields model visibility', () => {
         providerProjectionGroups = [staleProviderGroup()];
         const entry = claudeEntry();
         const agentTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderProfileRouting(<SlimProfileRoutingFields
-            entries={[entry]}
-            machineId="machine-profile"
-            serverId="server-profile"
-            defaultPermissionModeByTargetKey={{}}
-            defaultPersistenceModeByTargetKey={{}}
-            preferredAgentTargetKey={agentTargetKey}
-            onPermissionDefaultsChange={vi.fn()}
-            onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={vi.fn()}
-        />);
+        const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
+        const screen = await renderProfileRouting(<PreferredModelRowTestHost agentId="claude" agentTargetKey={agentTargetKey} machineId="machine-profile" serverId="server-profile"
+            onChange={vi.fn()} />);
 
         await pressTestInstanceAsync(preferredModelRow(screen));
 
@@ -442,19 +400,9 @@ describe('SlimProfileRoutingFields model visibility', () => {
         const entry = claudeEntry();
         const agentTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
         const onPreferredModelChange = vi.fn();
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const screen = await renderProfileRouting(<SlimProfileRoutingFields
-            entries={[entry]}
-            machineId="machine-profile"
-            serverId="server-profile"
-            defaultPermissionModeByTargetKey={{}}
-            defaultPersistenceModeByTargetKey={{}}
-            preferredAgentTargetKey={agentTargetKey}
-            onPermissionDefaultsChange={vi.fn()}
-            onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={onPreferredModelChange}
-        />);
+        const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
+        const screen = await renderProfileRouting(<PreferredModelRowTestHost agentId="claude" agentTargetKey={agentTargetKey} machineId="machine-profile" serverId="server-profile"
+            onChange={onPreferredModelChange} />);
 
         expect(confirmationHookInputs.at(-1)).toMatchObject({
             enabled: false,
@@ -482,7 +430,7 @@ describe('SlimProfileRoutingFields model visibility', () => {
 
 });
 
-describe('SlimProfileRoutingFields per-agent defaults', () => {
+describe('SlimProfileAgentDefaultsFields per-agent defaults', () => {
     function codexEntry(): ResolvedBackendCatalogEntry {
         return {
             ...claudeEntry(),
@@ -501,17 +449,13 @@ describe('SlimProfileRoutingFields per-agent defaults', () => {
 
     it('summarizes a per-agent section in one row and opens the agents on demand', async () => {
         const claude = claudeEntry();
-        const { SlimProfileRoutingFields } = await import('./SlimProfileRoutingFields');
-        const render = (persistence: Record<string, 'persisted' | 'direct'>) => renderScreen(<SlimProfileRoutingFields
+        const { SlimProfileAgentDefaultsFields } = await import('./SlimProfileRoutingFields');
+        const render = (persistence: Record<string, 'persisted' | 'direct'>) => renderScreen(<SlimProfileAgentDefaultsFields
             entries={[claude, codexEntry()]}
-            machineId={null}
-            serverId="server-profile"
             defaultPermissionModeByTargetKey={{}}
             defaultPersistenceModeByTargetKey={persistence}
             onPermissionDefaultsChange={vi.fn()}
             onPersistenceDefaultsChange={vi.fn()}
-            onPreferredAgentChange={vi.fn()}
-            onPreferredModelChange={vi.fn()}
         />);
         const summaryOf = (screen: Awaited<ReturnType<typeof render>>) => screen
             .findAll((node) => node.props.testID === 'profile-routing.storage.header' && typeof node.props.title === 'string').at(0);
@@ -528,5 +472,22 @@ describe('SlimProfileRoutingFields per-agent defaults', () => {
             summaryOf(screen)?.props.onPress?.();
         });
         expect(agentTriggers(screen)).toHaveLength(2);
+    });
+
+    it('leaves the chosen Agent out: its permission is the Permission row', async () => {
+        const claude = claudeEntry();
+        const { SlimProfileAgentDefaultsFields } = await import('./SlimProfileRoutingFields');
+        const screen = await renderScreen(<SlimProfileAgentDefaultsFields
+            entries={[claude, codexEntry()]}
+            chosenAgentTargetKey={resolveProfileBackendTargetKeyForEntry(claude)}
+            defaultPermissionModeByTargetKey={{}}
+            defaultPersistenceModeByTargetKey={{}}
+            onPermissionDefaultsChange={vi.fn()}
+            onPersistenceDefaultsChange={vi.fn()}
+        />);
+        await act(async () => {
+            screen.findAll((node) => node.props.testID === 'profile-routing.permissions.header' && typeof node.props.title === 'string').at(0)?.props.onPress?.();
+        });
+        expect(screen.findAll((node) => node.props.itemTrigger).map((node) => node.props.itemTrigger.title)).toEqual(['Codex']);
     });
 });

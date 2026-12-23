@@ -12,5 +12,5 @@ if [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}" ] \
     "--check-admitted-ancestor=$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT" >/dev/null 2>&1; then
   set -- --setenv=HAPPIER_SOURCE_RELOAD_QUEUE_FIRST=detached-stack "$@"
 fi
-exec systemd-run --user --expand-environment=no \
+exec systemd-run --user --slice=happier-jobs.slice --expand-environment=no \
   '--property=UnsetEnvironment=HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN' "$@"

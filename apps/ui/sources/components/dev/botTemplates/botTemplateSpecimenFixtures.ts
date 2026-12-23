@@ -1,3 +1,5 @@
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type {
   BotTemplateDraftV1,
   BotTemplateContentV1,
@@ -39,26 +41,9 @@ export const SPECIMEN_TEMPLATE_CONTENT: BotTemplateContentV1 = {
       'Drafts release notes, checks packages for prerelease versions and prepares GitHub releases for a repository. It asks before it tags, publishes or pushes.',
     madeFromName: 'Release captain',
   },
-  instructions: {
-    markdown:
-      'You prepare releases for the repository you’re given. Before drafting, run prerelease-check. Group merged pull requests into Features, Fixes and Sharing, in plain words.\n\nNever publish, tag or push without asking first.',
-  },
-  memoryRules: [
-    { key: 'ask', text: 'Ask before tagging, publishing or pushing anything.' },
-    {
-      key: 'group',
-      text: 'Release notes group changes as Features, Fixes and Sharing.',
-    },
-    {
-      key: 'deps',
-      text: 'Skip dependency bumps in notes unless they change behaviour.',
-    },
-    {
-      key: 'handles',
-      text: 'Name contributors by their handle, never by email.',
-    },
-  ],
-  skills: [
+  startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Release captain', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Release captain', instructions: roleInstructionsFromTextV1('You prepare releases for the repository you’re given. Before drafting, run prerelease-check. Group merged pull requests into Features, Fixes and Sharing, in plain words.\n\nNever publish, tag or push without asking first.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true, engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'opus-5-5' } }, skills: [
     skill(
       'prerelease-check',
       'Check bumped packages for prerelease versions',
@@ -74,7 +59,23 @@ export const SPECIMEN_TEMPLATE_CONTENT: BotTemplateContentV1 = {
       'Draft the GitHub release from the notes',
       'Create a draft GitHub release with the notes. Never publish it.',
     ),
+  ] },
+  memoryRules: [
+    { key: 'ask', text: 'Ask before tagging, publishing or pushing anything.' },
+    {
+      key: 'group',
+      text: 'Release notes group changes as Features, Fixes and Sharing.',
+    },
+    {
+      key: 'deps',
+      text: 'Skip dependency bumps in notes unless they change behaviour.',
+    },
+    {
+      key: 'handles',
+      text: 'Name contributors by their handle, never by email.',
+    },
   ],
+
   needs: {
     software: [
       {
@@ -143,7 +144,7 @@ export const SPECIMEN_TEMPLATE_CONTENT: BotTemplateContentV1 = {
       },
     ],
   },
-  suggestedAgent: { agentId: 'claude', modelId: 'opus-5-5' },
+
   firstTask: 'Draft the release notes for happier since the last tag.',
 };
 
@@ -185,16 +186,16 @@ export const SPECIMEN_TEMPLATE_DRAFT: BotTemplateDraftV1 = {
       },
     ],
     skills: [
-      { ...SPECIMEN_TEMPLATE_CONTENT.skills[0]!, selection: 'as_is' },
+      { ...SPECIMEN_TEMPLATE_CONTENT.startsAs.skills[0]!, selection: 'as_is' },
       {
-        ...SPECIMEN_TEMPLATE_CONTENT.skills[1]!,
+        ...SPECIMEN_TEMPLATE_CONTENT.startsAs.skills[1]!,
         selection: 'general_copy',
         generalCopy: {
           title: 'release-notes',
-          entries: SPECIMEN_TEMPLATE_CONTENT.skills[1]!.entries,
+          entries: SPECIMEN_TEMPLATE_CONTENT.startsAs.skills[1]!.entries,
         },
       },
-      { ...SPECIMEN_TEMPLATE_CONTENT.skills[2]!, selection: 'as_is' },
+      { ...SPECIMEN_TEMPLATE_CONTENT.startsAs.skills[2]!, selection: 'as_is' },
       {
         ...skill(
           'happier-packages',
@@ -243,11 +244,11 @@ export const SPECIMEN_PREVIEW: BotTemplatePreviewResultV1 = {
   presentation: { ownerDisplayName: 'Leeroy Brun', shared: true },
 };
 
-const instructionsBase = SPECIMEN_TEMPLATE_CONTENT.instructions.markdown;
+const instructionsBase = readRoleInlineInstructionsV1(SPECIMEN_TEMPLATE_CONTENT.startsAs.role.instructions);
 const instructionMine = instructionsBase.replace('Features, Fixes and Sharing', 'Features, Fixes and Acknowledgments');
 const instructionAuthor = instructionsBase.replace('Features, Fixes and Sharing', 'Features, Fixes and Breaking changes')
   + '\n\nCheck the migration guide for every breaking change.';
-const notesBase = new TextDecoder().decode(decodeBase64(SPECIMEN_TEMPLATE_CONTENT.skills[1]!.entries[0]!.contentBase64));
+const notesBase = new TextDecoder().decode(decodeBase64(SPECIMEN_TEMPLATE_CONTENT.startsAs.skills[1]!.entries[0]!.contentBase64));
 const notesMine = notesBase.replaceAll('Sharing', 'Acknowledgments');
 const notesAuthor = notesBase.replaceAll('Sharing', 'Breaking changes');
 
@@ -265,18 +266,23 @@ export const SPECIMEN_UPDATE_REVIEW = BotTemplateUpdateDiffResultV1Schema.parse(
   metadataRevision: 3,
   instance: { v: 1, source: SPECIMEN_PREVIEW.source, acceptedVersion: '1.2.0',
     acceptedBase: { serverId: 'specimen', artifactId: '00000000-0000-4000-8000-0000000000b3' },
+    installedRole: { id: 'specimen-role', revision: { headerVersion: 1, bodyVersion: 4 } },
+    installedPreset: { id: 'specimen-preset', revision: 2 },
     skillIds: { 'release-notes': 'specimen-notes', 'release-card': 'specimen-card' }, mcpServerIds: {}, follow: true },
   offer: 'available',
-  acceptedSuggestions: { firstTask: SPECIMEN_TEMPLATE_CONTENT.firstTask,
-    suggestedAgent: SPECIMEN_TEMPLATE_CONTENT.suggestedAgent },
+  acceptedSuggestions: { firstTask: SPECIMEN_TEMPLATE_CONTENT.firstTask },
   upstream: { source: SPECIMEN_PREVIEW.source, revision: { headerVersion: 2, bodyVersion: 2 }, presentation: SPECIMEN_PREVIEW.presentation,
     release: { ...SPECIMEN_PREVIEW.release, version: '1.3.0', releasedAtMs: RELEASED_AT_MS,
       changelog: 'Adds breaking-change notes and migration checks. Your local acknowledgments remain yours to keep.',
-      content: { ...SPECIMEN_TEMPLATE_CONTENT, instructions: { markdown: instructionAuthor },
-        skills: SPECIMEN_TEMPLATE_CONTENT.skills.map(skill => skill.key === 'release-notes'
-          ? { ...skill, entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: text(notesAuthor) }] } : skill) } } },
-  instructions: { ref: { serverId: 'specimen', artifactId: 'specimen-instructions' }, title: 'Release instructions',
-    revision: { headerVersion: 1, bodyVersion: 4 }, comparison: compareThreeWayTextV1(instructionsBase, instructionMine, instructionAuthor) },
+      content: { ...SPECIMEN_TEMPLATE_CONTENT, startsAs: { ...SPECIMEN_TEMPLATE_CONTENT.startsAs,
+        role: { ...SPECIMEN_TEMPLATE_CONTENT.startsAs.role, instructions: roleInstructionsFromTextV1(instructionAuthor) },
+        skills: SPECIMEN_TEMPLATE_CONTENT.startsAs.skills.map(skill => skill.key === 'release-notes'
+          ? { ...skill, entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: text(notesAuthor) }] } : skill) } } } },
+  startsAs: {
+    role: { id: 'specimen-role', name: 'Release captain', revision: { headerVersion: 1, bodyVersion: 4 },
+      fields: [], comparison: compareThreeWayTextV1(instructionsBase, instructionMine, instructionAuthor) },
+    preset: { id: 'specimen-preset', name: 'Release setup', revision: 2, fields: [] },
+  },
   skills: [{ key: 'release-notes', title: 'release-notes', status: 'existing', canTake: true, skillId: 'specimen-notes', revision: '1',
     files: [{ path: 'SKILL.md', changed: true,
       base: { path: 'SKILL.md', contentKind: 'utf8', contentBase64: text(notesBase) },

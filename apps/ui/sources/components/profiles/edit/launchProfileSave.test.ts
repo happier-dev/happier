@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AiLaunchProfile} from '@happier-dev/protocol/profiles/read';
-import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { DEFAULT_PROFILES, getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 
@@ -8,7 +8,7 @@ import { resolveLaunchProfileSave } from './launchProfileSave';
 import { buildSlimProfileSave } from './slimProfileDraft';
 
 const saved: LaunchProfileV2 = {
-    v: 2,
+    v: SESSION_PRESET_BODY_VERSION,
     id: 'profile-a',
     name: 'Profile A',
     extraEnvironmentVariables: [],
@@ -81,6 +81,15 @@ describe('resolveLaunchProfileSave', () => {
             expect(result.profile.id).not.toBe(sourceId);
             expect(result).not.toHaveProperty('profiles');
         }
+    });
+
+    it('keeps the identity of a saved copy of a modern built-in on the next edit', () => {
+        const first = resolve({ ...saved, id: 'modern-built-in', isBuiltIn: true, name: 'My preset' });
+        expect(first).toMatchObject({ status: 'ok', created: true });
+        if (first.status !== 'ok') throw new Error('Expected to save a custom copy');
+
+        const next = resolveLaunchProfileSave({ profile: { ...first.profile, name: 'Edited copy' }, exists: true, now: () => 43 });
+        expect(next).toMatchObject({ status: 'ok', created: false, profile: { id: first.profile.id, name: 'Edited copy' } });
     });
 
     it('refuses a missing name but leaves catalog uniqueness to the canonical row operation', () => {

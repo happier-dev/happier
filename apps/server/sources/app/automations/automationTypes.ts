@@ -3,7 +3,7 @@ import { type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/autom
 import type { AutomationStoredActionDefinitionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { type AutomationReplyHandoffStateV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStateV1';
-import { type AutomationDefinitionPatchRequest, type AutomationExecutionDispatchStateV3, type AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { type AutomationDefinitionPatchRequest, type AutomationRunReadinessHoldV1, type AutomationExecutionDispatchStateV3, type AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunStateV3Schema, AUTOMATION_RUN_TERMINAL_STATES_V3, isTerminalAutomationRunStateV3, type AutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { type AutomationPluginEventDefinitionTriggerInput, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
@@ -436,6 +436,8 @@ export type AutomationRunDetailItem = Omit<AutomationRunItem, 'state'> & Readonl
     state: WorkflowRunStateV1;
     events: readonly AutomationRunEventRow[];
     hostedDataViewArtifactId?: string;
+    retainedReadinessHold?: AutomationRunReadinessHoldV1;
+    accountMode: 'plain' | 'e2ee' | null;
 }>;
 
 export type AutomationRunWithAutomation = AutomationRunItem & Readonly<{

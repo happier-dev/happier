@@ -94,6 +94,20 @@ describe('organization policy setup and feature consumers', () => {
         expect(getFeatureBuildPolicyDecision('deployments')).toBe('allow');
     });
 
+    it('refuses a locked certificate in a host without a managed grant provider', async () => {
+        desktopPolicy({
+            schemaVersion: 4,
+            home: {
+                url: 'https://company.example.test:8443/home', locked: true,
+                clientCertificate: { reference: 'desktop-grant', locked: true },
+            },
+        });
+        const { prepareHomeClientCertificateEndpoint } = await import('@/sync/runtime/homeClientCertificates/runtime');
+        await expect(prepareHomeClientCertificateEndpoint('https://company.example.test:8443/home', null))
+            .rejects.toMatchObject({ code: 'client_certificate_unsupported' });
+        await expect(prepareHomeClientCertificateEndpoint('https://company.example.test:9443/home', null)).resolves.toBeNull();
+    });
+
     it('does not apply native policy fields to an ordinary web client', () => {
         desktopPolicy({ home: { url: 'https://company.example.test', locked: true } });
         vi.stubGlobal('isTauri', false);

@@ -26,7 +26,7 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 
 installWebLayoutBridge();
 
-it.each([1440, 390])('draws a mounted notice below the navigation chrome, under the page header and within the content at %i px', async (width) => {
+it.each([1440, 390])('docks a mounted notice at the bottom of the window, clear of the page header and within the content at %i px', async (width) => {
     const desktop = width === 1440;
     const height = 900;
     const container = document.createElement('div');
@@ -61,7 +61,10 @@ it.each([1440, 390])('draws a mounted notice below the navigation chrome, under 
         expect(notice.height).toBeGreaterThan(0);
         expect(notice.top).toBeGreaterThanOrEqual(chrome.bottom);
         expect(header.height, 'the page header is drawn').toBeGreaterThan(0);
-        expect(notice.top, 'the notice rests under the page header, not over its controls').toBeGreaterThanOrEqual(header.bottom);
+        // The page's identity and the band's controls stay uncovered: the notice stands at the window's bottom edge.
+        expect(notice.top, 'the notice keeps off the page header').toBeGreaterThan(header.bottom + height / 2);
+        expect(notice.bottom, 'docked inside the window').toBeLessThanOrEqual(height);
+        expect(height - notice.bottom, 'docked at the bottom edge').toBeLessThanOrEqual(48);
         expect(notice.left).toBeGreaterThanOrEqual(sheet.left);
         expect(notice.right).toBeLessThanOrEqual(sheet.right);
     } finally {

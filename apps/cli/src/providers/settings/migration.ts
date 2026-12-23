@@ -7,7 +7,7 @@ import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendPr
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, resolveEffectiveProfileSecretBindingsV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createCliProfileStore, ProfileAccountTransportError } from '@/settings/profiles/profileStore';
-import { createCliProviderConnectionsStore } from './catalogStore';
+import { createCliProviderConnectionsStore, type ProviderCatalogObservedSourceSnapshot } from './catalogStore';
 import { composeProviderSettingsV1, splitProviderSettingsV1, sealProviderConnectionsContentV1,
   listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema } from '@happier-dev/protocol/providers/selection/v1';
@@ -20,7 +20,12 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { prepareProfileEnvironmentVariableSavedSecretPromotionForOperation, promoteSavedSecretResourceForOperation, captureSavedSecretReferenceCatalogsForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { captureSavedSecretReferencesForOperation } from "@/settings/secrets/savedSecretCatalogRead";
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import {
+  commitActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshot,
+  sameAccountSettingsReadCustody,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readLegacyProfileMigrationContributionMap } from '../migrations/coordinator';
 import type { AccountSettings, ProviderAccountSettingsMigrationContextV1, ProviderSettingsMigrationSourceOutcomeV1, LegacyProfileReviewedMappingV1 } from '@happier-dev/protocol';
@@ -37,14 +42,28 @@ import {
 /** The catalog owner distinguishes genuine transfer state from native rows. */
 async function readActiveMigrationSource(credentials: StoredCredentials, includeLegacy = false) {
   const store = createCliProfileStore({ credentials });
-  const catalog = await store.readProfileCatalog();
+  const { catalog, source: profileSource } = await store.readProfileCatalogCapture();
   if (catalog.status !== 'ready') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
   if (catalog.source !== 'destination' && !includeLegacy) return null;
   const providerStore = createCliProviderConnectionsStore({ credentials });
-  const providerCatalog = await providerStore.readCatalog();
+  let observedSource: ProviderCatalogObservedSourceSnapshot | null = profileSource;
+  const providerCatalog = await providerStore.readCatalog({
+    initialSourceSnapshot: profileSource,
+    onObservedSourceSnapshot: observed => { observedSource = observed; },
+  });
   if (providerCatalog.status !== 'ready') throw new ProviderSettingsMigrationError('provider_catalog_unavailable');
-  const source = await store.readSourceSnapshot();
   const providerStorage = await providerStore.readStorageContext();
+  store.assertCurrent();
+  const reusableSource = observedSource !== null
+    && observedSource.mode === providerStorage.mode
+    && (providerStorage.mode === 'plain') === (observedSource.envelopeKind === 'plain')
+    && isDeepStrictEqual(observedSource.material, providerStorage.material)
+    && (providerStorage.settingsVersion === undefined || providerStorage.settingsVersion === observedSource.version)
+    ? observedSource
+    : null;
+  const source = reusableSource !== null
+    ? { ...reusableSource, ...providerStorage, writePolicy: providerStorage.admittedWritePolicy }
+    : await store.readSourceSnapshot(providerStorage);
   if (providerStorage.mode !== source.mode) throw new ProviderSettingsMigrationError('provider_catalog_unavailable');
   const providerSettings = composeProviderSettingsV1(providerCatalog.catalog,
     ProviderDefaultModelSelectionsByAgentTargetKeyV1StoredSchema.parse(source.raw.providerDefaultModelSelectionsByAgentTargetKeyV1 ?? {}));
@@ -118,7 +137,7 @@ async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
       return listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({
         environmentVariables: record.definition.kind === 'inline' ? record.definition.profile.extraEnvironmentVariables
           : record.definition.profile.environmentVariables, envVarRequirements: profile.envVarRequirements ?? [],
-      }, providerContributions, record.secretBindings).map(envName => ({ profileId: record.id, envName, displayName: profile.name }));
+      }, providerContributions).map(envName => ({ profileId: record.id, envName, displayName: profile.name }));
     });
     const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
     if (!operationContext) {
@@ -232,12 +251,14 @@ async function commitActiveMigrationSource(input: Readonly<{
     else delete nextSettings[key];
   }
   const { catalog: nextProviderCatalog, defaults } = splitProviderSettingsV1(input.providerSettings);
-  nextSettings.providerDefaultModelSelectionsByAgentTargetKeyV1 = defaults;
+  // Compare the captured preference before serializing its implicit empty default.
   if (mutations.length === 0 && isDeepStrictEqual(nextSettings, captured.source.raw)
+    && isDeepStrictEqual(defaults, captured.providerSettings.defaultsByAgentTargetKey)
     && isDeepStrictEqual(nextProviderCatalog, captured.providerCatalog.catalog)) {
     captured.store.assertCurrent();
     return { version: captured.source.version, settings: accountSettingsParse(nextSettings) };
   }
+  nextSettings.providerDefaultModelSelectionsByAgentTargetKeyV1 = defaults;
   const providerReferences = listProviderConnectionsCatalogSavedSecretRefsV1(nextProviderCatalog).map(reference => reference.secretId);
   const allReferences = [...new Set([...providerReferences, ...mutations.flatMap(mutation => mutation.referencedSavedSecretIds)])];
   const secretCapture = await captureSavedSecretReferencesForOperation({ expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
@@ -290,7 +311,26 @@ async function commitActiveMigrationSource(input: Readonly<{
       } },
   });
   if (!result.success) throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
-  return { version: result.version, settings: accountSettingsParse(nextSettings) };
+  const settings = accountSettingsParse(nextSettings);
+  try {
+    captured.store.assertCurrent();
+    const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
+    const previous = getActiveAccountSettingsSnapshot();
+    const custody = readAccountSettingsReadCustodyIdentity(input.credentials);
+    if (previous?.scopeKey === scopeKey && sameAccountSettingsReadCustody(previous, custody)) {
+      commitActiveAccountSettingsSnapshot({
+        ...previous,
+        source: 'network',
+        settings,
+        rawSettings: nextSettings,
+        settingsVersion: result.version,
+        loadedAtMs: Date.now(),
+      }, captured.source.envelopeKind === 'encrypted');
+    }
+  } catch {
+    // Committed server transactions stay authoritative even if local Account scope retired during settlement.
+  }
+  return { version: result.version, settings };
 }
 
 export async function previewLegacyProfileMigration(params: Readonly<{

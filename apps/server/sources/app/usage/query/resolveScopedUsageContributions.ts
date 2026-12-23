@@ -134,7 +134,14 @@ export interface ScopedUsageEventRow {
 export interface ScopedUsageContribution extends ScopedUsageEventRow {
     tokens: UsageAnalyticsTokens;
     contributingEventIds: readonly string[];
+    /** Its tokens or cost only settle messages that this Session already counted. */
+    repeatsCountedUsage?: true;
     coverageReasons?: readonly UsageAccountingCoverageReason[];
+}
+
+/** Recorded activity. A total that repeats counted messages is evidence for them, not more work. */
+export function usageContributionEventCount(row: Pick<ScopedUsageContribution, 'contributingEventIds' | 'repeatsCountedUsage'>): number {
+    return row.repeatsCountedUsage ? 0 : row.contributingEventIds.length;
 }
 
 export interface ResolvedScopedUsageContributions {

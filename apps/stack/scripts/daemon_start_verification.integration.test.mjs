@@ -14,7 +14,7 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { applyStackDaemonLifecycleScopeEnv } from './utils/auth/stable_scope_id.mjs';
 import { recordStackRuntimeUpdate } from './utils/stack/runtime_state.mjs';
 import { readStackDaemonParticipants } from './stack/daemon_participants.mjs';
-import { createHappyCliReloadExecutor } from './utils/dev/daemon.mjs';
+import { createHappyCliReloadExecutor, startDevDaemon } from './utils/dev/daemon.mjs';
 import { recordSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
 
 import {
@@ -127,9 +127,15 @@ const server = createServer((req, res) => {
   req.on('end', async () => {
     res.setHeader('content-type', 'application/json');
     if (req.url === '/ping') { res.end('{"ok":true}'); return; }
+    if (req.url === '/plugins/catalog/read') { res.end('{"kind":"available","plugins":[]}'); return; }
     const body = JSON.parse(raw);
     if (req.url === '/restart') writeFileSync(${JSON.stringify(fixture.path('restarts.log'))}, process.env.HAPPIER_STACK_CLI_IDENTITY + '\\n', { flag: 'a' });
     writeFileSync(process.env.RELOAD_FIXTURE_REQUEST_PATH ?? ${JSON.stringify(requestPath)}, JSON.stringify({ path: req.url, body }));
+    if (req.url === '/stop') {
+      res.end('{"success":true}');
+      res.once('finish', () => server.close());
+      return;
+    }
     if (req.url !== '/restart') { res.writeHead(409); res.end('{}'); return; }
     const state = JSON.parse(readFileSync(${JSON.stringify(runtimeStatePath)}, 'utf8'));
     const entrypoint = state.sourceRuntimeIdentities.daemon.selected === 'unloaded' ? ${JSON.stringify(selected)} : state.sourceRuntimeLaunch.entrypoint;
@@ -321,12 +327,19 @@ server.listen(0, '127.0.0.1', () => {
     assert.deepEqual((await readFile(fixture.path('restarts.log'), 'utf8')).trim().split('\n'), expectedRestarts);
     return;
   }
-  const result = await startLocalDaemonWithAuth(options).catch(error => ({ error }));
+  const result = scenario === 'default'
+    ? await startDevDaemon({ ...options, startDaemon: true, restart: true, sourceRuntimeOptions: {} }, {
+      // Supply the prepared source as the build boundary. Stack still owns the
+      // control request and observes the successor through process custody.
+      prepareDevDaemonSourceRuntimeImpl: async () => options.sourceRuntimeLaunchUpdate,
+    })
+    : await startLocalDaemonWithAuth(options).catch(error => ({ error }));
   assert.deepEqual(JSON.parse(await readFile(requestPath, 'utf8')), {
     path: '/restart',
     body: { successorServerUrls: { serverUrl, webappUrl: publicServerUrl } },
   });
-  assert.equal(result.ok, true, result.error?.message);
+  if (scenario === 'default') assert.equal(result.started, true);
+  else assert.equal(result.ok, true, result.error?.message);
   if (relayRestart) {
     const successor = JSON.parse(await readFile(statePath, 'utf8'));
     assert.deepEqual(successor.relay, { relayPolicy: 'automatic',

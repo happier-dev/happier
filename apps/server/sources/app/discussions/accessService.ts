@@ -3,8 +3,7 @@ import { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasur
 export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isDeepStrictEqual } from "node:util";
-import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
-import { normalizeSessionCreationSelectionIdentityV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { modelParticipantLaunchesEqual } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
@@ -13,7 +12,7 @@ import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol/discussion
 import { DiscussionInviteRequestV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionSessionParticipantV1Schema,
     DiscussionModelParticipantV1Schema, DiscussionModelParticipantLaunchV1Schema,
     DiscussionParticipantPolicySetRequestV1Schema, type DiscussionParticipantPolicySetRequestV1,
-    type DiscussionInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
+    type DiscussionAnswerPolicyV1, type DiscussionInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
     type DiscussionInviteResponseV1, type DiscussionRemoveParticipantResponseV1, type DiscussionModelParticipantV1,
     type DiscussionModelParticipantLaunchV1,
     type DiscussionParticipantsListResponseV1 } from "@happier-dev/protocol/discussions/participants";
@@ -282,18 +281,39 @@ export async function inviteDiscussionParticipantInTx(tx: Tx, input: DiscussionA
     if (request.participant.kind === "account") {
         return setDiscussionGrantInTx(tx, { ...input, request: { principal: request.participant, accessLevel: "edit" } });
     }
+    const bound = await bindDiscussionExecutableParticipantInTx(tx, {
+        ...input, participant: request.participant, answerPolicy: "answerPolicy" in request ? request.answerPolicy : undefined,
+    });
+    if (!bound.ok) return bound;
+    const { ownerAccountId, changed, modelRow } = bound.value;
+    const result = await mutationResultInTx(tx, input, ownerAccountId, changed);
+    if (!modelRow) return result;
+    const projected = projectModelParticipant(modelRow);
+    if (!projected.ok) throw new Error("Reserved model participant failed its own launch validation");
+    return result.ok ? discussionSuccess({ ...result.value, modelParticipant: projected.value }) : result;
+}
+
+/** Admit and bind a parsed executable participant, including its initial Follow attachment. */
+export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: DiscussionActorInput & Readonly<{
+    participant: Exclude<DiscussionInviteRequestV1["participant"], { kind: "account" }>;
+    answerPolicy?: DiscussionAnswerPolicyV1;
+    deferReaderPublicationUntilCreation?: true;
+}>): Promise<DiscussionResult<{
+    ownerAccountId: string;
+    changed: boolean;
+    modelRow?: Parameters<typeof projectModelParticipant>[0];
+}>> {
+    const { participant, answerPolicy: requestedAnswerPolicy } = input;
     await acquireDiscussionMutationAccountsInTx(tx, { ...input,
-        additionalSessionIds: request.participant.kind === 'session' ? [request.participant.sessionId] : [] });
+        additionalSessionIds: participant.kind === 'session' ? [participant.sessionId] : [] });
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId, authentication: input.authentication });
     if (!context) return discussionFailure("discussion_not_found");
     if (context.access.level === "view") return discussionFailure("discussion_access_forbidden");
     if (!context.keyReadiness) return discussionFailure("discussion_content_unavailable");
     const discussion = await tx.discussion.findUnique({ where: { id: input.discussionId },
-        select: { archivedAt: true, ...(request.participant.kind === 'session' ? { anchorV1: true } : {}) } });
+        select: { archivedAt: true, ...(participant.kind === 'session' ? { anchorV1: true } : {}) } });
     if (discussion?.archivedAt) return discussionFailure("discussion_archived");
-    const requestedAnswerPolicy = "answerPolicy" in request ? request.answerPolicy : undefined;
-    if (request.participant.kind === "model") {
-        const participant = request.participant;
+    if (participant.kind === "model") {
         const where = { discussionId_participantSlotId: { discussionId: input.discussionId, participantSlotId: participant.participantSlotId } };
         const existing = await tx.discussionParticipant.findUnique({ where });
         const launch = DiscussionModelParticipantLaunchV1Schema.parse(JSON.parse(JSON.stringify(participant.launch)));
@@ -306,31 +326,34 @@ export async function inviteDiscussionParticipantInTx(tx: Tx, input: DiscussionA
                 request: { participant: { kind: "model", participantSlotId: participant.participantSlotId }, answerPolicy: requestedAnswerPolicy } });
             if (!updated.ok) return updated;
         }
-        const row = existing
+        const modelRow = existing
             ? changed ? await tx.discussionParticipant.findUniqueOrThrow({ where }) : existing
             : await tx.discussionParticipant.create({ data: { ...where.discussionId_participantSlotId,
                 modelLaunch: launch, createdByAccountId: input.actorAccountId, answerPolicy } });
         if (!existing) await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, accessChanged: true });
-        const result = await mutationResultInTx(tx, input, context.ownerAccountId, changed);
-        const projected = projectModelParticipant(row);
-        if (!projected.ok) throw new Error("Reserved model participant failed its own launch validation");
-        return result.ok ? discussionSuccess({ ...result.value, modelParticipant: projected.value }) : result;
+        return discussionSuccess({ ownerAccountId: context.ownerAccountId, changed, modelRow });
     }
-    const session = await tx.session.findUnique({ where: { id: request.participant.sessionId }, select: { accountId: true, archivedAt: true } });
+    const session = await tx.session.findUnique({ where: { id: participant.sessionId }, select: { accountId: true, archivedAt: true } });
     if (!session || session.archivedAt) return discussionFailure("discussion_subject_ineligible");
     const sourceQuote = await admitDiscussionSecondOpinionSourceInTx(tx, { ...input,
         allowMissingSource: true,
         anchor: discussion?.anchorV1,
-        destination: { kind: 'session', sessionId: request.participant.sessionId } });
+        destination: { kind: 'session', sessionId: participant.sessionId } });
     if (!sourceQuote.ok) return sourceQuote;
+    // This generated-ID initial binding just admitted the same configurer for this
+    // source. Disclosure still reads the structural audience at both ends.
+    const sourceAdapter = input.deferReaderPublicationUntilCreation ? {
+        ...discussionContextStorageAdapter,
+        resolveConfigurerAccessInTx: async () => context.access,
+    } : discussionContextStorageAdapter;
     const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId, authentication: input.authentication,
-        source: { kind: "resource", resourceId: input.discussionId, adapter: discussionContextStorageAdapter },
-        destination: { kind: "session", sessionId: request.participant.sessionId } });
+        source: { kind: "resource", resourceId: input.discussionId, adapter: sourceAdapter },
+        destination: { kind: "session", sessionId: participant.sessionId } });
     if (!disclosure.ok) return discussionFailure("discussion_access_forbidden");
     const runtime = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: session.accountId,
         authentication: backgroundDeliveryAuthentication() });
     if (!runtime?.keyReadiness) return discussionFailure("discussion_content_unavailable");
-    const where = { discussionId_sessionId: { discussionId: input.discussionId, sessionId: request.participant.sessionId } };
+    const where = { discussionId_sessionId: { discussionId: input.discussionId, sessionId: participant.sessionId } };
     const existing = await tx.discussionParticipant.findUnique({ where, select: { answerPolicy: true, removedAt: true } });
     const readmitting = existing?.removedAt != null;
     // An explicit, currently authorized Session invitation may readmit its
@@ -340,17 +363,18 @@ export async function inviteDiscussionParticipantInTx(tx: Tx, input: DiscussionA
     const changed = readmitting || existing?.answerPolicy !== answerPolicy;
     if (readmitting) {
         await tx.discussionParticipant.update({ where, data: { removedAt: null, answerPolicy } });
-        await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, accessChanged: true });
     } else if (existing && changed && requestedAnswerPolicy !== undefined) {
-        const updated = await setDiscussionParticipantPolicyInTx(tx, { ...input, request: { participant: request.participant, answerPolicy: requestedAnswerPolicy } });
+        const updated = await setDiscussionParticipantPolicyInTx(tx, { ...input, request: { participant, answerPolicy: requestedAnswerPolicy } });
         if (!updated.ok) return updated;
     } else if (!existing) {
         await tx.discussionParticipant.create({ data: { ...where.discussionId_sessionId,
-            participantSlotId: request.participant.sessionId, answerPolicy } });
+            participantSlotId: participant.sessionId, answerPolicy } });
+    }
+    if ((!existing || readmitting) && !input.deferReaderPublicationUntilCreation) {
         await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, accessChanged: true });
     }
-    await attachDiscussionFollowSourceInTx(tx, { discussionId: input.discussionId, destinationSessionId: request.participant.sessionId });
-    return mutationResultInTx(tx, input, context.ownerAccountId, changed);
+    await attachDiscussionFollowSourceInTx(tx, { discussionId: input.discussionId, destinationSessionId: participant.sessionId });
+    return discussionSuccess({ ownerAccountId: context.ownerAccountId, changed });
 }
 
 /** Change only an existing binding's policy under its resource management authority. */
@@ -455,15 +479,6 @@ function projectModelParticipant(row: Readonly<{ participantSlotId: string; mode
     const parsed = DiscussionModelParticipantV1Schema.safeParse({ participant: { kind: "model", participantSlotId: row.participantSlotId },
         launch: row.modelLaunch, sessionId: row.sessionId, answerPolicy: row.answerPolicy, createdAt: row.createdAt.getTime() });
     return parsed.success ? discussionSuccess(parsed.data) : discussionFailure("discussion_invalid_content");
-}
-
-/** The current Home scopes identity. Local Home aliases and display titles can vary at birth. */
-function modelParticipantLaunchesEqual(stored: unknown, launch: DiscussionModelParticipantLaunchV1): boolean {
-    const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(stored);
-    const identity = ({ title: _displayTitle, ...value }: DiscussionModelParticipantLaunchV1) => createCanonicalJsonSigningInput({ ...value,
-        executionTarget: { ...value.executionTarget, serverId: null },
-        ...normalizeSessionCreationSelectionIdentityV1(value) });
-    return parsed.success && identity(parsed.data) === identity(launch);
 }
 
 interface DiscussionParticipantBirthInput {

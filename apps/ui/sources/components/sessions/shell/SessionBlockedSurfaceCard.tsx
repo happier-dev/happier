@@ -4,6 +4,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
+
 import {
     projectSessionBlockedSurfacePresentation,
     type SessionBlockedSurfaceActionIntent,
@@ -11,18 +13,22 @@ import {
 } from './sessionBlockedSurfaceState';
 
 /**
- * The settled body of a Session whose transcript must not render: denied access, or encrypted
- * content this viewer cannot open yet. It states the exact condition and the one next step, and it
+ * The settled body of a Session whose transcript must not render: denied access, details the owner
+ * could not read, or encrypted content this viewer cannot open yet. It states the exact condition and the one next step, and it
  * never shows progress for work nobody is running.
  */
 export const SessionBlockedSurfaceCard = React.memo(function SessionBlockedSurfaceCard(props: Readonly<{
     state: Exclude<SessionBlockedSurfaceState, { kind: 'account_recovery' }>;
     collaborationAvailable: boolean;
+    /** The Session's Home, whose Account setup this device may be finishing. */
+    serverId: string | null;
     onAction: (intent: SessionBlockedSurfaceActionIntent) => void | Promise<unknown>;
 }>) {
     const { theme } = useUnistyles();
+    const selfEnrollment = useAccountPqSelfEnrollment(props.serverId);
     const presentation = projectSessionBlockedSurfacePresentation(props.state, {
         collaborationAvailable: props.collaborationAvailable,
+        selfEnrollment,
     });
     const { onAction } = props;
     const runPrimary = React.useCallback(() => {

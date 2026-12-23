@@ -1,9 +1,14 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { storage } from '@/sync/domains/state/storageStore';
 
 import { MachinesNeedsYouList } from './MachinesNeedsYouList';
 import type { MachineAttentionEntry } from './collectMachineAttention';
@@ -29,6 +34,44 @@ const listProps = (subjects: readonly MachineAttentionEntry[]) => ({
 });
 
 describe('Machines needing you', () => {
+    it('renders each same-named Machine with a separate visible identifier on a phone', async () => {
+        const before = storage.getState();
+        await selectActiveTestHomeForTests();
+        const accountScope = { serverId: getActiveServerSnapshot().serverId, accountId: 'attention-account' };
+        const name = 'Shared workshop · Build desk with a long title';
+        const ids = ['2c7e0000-0000-4000-8000-000000000001', '50600000-0000-4000-8000-000000000002'];
+        const machines = ids.map(id => {
+            const machine = createMachineFixture({ id, active: true, activeAt: Date.now() });
+            return {
+                ...machine,
+                metadata: { ...machine.metadata!, host: 'shared-host', displayName: name },
+                daemonState: { resources: {
+                    v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+                    attention: entry('needs_you').attention,
+                } },
+            };
+        });
+        function AttentionPage() {
+            const attention = useMachineAttention([{
+                ...accountScope, accountScope, serverName: 'Attention Home', machines, status: 'idle',
+            }]);
+            return <MachinesNeedsYouList keys={attention.lookKeys} entriesByKey={attention.entriesByKey} compact onOpen={() => {}} />;
+        }
+        try {
+            await publishMachineInventoryForTest(accountScope, machines);
+            const screen = await renderScreen(<AttentionPage />);
+            for (const id of ids) {
+                const row = screen.findHostByTestId(`machines.needs-you.${accountScope.serverId}.${id}`);
+                expect(row?.props.accessibilityLabel).toContain(`${name} · ${id.slice(0, 4)}`);
+            }
+            const text = screen.findAllByType('Text').map(node => node.props.children);
+            expect(text).toContain('2c7e');
+            expect(text).toContain('5060');
+        } finally {
+            await act(async () => { storage.setState(before); });
+        }
+    });
+
     it.each([860, 390])('windows the attention header at %i px and reveals the latest row and action', async (width) => {
         const subjects = Array.from({ length: 40 }, (_, index) => ({
             ...entry('needs_you'), key: `m${index}`, machineId: `m${index}`, name: `Machine ${index}`,

@@ -1,3 +1,4 @@
+import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
@@ -41,6 +42,7 @@ export const ProjectsListInputSchema = lazyZodSchema(() => z.strictObject({
   includeHidden: z.optional(z.boolean()),
   /** Also list folders only a Session brought, not yet added by the person ("From your sessions"). */
   includeUnlisted: z.optional(z.boolean()),
+  includeKeywordListIds: z.optional(z.boolean()),
 }));
 
 function createProjectContextActionSpecs() {
@@ -69,7 +71,7 @@ function createProjectContextActionSpecs() {
     cli: { commands: [{ path: ['projects', 'setup', 'set'], visibility: 'canonical' }] },
     inputSchema: lazyZodSchema(() => ProjectSetupSetInputV1Schema), outputSchema: lazyZodSchema(() => ProjectSetupSetOutputV1Schema),
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSetupSetInputV1Schema), input => input.projectRef.serverId),
-    inputHints: { fields: [
+    inputHints: { description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.', fields: [
       { path: 'projectRef', title: 'Qualified Project', widget: 'json', required: true },
       { path: 'workspace', title: 'Accepted checkout', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
@@ -88,7 +90,7 @@ function createProjectContextActionSpecs() {
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSessionDefaultsGetInputV1Schema),
       input => input.projectRef?.serverId ?? input.sourceRef!.serverId),
     outputSchema: lazyZodSchema(() => ProjectSessionDefaultsGetOutputV1Schema),
-    inputHints: { fields: [
+    inputHints: { description: 'See the selected Project’s Session defaults and the context they inherit.', fields: [
       { path: 'projectRef', title: 'Selected Project', widget: 'json' },
       { path: 'sourceRef', title: 'Linked Source', widget: 'json' },
       { path: 'primaryTeamId', title: 'Primary Team', widget: 'text' },
@@ -115,6 +117,7 @@ function createProjectContextActionSpecs() {
       rpc: false,
     },
     inputHints: {
+      description: 'See recently opened workspace folders, optionally on one Machine.',
       title: 'List recent paths',
       fields: [
         { path: 'machineId', title: 'Machine id', widget: 'text' },
@@ -142,7 +145,7 @@ function createProjectContextActionSpecs() {
     inputSchema: lazyZodSchema(() => ProjectContextUpdateInputV1Schema),
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectContextUpdateInputV1Schema), input => input.target.serverId),
     outputSchema: lazyZodSchema(() => ProjectContextUpdateOutputV1Schema),
-    inputHints: { fields: [
+    inputHints: { description: 'Add, remove, reorder or edit a personal context item in the selected Project.', fields: [
       { path: 'target', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'intent', title: 'Personal context edit', widget: 'json', required: true },
@@ -159,13 +162,35 @@ function createProjectContextActionSpecs() {
     cli: { commands: [{ path: ['projects', 'organization', 'update'], visibility: 'canonical' }] },
     inputSchema: lazyZodSchema(() => ProjectOrganizationUpdateInputV1Schema),
     outputSchema: lazyZodSchema(() => ProjectOrganizationUpdateOutputV1Schema),
-    inputHints: { fields: [
+    inputHints: { description: 'Edit a private Project label, Saved Secret reference or Session default.', fields: [
       { path: 'projectRef', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'label', title: 'Project label (null to reset)', widget: 'text' },
       { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
       { path: 'sessionDefaults', title: 'Personal Session defaults and their expected revision (null defaults to clear)', widget: 'json' },
     ] },
+    // The reviewer reads the Project and a Session default's approval profile by name (VC p73). The defaults are
+    // replaced whole, so a cleared or left-out profile reads too: null falls back to the person's own Account settings,
+    // left out to whatever other defaults apply (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1, F2).
+    approvalPresentation: {
+      referenceForField: (path, value, _input, parent) => path === 'projectRef' && typeof value === 'object' && value !== null
+        && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
+        : path === 'sessionDefaults.defaults.[]' ? readReplacedDefaultsApprovalReference(value, parent)
+        : path !== 'sessionDefaults.defaults.approvalProfileId' ? undefined
+        : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
+        : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined,
+      clearInputPaths: ['sessionDefaults.defaults'],
+      absentInputPaths: ['sessionDefaults.defaults.approvalProfileId', 'sessionDefaults.defaults.[]'],
+      inputHints: { fields: [
+        { path: 'projectRef', title: 'approvals.projectFields.project', widget: 'json', required: true },
+        { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
+        { path: 'label', title: 'Project label (null to reset)', widget: 'text' },
+        { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
+        { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
+        { path: 'sessionDefaults.defaults', title: 'approvals.projectFields.yourDefaults', widget: 'json' },
+        { path: 'sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' },
+      ] },
+    },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'projects.visibility.set', approval: {result: 'required'}, title: 'Hide or show a Project',
@@ -178,7 +203,7 @@ function createProjectContextActionSpecs() {
     cli: { commands: [{ path: ['projects', 'visibility', 'set'], visibility: 'canonical' }] },
     inputSchema: lazyZodSchema(() => ProjectVisibilitySetInputV1Schema),
     outputSchema: lazyZodSchema(() => ProjectVisibilitySetOutputV1Schema),
-    inputHints: { fields: [
+    inputHints: { description: 'Hide or show the selected Project in your own view.', fields: [
       { path: 'target', title: 'Qualified Project', prompt: 'Which project?', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
       { path: 'hidden', title: 'Hidden', widget: 'boolean', required: true },
@@ -192,7 +217,7 @@ function createProjectContextActionSpecs() {
     bindings: { mcpToolName: 'projects_workspace_update', voiceClientToolName: 'projects_workspace_update' },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'workspace', 'update'], visibility: 'canonical' }] },
     inputSchema: ProjectWorkspaceUpdateInputV1Schema, outputSchema: ProjectWorkspaceUpdateOutputV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Change the workspace’s label or personal pin, or move it to a different Project group.', fields: [
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'workspaceId', title: 'Workspace id', prompt: 'Which workspace?', widget: 'text', required: true },
       { path: 'label', title: 'Label', widget: 'text' },
@@ -209,7 +234,7 @@ function createProjectContextActionSpecs() {
     bindings: { mcpToolName: 'projects_services_pin', voiceClientToolName: 'projects_services_pin' },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'services', 'pin'], visibility: 'canonical' }] },
     inputSchema: ProjectServicesPinInputV1Schema, outputSchema: ProjectServicesPinOutputV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Set whether the selected Environment is pinned in your Services column.', fields: [
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment id', prompt: 'Which service?', widget: 'text', required: true },
       { path: 'pinned', title: 'Pinned', widget: 'boolean', required: true },
@@ -224,7 +249,7 @@ function createProjectContextActionSpecs() {
     bindings: { mcpToolName: 'projects_workspace_forget', voiceClientToolName: 'projects_workspace_forget' },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'workspace', 'forget'], visibility: 'canonical' }] },
     inputSchema: ProjectWorkspaceForgetInputV1Schema, outputSchema: ProjectWorkspaceForgetOutputV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Forget one accepted Home-qualified private workspace after approval. Linked workspaces are protected; no files, Sessions or Sources are deleted.', fields: [
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'workspaceId', title: 'Workspace id', prompt: 'Which workspace?', widget: 'text', required: true },
     ] },
@@ -248,6 +273,7 @@ function createProjectContextActionSpecs() {
       rpc: false,
     },
     inputHints: {
+      description: 'See your Projects, their hosting providers and available worktrees.',
       title: 'List projects',
       fields: [
         { path: 'serverId', title: 'Home id', widget: 'text' },
@@ -263,8 +289,9 @@ function createProjectContextActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'projects.open', approval: {result: 'required'},
-    originalExecution: { daemonIngressSurfaces: ['ui'] },
+    originalExecution: { daemonIngressSurfaces: ['ui'], machineAdmission: 'requester_use' },
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
+    titleKey: "projects.open.title",
     title: 'Open a project',
     description: 'Prepare the selected checkout on the exact Machine and return its browse address without starting an Agent. Setup requires separate approval; client focus is optional and requires a mounted client.',
     safety: 'danger',
@@ -287,6 +314,7 @@ function createProjectContextActionSpecs() {
       return `Clone on Machine ${parsed.data.machineId}. Destination folder: ${choice.destinationParentPath}; checkout: ${choice.destinationDirectoryName}. Project setup requires separate approval.`;
     } },
     inputHints: {
+      description: 'Prepare the selected checkout on its Machine so you can open it.',
       title: 'Open a project',
       fields: [
         { path: 'serverId', title: 'Home id', widget: 'text', required: true },

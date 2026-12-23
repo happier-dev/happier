@@ -1,8 +1,9 @@
 import React from 'react';
 import { View } from 'react-native';
 
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { TextInput } from '@/components/ui/text/Text';
 import {
+  CODE_EDITOR_TAB_SIZE,
   CODE_GUTTER_METRICS,
   resolveCodeEditorGutterMetrics,
   type CodeEditorFontMetrics,
@@ -52,6 +53,7 @@ export function MonacoFallbackSurface(
     insetLeft: number;
     paddingVertical: number;
     showLineNumbers: boolean;
+    wrapLines: boolean;
     lineNumberDigits: number;
     reviewLaneWidth: number;
     /** A canvas document with no numbers: its source starts on the page's text edge. */
@@ -60,7 +62,8 @@ export function MonacoFallbackSurface(
 ) {
   const fontFamily = resolveCodeMonoFontFamily();
   const { fontSize, lineHeight, lineNumberFontSize } = props.fontMetrics;
-  const lineCount = props.value.split(/\r\n|\r|\n/).length;
+  const lines = React.useMemo(() => props.value.split(/\r\n|\r|\n/), [props.value]);
+  const lineCount = lines.length;
   const digits = Math.max(props.lineNumberDigits, String(lineCount).length);
   const digitWidth = React.useMemo(
     () => measureDigitWidth(fontFamily, lineNumberFontSize),
@@ -76,21 +79,24 @@ export function MonacoFallbackSurface(
         reviewLaneWidth: props.reviewLaneWidth,
       });
   const textOffset = props.insetLeft + gutter.textOffset;
-  const numbers = React.useMemo(
-    () =>
-      showNumbers
-        ? Array.from({ length: lineCount }, (_, index) => index + 1).join('\n')
-        : '',
-    [lineCount, showNumbers],
-  );
-  const numbersRef = React.useRef<View | null>(null);
+  const { wrapLines } = props;
+  const numberWidth = textOffset - CODE_GUTTER_METRICS.numberPaddingRight;
+  const textLayout = {
+    fontFamily,
+    fontSize,
+    whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+    overflowWrap: wrapLines ? 'break-word' : 'normal',
+    tabSize: CODE_EDITOR_TAB_SIZE,
+  } as const;
+  const scrollbarGutter = showNumbers && wrapLines ? 'stable' : 'auto';
+  const numbersRef = React.useRef<HTMLDivElement | null>(null);
   const followScroll = React.useCallback(
     (event: { currentTarget?: unknown }) => {
       const scrollTop =
         (event.currentTarget as { scrollTop?: number } | undefined)
           ?.scrollTop ?? 0;
-      const node = numbersRef.current as unknown as HTMLElement | null;
-      if (node?.style) node.style.transform = `translateY(${-scrollTop}px)`;
+      const node = numbersRef.current;
+      if (node) node.style.transform = `translateY(${-scrollTop}px)`;
     },
     [],
   );
@@ -98,31 +104,35 @@ export function MonacoFallbackSurface(
   return (
     <View style={[FILL, { backgroundColor: props.theme.backgroundColor }]}>
       {showNumbers ? (
-        <View
-          ref={numbersRef}
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            left: 0,
-            top: props.paddingVertical,
-            width: textOffset - CODE_GUTTER_METRICS.numberPaddingRight,
-          }}
-        >
-          <Text
-            disableUiFontScaling
-            accessible={false}
-            style={{
-              fontFamily,
-              fontSize: lineNumberFontSize,
-              lineHeight,
-              textAlign: 'right',
-              fontVariant: ['tabular-nums'],
-              color: props.theme.lineNumberColor,
-            }}
-          >
-            {numbers}
-          </Text>
-        </View>
+        <div aria-hidden="true" style={{
+          position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none',
+          scrollbarGutter,
+        }}>
+          <div ref={numbersRef} style={{
+            paddingTop: props.paddingVertical,
+            fontFamily,
+            fontSize: lineNumberFontSize,
+            fontVariantNumeric: 'tabular-nums',
+            lineHeight: `${lineHeight}px`,
+            textAlign: 'right',
+            color: props.theme.lineNumberColor,
+          }}>
+            {wrapLines ? lines.map((line, index) => (
+              <div key={index} style={{ display: 'flex' }}>
+                <span style={{ flex: `0 0 ${numberWidth}px` }}>{index + 1}</span>
+                {/* Browser text layout gives this row the same wrapped height as its textarea source line. */}
+                <span style={{
+                  ...textLayout, flex: 1, minWidth: 0, marginLeft: CODE_GUTTER_METRICS.numberPaddingRight,
+                  lineHeight: `${lineHeight}px`, textAlign: 'left', visibility: 'hidden', fontVariantNumeric: 'normal',
+                }}>{line}</span>
+              </div>
+            )) : (
+              <div style={{ width: numberWidth, whiteSpace: 'pre' }}>
+                {Array.from({ length: lineCount }, (_, index) => index + 1).join('\n')}
+              </div>
+            )}
+          </div>
+        </div>
       ) : null}
       <TextInput
         value={props.value}
@@ -130,8 +140,11 @@ export function MonacoFallbackSurface(
         editable={props.editable}
         multiline
         disableUiFontScaling
+        useDefaultTypography={false}
         onScroll={followScroll as never}
         style={{
+          ...textLayout,
+          scrollbarGutter,
           flex: 1,
           paddingLeft: textOffset,
           paddingRight: 0,
@@ -139,8 +152,6 @@ export function MonacoFallbackSurface(
           paddingBottom: props.paddingVertical,
           color: props.theme.syntax.defaultColor,
           backgroundColor: 'transparent',
-          fontFamily,
-          fontSize,
           lineHeight,
         }}
       />

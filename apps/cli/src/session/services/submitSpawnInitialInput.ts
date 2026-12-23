@@ -31,8 +31,22 @@ type SubmitSpawnInitialInputParams = Readonly<{
   callerInputAuthorization?: ExternalActionExecutionAuthorizationV1;
   resumeInactiveSession?: false;
   rejoinSession?: RawSessionRecord;
+  /** The Session belongs to another person whose signed Start created it on this Machine, now or in an earlier attempt. */
+  restrictedStart?: 'created' | 'rejoined';
   signal?: AbortSignal;
 }>;
+
+/** Opens the requester's new Session through their signed Start, never through the Machine owner's Account. */
+async function openRestrictedStartSession(params: SubmitSpawnInitialInputParams, authorization: ExternalActionExecutionAuthorizationV1) {
+  const [{ readRestrictedSessionHttpAuthority }, { openRestrictedDaemonSession }] = await Promise.all([
+    import('@/daemon/spawn/commitRestrictedDaemonSessionBirth'),
+    import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach'),
+  ]);
+  const { token } = params.credentials;
+  const authority = readRestrictedSessionHttpAuthority(authorization, token);
+  return authority && await openRestrictedDaemonSession({ sessionId: params.sessionId, binding: authorization.binding,
+    authority, token, ...(params.signal ? { signal: params.signal } : {}) });
+}
 
 export async function submitSpawnInitialInput(params: SubmitSpawnInitialInputParams): Promise<SessionSpawnNewInitialInputDispositionV1> {
   return measureSessionLaunchPhase('spawn_initial_input_submit', { sessionId: params.sessionId },
@@ -67,7 +81,32 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
         },
       }
     : initialInputHandoff.meta;
+  let signedStartSession: Awaited<ReturnType<typeof openRestrictedStartSession>> = null;
   try {
+    if (params.restrictedStart) {
+      const refuse = <Disposition extends SessionSpawnNewInitialInputDispositionV1 & { code: string }>(disposition: Disposition, reason: string) => {
+        logger.warn('[SESSION SPAWN] Initial input admission did not accept the message', {
+          sessionId: params.sessionId, localId: params.localId, status: disposition.status, code: disposition.code, reason });
+        return disposition;
+      };
+      if (!params.callerInputAuthorization) {
+        return refuse({ status: 'rejected', code: 'session_input_unauthorized' }, 'signed_first_input_missing');
+      }
+      try {
+        signedStartSession = await openRestrictedStartSession(params, params.callerInputAuthorization);
+      } catch (error) {
+        if (!params.signal?.aborted) throw error;
+      }
+      if (!signedStartSession) {
+        const reason = params.signal?.aborted ? 'cancelled' : 'signed_session_unavailable';
+        // An earlier attempt may already have delivered this message.
+        if (params.restrictedStart === 'rejoined') {
+          return refuse({ status: 'outcomeUnknown', localId: params.localId, code: 'session_input_rejoin_unavailable' }, reason);
+        }
+        return refuse({ status: 'rejected',
+          code: params.signal?.aborted ? 'session_input_cancelled' : 'session_input_target_unavailable' }, reason);
+      }
+    }
     // A creation retry observes the already-admitted input. Rebuilding it from
     // the retry's modality would replace its original provenance and defaults.
     if (params.rejoinSession && initialInputHandoff.inputAdmission.request.caller?.kind === 'host') {
@@ -110,7 +149,9 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
       inputAdmission: initialInputHandoff.inputAdmission,
       executionAuthority: initialInputHandoff.executionAuthority,
       ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
-      ...(params.resumeInactiveSession === false ? { resumeInactiveSession: false } : {}),
+      ...(signedStartSession ? { signedStartSession } : {}),
+      // The Start already launched this Session; the Machine owner's credential cannot resume it.
+      ...(params.resumeInactiveSession === false || signedStartSession ? { resumeInactiveSession: false } : {}),
       ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
       ...(messageMeta ? { messageMeta } : {}),
       requestedAction: resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' }),
@@ -127,10 +168,12 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
         localId: params.localId,
         status: disposition.status,
         code: disposition.code,
+        ...('failureCause' in disposition && disposition.failureCause ? { failureCause: disposition.failureCause } : {}),
         ...(!sent.ok && sent.message ? { reason: sent.message } : {}),
       });
     }
-    return disposition;
+    // Message admission explains a refusal in more detail than the published start result carries.
+    return disposition.status === 'rejected' ? { status: 'rejected', code: disposition.code } : disposition;
   } catch (error) {
     const parsedCause = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
       error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined,
@@ -147,6 +190,8 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
       localId: params.localId,
       code,
     };
+  } finally {
+    if (signedStartSession?.material.mode === 'e2ee') signedStartSession.material.dataEncryptionKey.fill(0);
   }
 }
 

@@ -244,6 +244,43 @@ it('keeps wrapped inline actions on the content\'s right edge, never floating mi
     }
 });
 
+it.each([false, true])('keeps the menu trailing on the first line of a long title (primary action: %s)', async (hasPrimary) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const title = 'Preserve repeated invoice lines when splitting delivery quantities across multi-address orders';
+    try {
+        await act(async () => root.render(<View style={{ width: 470 }}>
+            <NavigationTitleChromeProvider showsTitle={false}>
+                <PageHeader
+                    alwaysShowTitle
+                    title={title}
+                    leading={<View style={{ width: 40, height: 40 }} />}
+                    markSpan="title"
+                    pagePrimaryAction={hasPrimary ? { title: 'New round', onPress: () => {} } : undefined}
+                    menu={<PageHeaderMenu testID="menu" actions={[{ id: 'export', title: 'Export', onSelect: () => {} }]} />}
+                />
+            </NavigationTitleChromeProvider>
+        </View>));
+        const layout = await measureWebLayout(host, {
+            viewport: { width: 1100, height: 900 },
+            texts: [title],
+            settle: replay => act(replay),
+        });
+        const lines = layout.textRects(title)[0]!.textFragments!;
+        const menu = layout.rect('menu.trigger');
+        expect(lines.length).toBeGreaterThan(1);
+        const first = lines[0]!;
+        expect(menu.left).toBeGreaterThanOrEqual(first.right);
+        expect(menu.top).toBeLessThan(first.bottom);
+        expect(menu.bottom).toBeGreaterThan(first.top);
+        expect(menu.receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('draws the header overflow with the shared keyboard focus ring, not the browser default', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

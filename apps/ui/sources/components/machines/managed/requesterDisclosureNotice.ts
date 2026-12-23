@@ -25,7 +25,17 @@ export type RequesterDisclosureModel = Readonly<{
 
 /** "Runs on Alice's devbox", or "someone else's devbox" when the owner has no display name: the badge, card and notice. */
 export function formatRequesterRunsOn(owner: string | null, machine: string): string {
-  return owner ? t('machineRequester.runsOn', { owner, machine }) : t('machineRequester.runsOnSomeoneElses', { machine });
+  return formatRequesterMachineCopy(owner, machine, false);
+}
+
+export function formatRequesterMachineName(owner: string | null, machine: string): string {
+  return formatRequesterMachineCopy(owner, machine, true);
+}
+
+function formatRequesterMachineCopy(owner: string | null, machine: string, nameOnly: boolean): string {
+  return owner
+    ? t('machineRequester.runsOn', { owner, machine, nameOnly })
+    : t('machineRequester.runsOnSomeoneElses', { machine, nameOnly });
 }
 
 /** The one wording of "whose Machine, how the sign-in lands, who can see it", for the card and the notice. */

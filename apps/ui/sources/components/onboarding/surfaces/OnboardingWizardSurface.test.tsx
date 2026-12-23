@@ -674,6 +674,30 @@ describe('OnboardingWizardSurface', () => {
         }
     });
 
+    it('keeps the pending sign-in destination when a chosen service returns to Welcome', async () => {
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const abandon = vi.fn();
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait',
+            isDesktopShell: false,
+            initialStepId: 'auth_restore',
+            authEntryOptions: baseAuthOptions,
+            onAbandonAuthentication: abandon,
+            onSelectAccountService: async () => ({ kind: 'selected' as const }),
+        }));
+        try {
+            await pressOnboarding(screen, 'welcome-account-service-choose');
+            await act(async () => {
+                screen.changeTextByTestId('account-service-url-input', 'https://service.example.test');
+            });
+            await pressOnboarding(screen, 'account-service-url-submit');
+            expect(getOnboardingStepId(screen)).toBe('welcome');
+            expect(abandon, 'choosing a service continues the sign-in').not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     const enterRemoteRelayAccess = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
         await pressOnboarding(screen, 'onboarding-wizard-relay:remoteComputer');
         await pressOnboarding(screen, 'onboarding-wizard-primary');
@@ -1236,7 +1260,7 @@ describe('OnboardingWizardSurface', () => {
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = originalStorageScope;
     });
 
-    it('stores an awaiting-auth resume intent when continuing past relay selection', async () => {
+    it('continues past relay selection without scheduling Machine Setup after sign-in', async () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const screen = await renderScreen(
             React.createElement(OnboardingWizardSurface, {
@@ -1249,11 +1273,7 @@ describe('OnboardingWizardSurface', () => {
 
         await screen.pressByTestIdAsync('onboarding-wizard-primary');
 
-        expect(getPendingSetupIntent()).toEqual({
-            branch: 'thisComputer',
-            phase: 'awaiting_auth',
-            relayUrl: 'https://api.happier.dev',
-        });
+        expect(getPendingSetupIntent()).toBeNull();
     });
 
     it('treats the header start action as an alias for the primary welcome action', async () => {
@@ -1388,6 +1408,85 @@ describe('OnboardingWizardSurface', () => {
         expect(actionSignal?.aborted).toBe(true);
     });
 
+    it.each([
+        { methodId: 'github', savedSession: false, admitted: true },
+        { methodId: 'github', savedSession: true, admitted: true },
+        { methodId: 'mtls', savedSession: false, admitted: true },
+        { methodId: 'mtls', savedSession: true, admitted: true },
+        { methodId: 'mtls', savedSession: false, admitted: false },
+    ])('consumes an admitted $methodId automatic action once (saved session: $savedSession, admitted: $admitted)', async ({ methodId, savedSession, admitted }) => {
+        desktopHostMockState.kind = null;
+        reactNativeMockState.os = 'ios';
+        vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+        const serverUrl = 'https://relay.example.test';
+        const serverIdentityId = 'srv_automatic_home';
+        await focusHomeAtAddress(serverUrl);
+        const profile = await profiles.setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+        if (!profile) throw new Error('Expected the saved Home identity');
+        await profiles.setActiveServerId(profile.id, { scope: 'device' });
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(serverIdentityId);
+        expect(profiles.getServerProfileById(serverIdentityId)?.id).toBe(profile.id);
+        const homeTarget = { kind: 'saved_profile', profileRef: profile.id } as const;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        if (savedSession) {
+            expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: profile.id }, { token: 'returning-session' })).toBe(true);
+        }
+        const credentialRead = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const { createUsableAuthEntryObservation } = await import('@/components/account/auth/useAuthEntryOptions');
+        const operation = { methodId, action: 'login', mode: 'keyless' } as const;
+        const observation = createUsableAuthEntryObservation({
+            features: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }),
+            entryProjection: {
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                actions: [{ kind: 'authenticate', ...operation, origin: 'home', presentation: { displayName: methodId } }],
+                autoRedirect: admitted ? operation : null,
+            },
+            authEntryUnavailable: false,
+        });
+        const onContinueWithHomeAuthentication = vi.fn((_request, { signal }: { signal: AbortSignal }) => (
+            new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+        ));
+        const { useOnboardingWizardController } = await import('./useOnboardingWizardController');
+        const hook = await renderHook(() => useOnboardingWizardController({
+            layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false,
+            authEntryOptions: {
+                ...baseAuthOptions, ...observation.options, serverAvailability: observation.serverAvailability,
+                homeTarget, requestedHomeTarget: homeTarget,
+            },
+            onContinueWithHomeAuthentication,
+        }));
+        try {
+            await hook.rerender();
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            if (savedSession) {
+                expect(credentialRead).toHaveBeenCalledWith(
+                    serverUrl, expect.objectContaining({ requireConfirmedAbsence: true }),
+                );
+                await expect(credentialRead.mock.results[0]?.value).resolves.toEqual({ token: 'returning-session' });
+            }
+            if (!admitted || savedSession) {
+                expect(onContinueWithHomeAuthentication).not.toHaveBeenCalled();
+            } else {
+                const execution = methodId === 'mtls'
+                    ? { kind: 'mtls' }
+                    : { kind: 'oauth', providerId: methodId, mode: 'keyless' };
+                expect(onContinueWithHomeAuthentication).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    authority: { purpose: 'home', target: homeTarget }, execution,
+                }), expect.objectContaining({
+                    signal: expect.any(AbortSignal),
+                    ...(methodId === 'mtls' ? { automatic: true } : {}),
+                }));
+                expect(onContinueWithHomeAuthentication.mock.calls[0]?.[1].signal.aborted).toBe(false);
+            }
+        } finally {
+            await hook.unmount();
+            credentialRead.mockRestore();
+        }
+        if (admitted && !savedSession) {
+            expect(onContinueWithHomeAuthentication.mock.calls[0]?.[1].signal.aborted).toBe(true);
+        }
+    });
+
     it('uses the provider execution tuple for the New here primary action', async () => {
         await focusHomeAtAddress('https://relay.example.test');
         const onContinueWithHomeAuthentication = vi.fn();
@@ -1507,6 +1606,46 @@ describe('OnboardingWizardSurface', () => {
         expect(onContinueWithHomeAuthentication).toHaveBeenCalledTimes(2);
         await pressOnboarding(screen, 'onboarding-wizard-back');
         expect(getOnboardingStepId(screen)).toBe('welcome');
+    });
+
+    it('opens existing Home recovery when certificate sign-in requires restoring the Account', async () => {
+        const serverUrl = 'https://relay.example.test';
+        const serverIdentityId = 'srv_certificate_recovery_home';
+        await focusHomeAtAddress(serverUrl);
+        const profile = await profiles.setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+        if (!profile) throw new Error('Expected the saved Home identity');
+        await profiles.setActiveServerId(profile.id, { scope: 'device' });
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(serverIdentityId);
+        const homeTarget = { kind: 'saved_profile', profileRef: profile.id } as const;
+        const outcome = { kind: 'certificate_failed', reason: 'restore_required' } as const;
+        const onContinueWithHomeAuthentication = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithHomeAuthentication']>>(
+            async (_request, context) => context.presentCertificateOutcome?.(outcome),
+        );
+        const mtlsAction = {
+            method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'mtls' },
+        } satisfies HomeAuthenticationAction;
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait',
+            isDesktopShell: true,
+            authEntryOptions: {
+                ...baseAuthOptions,
+                homeTarget,
+                requestedHomeTarget: homeTarget,
+                observedHomeServerIdentityId: serverIdentityId,
+                authenticationCatalog: { provenance: 'structured', methods: [mtlsAction.method] },
+                authenticationActions: [mtlsAction],
+            },
+            onContinueWithHomeAuthentication,
+        }));
+
+        await pressOnboarding(screen, 'welcome-mtls-primary');
+        expect(getOnboardingStepId(screen)).toBe('auth_certificate');
+        await pressOnboarding(screen, 'home-auth-certificate-retry');
+        expect(getOnboardingStepId(screen)).toBe('auth_restore');
+        expect(onContinueWithHomeAuthentication).toHaveBeenCalledOnce();
     });
 
     it('keeps restore navigation available while auth capability loading is unresolved', async () => {
@@ -1765,6 +1904,23 @@ describe('OnboardingWizardSurface', () => {
         screen.findByType(WizardModalShell as never).props.contentTransitionKey
     );
 
+    it('offers admitted local setup from retained desktop Welcome', async () => {
+        await setPreAuthMatrixPlatform('desktop');
+        const { WelcomeHost, WelcomeRoute } = await import('../preAuth/WelcomeHost');
+        const screen = await renderScreen(
+            <WelcomeHost>
+                <PersonalHomeBootstrapRequestContext.Provider value={vi.fn()}>
+                    <WelcomeRoute />
+                </PersonalHomeBootstrapRequestContext.Provider>
+            </WelcomeHost>,
+        );
+
+        await vi.waitFor(() => expect(screen.findByTestId('welcome-self-hosting')).not.toBeNull());
+        await screen.pressByTestIdAsync('welcome-self-hosting');
+        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-relay:remoteComputer')).not.toBeNull());
+        expect(screen.findByTestId('onboarding-wizard-relay:thisComputer')).not.toBeNull();
+    });
+
     it('offers SSH and an existing address while local Home creation is unavailable', async () => {
         const screen = await renderPreAuthRelayMatrix('desktop', false);
         expect(screen.findByTestId('onboarding-wizard-relay:thisComputer')).toBeNull();
@@ -1891,6 +2047,40 @@ describe('OnboardingWizardSurface', () => {
 
         await pressOnboarding(screen, 'onboarding-wizard-primary');
         expect(getOnboardingStepId(screen)).toBe('auth');
+    });
+
+    it('presents the certificate refusal for the entered Home port during handoff', async () => {
+        await setPreAuthMatrixPlatform('web');
+        await focusHomeAtAddress('https://api.happier.dev');
+        browser?.reconfigureUrl('https://app.happier.dev');
+        const address = 'https://handoff-cert.example.test:8443';
+        const respond = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation(async (input, init) => {
+            const url = String(input);
+            if (url === `${address}/health`) return Response.json({ status: 'ok' });
+            if (url === `${address}/v1/features`) return new Response('Bad Request', { status: 400 });
+            return respond(input, init);
+        });
+        const presentHomeCertificateRepair = vi.fn(async () => null);
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(<OnboardingWizardSurface
+            layout="portrait" isDesktopShell={false} authEntryOptions={baseAuthOptions}
+            initialStepId="relay_select" presentHomeCertificateRepair={presentHomeCertificateRepair}
+        />);
+        const before = profiles.getActiveServerSnapshot();
+        await pressOnboarding(screen, 'onboarding-wizard-relay:thisComputer');
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
+        await act(async () => {
+            screen.findByTestId('onboarding-wizard-relay-url-input')?.props.onChangeText?.(address);
+        });
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        expect(presentHomeCertificateRepair).toHaveBeenCalledExactlyOnceWith({
+            address, failure: { code: 'http_bad_request' }, signal: expect.any(AbortSignal),
+        });
+        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: before.serverId, serverUrl: before.serverUrl });
     });
 
     it('still routes desktop users to the local relay hosting checklist when selecting "On this computer" and the local relay bind URL is reachable', async () => {
@@ -2329,9 +2519,7 @@ describe('OnboardingWizardSurface', () => {
         await vi.waitFor(() => expect(getOnboardingStepId(screen)).toBe('auth'));
         expectFocusedHome(shareUrl);
         expect(profiles.listServerProfiles().find((profile) => profile.serverUrl === shareUrl)?.serverIdentityId).toBe(serverIdentityId);
-        expect(getPendingSetupIntent()).toEqual(expect.objectContaining({
-            relayUrl: 'https://remote-share.example.test',
-        }));
+        expect(getPendingSetupIntent()).toBeNull();
     });
 
     it('blocks switching to an unreachable tailscale relay until desktop remediation succeeds', async () => {

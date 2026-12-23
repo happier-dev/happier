@@ -9,6 +9,7 @@ import {
     type ProjectSourcesListInputV1, type ProjectSourcesCreateActionInputV1, type ProjectSourceCheckoutLinkV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -169,7 +170,10 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         if (disposeAfterMutation && state.mutation === 'idle') finishDispose();
     };
     async function invoke(actionId: ActionId, input: unknown, signal?: AbortSignal, actionRequestId?: string) {
+        const opened = actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 && state.detailStatus === 'ready' && state.canManage
+            ? state.current : null;
         const outcome = await execute(actionId, input, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
+            ...(opened ? { openedProjectSourceForUpdate: { ...scope, source: opened } } : {}),
             ...(signal ? { signal } : {}), ...(actionRequestId ? { actionRequestId } : {}) });
         if (!outcome.ok) throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
         if (outcome.result && typeof outcome.result === 'object' && 'kind' in outcome.result && outcome.result.kind === 'approval_request_created') {

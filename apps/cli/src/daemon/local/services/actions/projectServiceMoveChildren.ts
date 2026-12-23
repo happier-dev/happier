@@ -140,7 +140,7 @@ export async function prepareProjectServiceMoveChildren(input: Readonly<{
     const basis = resolveWorkspaceSyncWorkerTarget({ serverId: request.workspace.serverId,
         sourceWorkspaceRefId: request.workspace.refId, targetMachineId: request.selectedTarget.machineId,
         workspaceRefs: snapshot.workspaceRefs, relationships: snapshot.relationships, childMachines: snapshot.childMachines,
-        relationshipStatuses: snapshot.relationshipStatuses });
+        relationshipStatuses: snapshot.relationshipStatuses }, snapshot.topology);
     if (!basis.ok) return fail(basis.errorCode);
     const incumbent = snapshot.workspaceRefs.find(workspace => workspace.serverId === request.workspace.serverId
         && workspace.machineId === request.currentTarget.machineId && workspace.id === request.currentTarget.workspaceId);

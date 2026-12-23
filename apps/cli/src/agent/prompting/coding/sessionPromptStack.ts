@@ -1,4 +1,6 @@
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import type { CodingPromptBehaviorOverridesV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError, type PromptStackScopeV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
@@ -107,6 +109,7 @@ export type PreparedSessionPromptStackInputs = Readonly<{
   settings: Record<string, unknown> | null;
   profileId: string | null;
   profileCatalog?: ProfileCatalogSnapshotV1;
+  admittedPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
   accountEntries?: readonly PromptStackEntryV1[];
   profileEntries?: readonly PromptStackEntryV1[];
   sessionEntries: readonly PromptStackEntryV1[];
@@ -173,7 +176,9 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     const serverId = input.serverId ?? input.credentials?.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
     const accountId = input.credentials ? readAccountIdFromToken(input.credentials.token) : null;
     const metadata = input.metadata;
-    const profileId = typeof metadata?.profileId === 'string' ? metadata.profileId : null;
+    const admittedRecipe = readSessionCreationCorrespondence(metadata)?.recipe;
+    const profileId = !admittedRecipe && typeof metadata?.profileId === 'string' ? metadata.profileId : null;
+    const admittedPromptBehaviorOverrides = admittedRecipe ? admittedRecipe.codingPromptBehaviorOverrides ?? {} : undefined;
     const projectId: unknown = metadata ? Reflect.get(metadata, 'projectId') : undefined;
     const workspaceId: unknown = metadata ? Reflect.get(metadata, 'workspaceId') : undefined;
     const projectKey = typeof projectId === 'string' ? projectId.trim() : undefined;
@@ -228,7 +233,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     const sourceSelection = { surface: 'coding' as const, profileId };
     const accountSources = accountContext.scopeKey ? input.operationContext && currentAccount
       ? readAccountPromptStackSources(currentAccount, sourceSelection) : readActiveAccountPromptStackSources({
-      scopeKey: accountContext.scopeKey, lifetimeToken: accountContext.lifetimeToken, surface: 'coding', profileId,
+      scopeKey: accountContext.scopeKey, lifetimeToken: accountContext.lifetimeToken, ...sourceSelection,
     }) : null;
     logger.infoFile('[prompts] Account prompt source readiness', {
       sessionId: input.sessionId, capturedAccount: input.operationContext !== undefined,
@@ -263,7 +268,8 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     await assertOperationCurrent();
     return {
       credentials: input.credentials, operationContext: input.operationContext, serverId, scope, settings, profileId,
-      ...(currentAccount?.profileCatalog ? { profileCatalog: currentAccount.profileCatalog } : {}),
+      ...(admittedPromptBehaviorOverrides !== undefined ? { admittedPromptBehaviorOverrides } : {}),
+      ...(admittedPromptBehaviorOverrides === undefined && currentAccount?.profileCatalog ? { profileCatalog: currentAccount.profileCatalog } : {}),
       ...(accountSources?.status === 'ready' ? { accountEntries: accountSources.accountEntries, profileEntries: accountSources.profileEntries } : {}),
       sessionEntries, projectEntries, ...(workspaceRef ? { workspaceRef } : {}),
       ...(projectDesignPrompt === undefined ? {} : { projectDesignPrompt }), memoryEnabled: readSessionMemoryEnabledV1(metadata),

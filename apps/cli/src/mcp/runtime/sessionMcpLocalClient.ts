@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport, SdkHttpError } from "@/mcp/sdk/client";
 import { fetchWithCredentialRedirectRefusal, CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { z } from 'zod/mini';
 import { loadUndici } from '@/utils/loadUndici';
@@ -79,9 +78,9 @@ export async function connectSessionMcpClient(context: SessionMcpAgentContext, s
         }
         signal?.throwIfAborted();
         const socketFailure = 'socketPath' in context ? readSocketConnectFailure(error) : undefined;
-        throw new SessionMcpUnavailableError(error instanceof StreamableHTTPError
-            && (error.code === 401 || error.code === 403) ? 'not_authenticated' : 'mcp_socket_access_unavailable',
-        { phase: 'client_connect', ...(error instanceof StreamableHTTPError ? { httpStatus: error.code } : {}),
+        throw new SessionMcpUnavailableError(error instanceof SdkHttpError
+            && (error.status === 401 || error.status === 403) ? 'not_authenticated' : 'mcp_socket_access_unavailable',
+        { phase: 'client_connect', ...(error instanceof SdkHttpError ? { httpStatus: error.status } : {}),
             ...(socketFailure ? { socketFailure } : {}) });
     }
 }

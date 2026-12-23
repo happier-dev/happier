@@ -112,7 +112,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let responseRequested = false;
   let textOutputRequested = false;
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
-  let inputAudioBytes = 0;
+  let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
   const turnMedia = new Map<MediaMessage, { bytes: number; imageTokens: number; audioTokens: number; queued: boolean }>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
@@ -428,8 +428,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         ...(content ? [{ ...output, content: [content] }] : []), ...toolItems,
       ] } });
     } catch {
+      const providerInterrupted = streaming;
       streaming = false;
-      if (active === turn && turn.awaitingUsage) {
+      if (active === turn && (providerInterrupted || turn.awaitingUsage)) {
         usage.llmUsageIncomplete = true;
         if (requireUsage) stop('voice_provider_usage_unavailable');
       }
@@ -453,7 +454,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       stt = undefined;
       if (input) send('conversation.item.input_audio_transcription.failed', { item_id: input.id, error: { code: 'voice_stt_failed' } });
       input = undefined;
-      inputAudioBytes = 0;
+      uncommittedAudioBytes = 0;
       return;
     }
     if (!input) return;
@@ -472,8 +473,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
     } else if (detectTurns || input.committed) {
       const { requested, committed, speaking } = input;
+      if (!event.text && !speaking && !committed && !input.partial) return;
       input = undefined;
-      inputAudioBytes = 0;
+      uncommittedAudioBytes = 0;
       if (speaking) send('input_audio_buffer.speech_stopped', { item_id });
       if (!committed) send('input_audio_buffer.committed', { item_id });
       send('conversation.item.input_audio_transcription.completed', { item_id, transcript: event.text });
@@ -551,8 +553,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           const pcm = Buffer.from(audio, 'base64');
           if (pcm.length === 0 || pcm.length % 2 !== 0) throw new Error();
           if (!admitAudio(pcm.length)) return stop('voice_audio_rate_limit');
-          if (inputAudioBytes + pcm.length > limits.maxBufferedAudioBytes) return stop('voice_audio_buffer_limit');
-          inputAudioBytes += pcm.length;
+          const bufferedBytes = stt?.bufferedBytes?.() ?? 0;
+          if (Math.max(bufferedBytes, uncommittedAudioBytes) + pcm.length > limits.maxBufferedAudioBytes) {
+            return stop('voice_audio_buffer_limit');
+          }
+          // Automatic turns can stream silence indefinitely. Only an open turn
+          // retains an uncommitted budget after the STT transport drains.
+          if (!detectTurns || input?.speaking || input?.partial || input?.committed) uncommittedAudioBytes += pcm.length;
           usage.sttAudioBytes += pcm.length;
           const refusal = providerBudgetRefusal(usage, budget);
           if (refusal) {
@@ -579,7 +586,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           stt?.close();
           stt = undefined;
           input = undefined;
-          inputAudioBytes = 0;
+          uncommittedAudioBytes = 0;
           send('input_audio_buffer.cleared');
           break;
         case 'conversation.item.create': {
@@ -603,7 +610,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             if (!admitContextMessage(message)) return;
             pendingTools.results.set(callId, message);
             if (pendingTools.requested) void respond();
-          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system') && Array.isArray(item.content)) {
+          } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
+            && Array.isArray(item.content)) {
             const parts = item.content.map(record);
             const hasImage = parts.some(part => part.type === 'input_image');
             const hasAudio = parts.some(part => part.type === 'input_audio');
@@ -621,7 +629,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             }
             const content = parts.map(part => string(part.text)).filter(Boolean).join(' ');
             if (!content && !hasImage && !hasAudio) throw new Error();
-            const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content } : { role: 'user', content };
+            const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content }
+              : item.role === 'assistant' ? { role: 'assistant', content } : { role: 'user', content };
             if (message.role === 'user' && (hasImage || hasAudio)) {
               message.parts = parts.flatMap<VoiceInputPart>(part => {
                 if (part.type === 'input_image') return [readInputImage(part)];
@@ -676,7 +685,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function dispose() {
     if (closed) return;
     closed = true;
-    if (active?.awaitingUsage && !active.reserveInterruptedUsage()) {
+    if (active && !active.reserveInterruptedUsage() && active.awaitingUsage) {
       usage.llmUsageIncomplete = true;
     }
     active?.abort.abort();

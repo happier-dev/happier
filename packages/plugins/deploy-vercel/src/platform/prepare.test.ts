@@ -6,10 +6,11 @@ import * as entry from '../index.js';
 import { activateAccount } from '../account.js';
 
 it.each([
-  { target: 'daemon-root', gitBranch: undefined, hasProduction: false },
-  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false },
-  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true },
-] as const)('reviews the first Production honestly through $target (branch=$gitBranch, existing=$hasProduction)', async sample => {
+  { target: 'daemon-root', gitBranch: undefined, hasProduction: false, savedEnvironment: false },
+  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false, savedEnvironment: false },
+  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true, savedEnvironment: false },
+  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false, savedEnvironment: true },
+] as const)('prepares exact Vercel scope through $target (branch=$gitBranch, deployments=$hasProduction, saved=$savedEnvironment)', async sample => {
   const requests: HttpRequest[] = [];
   let repositoryReadsBeforeProductionSettled = 0;
   // HTTP is the only substitute: project preparation, result validation and both
@@ -39,28 +40,35 @@ it.each([
   try {
     const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'personal-pat' };
     const providerEnvironment = { kind: 'native', selection: { kind: 'preview', ...(sample.gitBranch ? { gitBranch: sample.gitBranch } : {}) } };
-    const inspection = await kit.invokeAction('targets-inspect-v1', { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1,
+    const inspection = await kit.invokeAction('targets-inspect-v1', { v: 1, serverId: 'home',
+      ...(sample.savedEnvironment ? { environmentId: 'environment', expectedRevision: 1 } : {}),
       credentialRef: account, credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: {
         consumer: { pluginId: entry.manifest.id, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' }, target: { kind: 'account', account } },
       providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'preview' },
       providerEnvironment, ...(sample.target === 'portable-account' ? { sourceMethod: 'gitIntegration' } : {}),
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } });
+    const keepsPreview = sample.savedEnvironment || sample.hasProduction;
     expect(inspection).toMatchObject({ repositoryAccess: { status: 'ready' },
-      providerEnvironment: sample.hasProduction ? providerEnvironment : { kind: 'native', selection: { kind: 'production' } },
-      providerIdentity: { providerEnvironment: sample.hasProduction ? 'preview:"feature/qa"' : 'production' } });
+      providerEnvironment: keepsPreview ? providerEnvironment : { kind: 'native', selection: { kind: 'production' } },
+      providerIdentity: { providerEnvironment: keepsPreview ? 'preview:"feature/qa"' : 'production' } });
     if (sample.target === 'portable-account') expect(inspection).toHaveProperty('sourceMethod', 'gitIntegration');
     else expect(inspection).not.toHaveProperty('sourceMethod');
-    if (!sample.hasProduction) expect(inspection).toMatchObject({ preparedNative: {
+    if (!keepsPreview) expect(inspection).toMatchObject({ preparedNative: {
       reviewNotice: "Vercel will make this the project's first Production deployment.",
     } });
     else expect(inspection).not.toHaveProperty('preparedNative.reviewNotice');
     const productionReads = requests.filter(request => new URL(request.url).pathname === '/v7/deployments');
-    expect(productionReads).toHaveLength(1);
-    expect(requests).toHaveLength(3);
-    expect(repositoryReadsBeforeProductionSettled).toBe(1);
-    expect(Object.fromEntries(new URL(productionReads[0]!.url).searchParams)).toEqual({
-      teamId: 'team_exact', projectId: 'prj_exact', target: 'production', limit: '1',
-    });
+    if (sample.savedEnvironment) {
+      expect(productionReads).toHaveLength(0);
+      expect(requests).toHaveLength(2);
+    } else {
+      expect(productionReads).toHaveLength(1);
+      expect(requests).toHaveLength(3);
+      expect(repositoryReadsBeforeProductionSettled).toBe(1);
+      expect(Object.fromEntries(new URL(productionReads[0]!.url).searchParams)).toEqual({
+        teamId: 'team_exact', projectId: 'prj_exact', target: 'production', limit: '1',
+      });
+    }
     expect(requests.every(request => request.method === 'GET')).toBe(true);
   } finally { await kit.dispose(); }
 });

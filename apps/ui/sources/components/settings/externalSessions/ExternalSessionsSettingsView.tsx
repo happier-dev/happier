@@ -35,7 +35,7 @@ import {
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-import { useActiveServerAccountScope, useAllSessions, useSetting, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionRowFacts, useSetting, useActiveMachineFacts } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -60,8 +60,18 @@ import type {
     ExternalSessionsIntegrationOperations,
 } from './externalSessionsIntegrationModel';
 
+type ExternalFollowSessionLink = NonNullable<ReturnType<typeof readExternalSessionLink>>;
+type ExternalFollowSessionFact = readonly [
+    id: string,
+    serverId: string | undefined,
+    link: ExternalFollowSessionLink,
+    enabled: boolean,
+    name: string,
+];
+
 type FollowRow = Readonly<{
-    session: Session;
+    session: Readonly<{ id: string; serverId: string | undefined }>;
+    link: ExternalFollowSessionLink;
     title: string;
     enabled: boolean;
     status:
@@ -97,25 +107,30 @@ function resolveFollowStatusSubtitle(status: FollowRow['status']): string {
     }
 }
 
+function projectExternalFollowSession(session: Session): ExternalFollowSessionFact | null {
+    const metadata = readSessionOwnerMetadataView(session);
+    const link = readExternalSessionLink(metadata);
+    if (!link) return null;
+    const enabled = readExternalSessionFollowPolicy(metadata) === 'background_follow';
+    return [session.id, session.serverId, link, enabled, getSessionName(session)] as const;
+}
+
 function buildFollowRows(
-    sessions: readonly Session[],
+    sessionFacts: readonly ExternalFollowSessionFact[],
     machinePresenceById: ReadonlyMap<string, Readonly<{ presence: MachinePickerPresence; canChange: boolean }>>,
     isRecordingVisible: SessionRecordingVisibility,
 ): FollowRow[] {
     const rows: FollowRow[] = [];
-    for (const session of sessions) {
-        const metadata = readSessionOwnerMetadataView(session);
-        const link = readExternalSessionLink(metadata);
-        if (!link) continue;
-        const enabled = readExternalSessionFollowPolicy(metadata) === 'background_follow';
+    for (const [id, serverId, link, enabled, name] of sessionFacts) {
         const machine = machinePresenceById.get(link.machineId);
         const status = machine?.presence.status === 'offline'
             ? 'machine_offline'
             : machine?.presence.status !== 'online' ? 'unknown'
                 : readExternalSessionFollowStatusV1(link.followStatusV1)?.status ?? 'unknown';
-        const title = isRecordingVisible({ sessionId: session.id, serverId: session.serverId }) ? getSessionName(session) : t('session.untitled');
+        const title = isRecordingVisible({ sessionId: id, serverId }) ? name : t('session.untitled');
         rows.push({
-            session,
+            session: { id, serverId },
+            link,
             title,
             enabled,
             status,
@@ -137,25 +152,24 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
      */
     showDivider?: boolean;
 }>) {
-    const link = readExternalSessionLink(readSessionOwnerMetadataView(props.row.session));
+    const link = props.row.link;
     const desiredPolicy = useExternalSessionFollowPolicyIntent(props.row.session.serverId ?? null, link);
     const enabled = desiredPolicy === null ? props.row.enabled : desiredPolicy === 'background_follow';
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
-        machineId: link?.machineId ?? null,
+        machineId: link.machineId,
         serverId: props.row.session.serverId ?? null,
-        enabled: link !== null,
+        enabled: true,
         sections: DAEMON_AGENT_CATALOG_SECTIONS,
     });
     const capabilityPhase = daemonMergedProjection.phase;
-    const supportsBackgroundFollow = link !== null
-        && capabilityPhase === 'ready'
+    const supportsBackgroundFollow = capabilityPhase === 'ready'
         && supportsExternalSessionBackgroundFollow({
             providerId: link.agentId,
             source: link.source,
             projection: daemonMergedProjection.inputs?.pluginProjectionV2,
         });
 
-    const machineName = useServerScopedMachineLabel(props.row.session.serverId ?? null, link?.machineId ?? null);
+    const machineName = useServerScopedMachineLabel(props.row.session.serverId ?? null, link.machineId);
     if (!enabled && capabilityPhase === 'ready' && !supportsBackgroundFollow) {
         return (
             <Item
@@ -233,7 +247,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
     });
     const reachabilityRevision = useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
     const nowMs = useMachinePresenceNowMs(machines);
-    const sessions = useAllSessions();
+    const externalSessionFacts = useSessionRowFacts(projectExternalFollowSession);
     const isRecordingVisible = useSessionRecordingVisibility();
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const rawSettings = useSetting('externalSessionsSettingsV1');
@@ -251,8 +265,8 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         [machines, accountScope, reachabilityRevision, nowMs],
     );
     const rows = React.useMemo(
-        () => buildFollowRows(sessions, machinePresenceById, isRecordingVisible),
-        [machinePresenceById, sessions, isRecordingVisible],
+        () => buildFollowRows(externalSessionFacts, machinePresenceById, isRecordingVisible),
+        [externalSessionFacts, machinePresenceById, isRecordingVisible],
     );
     const administrationTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
@@ -312,11 +326,6 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         daemonMergedProjectionInputs?.mergedProviderProjectionById,
         daemonMergedProjectionInputs?.pluginProjectionV2,
     ]);
-    const persistedAutoLinkSources = useExternalSessionsAutoLinkSources({
-        rawSettings,
-        knownAgents: projectedExternalSessionAgents,
-        enabled: administrationTargetSelection.selectedTargetServerMatchesActiveAccount,
-    });
     const integrationController = useExternalSessionsIntegrationController({
         machineId: executionTarget?.machine.id ?? null,
         serverId: executionTarget?.serverId ?? null,
@@ -325,6 +334,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         }:${executionTarget?.machine.daemonStateVersion ?? 0}`,
         agent: null,
         knownAgents: projectedExternalSessionAgents,
+        includeAutoLinkSources: administrationTargetSelection.selectedTargetServerMatchesActiveAccount,
         // The inventory is read per projection generation. Reading it before the target's projection
         // settles would read once as `unavailable` and again when the projection arrives.
         enabled: props.integrationInventoryEnabled === true
@@ -333,6 +343,15 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             && daemonMergedProjection.phase !== 'idle'
             && daemonMergedProjection.phase !== 'loading',
         isExecutionTargetCurrent,
+    });
+    const autoLinkMachineId = administrationTargetSelection.selectedTarget?.machineId;
+    const autoLinkSources = useExternalSessionsAutoLinkSources({
+        rawSettings,
+        knownAgents: projectedExternalSessionAgents,
+        inventory: integrationController.autoLinkSources,
+        inventoryDiagnostic: integrationController.inventoryState.autoLinkSourceDiagnostic,
+        enabled: administrationTargetSelection.selectedTargetServerMatchesActiveAccount && autoLinkMachineId !== undefined,
+        ...(autoLinkMachineId ? { scope: { machineId: autoLinkMachineId } } : {}),
     });
     const presentationActiveSignal = useLayoutPresentationSignal();
     const followControllerRef = React.useRef<AbortController | null>(null);
@@ -363,10 +382,9 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
     const setSessionFollowEnabled = React.useCallback(async (row: FollowRow, enabled: boolean) => {
         const signal = followControllerRef.current?.signal;
         if (!signal || signal.aborted) return;
-        const link = readExternalSessionLink(readSessionOwnerMetadataView(row.session));
+        const link = row.link;
         if (
-            !link
-            || !row.canChange
+            !row.canChange
             || (!row.enabled && mutationStatusBySessionId.get(row.session.id) === 'unsupported')
         ) return;
 
@@ -530,7 +548,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 ? integrationController.integrations
                 : props.integrations}
             autoLinkSources={props.autoLinkSources === undefined
-                ? persistedAutoLinkSources
+                ? autoLinkSources
                 : props.autoLinkSources}
             machineId={administrationTargetSelection.selectedTarget?.machineId ?? null}
             agent={null}

@@ -35,6 +35,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     modelId?: string | null;
     runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
+    cloudSession?: Readonly<{ modeOptions: ReturnType<typeof useNewSessionPreflightSessionModesState>['modeOptions'] }>;
     runtimeCarrierAgentId?: string | null;
     selectedProfileId?: string | null;
     pluginSettings?: AgentPluginSettingsSnapshot | null;
@@ -147,7 +148,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             capabilityServerId: params.capabilityServerId,
             cwd: params.cwd,
             probeContext: sharedCapabilityProbeContext,
-            enabled: machineProbesEnabled && !params.runtimeDescriptorV1,
+            enabled: machineProbesEnabled && !params.cloudSession && !params.runtimeDescriptorV1,
         });
     const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
@@ -174,8 +175,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         modelOptions,
         modelOptionsProbeState: modelOptionsProbe,
         preflightSessionModes,
-        acpSessionModeOptions,
-        acpSessionModeProbeState,
+        acpSessionModeOptions: params.cloudSession?.modeOptions ?? acpSessionModeOptions,
+        acpSessionModeProbeState: params.cloudSession ? { phase: 'idle' } : acpSessionModeProbeState,
         acpConfigOptions,
         acpConfigOptionsUnavailable,
         acpModelConfigOptionId,

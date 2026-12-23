@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ActionIdSchema } from './actionIds.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
-import { getActionSpec } from './actionSpecs.js';
-import { listActionSpecsForCatalogSurface } from './actionCatalog.js';
+import { getActionSpec, PublicActionIdSchema, SignedRootActionIdSchema } from './actionSpecs.js';
+import { getActionDefinitionForCatalogSurface, listActionSpecsForCatalogSurface } from './actionCatalog.js';
+import { PluginDeclarativeNodeV2Schema } from '../plugins/contributions/ui/v2.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
@@ -182,6 +183,44 @@ describe('machine and Home connection Action parity', () => {
     expect(spec.outputSchema.safeParse({ kind: 'sign_in_service', endpointUrl: 'https://sign-in.example', name: 'Sign in' }).success).toBe(false);
     expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true });
     expect(listActionSpecsForCatalogSurface({ surface: 'agent' }).map((action) => action.id)).toContain(id);
+  });
+
+  it('keeps certificate replacement and removal on the present client outside portable Action inputs', () => {
+    for (const id of ['homes.clientCertificate.replace', 'homes.clientCertificate.remove']) {
+      const spec = getActionSpec(ActionIdSchema.parse(id));
+      expect(spec.executionPlacement).toBe('client');
+      expect(spec.surfaces).toMatchObject({ ui: true, agent: false, mcp: false, cli: false, rpc: false });
+      const input = { address: 'https://home.example.test:8443/path' };
+      expect(spec.inputSchema.parse(input)).toEqual(input);
+      expect(spec.inputSchema.safeParse({ ...input, certificateAttempt: 'private-trial' }).success).toBe(false);
+    }
+  });
+
+  it('only advertises certificate changes where the execution owner can supply their input', () => {
+    const pluginCanDeclare = (id: string) => PluginDeclarativeNodeV2Schema.safeParse({
+      kind: 'action', hostAction: id, label: 'Change certificate',
+    }).success;
+
+    for (const id of ['machines.homeClientCertificate.set', 'homes.connect'] as const) {
+      expect(pluginCanDeclare(id), id).toBe(true);
+      expect(getActionDefinitionForCatalogSurface({ id, surface: 'plugin' })?.id).toBe(id);
+      expect(PublicActionIdSchema.safeParse(id).success, id).toBe(true);
+      expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(true);
+    }
+    const privateWebhookCredential = 'plugin.webhook.endpoint.credential.private.write';
+    expect(pluginCanDeclare(privateWebhookCredential)).toBe(true);
+    expect(SignedRootActionIdSchema.safeParse(privateWebhookCredential).success).toBe(true);
+    expect(PublicActionIdSchema.safeParse(privateWebhookCredential).success).toBe(false);
+
+    for (const id of ['homes.clientCertificate.replace', 'homes.clientCertificate.remove'] as const) {
+      expect(getActionDefinitionForCatalogSurface({ id, surface: 'ui' })?.id).toBe(id);
+      for (const surface of ['agent', 'mcp', 'cli', 'rpc', 'voice', 'api', 'plugin'] as const) {
+        expect(getActionDefinitionForCatalogSurface({ id, surface }), `${id} on ${surface}`).toBeNull();
+      }
+      expect(pluginCanDeclare(id), id).toBe(false);
+      expect(PublicActionIdSchema.safeParse(id).success, id).toBe(false);
+      expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(false);
+    }
   });
 
   it('opens a machine terminal through the existing request contract and preserves daemon refusal', async () => {

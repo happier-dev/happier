@@ -49,6 +49,8 @@ export type TreeDragSource = Readonly<{
     id: string;
     kind: TreeRowKind;
     excludedDescendantIds: ReadonlySet<string>;
+    /** Farthest descendant depth relative to the carried row. */
+    branchHeight?: number;
 }>;
 
 export type TreeDropRules = Readonly<{

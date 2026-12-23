@@ -288,6 +288,26 @@ const recordThemeRuntimeBreadcrumb = (
     record(data);
 };
 
+let restoreHoverFadeFrame: number | undefined;
+
+function paintWebThemeWithoutHoverFade(): void {
+    const root = typeof document === 'undefined' ? null : document.documentElement;
+    const view = root?.ownerDocument.defaultView;
+    if (!root || !view || typeof view.requestAnimationFrame !== 'function') return;
+
+    // Hover leave normally eases background-color while ink switches immediately.
+    // Keep both on the new palette for the first paint, then restore the hover fade.
+    const duration = '--happier-hover-fade-duration';
+    root.style.setProperty(duration, '0ms');
+    if (restoreHoverFadeFrame !== undefined) view.cancelAnimationFrame(restoreHoverFadeFrame);
+    restoreHoverFadeFrame = view.requestAnimationFrame(() => {
+        restoreHoverFadeFrame = view.requestAnimationFrame(() => {
+            root.style.removeProperty(duration);
+            restoreHoverFadeFrame = undefined;
+        });
+    });
+}
+
 const applyThemesToUnistyles = (
     themes: ThemeRuntimeThemes,
     input: ApplyThemeRuntimeSelectionInput,
@@ -298,6 +318,9 @@ const applyThemesToUnistyles = (
     const visualTheme = resolveThemeRuntimeVisualTheme(input.themePreference, systemTheme);
 
     if (platform === 'web') {
+        if (!input.unistylesRuntime && UnistylesRuntime.themeName !== visualTheme) {
+            paintWebThemeWithoutHoverFade();
+        }
         // The sheet owner parses before attachment and retains last-good on failure.
         applyThemeStylesheet(readRuntimeCss(input, visualTheme), visualTheme);
     }

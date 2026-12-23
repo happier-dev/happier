@@ -9,7 +9,11 @@ export type ArtifactAccessCapabilities = Readonly<{
 }>;
 
 /** Access omitted by retained legacy artifacts keeps their existing owner/edit/manage capabilities. */
-export function readArtifactAccessCapabilities(access: DecryptedArtifact['access']): ArtifactAccessCapabilities {
+export function readArtifactAccessCapabilities(artifact: Readonly<Pick<DecryptedArtifact, 'access' | 'owner' | 'canManageGrants' | 'canDelete'>> | null | undefined): ArtifactAccessCapabilities {
+    const access = artifact?.access;
+    // The Home states these rights for a Team-owned Artifact, which nobody owns personally.
+    if (artifact?.owner?.kind === 'team') return { isOwner: false, canEdit: access === 'edit' || access === 'admin',
+        canManage: artifact.canDelete === true, canShare: artifact.canManageGrants === true };
     return {
         isOwner: access === undefined || access === 'owner',
         canEdit: access === undefined || access === 'owner' || access === 'edit' || access === 'admin',

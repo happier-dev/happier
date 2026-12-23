@@ -45,4 +45,23 @@ describe('same-Session Agent continuation Actions', () => {
       { machineId: 'unrelated-machine' }, { causalPermissionAuthority: { admittedPermissionCeiling: 'yolo' } },
     ]) expect(transition?.inputSchema.safeParse({ ...input, ...authority }).success).toBe(false);
   });
+
+  it('reads single and batched inspections without switch approval while retaining the declared authority', () => {
+    const inspection = listActionSpecs().find(row => row.id === 'session.continuation.inspect');
+    expect(inspection).toBeDefined();
+    if (!inspection) return;
+    expect(inspection.requiredAuthority).toBe('account_automation');
+    expect(resolveActionApprovalRouting({ actionId: inspection.id, spec: inspection,
+      context: { surface: 'agent', authority: 'account_automation' },
+    }).required).toBe(false);
+    const target = { v: 1, agentId: 'codex' };
+    expect(inspection.inputSchema.safeParse({ sessionId: 's', selection: target }).success).toBe(true);
+    expect(inspection.inputSchema.safeParse({ sessionId: 's', selections: [target] }).success).toBe(true);
+    expect(inspection.inputSchema.safeParse({ sessionId: 's', selections: [] }).success).toBe(false);
+    expect(inspection.inputSchema.safeParse({ sessionId: 's', selection: target, selections: [target] }).success).toBe(false);
+    expect(inspection.outputSchema.safeParse({ status: 'batch', inspections: [
+      { status: 'answered', inspection: { type: 'unavailable', reason: 'target_unavailable' } },
+      { status: 'indeterminate' },
+    ] }).success).toBe(true);
+  });
 });

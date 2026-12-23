@@ -1,11 +1,17 @@
 import type { MachineProvisionerOptionsResultV1, MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachinePresetV1Schema, type ManagedMachinePresetV1, type ManagedMachinePresetUpdateInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedMachinePresetContentV1Schema, sealManagedMachinePresetContentV1,
-    type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    type ManagedMachinePresetContentSealParamsV1, type ManagedMachinePresetContentV1,
+    type ManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerAccessV1Schema, type ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createMachineFixture } from './machineFixtures';
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { Encryption } from '@/sync/encryption/encryption';
 import { PluginPortableReleaseManifestV1Schema, PluginAccountAvailabilityIntentReadResponseV1Schema,
     readDeclaredPackageAssetsV1, type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -13,6 +19,50 @@ import { rehydrateCanonicalProtocolComposableSchema } from '@happier-dev/protoco
 import { defineMachineProvisionerPreparationSchemas, defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema,
     MachineProvisionerOptionsResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema,
     MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+
+/** Projects the signed recipient the fixture Home already publishes, using the local Account's actual classical key. */
+export function createManagedPresetRecipientCensusFixture(input: Readonly<{
+    accountId: string;
+    contentPublicKey: Uint8Array;
+    currentness: Pick<AccountEncryptionCurrentnessResponse, 'recipientEd25519Pk' | 'signedXWingRecipient'>;
+}>) {
+    const { accountId, contentPublicKey, currentness } = input;
+    return SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+        envelopeStatus: 'missing',
+        readiness: { status: 'available', contentPublicKey: encodeBase64(contentPublicKey, 'base64'),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) },
+        recipientEd25519Pk: currentness.recipientEd25519Pk,
+        signedXWingRecipient: currentness.signedXWingRecipient,
+    });
+}
+
+/** Use the production author with the Home and local device that own the fixture preset. */
+export async function sealManagedPresetForFixtureAccount(input: Readonly<{
+    homeId: string;
+    accountId: string;
+    encryption: Encryption;
+    preset: Omit<Extract<ManagedMachinePresetContentSealParamsV1, { mode: 'e2ee' }>, 'mode' | 'homeId' | 'actor'>;
+}>) {
+    return await sealManagedMachinePresetContentV1({ ...input.preset, mode: 'e2ee', homeId: input.homeId,
+        actor: { accountId: input.accountId, readXWingPublicKey: () => input.encryption.readOwnAccountXWingPublicKey() } });
+}
+
+/** Borrow the fixture resource key through the same purpose-scoped opener as Action custody. */
+export async function withManagedPresetFixtureDataKey<T>(input: Readonly<{
+    serverId: string;
+    accountId: string;
+    encryption: Encryption;
+    projection: ManagedMachinePresetRecipientProjectionV1;
+}>, use: (dataKey: Uint8Array) => T | Promise<T>): Promise<T> {
+    const envelope = input.projection.recipientEnvelope;
+    const key = envelope && await input.encryption.decryptEncryptionKey(envelope.encryptedDataKey, {
+        serverId: input.serverId, accountId: input.accountId, dataKeyPurpose: 'machine-preset', workClass: 'interactive',
+    });
+    if (!key) throw new Error('Expected the fixture Account to open its managed preset key');
+    try { return await use(key); }
+    finally { key.fill(0); }
+}
 
 /** Account preset editors consume portable declarations, not a controller's live catalog. */
 export function createMachineProvisionerEditorManifestFixture(input: Readonly<{

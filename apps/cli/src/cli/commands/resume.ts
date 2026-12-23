@@ -1,11 +1,10 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { RESUME_USAGE, printResumeHelp } from './resumeHelp';
-import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { errorFrame, fail, neutral, warn } from '@happier-dev/cli-common/output';
 
-import { hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
 import { requireCatalogEntry } from '@/agent/catalog/registry';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -14,6 +13,7 @@ import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/se
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import {
   readSessionRowsPredecessorHistory,
+  RETIRED_SESSION_KEY_REASON,
   resolveSessionEncryptionContextFromCredentials,
   tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -41,7 +41,7 @@ import {
 } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
-import { buildCliSessionRowModel, RETIRED_SESSION_KEY_REASON } from '@/cli/output/session/buildCliSessionRowModel';
+import { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/configured/handleCatalogCliCommand';
 import { buildContinueSelectionModel } from './resumeInteractiveSelection';
 import { handleAttachCommand } from './attach';
@@ -51,7 +51,7 @@ import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHos
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { argvBeforeOptionTerminator, hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
-import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
@@ -278,11 +278,8 @@ export async function handleResumeCommand(
     });
     const retiredKey = !rowModel.vendorResume.eligible && rowModel.vendorResume.reasonCode === 'session_key_retired';
     if (background) {
-      if (!sessionMetadata) {
-        throw new Error('Failed to read session metadata needed to resume in the background.');
-      }
       if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
-      return { kind: 'background' as const, rawSession, metadata: sessionMetadata };
+      return { kind: 'background' as const, rawSession };
     }
 
     if (rowModel.archivedAt !== null) {
@@ -301,7 +298,7 @@ export async function handleResumeCommand(
     const resumeInInheritedHerdrPane = inheritedHerdrMatchesSavedPane
       && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
     let openRestorationCandidate = false;
-    if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
+    if (!retiredKey && rowModel.active !== true && !resumeInInheritedHerdrPane) {
       const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
         credentials, rawSession, accountEncryptionMode,
         currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(),
@@ -352,16 +349,11 @@ export async function handleResumeCommand(
   const { rawSession } = plan;
 
   if (plan.kind === 'background') {
-    const result = await requestInactiveSessionResume({
-      credentials,
-      sessionId: rawSession.id,
-      requestId: randomUUID(),
-      rawSession,
-      metadata: plan.metadata,
-      waitForReady: true,
-      executionAuthority: hasStoredSessionCredentialProvenance(credentials) ? 'present_user' : 'account_automation',
-    });
-    if (!result.ok) throw Object.assign(new Error(result.message), result);
+    // The Session's own Machine reopens it, also when it belongs to someone else: the Action carries this person's authority there.
+    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
+    const result = normalizeActionExecuteResult(await createCliActionExecutorFromCredentials({ credentials, externalActionClient: true })
+      .execute('session.open', { sessionId: rawSession.id, intent: 'resume' }, { surface: 'cli', defaultSessionId: null }));
+    if (!result.ok) throw new Error(formatCliActionFailureText(result.errorMessage ?? result.errorCode, result, { actionId: 'session.open' }));
     console.log(`Session is running in the background: ${rawSession.id}`);
     return;
   }

@@ -24,7 +24,7 @@ export type ScheduledWorkflowRowsRead = Readonly<{
 
 /**
  * The scheduled rows of one read. Its host owns the load state and recovery, so
- * Session Habits presents a failure exactly once.
+ * Session Automations presents a failure exactly once.
  */
 export const ScheduledWorkflowRows = React.memo(function ScheduledWorkflowRows(props: Readonly<{
     read: ScheduledWorkflowRowsRead; sessionId: string;

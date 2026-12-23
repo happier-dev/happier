@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 
+import { resolveHappierTreeConnector } from '../collection/treeConnector.js';
 import { WorkMapItem } from './WorkMapItem.js';
 import { createMapSelection } from './mapSelection.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
@@ -219,21 +220,15 @@ const LANE_GAP = 8;
 /** The width of the dashed rule and its word between two alternatives. */
 const ALTERNATIVE_RULE_WIDTH = 20;
 const CARD_BORDER_WIDTH = 1;
-/** Where a connector turns a corner (a rail into its last tick, a bus into its last lane) it bends, never kinks. */
-const ELBOW_RADIUS = 6;
 /** A header or lane caption's glyph slot, at least; an ordinal before the glyph widens it. */
 const GLYPH_MIN_WIDTH = 18;
 
 const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 
 /** The node and connector styles one density draws with, from the Work theme. */
-function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]): WorkMapStyles {
+function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
-  const hairline = StyleSheet.hairlineWidth;
-  const connector: ViewStyle = { position: 'absolute', backgroundColor: theme.colors.border };
-  // A corner is one bordered box, so the turn is a rounded hairline rather than two lines meeting.
-  const elbow: ViewStyle = { position: 'absolute', borderColor: theme.colors.border };
-  const elbowRadius = Math.min(ELBOW_RADIUS, g.connectorGap);
+  const { stroke: hairline, line: connector, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border, g.connectorGap);
   return StyleSheet.create({
     container: { gap: g.stepGap },
     item: { gap: g.itemGap, minWidth: 0 },
@@ -360,18 +355,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
   });
 }
 
-export type WorkMapStyles = Record<
-  | 'container' | 'item' | 'card' | 'headerRow' | 'headerRowDetailed' | 'laneCaption' | 'frame'
-  | 'mark' | 'glyph' | 'copy' | 'labelEditorRow' | 'rowWrap' | 'subtitle' | 'secondLine' | 'secondLineFact' | 'stackedStatus'
-  | 'cardControls' | 'cardWithControls' | 'controlledRow' | 'controlledRowPress'
-  | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'rowDecorated' | 'cardMuted'
-  | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
-  | 'tick' | 'laneStack' | 'spine' | 'lanes' | 'lane' | 'leadStub' | 'bus' | 'laneStub'
-  | 'lanesJoined' | 'laneJoinRail' | 'laneJoinRailLine' | 'laneJoinRailLineLast' | 'joinBus' | 'join' | 'joinRail'
-  | 'joinStacked' | 'alternativeRule' | 'alternativeDash' | 'alternativeStacked'
-  | 'slot' | 'slotTrailing' | 'slotTrailingSpine',
-  ViewStyle
->;
+export type WorkMapStyles = ReturnType<typeof createWorkMapStyles>;
 
 export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
   const { testIDPrefix } = props;
@@ -797,7 +781,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
           presentation,
           rowWidth: frameWidth - 2 * S.besidePadding,
           frameStyle: [styles.frame, spineStyles.besideFrame, presentation.failurePath === true ? spineStyles.failureFrame : null],
-          ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.foreground } : {}),
+          ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
           // Its heading leads straight into its first step (lab `.wc-grp.err`): the place to add is after each.
           children: renderSpineColumn(node.nodeId, formatHappierWorkMapNodeName(node), node.childNodeIds,
             spineMeasure!.column(node.childNodeIds), slotsFor(node, presentation), { trail: SPINE_TRAIL }),
@@ -914,7 +898,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         presentation,
         rowWidth: extent.l + extent.r - 2 * S.framePadding,
         frameStyle: [styles.frame, spineStyles.frame, presentation.failurePath === true ? spineStyles.failureFrame : null],
-        ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.foreground } : {}),
+        ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
         // A step's frame (a loop) holds a place before its first step; what runs after the run leads straight in.
         children: renderSpineColumn(node.nodeId, label, node.childNodeIds,
           { l: extent.l - S.framePadding, r: extent.r - S.framePadding }, slotsFor(node, presentation),

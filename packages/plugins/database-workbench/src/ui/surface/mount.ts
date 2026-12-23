@@ -3,7 +3,7 @@ import {
     type DatabaseDescriptorV1,
     type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
@@ -22,13 +22,9 @@ import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
 import { holdOneTimeConnection } from './oneTimeConnection.js';
 import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
+import { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
 
-/**
- * One display window of rows or relations. Paging continues past it through the producer's
- * continuation; this sizes a screenful of work, it never cuts what the person can reach.
- */
-export const WORKBENCH_DISPLAY_PAGE_ROWS = 50;
-
+export { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
 export { readWorkbenchLaunchInput, type WorkbenchLaunchInput } from './launch.js';
 
 export function databaseTargetKey(descriptor: DatabaseDescriptorV1): string {
@@ -103,12 +99,13 @@ export function useWorkbenchMount(
 }
 
 type LinkedWorkbenchFailure = { status: 'unavailable'; error: unknown };
-type LinkedWorkbenchReady = { status: 'ready'; descriptor: DatabaseDescriptorV1; client: WorkbenchClient };
+type LinkedWorkbenchReady = { status: 'ready'; descriptor: DatabaseDescriptorV1; error?: unknown };
 
 type LinkedWorkbench =
   | { status: 'loading' }
   | (LinkedWorkbenchFailure & { retry(): void })
-  | LinkedWorkbenchReady;
+  | (LinkedWorkbenchReady & { client: WorkbenchClient; retry(): void; reopening: boolean;
+    openedAttempt?: number; refusal?: PluginError });
 
 export function useLinkedWorkbench(
   context: RenderContext, target: DatabaseTargetV1, display: WorkbenchTargetDisplay | undefined, pageLocation = true,
@@ -117,25 +114,13 @@ export function useLinkedWorkbench(
   const targetKey = workbenchTargetKey(target);
   const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
   const sharedScope = usePluginUiEphemeralSharedScope();
-  // A one-time address stays in client memory for as long as this page holds it; closing or reloading the page ends it.
-  const oneTime = React.useRef<ReturnType<typeof holdOneTimeConnection>>(null);
   const oneTimeTarget = isOneTimeConnectionTarget(target);
-  React.useEffect(() => {
-    if (!oneTimeTarget) return;
-    const held = holdOneTimeConnection(sharedScope, target);
-    oneTime.current = held;
-    return () => {
-      held?.release();
-      if (oneTime.current === held) oneTime.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sharedScope, targetKey, oneTimeTarget]);
   // The target key keeps the same mounted reads when only the relation or host readiness changes.
-  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display,
-    ...(oneTimeTarget ? { oneTimeConnection: () => oneTime.current?.read() } : {}) }),
+  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [hostApi, targetKey, pageLocation]);
   React.useEffect(() => () => client.dispose(), [client]);
+  const refusal = React.useSyncExternalStore(client.subscribePageReadRefusal, client.pageReadRefusal, client.pageReadRefusal);
   const [attempt, setAttempt] = React.useState(0);
   const retry = React.useCallback(() => setAttempt(current => current + 1), []);
   const [settled, setSettled] = React.useState<{
@@ -145,33 +130,45 @@ export function useLinkedWorkbench(
     result: LinkedWorkbenchFailure | LinkedWorkbenchReady;
   }>();
   const current = settled?.client === client ? settled : undefined;
-  const mounted = current?.result.status === 'ready';
+  const mounted = current?.result.status === 'ready' ? current.result : undefined;
+  const reopening = mounted !== undefined && current?.attempt !== attempt;
   const connection = React.useRef({ client, ready, pending, revision });
   React.useLayoutEffect(() => {
     const previous = connection.current;
     connection.current = { client, ready, pending, revision };
-    if (mounted && previous.client === client && (previous.ready !== ready || previous.pending !== pending || previous.revision !== revision)) {
+    if (mounted && !refusal && !mounted.error && previous.client === client
+      && (previous.ready !== ready || previous.pending !== pending || previous.revision !== revision)) {
       // A transport subscription can die with the Machine. Release it without replacing the mounted read models.
       client.releaseReadDemand?.(target);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, mounted, ready, pending, revision]);
+  }, [client, mounted, refusal, ready, pending, revision]);
   React.useEffect(() => {
-    if (pending || mounted) return;
+    if (pending || (mounted && !reopening)) return;
     client.releaseReadDemand?.(target);
     const request = new AbortController();
     const settle = (result: LinkedWorkbenchFailure | LinkedWorkbenchReady) => {
       if (!request.signal.aborted) setSettled({ client, attempt, revision, result });
     };
-    void client.describe(target, request.signal).then(
-      ({ descriptor }) => settle({ status: 'ready', descriptor, client }),
-      error => settle({ status: 'unavailable', error }),
-    );
+    const handoff = oneTimeTarget ? holdOneTimeConnection(sharedScope, target) : null;
+    const describe = oneTimeTarget
+      ? handoff?.hasCredential()
+        ? client.connectOnce(target, handoff.take, request.signal)
+        : Promise.reject(new PluginError({ code: 'database_target_unavailable' }))
+      : client.describe(target, request.signal).then(result => result.descriptor);
+    void describe.then(descriptor => {
+      handoff?.settle({});
+      settle({ status: 'ready', descriptor });
+    }, error => {
+      if (!request.signal.aborted) handoff?.settle({ error });
+      settle(mounted ? { ...mounted, error } : { status: 'unavailable', error });
+    }).finally(() => handoff?.release());
     return () => request.abort();
     // The client is already scoped to this target's canonical key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, attempt, pending, revision, mounted]);
-  if (current?.result.status === 'ready') return current.result;
+  }, [client, attempt, pending, revision, mounted, reopening, oneTimeTarget, sharedScope]);
+  if (current?.result.status === 'ready') return { ...current.result, refusal,
+    client, retry, reopening, openedAttempt: current.result.error === undefined ? current.attempt : undefined };
   if (pending || current?.attempt !== attempt || current.revision !== revision) return { status: 'loading' };
   return { ...current.result, retry };
 }

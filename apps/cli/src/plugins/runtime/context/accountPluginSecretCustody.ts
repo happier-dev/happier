@@ -58,6 +58,12 @@ type AccountSettingsMutationOwner = Readonly<{
      * without it cannot admit shared material and custody fails closed.
      */
     admitSharedSecretForOperation?(input: Readonly<{ ref: string; expectedScopeKey: string }>): Promise<void>;
+    /** Batched admission of shared Saved Secrets in a single Home catalog read. */
+    admitSharedSecretsForOperation?(input: Readonly<{
+        references: readonly Readonly<{ ref: string }>[];
+        expectedScopeKey: string;
+        signal?: AbortSignal;
+    }>): Promise<void>;
     /** Reads the authoritative Account document after a submitted write lost its response. */
     rereadAfterAmbiguousWrite?(input?: Readonly<{
         expectedLifetimeToken?: number;
@@ -184,13 +190,7 @@ function savedSecretName(pluginId: string, secretId: string): string {
     return value.length <= 100 ? value : value.slice(0, 100);
 }
 
-/**
- * Account plugin bindings point to the protocol-owned SavedSecret record
- * for precisely `(pluginId, secretId)`. Material belongs to resource custody;
- * the Protocol owner changes references through the Account Settings CAS.
- * Cleanup runs through the resource owner's live reference census after that CAS.
- */
-export function createAccountPluginSecretCustodyRouter(params: Readonly<{
+type AccountPluginSecretCustodyOptions = Readonly<{
     operationContext?: SavedSecretOperationContextV1;
     secretSources?: TargetSecretSourcesV1;
     owner?: AccountSettingsMutationOwner;
@@ -207,8 +207,10 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         delete(input: Readonly<{ ref: string; assertCurrent(): void }>): Promise<void>;
         readCensus?(assertCurrent: () => void, references: readonly string[]): Promise<NonNullable<Parameters<typeof listUnreferencedPluginCreatedSecretResources>[2]>>;
     }>;
-}> = {}): Readonly<{
-    resolve: PluginSecretCustodyResolver;
+}>;
+
+type BoundAccountPluginSecretCustody = Readonly<{
+    bindDeclaredCustody: PluginSecretCustodyResolver;
     /** Host-only exact-resource reads; the same custody backs declared secrets.get. */
     bindReadCustody(input: Readonly<{ signal: AbortSignal; isCurrent(): boolean }>): AccountPluginSecretReadCustody | null;
     /**
@@ -229,7 +231,27 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         expectedRevision?: string;
         assertCurrent?: () => void;
     }>): Promise<Readonly<{ revision: string }>>;
-}> {
+}>;
+
+/**
+ * Account plugin bindings point to the protocol-owned SavedSecret record
+ * for precisely `(pluginId, secretId)`. Material belongs to resource custody;
+ * the Protocol owner changes references through the Account Settings CAS.
+ * Cleanup runs through the resource owner's live reference census after that CAS.
+ */
+export function createAccountPluginSecretCustodyRouter(params: AccountPluginSecretCustodyOptions = {}) {
+    const { bindDeclaredCustody, ...administration } = bindAccountCustodyScope(params);
+    const resolve: PluginSecretCustodyResolver = ({ operationContext, ...input }) => {
+        if (input.declaration.custody !== 'account') return null;
+        const bind = operationContext && operationContext !== params.operationContext
+            ? bindAccountCustodyScope({ operationContext }).bindDeclaredCustody
+            : bindDeclaredCustody;
+        return bind(input);
+    };
+    return Object.freeze({ resolve, ...administration });
+}
+
+function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): BoundAccountPluginSecretCustody {
     const readCredentials = params.readCredentials ?? (params.operationContext
         ? async () => params.operationContext!.credentials : readStoredCredentials);
     const readBoundSnapshot = (): AccountSecretSnapshot | null => {
@@ -240,14 +262,27 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
             ? snapshot
             : null;
     };
+    const admitSharedSecretsForOperation = async (input: Readonly<{
+        references: readonly Readonly<{ ref: string }>[];
+        expectedScopeKey: string;
+        signal?: AbortSignal;
+    }>) => {
+        if (input.references.length === 0) return;
+        await refreshSavedSecretCatalogForOperation({
+            expectedScopeKey: input.expectedScopeKey,
+            references: input.references.map(reference => ({ ref: reference.ref })),
+            ...(input.signal ? { signal: input.signal } : {}),
+            ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+        });
+    };
     const owner: AccountSettingsMutationOwner = params.owner ?? Object.freeze({
         readSnapshot: readBoundSnapshot,
         ...(!params.operationContext ? { readLifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken } : {}),
+        admitSharedSecretsForOperation,
         async admitSharedSecretForOperation(input: Readonly<{ ref: string; expectedScopeKey: string }>) {
-            await refreshSavedSecretCatalogForOperation({
-                expectedScopeKey: input.expectedScopeKey,
+            await admitSharedSecretsForOperation({
                 references: [{ ref: input.ref }],
-                ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+                expectedScopeKey: input.expectedScopeKey,
             });
         },
         async updateOnce(input): Promise<AccountSettingsMutationResult> {
@@ -574,14 +609,21 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         });
     }
 
-    const resolve: PluginSecretCustodyResolver = ({ pluginId, declaration, signal }) => {
-        if (declaration.custody !== 'account') return null;
+    const bindDeclaredCustody: PluginSecretCustodyResolver = ({ pluginId, signal }) => {
         const boundReader = bindAccountSnapshotReader();
         if (!boundReader) return null;
         const requireBoundAccountSnapshot = () => { signal?.throwIfAborted(); return boundReader(); };
         const admitBoundSharedReferences: Parameters<typeof createAccountPluginSecretReadCustody>[0]['admitSharedReferences'] = async input => {
             // Binding reads retain their existing legacy-import preparation;
             // that wrapper delegates admission to the same resource read owner.
+            if (owner.admitSharedSecretsForOperation) {
+                await owner.admitSharedSecretsForOperation({
+                    references: input.references.map(reference => ({ ref: reference.ref })),
+                    expectedScopeKey: input.expectedScopeKey,
+                    ...(input.signal ? { signal: input.signal } : {}),
+                });
+                return;
+            }
             if (!owner.admitSharedSecretForOperation) throw new Error('saved_secret_admission_unavailable');
             for (const reference of input.references) {
                 await owner.admitSharedSecretForOperation({ ref: reference.ref, expectedScopeKey: input.expectedScopeKey });
@@ -792,10 +834,16 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
 
         assertCurrent();
         if (parseSavedSecretRefV1(input.savedSecretId).kind === 'shared_resource') {
-            if (!owner.admitSharedSecretForOperation) {
+            if (owner.admitSharedSecretsForOperation) {
+                await owner.admitSharedSecretsForOperation({
+                    references: [{ ref: input.savedSecretId }],
+                    expectedScopeKey: snapshot.scopeKey ?? '',
+                });
+            } else if (owner.admitSharedSecretForOperation) {
+                await owner.admitSharedSecretForOperation({ ref: input.savedSecretId, expectedScopeKey: snapshot.scopeKey ?? '' });
+            } else {
                 throw custodyError('plugin_secret_custody_unavailable', 'Saved Secret admission is unavailable');
             }
-            await owner.admitSharedSecretForOperation({ ref: input.savedSecretId, expectedScopeKey: snapshot.scopeKey ?? '' });
             assertCurrent();
             snapshot = requireSnapshot();
         }
@@ -889,7 +937,7 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         return Object.freeze({ revision: stateForSettledMutation(after, target, assertCurrent).revision });
     }
 
-    return Object.freeze({ resolve, bindExisting, unbind,
+    return Object.freeze({ bindDeclaredCustody, bindExisting, unbind,
         bindReadCustody(input: Readonly<{ signal: AbortSignal; isCurrent(): boolean }>) {
             const reader = bindAccountSnapshotReader();
             if (!reader) return null;

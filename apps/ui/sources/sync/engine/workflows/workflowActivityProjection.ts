@@ -1,4 +1,4 @@
-import { retainIfEqual, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { projectWorkflowActivityRunFact, workflowActivityRunEventKey, type WorkflowActivityLiveBatch, type WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { socketApplyFrame, type SocketApplyFrameScheduler } from '../sessions/socketApplyFrame';
@@ -59,7 +59,8 @@ export function createWorkflowActivityProjection(
             ordered.splice(start, 0, row.key);
         }
         const previousKeys = keys;
-        if (ordered) keys = retainKeyedRows(keys, ordered, key => key);
+        // The date groups also consume timestamp moves within the same key order.
+        if (ordered) keys = Object.freeze(ordered);
         // Every callback sees the complete frame, including any changed ordering.
         for (const row of changed) {
             const listeners = rowListeners.get(row.key);

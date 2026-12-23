@@ -96,6 +96,22 @@ describe('Session creation fork files', () => {
     expect(SessionSpawnNewResultV1Schema.parse({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }))
       .not.toHaveProperty('sessionId');
   });
+  it('returns a committed Home Cloud Start without inventing a daemon target', () => {
+    const homeResult = {
+      type: 'success',
+      disposition: 'created',
+      sessionId: 'session-cloud',
+      executionTarget: { kind: 'home', homeId: 'srv_home' },
+      organizationPlacement: { sectionId: null, tagIds: [] },
+      initialInput: { status: 'accepted', localId: 'home-input' },
+    };
+    expect(SessionSpawnNewResultV1Schema.safeParse(homeResult).success).toBe(false);
+    expect(SessionSpawnNewActionResultV1Schema.safeParse({
+      ...homeResult, executionTarget: { ...homeResult.executionTarget, machineId: 'other-machine' },
+    }).success).toBe(false);
+    expect(SessionSpawnNewActionResultV1Schema.safeParse(homeResult)).toEqual({ success: true, data: homeResult });
+  });
+
   it('projects the public Action section vocabulary and restores the internal placement', () => {
     const internal = SessionSpawnNewResultV1Schema.parse({
       type: 'success', disposition: 'created', sessionId: 'session-1',
@@ -214,7 +230,7 @@ describe('Session creation Provider recovery', () => {
     expect(SessionSpawnNewResultV1Schema.safeParse(result)).toMatchObject({ success: true, data: result });
     expect(SessionSpawnNewActionResultV1Schema.safeParse(result)).toMatchObject({ success: true, data: result });
     expect(settleActionOutput('session.spawn_new', completeSpawnActionResult(result)))
-      .toMatchObject({ ok: true, result });
+      .toMatchObject({ ok: false, errorCode: 'spawn_failed', details: result });
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, retryable: true }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, code: 'machine_offline' }).success).toBe(false);
     expect(SessionSpawnNewResultV1Schema.safeParse({ ...result, providerError: { ...providerError, token: 'secret' } }).success).toBe(false);

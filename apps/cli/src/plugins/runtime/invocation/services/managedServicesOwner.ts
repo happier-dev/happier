@@ -1,5 +1,6 @@
 import { classifyManagedProviderRequestOutage, proveManagedProviderRequestBinding } from './managedProviderRequestOutage';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
+import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import { resolveProjectManagedService } from './projectServiceResolution';
 import { createProjectServiceRecoveryStore } from './projectServiceRecoveryStore';
@@ -337,7 +338,6 @@ const LAUNCH_LISTENERS_LOST_DIAGNOSTICS = Object.freeze([Object.freeze({
     message: 'Happier restarted since this service was started with capture. Captured calls may fail until you restart it.',
 })]);
 const SECRET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
-const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const HTTP_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/u;
 const MANAGED_SERVICE_REQUEST_METHODS = new Set([
@@ -632,7 +632,7 @@ function assertCanonicalName(
         || value.length < 1
         || value !== value.trim()
         || (kind === 'environment'
-            && !ENVIRONMENT_KEY_PATTERN.test(value))
+            && !isValidProcessEnvKey(value))
         || (kind === 'header'
             && !HTTP_HEADER_NAME_PATTERN.test(value))
     ) {
@@ -1038,7 +1038,7 @@ function validateClientAccess(
         || access.injectPasswordEnvironmentKey.length > 128
         || access.injectPasswordEnvironmentKey
             !== access.injectPasswordEnvironmentKey.trim()
-        || !ENVIRONMENT_KEY_PATTERN.test(
+        || !isValidProcessEnvKey(
             access.injectPasswordEnvironmentKey,
         )
     ) {
@@ -3029,6 +3029,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     /** Exact original generation only, including an observation still establishing. */
     readEnvironmentServiceLogRedactionLease(serverId: string, identity: MachineServiceIdentityV1,
         generation: Readonly<{ deploymentId: string; containerIds: readonly string[] }>): ReturnType<NonNullable<ProjectBuiltinNativeLifecycle['readLogRedactionLease']>>;
+    /** One inventory pass, carrying exact mounted custody through settlement. */
+    resolveMachineServiceTarget(target: Readonly<{ serverId: string; machineId: string; serviceId: string; logs?: boolean }>):
+        Promise<Readonly<{ handle: ProjectManagedServiceHandle | MachineManagedServiceHandle; isMounted(): boolean }> | null>;
     resolveProjectServiceDeclaration(targetId: string): ProjectManagedServiceHandle | null;
     listProjectServices(): readonly ProjectManagedServiceHandle[];
     listProjectServices(options: Readonly<{ requireComplete: true; workspaceRoot?: string }>): Promise<readonly ProjectManagedServiceHandle[]>;
@@ -5283,6 +5286,20 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         resolveNativeService,
         resolveProjectService(target: Extract<LocalServiceActionTargetV1, { kind: 'managed_service' }>) {
             return resolveProjectManagedService(target, listProjectServices());
+        },
+        async resolveMachineServiceTarget(target) {
+            for (const entry of semanticEntries.values()) {
+                if (!isManagedServiceSemanticEntry(entry) || (entry.authority !== 'project' && entry.authority !== 'machine')) continue;
+                const handle = entry.authority === 'project' ? entry.project.handle : entry.machine.handle;
+                if (!handle || handle.serviceId !== target.serviceId || (handle.kind === 'workspace' && !target.logs)) continue;
+                const placement = handle.kind === 'workspace' ? handle.workspace : handle;
+                if (handle.kind !== 'workspace' && (placement.machineId !== target.machineId
+                    || !await isServerProfileHomeIdentity(target.serverId, placement.serverId)
+                    || !handle.isCurrent() || handle.retirementSignal.aborted)) continue;
+                return { handle, isMounted: () => semanticEntries.get(entry.effectiveOwnerKey) === entry
+                    && serviceRowHandle(entry) === handle };
+            }
+            return null;
         },
         resolveProjectServiceDeclaration(targetId: string) {
             return listProjectServices().find(handle => handle.kind === 'workspace' && handle.serviceId === targetId) ?? null;

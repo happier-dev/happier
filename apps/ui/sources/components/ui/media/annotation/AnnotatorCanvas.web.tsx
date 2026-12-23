@@ -77,12 +77,12 @@ const newMarkId = () =>
  * pointer move costs no React render (S1). The browser hit-tests hover, so nothing runs per move with
  * Select either.
  */
-export function AnnotatorCanvas(
-  props: Readonly<{ annotator: ImageAnnotator }>,
-) {
+export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
   const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
   const { annotator } = props;
+  const guidance = props.guidance;
+  const guidanceNumbers = React.useMemo(() => guidance ? stepNumbers(guidance) : null, [guidance]);
   const { width, height } = annotator.source;
   const scale = annotator.source.scale;
   const svgRef = React.useRef<SVGSVGElement | null>(null);
@@ -761,6 +761,12 @@ export function AnnotatorCanvas(
             />
           ),
         )}
+        {guidance ? <g pointerEvents="none">
+          {guidance.marks.map(mark => mark.kind === 'blur'
+            ? <BlurPreview key={mark.id} mark={mark} source={annotator.source} wash={theme.colors.surface.base}
+                outline={theme.colors.border.focus} scale={scale} fadeMs={0} />
+            : <MarkShape key={mark.id} mark={mark} scale={scale} stepNumber={guidanceNumbers?.[mark.id] ?? 1} selectable={false} />)}
+        </g> : null}
         {selected && !editing ? (
           <SelectionOutline
             mark={selected}

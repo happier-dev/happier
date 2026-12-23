@@ -101,7 +101,9 @@ it('toggles a Copilot hook file at the worktree root from a nested Session', asy
     ` });
     const signal = new AbortController().signal;
     const sessionId = 'happier-session';
-    const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd }, {
+    const session = await createPublicAcpSession({ kind: 'create', sessionId, cwd,
+      launchEnvironment: { values: { COPILOT_HOME: join(directory, 'account') }, unset: [] },
+    }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'copilot' } },
       definition: COPILOT_ACP_RUNTIME_DEFINITION,
     }, {

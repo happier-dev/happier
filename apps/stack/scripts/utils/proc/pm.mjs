@@ -522,7 +522,7 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
 }
 
 export async function ensureUiPostinstallOutputs(componentDir, installDir, {
-  quiet = false, env: envIn, pm: pmIn, force = false, signal, useContainingProcessGroup = false,
+  quiet = false, env: envIn, pm: pmIn, force = false, signal, useContainingProcessGroup = false, ownsCapacity = false,
 } = {}) {
   let env = envIn ?? process.env;
   let pm = pmIn;
@@ -539,7 +539,7 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       : { signal, ownedProcessGroup: Boolean(signal) }),
   });
   await prepareUiPostinstallOutputs(componentDir, installDir, {
-    quiet, force, env, signal,
+    quiet, force, env, signal, ownsCapacity,
     runPostinstall: async (postinstallEnv, signal) => {
       await prepare();
       if (pm.name === 'pnpm') {

@@ -1,4 +1,3 @@
-import { hasFinishedPrismaMigration } from "@/migrations/readPrismaMigrationLedger";
 import type { Prisma } from "@prisma/client";
 
 import {
@@ -18,7 +17,6 @@ import {
     type SessionSystemRecordBackfillOperatorResult,
     type SessionSystemRecordBackfillPageResult,
 } from "./sessionSystemRecordBackfillOperator";
-import { SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION } from "./sessionSystemRecordMigrationDeployment";
 
 type SessionSystemRecordMaintenanceProvider = DbProvider;
 type SessionSystemRecordMaintenanceClient = Pick<
@@ -136,11 +134,4 @@ export async function runSessionSystemRecordFinalContractBackfill(params: Readon
         );
     }
     return result;
-}
-
-export function hasSessionSystemRecordContractMigration(params: Readonly<{
-    provider: DbProvider;
-    databaseUrl?: string;
-}>): Promise<boolean> {
-    return hasFinishedPrismaMigration({ ...params, migrationName: SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION });
 }

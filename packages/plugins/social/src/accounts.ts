@@ -1,17 +1,20 @@
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import {
     buildOAuthAuthorizationCodeForm, buildOAuthAuthorizationCodeUrl, requestOAuthEndpoint,
     type ConnectedAccountAuthCompletionResult, type ConnectedAccountHealthResult, type ConnectedAccountReadContext,
     type ConnectedAccountRuntime, type ConnectedAccountMutationContext,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { BSKY_DEFAULT_SERVICE, BlueskySessions, type BlueskyLogin } from './providers/bluesky.js';
+import { BlueskySessions, type BlueskyLogin } from './providers/blueskySession.js';
 import { asObject, field, jsonBody, list, request, refusal, type Identity, type Transport } from './providers/contract.js';
 import { linkedInIdentity } from './providers/linkedin.js';
-import { X_API, xIdentity } from './providers/x.js';
+import { X_API, xIdentity } from './providers/xIdentity.js';
 import { devtoIdentity } from './providers/devto.js';
-import { mastodonIdentity } from './providers/mastodon.js';
-import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH, META_GRAPH_VERSION, THREADS_GRAPH } from './providers/meta.js';
-import { nativeProviders, type NativeSocialProvider } from './providerRegistry.js';
+import { mastodonIdentity } from './providers/mastodonIdentity.js';
+import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH, META_GRAPH_VERSION, THREADS_GRAPH } from './providers/metaGraph.js';
+import { BSKY_DEFAULT_SERVICE, nativeProviders, type NativeSocialProvider } from './providerRegistry.js';
 
 export const SOCIAL_GRANT_KEY = 'HAPPIER_SOCIAL_GRANT';
 type OAuthGrant = Awaited<ReturnType<typeof retainedGrant>>;
@@ -155,7 +158,7 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
         try {
             if (provider === 'x') {
                 form.delete('client_id');
-                const basic = Buffer.from(clientId + ':' + clientSecret).toString('base64');
+                const basic = encodeBase64(new TextEncoder().encode(clientId + ':' + clientSecret));
                 response = await io.http.request({
                     url: config.tokenUrl, method: 'POST', redirect: 'error',
                     headers: { authorization: 'Basic ' + basic, 'content-type': 'application/x-www-form-urlencoded' },
@@ -467,9 +470,27 @@ function accountDescriptor(provider: typeof nativeProviders[number]) {
     }
 }
 
-export const connectedAccounts = Object.fromEntries(
-    nativeProviders.map(provider => [provider.id, accountDescriptor(provider)]),
-) as Record<NativeSocialProvider, ReturnType<typeof accountDescriptor>>;
+const accountArtifact = { artifactId: 'connected-account-authentication', exportName: 'activate' } as const;
+
+export const connectedAccounts = Object.fromEntries(nativeProviders.map(provider => {
+    const descriptor = accountDescriptor(provider);
+    return [provider.id, {
+        ...descriptor,
+        declaration: { ...descriptor.declaration, authentication: {
+            ...descriptor.declaration.authentication, account: accountArtifact,
+        } },
+        accountRuntime: { authentication: descriptor.runtime.authentication } satisfies ConnectedAccountPortableRuntime,
+    }];
+})) as Record<NativeSocialProvider, ReturnType<typeof accountDescriptor> & {
+    accountRuntime: ConnectedAccountPortableRuntime;
+    declaration: { authentication: { account: typeof accountArtifact } };
+}>;
+
+export function activate(api: PluginAccountApi): void {
+    for (const provider of nativeProviders) {
+        api.connectedAccounts.register(provider.id, connectedAccounts[provider.id].accountRuntime);
+    }
+}
 
 /** Host-only adapter for the same Social refresh/materialize callbacks used by a Machine connection. */
 export async function invokeHostedSocialCredential(input: Readonly<{

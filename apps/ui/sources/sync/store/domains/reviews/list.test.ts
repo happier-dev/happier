@@ -48,6 +48,29 @@ describe('Review list header publication', () => {
         dispose();
     });
 
+    it('publishes My Work titles only when a settled page changes', () => {
+        const key = reviewListKey(scope, { scope: 'myWork', limit: 2 });
+        const page = { items: [row('one'), row('two')], cursor: 'opaque-next' };
+        const titles = new Map([['one', 'First Review'], ['two', null]]);
+        applyReviewListPage(key, page, false, true, titles);
+        const initial = getReviewListSnapshot(key);
+        const listener = vi.fn();
+        const release = subscribeReviewList(key, listener);
+        try {
+            for (let i = 0; i < 3; i += 1) {
+                applyReviewListPage(key, structuredClone(page), false, true, new Map(titles));
+            }
+            expect.soft(listener).toHaveBeenCalledTimes(0);
+            expect.soft(getReviewListSnapshot(key)).toBe(initial);
+            listener.mockClear();
+            const updated = new Map(titles).set('two', 'Second Review');
+            applyReviewListPage(key, page, false, true, updated);
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(getReviewListSnapshot(key).openedTitles?.get('two')).toBe('Second Review');
+            expect(getReviewListSnapshot(key).items).toBe(initial.items);
+        } finally { release(); }
+    });
+
     it('appends only an explicitly supplied candidate page and keeps the opaque continuation', () => {
         const key = reviewListKey(scope, { ...input, state: 'completed' });
         applyReviewListPage(key, { items: [row('one')], cursor: 'opaque:first' });

@@ -1,8 +1,8 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { parseUnifiedDiffHunks } from '@happier-dev/plugin-sdk/scm';
 import {
   isTriageReviewPublicationHeadAnchorCoveredV1,
+  projectTriageReviewPublicationHeadLineSpansV1,
   projectTriageSourceInvocationFailureV1,
   readTriageReviewPublicationHeadAnchorV1,
 } from '@happier-dev/triage-sources/runtime';
@@ -312,12 +312,7 @@ async function projectEntry(
     const previousPath = string(file.old_path);
     const patch = projectGitlabPatchEvidence(file);
     if (previousPath === null || patch.state !== 'available') return null;
-    const spans = parseUnifiedDiffHunks(patch.patch).flatMap(hunk =>
-      hunk.newLines > 0
-      && hunk.lines.filter(line => line.kind !== 'remove').length === hunk.newLines
-      && hunk.lines.filter(line => line.kind !== 'add').length === hunk.oldLines
-        ? [{ startLine: hunk.newStart, lineCount: hunk.newLines }]
-        : []);
+    const spans = projectTriageReviewPublicationHeadLineSpansV1(patch.patch);
     if (!isTriageReviewPublicationHeadAnchorCoveredV1(anchor, spans)) return null;
     oldPath = previousPath;
   }

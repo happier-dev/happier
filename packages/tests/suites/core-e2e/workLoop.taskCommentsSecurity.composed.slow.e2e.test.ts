@@ -106,7 +106,7 @@ it('writes and reopens an ordinary encrypted Discussion through the signed Actio
   expect(listed.discussions).toContainEqual(expect.objectContaining({ id: discussionId, title }));
   const read = DiscussionReadResultV1Schema.parse(await act(owner, 'discussion.read', { discussionId }));
   expect(read.messages).toContainEqual(expect.objectContaining({ content }));
-}, 0);
+});
 
 async function createTask(title: string) {
   const created = InternalTaskMutationOutputSchema.parse(await act(owner, 'tasks.internal.create', { fields: { title } }));
@@ -213,7 +213,7 @@ it('uses the Task grant for the encrypted thread and rejects an ungranted mentio
   } finally {
     await database.$disconnect();
   }
-}, 0);
+});
 
 it('requires a qualified Team sign-in on both Task and Task Discussion actions', async () => {
   const member = await fixture.createAccount('member-without-required-sign-in');
@@ -304,7 +304,7 @@ it('keeps a Discussion-addressed Agent turn from invoking a public provider comm
   expect(ActionExecuteResultSchema.parse(result)).toMatchObject({
     ok: false, errorCode: 'discussion_internal_reply_required', effectAttempted: false,
   });
-}, 0);
+});
 
 it('shares an external Internal Discussion with a Team via canonical grants while keeping outsiders out and M7 intact', async () => {
   const [member, outsider] = await Promise.all([
@@ -405,7 +405,7 @@ it('shares an external Internal Discussion with a Team via canonical grants whil
   expect(ActionExecuteResultSchema.parse(result)).toMatchObject({
     ok: false, errorCode: 'discussion_internal_reply_required', effectAttempted: false,
   });
-}, 0);
+});
 
 it('atomically deletes the anchored Discussion when its Happier Task is deleted', async () => {
   const task = await createTask(`Atomic delete Task ${randomUUID()}`);
@@ -442,4 +442,4 @@ it('atomically deletes the anchored Discussion when its Happier Task is deleted'
   } finally {
     await database.$disconnect();
   }
-}, 0);
+});

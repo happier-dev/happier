@@ -9,10 +9,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { buildWorktreeRelativePath, normalizeWorktreeDisplayName } from '@happier-dev/plugin-sdk/scm';
+import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { runWithHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 
+import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
 import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
 import {
     createRealGitScmBackendRuntimeServices,
+    createScmHostingProviderRuntimeServicesForTest,
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
 } from '../testkit/scmRuntime.test-support.js';
@@ -21,6 +25,7 @@ import {
     materializeGitWorkspaceCheckoutAtPath,
     prepareGitReviewWorkspace,
 } from './materializeGitWorkspaceCheckout.js';
+import { makeCloneTargetDescription, makeProviderRegistry } from './repositoryCloneOperations.test-support.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -44,6 +49,59 @@ async function writeTrackedFile(cwd: string, relativePath: string, contents: str
 }
 
 describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
+    it('prepares the private source through the selected connected account without a Machine Git login', async () => {
+        const root = await makeTempDir('git-review-connected-fetch-');
+        const repoRoot = join(root, 'checkout');
+        const remote = join(root, 'private.git');
+        const cloneUrl = 'https://github.com/happier-dev/happier.git';
+        const token = 'selected-fixture-token';
+        const sourceRef = 'refs/pull/7/head';
+        try {
+            await mkdir(repoRoot);
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'base']);
+            const base = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+            const tree = await runGit(repoRoot, ['rev-parse', 'HEAD^{tree}']);
+            const head = await runGit(repoRoot, ['commit-tree', tree, '-p', base, '-m', 'review subject']);
+            await runGit(repoRoot, ['init', '--bare', remote]);
+            await runGit(repoRoot, ['push', remote, `${head}:${sourceRef}`]);
+            await runGit(repoRoot, ['remote', 'add', 'origin', cloneUrl]);
+
+            const runtime = createRealGitScmBackendRuntimeServices();
+            const hosting = {
+                ...createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(
+                    makeCloneTargetDescription(remote), createGithubRepositoryProvisioningAdapter(),
+                )),
+                async resolveScmHostingTokenMaterialization() {
+                    return { kind: 'available' as const, token };
+                },
+            };
+            const sourceTip = { repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'happier-dev/happier' },
+                cloneUrl, branch: 'review-subject', sourceHeadSha: head, fetchRef: sourceRef };
+            const preparation = runWithHostingProviderRuntimeServices(hosting, () => runWithBackendRuntimeServices({
+                ...runtime,
+                runCommand: command => command.args[0] === 'fetch'
+                    ? Promise.resolve({ success: false, exitCode: 128, stdout: '', stderr: "could not read Username for 'https://github.com': terminal prompts disabled" })
+                    : runtime.runCommand(command),
+                repositoryTransport: {
+                    requiresConnectedAccount: false,
+                    async run({ repositories, command }) {
+                        // The private network accepts only this repository and the selected user's credential.
+                        expect(repositories).toEqual([{ url: cloneUrl, authorizationHeader: `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` }]);
+                        expect(JSON.stringify(command)).not.toContain(token);
+                        return await runtime.runCommand({ ...command, args: ['-c', `url.${pathToFileURL(remote).href}.insteadOf=${cloneUrl}`, ...command.args] });
+                    },
+                },
+            }, () => prepareGitReviewWorkspace({ repoRoot, sourceTip, useConnectedAccount: true })));
+            await expect(preparation).resolves.toMatchObject({ branchName: 'review-subject', created: true });
+            const prepared = await preparation;
+            await expect(runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(head);
+            await expect(runGit(repoRoot, ['rev-parse', 'HEAD'])).resolves.toBe(base);
+            await expect(runGit(repoRoot, ['remote', 'get-url', 'origin'])).resolves.toBe(cloneUrl);
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it('admits only the first fetch URL when another configured URL names the approved base repository', async () => {
         const root = await makeTempDir('git-source-fetch-multiple-urls-');
         const repoRoot = join(root, 'source');

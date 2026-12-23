@@ -9,5 +9,6 @@ it('admits names-only starter deployment facts and rejects a variable value', ()
 });
 it('declares a structured no-tools deploy task', () => {
     expect(LlmTaskIdV1Schema.safeParse('deploy_suggestion').success).toBe(true);
-    expect(LLM_TASK_DECLARATIONS_V1).toHaveProperty('deploy_suggestion', { structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'standard_first' });
+    expect(LLM_TASK_DECLARATIONS_V1).toHaveProperty('deploy_suggestion', { structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'standard_first',
+        settingKey: 'deployments.suggestionAgent' });
 });

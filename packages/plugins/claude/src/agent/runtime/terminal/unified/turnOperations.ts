@@ -213,7 +213,9 @@ import {
   type ClaudeRuntimeTurnOperations,
 } from '../../providerOperations.js';
 import type {
+  ClaudeHistoricalSourceEvent,
   ClaudeProviderEvent,
+  ClaudeSourceTranscriptObservation,
 } from '../../providerEvents.js';
 import {
   createClaudeProviderActivityLedger,
@@ -507,7 +509,7 @@ export type ClaudeUnifiedTerminalNativeRuntime = ClaudeRuntimeTurnOperations & R
   refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
   prepareTerminalPresentation: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
   promptCustody: 'unified_terminal';
-  observeSourceTranscript(input: Readonly<{ providerSessionId: string; sourceId: string; row: JsonValue; phase?: 'initial_replay' }>): Promise<void>;
+  observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
   retirePendingInputs(localIds: readonly string[], turnId: string): void;
   subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
   subscribeUsageObservation: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
@@ -913,6 +915,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
   const compactionProjection = createClaudeUnifiedCompactionProjection();
   let requestedManualCompactionId: string | null = null;
+  function publishSourceFact(event: ClaudeHistoricalSourceEvent, historical: boolean,
+    publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): void | Promise<void> {
+    return historical && publishHistorical
+      ? publishHistorical(event)
+      : publishClaudeUnifiedRuntimeEvent({ handlers, logger: params.ctx.logger, event });
+  }
   const providerTranscriptPublisher = createClaudeUnifiedProviderTranscriptPublisher({
     ctx: params.ctx,
     onSourceFollowFailure: noteRequiredSourceHistoryLost,
@@ -934,15 +942,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
         });
       }
       const replayingSource = observation.phase === 'initial_replay';
+      const { publishHistorical } = observation;
       if ((observation.orderedSource || replayingSource)
-        && isClaudeUnifiedPrimaryTranscriptRow(row, observation.providerSessionId)) {
-        for (const compaction of compactionProjection.observe(row, observation.providerSessionId,
-          readClaudeJsonlRowTimestampMs(row) ?? Date.now())) {
-          const manualCompactionId = compaction.trigger === 'manual' ? requestedManualCompactionId : null;
+        && primary) {
+        for (const { historical, ...compaction } of compactionProjection.observe(row, observation.providerSessionId,
+          readClaudeJsonlRowTimestampMs(row) ?? Date.now(), replayingSource ? true : undefined)) {
+          const manualCompactionId = compaction.trigger === 'manual' && !historical ? requestedManualCompactionId : null;
           if (manualCompactionId) requestedManualCompactionId = null;
-          publishClaudeUnifiedRuntimeEvent({ handlers, logger: params.ctx.logger,
-            event: { kind: 'context-compaction', sessionId: params.happierSessionId, ...compaction,
-              ...(manualCompactionId ? { compactionId: manualCompactionId, trigger: 'manual' } : {}) } });
+          await publishSourceFact({ kind: 'context-compaction', sessionId: params.happierSessionId, ...compaction,
+            ...(manualCompactionId ? { compactionId: manualCompactionId, trigger: 'manual' } : {}) }, historical === true, publishHistorical);
         }
       }
       if (!observation.historicalReplay) await resumeChoiceStartupHandler?.observeTranscript(row);
@@ -953,14 +961,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
         ? observation.projectedTaskResult !== undefined ? observation.projectedTaskResult : row
         : replayingSource ? observation.projectedTaskResult : undefined;
       if (toolResultSource) {
+        const historical = observation.projectedTaskResultHistorical === true;
         for (const result of extractToolResultBlocksFromSdkMessage(toolResultSource)) {
-          publishClaudeUnifiedRuntimeEvent({
-            handlers, logger: params.ctx.logger,
-            event: { kind: 'tool-result', sessionId: params.happierSessionId,
-              emittedAtMs: replayingSource ? readClaudeJsonlRowTimestampMs(toolResultSource) ?? Date.now() : Date.now(),
-              toolCallId: result.toolUseId, output: result.output,
-              ...(result.isError === undefined ? {} : { isError: result.isError }) },
-          });
+          await publishSourceFact({ kind: 'tool-result', sessionId: params.happierSessionId,
+            emittedAtMs: historical ? readClaudeJsonlRowTimestampMs(toolResultSource) ?? Date.now() : Date.now(),
+            toolCallId: result.toolUseId, output: result.output,
+            ...(result.isError === undefined ? {} : { isError: result.isError }) }, historical, publishHistorical);
         }
       }
       // A hand-back the task projector could not attach to its launch stays Session-scoped peer text.
@@ -970,13 +976,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
         ? buildClaudeJsonlProviderFactLocalIdFromParts({ type: row.type, id: readNonEmptyString((row as Readonly<Record<string, unknown>>).uuid) ?? '' })
         : null;
       if (peerMessage?.kind === 'peer_message' && peerLocalId) {
-        publishClaudeUnifiedRuntimeEvent({
-          handlers, logger: params.ctx.logger,
-          event: { kind: 'transcript-agent-message-committed', sessionId: params.happierSessionId,
-            emittedAtMs: readClaudeJsonlRowTimestampMs(row) ?? Date.now(),
-            agentId: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID, localId: peerLocalId,
-            body: { type: 'message', message: peerMessage.text, peer: peerMessage.peer } },
-        });
+        await publishSourceFact({ kind: 'transcript-agent-message-committed', sessionId: params.happierSessionId,
+          emittedAtMs: readClaudeJsonlRowTimestampMs(row) ?? Date.now(),
+          agentId: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID, localId: peerLocalId,
+          body: { type: 'message', message: peerMessage.text, peer: peerMessage.peer } }, replayingSource, publishHistorical);
       }
       if (observation.phase === 'initial_replay') {
         workflowRuntime.observeTranscriptMessage(row, { historicalReplay: true });

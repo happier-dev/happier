@@ -368,7 +368,7 @@ async function seedAllCauseRuns(onAccountCreated?: (accountId: string) => void) 
         data: {
             id: eventRunId,
             automationId: eventAutomation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: "failed",
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
                 kind: "trigger",
@@ -429,7 +429,7 @@ async function seedAllCauseRuns(onAccountCreated?: (accountId: string) => void) 
         data: {
             id: conversationRunId,
             automationId: conversationAutomation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: "succeeded",
             ...encodeAutomationRunCause({
                 kind: "conversation",
@@ -477,7 +477,7 @@ async function seedAllCauseRuns(onAccountCreated?: (accountId: string) => void) 
         data: {
             id: "run-account-encryption-scheduled",
             automationId: eventAutomation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: "queued",
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
                 kind: "trigger",
@@ -515,7 +515,7 @@ async function seedAllCauseRuns(onAccountCreated?: (accountId: string) => void) 
         data: {
             id: "run-account-encryption-lifecycle",
             automationId: eventAutomation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: "queued",
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
                 kind: "trigger",
@@ -553,7 +553,7 @@ async function seedAllCauseRuns(onAccountCreated?: (accountId: string) => void) 
         data: {
             id: "run-account-encryption-manual",
             automationId: eventAutomation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: "succeeded",
             ...encodeAutomationRunCause({ kind: "manual", invokedAt: 1_723_247_201_000 }),
             executionInputEnvelope: executionInput({

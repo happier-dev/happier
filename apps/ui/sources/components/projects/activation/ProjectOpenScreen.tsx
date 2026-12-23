@@ -52,6 +52,7 @@ import {
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
 import { t } from '@/text';
 import { EMPTY_WORKSPACE_REFS, isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
@@ -368,6 +369,11 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   }, [machineId, machineHomeDir, props.captureLifetime, props.scope.serverId, open.draft]);
   const pickFolderRef = React.useRef(pickFolder);
   pickFolderRef.current = pickFolder;
+  // The Open draft stays; the person returns to it from the connected service.
+  const connectGitHub = () => {
+    props.onClose?.();
+    router.push(GITHUB_CONNECTED_SERVICE_ROUTE as never);
+  };
   const cancel = () => {
     open.cancel();
     if (props.onClose) props.onClose();
@@ -630,6 +636,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             place={{ serverId: props.scope.serverId, machineId, machineHomeDir }}
             destination={effectiveDestination}
             onUseDestination={setDestination}
+            onConnectGitHub={connectGitHub}
             machineName={(id) => machineNames.get(id) ?? getMachineDisplayName(machines.find((candidate) => candidate.id === id) ?? null) ?? id}
             sentenceMachineName={sentenceMachineName}
             onChooseCandidate={candidate => {
@@ -965,6 +972,8 @@ type ProjectOpenOutcomeProps = Readonly<{ open: ReturnType<typeof useProjectOpen
     /** The Use section's folder, which the private folder review fills before the person confirms. */
     destination: string;
     onUseDestination(path: string): void;
+    /** Opens GitHub's connected service, where a refusal that needs a connected account is fixed. */
+    onConnectGitHub(): void;
     onChooseCandidate(candidate: WorkspaceRefV1): void }>;
 
 function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactElement | null {
@@ -1020,7 +1029,7 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                     ? t('projects.open.githubRateLimitedUntil', { time: formatResetAtTime(result.retryNotBeforeMs) })
                     : t('projects.open.githubRateLimited')}
                 description={result.remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined}
-                details={[result.code]} />;
+                details={[result.code]} action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
             {
                 // A Machine that keeps each person's work separate proposes the member's own folder: a review, not an error.
                 const review = readProjectOpenPrivateDestinationReview(result, props.place);
@@ -1030,8 +1039,15 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                         : { label: t('projects.open.privateDestinationUse'), onPress: () => props.onUseDestination(review.destination) }} />;
             }
             return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
-                {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder)} />;
+                {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder)}
+                action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
     }
+}
+
+/** The refusal's own remediation, offered as its button: the connected service that gives the Machine a GitHub account. */
+function connectGitHubAction(remediation: { action?: string } | undefined, onConnectGitHub: () => void) {
+    return remediation?.action === 'connect_github'
+        ? { label: t('files.sourceControlOperations.update.publishRepository.remediation.connectGitHub'), onPress: onConnectGitHub } : undefined;
 }
 
 const styles = StyleSheet.create(() => ({

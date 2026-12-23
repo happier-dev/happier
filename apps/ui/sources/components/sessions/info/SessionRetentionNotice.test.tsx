@@ -14,9 +14,11 @@ vi.mock('@/hooks/server/useServerRetentionPolicy', () => ({
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
-        translate: (key: string, params?: { count?: number }) => {
+        translate: (key: string, params?: { count?: number; policies?: string }) => {
             if (key === 'server.retention.title') return 'Retention policy';
             if (key === 'server.retention.sessionNotice') return `This server deletes inactive sessions after ${params?.count ?? 0} days of inactivity.`;
+            if (key === 'server.retention.relayCleanupAfterDays') return `cloud copies after ${params?.count ?? 0} day`;
+            if (key === 'server.retention.relayCleanupSummary') return `This Home removes ${params?.policies}.`;
             return key;
         },
     });
@@ -77,6 +79,19 @@ describe('SessionRetentionNotice', () => {
         expect(screen.findByTestId('session-retention-notice-icon')).not.toBeNull();
         expect(screen.getTextContent()).toContain('server.retention.sessions');
         expect(screen.getTextContent()).toContain('This server deletes inactive sessions after 30 days of inactivity.');
+    });
+
+    it('says when an inactive Session loses its cloud copy', async () => {
+        resolveSessionListLookupSessionServerId.mockReturnValue('server-a');
+        useServerRetentionPolicy.mockReturnValue({ status: 'ready', policy: {
+            enabled: true,
+            domains: [{ id: 'sessions', policy: { mode: 'remove_cloud_copy', inactivityDays: 1 } }],
+            completeness: 'complete',
+        } });
+
+        const screen = await renderSessionRetentionNotice('session-a');
+
+        expect(screen.getTextContent()).toContain('This Home removes cloud copies after 1 day.');
     });
 
     it('recomputes the resolved server id when the storage snapshot changes between renders', async () => {

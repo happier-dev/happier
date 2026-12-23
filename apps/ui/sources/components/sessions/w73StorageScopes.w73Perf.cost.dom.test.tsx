@@ -4,6 +4,8 @@ import { act } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderHook, standardCleanup } from "@/dev/testkit";
 import { storage } from "@/sync/domains/state/storageStore";
+import { projectArtifactInventoryIndex } from "@/sync/store/domains/artifactInventoryIndex";
+import { buildSessionApprovalConsentsHeaderV1 } from "@happier-dev/protocol/actions/sessionApprovalConsentsV1";
 import type { DecryptedArtifact } from "@/sync/domains/artifacts/artifactTypes";
 import type { Machine, Session } from "@/sync/domains/state/storageTypes";
 import { useSessionArchivePending } from "@/hooks/session/useSessionArchivePending";
@@ -84,11 +86,12 @@ describe("W73 Keyed StorageSubscriptionScope Cost Contracts", () => {
     });
 
     it("useSessionApprovalConsents does not wake on unrelated Account artifact updates", async () => {
+        const header = buildSessionApprovalConsentsHeaderV1("sess-target");
         const targetArt = {
             id: "art-consent-1",
             title: "Consents",
-            header: { kind: "session_approval_consents.v1" },
-            rawHeader: { kind: "session_approval_consents.v1" },
+            header,
+            rawHeader: header,
             body: "{}",
             isDecrypted: true,
             headerVersion: 1,
@@ -103,13 +106,9 @@ describe("W73 Keyed StorageSubscriptionScope Cost Contracts", () => {
             header: { kind: "board" },
             rawHeader: { kind: "board" },
         } as unknown as DecryptedArtifact;
-        const index = new Map<string, ReadonlySet<string>>([
-            [JSON.stringify(["session", "sess-target"]), new Set([targetArt.id])],
-        ]);
-        storage.setState({
-            artifacts: { [targetArt.id]: targetArt, [otherArt.id]: otherArt },
-            artifactInventoryIndex: index,
-        });
+        const artifacts = { [targetArt.id]: targetArt, [otherArt.id]: otherArt };
+        const index = projectArtifactInventoryIndex(new Map(), {}, artifacts, Object.keys(artifacts));
+        storage.setState({ artifacts, artifactInventoryIndex: index });
 
         let indexLookups = 0;
         const origGet = index.get.bind(index);

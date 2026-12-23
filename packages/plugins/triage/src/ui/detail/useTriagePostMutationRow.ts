@@ -126,6 +126,15 @@ export function useTriagePostMutationRow(
       reobservation.current = null;
     };
   }, [ownerKey]);
+  // An open entry that leaves the list (deleted elsewhere, closed, filtered out) is asked for once more by itself: its
+  // last listed facts stay until that read says whether it changed or is gone, as a reload would.
+  const lastListed = React.useRef<Readonly<{ ownerKey: string | null; row: TriageListRowV1 }> | null>(null);
+  const reobserveDeparted = React.useEffectEvent((departed: TriageListRowV1) => reobserveRow(departed, true));
+  React.useEffect(() => {
+    const departed = windowRow === null && lastListed.current?.ownerKey === ownerKey ? lastListed.current.row : null;
+    lastListed.current = windowRow === null ? null : { ownerKey, row: windowRow };
+    if (departed !== null) void reobserveDeparted(departed);
+  }, [ownerKey, windowRow]);
   const sourceUpdatedAtMs = selectedFromWindow?.observation.sourceUpdatedAtMs;
   const nativeRevision = selectedFromWindow?.observation.nativeRevision;
   const observedAtMs = selectedFromWindow?.observation.observedAtMs;

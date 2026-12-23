@@ -131,7 +131,9 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
     if (recipients) {
         // The complete audience is a diagnostic, not another roster. Keep unmatched Team
         // recipients behind the explicit census while its preparation/errors remain inline.
-        for (const row of encryption.recipientsView === 'all' ? recipients.rows : []) {
+        // Someone who still needs a share stays visible, because only their own row offers it.
+        for (const row of encryption.recipientsView === 'all' ? recipients.rows
+            : recipients.rows.filter(row => row.state === 'not_shared' && !mappedRecipients.has(row.recipientAccountId))) {
             const mapped = mappedRecipients.has(row.recipientAccountId);
             options.push({
                 id: `encryption-recipient:${row.recipientAccountId}`,
@@ -142,7 +144,7 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
                 accessibilityLabel: row.accessibilityLabel,
                 disabled: true,
                 // The projection already decided which rows a repeated delivery could change.
-                ...(row.actionLabel && !mapped && !encryption.actionLabel && isSessionAccessEditable(model) ? {
+                ...(row.actionLabel && !mapped && (row.state === 'not_shared' || !encryption.actionLabel) && isSessionAccessEditable(model) ? {
                     rightAccessoryOutsidePressable: true,
                     rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={row.actionLabel ?? ''}
                         testID={`${idPrefix}session-access-reprepare-${row.recipientAccountId}`}
@@ -222,7 +224,7 @@ export function createSessionShareSheetAdapter(input: Readonly<{
         renderGrantDetails: (row, context) => {
             const recipient = encryptionForGrant(row);
             return <>
-                {recipient?.actionLabel && context.editable && (!model.encryption?.actionLabel || canPrepareThroughGrantRows(model)) ? <ShareRowAction useHost={useShareGrantRowPresentation} label={recipient.actionLabel}
+                {recipient?.actionLabel && context.editable && (recipient.state === 'not_shared' || !model.encryption?.actionLabel || canPrepareThroughGrantRows(model)) ? <ShareRowAction useHost={useShareGrantRowPresentation} label={recipient.actionLabel}
                     testID={`${context.idPrefix}session-access-reprepare-${recipient.recipientAccountId}`}
                     disabled={model.encryption?.progressLabel !== undefined}
                     onPress={() => actions.prepareAccess(recipient.recipientAccountId)} /> : null}

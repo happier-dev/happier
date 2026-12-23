@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { selectHostableWidgetCandidates } from '../surface/widgetSurfaceSetup';
 import { BuiltinWidgetIdV1Schema, isProjectSurfaceBuiltinWidgetIdV1, WIDGET_SIZE_POLICY_V1, widgetCandidateDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { describeAuthoredWidgetDefinitionV1, selectBuiltinWidgetCandidates, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -126,14 +127,15 @@ describe('Add to Home', () => {
 
     it('offers Happier’s own widgets in a Built in section ahead of each plugin’s widgets under its name, each asking Home for its Session', () => {
         const sections = buildHomeWidgetAddSections({
-            candidates: [...selectBuiltinWidgetCandidates(), LATEST],
+            candidates: selectHostableWidgetCandidates([...selectBuiltinWidgetCandidates(), LATEST], 'home'),
             instances: [],
             addInstance: vi.fn(async () => {}),
             scope: { serverId: 'home', accountId: 'me', owner: { kind: 'home' } },
         });
         expect(sections.map((section) => [section.id, section.title])).toEqual([
-            ['builtins:machines', 'machines.widgets.machine_fleet'], ['builtins:usage', 'usage.board.page.title'],
-            ['builtins:projects', 'tabs.projects'], ['builtins:session', 'widgetAdd.sessionDetails'], ['builtins', 'widgetAdd.builtIn'],
+            ['builtins', 'widgetAdd.builtIn'], ['builtins:machines', 'machines.widgets.machine_fleet'],
+            ['builtins:usage', 'usage.board.page.title'], ['builtins:projects', 'tabs.projects'],
+            ['builtins:session', 'widgetAdd.sessionDetails'],
             ['plugin:happier.triage', 'PRs & Issues'],
         ]);
         const companion = sections.find(section => section.id === 'builtins:session')!.entries;

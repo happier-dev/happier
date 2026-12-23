@@ -155,12 +155,32 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return review.commentMode === 'open' && client.readable;
     }
     function threads() {
-        const roots = comments.filter(comment => comment.replyTo === null).sort((left, right) => left.createdAt - right.createdAt);
-        return roots.map((root, index) => ({ root, number: index + 1,
-            replies: comments.filter(comment => comment.replyTo === root.id).sort((left, right) => left.createdAt - right.createdAt) }));
+        const ids = new Set(comments.map(comment => comment.id));
+        const roots: PublicShareGuestComment[] = [];
+        const children = new Map<string, PublicShareGuestComment[]>();
+        for (const comment of [...comments].sort((left, right) => left.createdAt - right.createdAt)) {
+            // Own visibility and pagination can omit a parent. Never fetch beyond the admitted rows.
+            if (comment.replyTo === null || !ids.has(comment.replyTo)) roots.push(comment);
+            else {
+                const siblings = children.get(comment.replyTo);
+                if (siblings) siblings.push(comment);
+                else children.set(comment.replyTo, [comment]);
+            }
+        }
+        return roots.map((root, index) => {
+            const replies: PublicShareGuestComment[] = [];
+            const pending = [...(children.get(root.id) ?? [])].reverse();
+            while (pending.length > 0) {
+                const reply = pending.pop()!;
+                replies.push(reply);
+                const nested = children.get(reply.id) ?? [];
+                for (let index = nested.length - 1; index >= 0; index -= 1) pending.push(nested[index]!);
+            }
+            return { root, number: index + 1, replies };
+        });
     }
-    function publishPins() {
-        const pins = threads().flatMap(({ root, number }) => root.opened?.pin
+    function publishPins(all = threads()) {
+        const pins = all.flatMap(({ root, number }) => root.opened?.pin
             ? [{ id: root.id, label: String(number), anchor: root.opened.pin, selected: root.id === selected }] : []);
         for (const listener of pinListeners) listener(pins);
     }
@@ -264,11 +284,38 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         });
         return [react, bar];
     }
+    // Keep an opened reply's contents through list-only redraws such as pin selection.
+    const renderedRichBodies = new WeakMap<NonNullable<PublicShareGuestComment['opened']>, HTMLParagraphElement>();
+    function commentBody(opened: PublicShareGuestComment['opened']): HTMLParagraphElement {
+        if (!opened?.parts) return element('p', {}, opened?.text ?? 'This comment can’t be opened with this link.');
+        const existing = renderedRichBodies.get(opened);
+        if (existing) return existing;
+        const body = element('p');
+        renderedRichBodies.set(opened, body);
+        for (const part of opened.parts) {
+            if (typeof part === 'string') {
+                body.append(part);
+                continue;
+            }
+            const fallback = document.createTextNode(part.fallback);
+            body.append(fallback);
+            void part.readImage(signal).then(src => {
+                if (!src || signal.aborted) return;
+                const image = element('img', { 'data-comment-sticker': '', alt: part.label, width: '72', height: '72' });
+                image.addEventListener('error', () => image.replaceWith(fallback), { once: true, signal });
+                fallback.replaceWith(image);
+                image.src = src;
+            });
+        }
+        return body;
+    }
+
     function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
         const node = element('div', { 'data-comment': '' });
         const top = element('div', { 'data-comment-head': '' });
         top.append(element('b', {}, comment.opened?.name ?? 'Unreadable comment'));
         if (comment.author === 'guest') top.append(element('span', { 'data-guest-badge': '' }, 'Guest (unverified)'));
+        if (comment.author === 'owner') top.append(element('span', { 'data-comment-role': 'owner' }, 'Owner'));
         if (!root && comment.mine) top.append(element('span', { 'data-guest-badge': '' }, 'You'));
         top.append(element('time', { datetime: new Date(comment.createdAt).toISOString() }, ago(comment.createdAt, now)));
         node.append(top);
@@ -292,7 +339,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             node.append(area, row);
             return node;
         }
-        node.append(element('p', {}, comment.opened?.text ?? 'This comment can’t be opened with this link.'));
+        node.append(commentBody(comment.opened));
         if (root && comment.opened?.pin) {
             const where = anchors?.describe(comment.opened.pin);
             node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));
@@ -306,7 +353,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 void act(async () => {
                     const result = await client.remove(comment.id);
                     if (!result.ok) { fail(result.failure); return false; }
-                    comments = comments.filter(entry => entry.id !== comment.id && entry.replyTo !== comment.id);
+                    comments = comments.filter(entry => entry.id !== comment.id);
                     deleting = null;
                     return true;
                 });
@@ -343,7 +390,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         list.replaceChildren(...(!loaded ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
             : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
             : all.map(({ root, number, replies }) => {
-                const item = element('div', { role: 'listitem', 'data-comment-thread': '', tabindex: '0' });
+                const item = element('div', { role: 'listitem', 'data-comment-thread': root.id, tabindex: '0' });
                 if (root.id === selected) item.setAttribute('aria-current', 'true');
                 const marker = element('span', { 'data-comment-number': '', 'aria-hidden': 'true' }, String(number));
                 const body = line(root, true, now);
@@ -375,8 +422,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     item.append(area, row);
                     queueMicrotask(() => { if (area.isConnected && document.activeElement !== area) area.focus(); });
                 }
-                onList(item, 'click', () => select(root));
-                onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root); });
+                onList(item, 'click', () => select(root, item));
+                onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root, item); });
                 return item;
             })));
         if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
@@ -391,12 +438,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         status.textContent = notice ?? '';
         status.hidden = !notice;
         updatePost();
-        publishPins();
+        publishPins(all);
     }
-    function select(comment: PublicShareGuestComment) {
-        selected = comment.id;
+    function select(comment: PublicShareGuestComment, thread: Element | undefined) {
         if (comment.opened?.pin) anchors?.reveal(comment.opened.pin);
-        render();
+        if (selected === comment.id) return;
+        list.querySelector('[data-comment-thread][aria-current=true]')?.removeAttribute('aria-current');
+        selected = comment.id;
+        thread?.setAttribute('aria-current', 'true');
+        publishPins();
     }
     async function load(beforeSeq?: number) {
         const reviewAtRequest = review;
@@ -434,8 +484,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const comment = comments.find(entry => entry.id === id);
             if (!comment) return;
             panel.removeAttribute('data-collapsed');
-            select(comment);
-            list.querySelector('[data-comment-thread][aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+            const thread = Array.from(list.children).find(item => item.getAttribute('data-comment-thread') === id);
+            select(comment, thread);
+            thread?.scrollIntoView({ block: 'nearest' });
         },
         ...(input.review.commentMode === 'open' && client.readable ? { pick } : {}),
     };

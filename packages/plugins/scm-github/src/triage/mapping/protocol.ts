@@ -3,6 +3,7 @@ import {
   projectTriageDisplayTextV1,
 } from '@happier-dev/triage-protocol/v1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/events';
 
 import type {
   TriageEntryLocatorV1,
@@ -244,8 +245,9 @@ function toTriagePresentObservation(
     snapshot: {
       ...toTriageSnapshot(snapshot, observation.locator, observation.localRef.entryId),
       ...(scopeUnitId === null ? {} : { scopeUnitId }),
-      ...(repository !== null && observation.localRef.kindId === 'pull-request'
-        ? { previewKey: observation.localRef.entryId } : {}),
+      ...(repository === null || snapshot.previewKey === undefined ? {} : { previewKey: snapshot.previewKey }),
+      ...(repository === null || snapshot.state.presentation !== 'active' || snapshot.previewHead === undefined
+        ? {} : { previewHead: snapshot.previewHead }),
     },
     viewer: toTriageViewerFacts(observation.viewer),
     ...(isEmittableInstant(snapshot.sourceUpdatedAtMs)
@@ -310,8 +312,20 @@ export function toTriageGetResult(
     routingToken: observation.locator.routingToken,
     revision: observation.snapshot.reviewRevision,
   });
-  const withDetail = observation.detailData === undefined ? exact : { ...exact, detailData: observation.detailData };
-  return comparisonSource === null ? Object.freeze(withDetail) : Object.freeze({ ...withDetail, comparisonSource });
+  const number = Number(observation.localRef.entryId);
+  const scope = projected.repository;
+  return Object.freeze({
+    ...exact,
+    ...(scope === undefined || !Number.isSafeInteger(number) || number < 1 ? {} : {
+      snapshot: { ...exact.snapshot, pullRequestAutomation: {
+        number,
+        eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+        repositoryInput: { repository: scope.repository },
+      } },
+    }),
+    ...(observation.detailData === undefined ? {} : { detailData: observation.detailData }),
+    ...(comparisonSource === null ? {} : { comparisonSource }),
+  });
 }
 
 /**
@@ -323,7 +337,7 @@ export function buildGithubPullRequestComparisonSourceV1(input: Readonly<{
   instance: TriageConfiguredSourceInstanceV1;
   localRef: TriageSourceEntryLocalRefV1;
   routingToken: string | null | undefined;
-  revision: Readonly<{ baseSha: string; headSha: string }> | null | undefined;
+  revision: Readonly<{ baseSha: string; headSha: string; pinnedOccurrence?: true }> | null | undefined;
 }>) {
   const { instance, localRef, revision } = input;
   const route = input.routingToken == null ? null : parseGithubRoutingToken(input.routingToken);
@@ -351,7 +365,7 @@ export function buildGithubPullRequestComparisonSourceV1(input: Readonly<{
         input: Object.freeze({
           ...entry,
           limit: GITHUB_CHANGED_FILES_PAGE_SIZE_V1,
-          comparison: true,
+          comparison: revision.pinnedOccurrence === true ? { baseOid: revision.baseSha, headOid: revision.headSha } : true,
         }),
       }),
     }),
@@ -367,11 +381,13 @@ export function toTriageScanObservation(
 
 export function toTriageScanEvidence(
   evidence: GithubTriageScanEvidenceV1,
+  laneFailure: GithubTriageFailureV1 | undefined,
 ): TriageSourceScanEvidenceV1 {
   if (evidence.kind === 'walkFinished') return Object.freeze({ kind: 'walkFinished' as const });
   return Object.freeze({
     kind: 'partial' as const,
     reason: evidence.reason,
+    ...(laneFailure === undefined ? {} : { failure: toTriageFailure(laneFailure) }),
     ...(evidence.omittedItemCount === undefined
       ? {}
       : { omittedItemCount: evidence.omittedItemCount }),

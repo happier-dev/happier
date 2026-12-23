@@ -59,8 +59,7 @@ it('launches a per-view local window through the same profile, CDP control and s
             },
         });
         },
-    })({ machineId: 'machine', resolveInputControl: () => control, readMachineMemory: () => ({ reported: true, totalBytes: 8 * 1024 ** 3,
-        availableBytes: 8 * 1024 ** 3, usedBytes: 0, pressure: { level: 'calm', source: 'none' } }) });
+    })({ machineId: 'machine', resolveInputControl: () => control });
     if (!runtime.ok) throw new Error(runtime.errorCode);
     const open = (browserSessionId: string, persistent = false): Extract<BrowserCommandV1, { kind: 'openView' }> => ({
         kind: 'openView', commandId: `open:${browserSessionId}`, browserSessionId, viewId: 'view', platform: 'web', focus: true,

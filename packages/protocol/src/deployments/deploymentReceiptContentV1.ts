@@ -1,4 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DeploymentReceiptMetadataV1Schema } from './deploymentHeadersV1.js';
+import { deploymentStoredContentV1Schema } from './deploymentStoredContentV1.js';
 import { DeploymentRailpackBuildV1Schema } from './deploymentReceiptEventsV1.js';
 import { ActionActorV1Schema } from '../actions/actionActorV1.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
@@ -14,6 +17,7 @@ import { DeploymentPreMigrationBackupV1Schema } from './deploymentBackupActionsV
 import { DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentPreviewDomainFactV1Schema } from './deploymentPreviewReferenceV1.js';
+import { DeploymentDomainUrlFactsV1Schema } from './deploymentDomainContentV1.js';
 import { DeploymentReferenceAddressV1Schema } from './deploymentReadsV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { DeploymentReviewRevisionV1Schema, DeploymentMachineReviewV1Schema } from './deploymentReviewV1.js';
@@ -171,6 +175,7 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     actor: z.optional(ActionActorV1Schema),
     sourceIntent: ownServerSourceIntentV1Schema,
     previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema),
+    domainUrlFacts: z.optional(DeploymentDomainUrlFactsV1Schema),
     services: z.optional(DeploymentServiceSubsetV1Schema),
     commitSubject: z.optional(z.string()), failure: z.optional(DeploymentReceiptFailureV1Schema),
     sourceMethod: z.optional(DeploymentSourceMethodV1Schema),
@@ -245,3 +250,10 @@ export type DeploymentContentV1 = z.infer<typeof DeploymentContentV1Schema>;
 export function readDeploymentReceiptArtifactV1(reference: DeploymentArtifactContentReferenceV1, artifact: DeploymentArtifactDocumentV1 | null): DeploymentArtifactReadResultV1<z.infer<typeof DeploymentContentV1Schema>> {
     return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DeploymentContentV1Schema);
 }
+
+export const DeploymentStoredContentV1Schema = lazyZodSchema(() => deploymentStoredContentV1Schema(DeploymentContentV1Schema));
+export type DeploymentStoredContentV1 = z.infer<typeof DeploymentStoredContentV1Schema>;
+export const DeploymentV1Schema = lazyZodSchema(() => z.extend(DeploymentReceiptMetadataV1Schema, {
+    content: DeploymentStoredContentV1Schema,
+}));
+export type DeploymentV1 = z.infer<typeof DeploymentV1Schema>;

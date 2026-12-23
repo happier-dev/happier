@@ -8,12 +8,13 @@ import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
-import { ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
+import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
   projectWorkflowRetainedRuntimeSelectionV1,
+  WorkflowProgressEnvelopeV1Schema,
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows';
@@ -158,6 +159,38 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
+  it('keeps a native Workflow start prompt whole at the limit and classifies an over-limit start before launch', async () => {
+    let localInputId = '';
+    const sentPrompts: string[] = [];
+    // The real Action parses the input. Only the native Run transport is replaced.
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        sentPrompts.push(request.instructions ?? '');
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor, workDepth: 0,
+      buildActionContext: execution => buildWorkflowActionContext(execution),
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+    });
+    const endMarker = 'End of selected part';
+    const prompt = 'x'.repeat(EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS - endMarker.length) + endMarker;
+    const run = (renderedText: string) => execute(baseParams({
+      input: { ...baseParams().input, renderedText },
+      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' } },
+    }));
+
+    await expect(run(prompt)).resolves.toMatchObject({ kind: 'completed', result: { done: true } });
+    expect(sentPrompts).toEqual([prompt]);
+    await expect(run('x' + prompt)).resolves.toMatchObject({ kind: 'failed', code: 'workflow_input_too_large' });
+    expect(sentPrompts).toHaveLength(1);
+  });
+
   it.each([undefined, null] as const)('uses the admitted external profile for a new detached agent (explicit profile %s)', async approvalProfileId => {
     let localInputId = '';
     const profiles: (string | null | undefined)[] = [];
@@ -1181,11 +1214,13 @@ describe('workflow detached Execution Run step executor', () => {
   });
 
   it.each([
-    { retained: false, source: 'v1' },
-    { retained: true, source: 'native' },
-    { retained: false, source: 'account_provider_connection' },
-    { retained: true, source: 'team_resource' },
-  ] as const)('uses the portable Launch Profile and preserves $source selection with frozen input=$retained and qualified Project context', async ({ retained, source }) => {
+    { retained: false, source: 'v1', targetKey: undefined },
+    { retained: true, source: 'native', targetKey: undefined },
+    { retained: false, source: 'account_provider_connection', targetKey: undefined },
+    { retained: true, source: 'account_provider_connection', targetKey: 'agent:claude' },
+    { retained: true, source: 'account_provider_connection', targetKey: 'agent:codex' },
+    { retained: true, source: 'team_resource', targetKey: undefined },
+  ] as const)('preserves Workflow model selection ($source, frozen=$retained, legacy target=$targetKey)', async ({ retained, source, targetKey }) => {
     let localInputId = '';
     // Native daemon transport is the boundary; the Action executor remains real.
     const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value: unknown) => {
@@ -1221,13 +1256,19 @@ describe('workflow detached Execution Run step executor', () => {
       expectedResourceRevision: 1, deliveryMode: 'brokered' as const };
     const modelSelection = source === 'v1' ? baseParams().execution.modelSelection
       : { v: 2, updatedAt: 1, ref: source === 'native' ? { ...nativeRef, source }
-        : source === 'account_provider_connection' ? { ...nativeRef, source, providerConnectionId: 'provider-1' }
+        : source === 'account_provider_connection' ? { ...nativeRef, source, providerConnectionId: 'provider-1',
+            agentTargetKey: targetKey ?? nativeRef.agentTargetKey }
           : { ...teamRef, source } };
     const result = await execute(baseParams({
       execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext },
       beforeInputAdmission,
       ...(retained ? { input: { ...baseParams().input, renderedText: frozenText } } : {}),
     }));
+    if (targetKey === 'agent:codex') {
+      expect(result).toMatchObject({ kind: 'failed', code: 'invalid_parameters' });
+      expect(executionRunStart).not.toHaveBeenCalled();
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({
       projectContext,
@@ -1303,7 +1344,7 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
   });
 
-  it('rejects Session-only launch fields that a detached Run cannot consume', async () => {
+  it('refuses to open the origin Session as a detached Run conversation', async () => {
     const actionExecutor = { execute: vi.fn() };
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
       actionExecutor,
@@ -1312,20 +1353,6 @@ describe('workflow detached Execution Run step executor', () => {
       resolveProducerConversation: async () => null,
     });
 
-    const cases = [
-      { execution: { ...baseParams().execution, transcriptStorage: 'direct' } },
-      { execution: { ...baseParams().execution, terminal: null } },
-      { execution: { ...baseParams().execution, windowsRemoteSessionLaunchMode: null } },
-      { execution: { ...baseParams().execution, windowsRemoteSessionConsole: null } },
-      { execution: { ...baseParams().execution, windowsTerminalWindowName: null } },
-      { execution: { ...baseParams().execution, title: 'Nightly review' } },
-      { execution: { ...baseParams().execution, memoryEnabled: false } },
-    ];
-    for (const entry of cases) {
-      await expect(execute(baseParams(entry) as never)).resolves.toEqual({
-        kind: 'needs_attention', code: 'target_unavailable',
-      });
-    }
     await expect(execute(baseParams({ execution: { ...baseParams().execution,
       conversation: { kind: 'origin_session' },
     } }))).resolves.toEqual({ kind: 'needs_attention', code: 'workflow_conversation_unavailable' });
@@ -1599,6 +1626,76 @@ describe('workflow detached Execution Run step executor', () => {
       runId: 'run-resumed',
       providerResumeIdentity,
     }));
+  });
+
+  it('reopens a lost Workflow Run using admitted choices after the current selection changes', async () => {
+    let localInputId = '';
+    let runId = '';
+    const providerResumeIdentity = {
+      kind: 'provider_session.v1' as const,
+      backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const },
+      providerSessionId: 'retained-provider-conversation',
+    };
+    const nativeRequests: unknown[] = [];
+    const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request, context) => {
+      nativeRequests.push(request);
+      localInputId = String(request.localInputId);
+      runId = deriveExecutionRunIdFromActionRequestId(String(context?.actionRequestId));
+      // The native runtime is the boundary. Publish its resume identity to
+      // the real Workflow observation sink and reopen the resulting Progress.
+      const sink = readExecutionRunWorkflowObservationSink(context?.workflowObservationSink);
+      if (!sink) throw new Error('Expected the Workflow observation sink');
+      await sink.commit({ kind: 'provider_resume_identity', runId, localInputId, providerResumeIdentity });
+      return { runId, callId: 'call', sidechainId: 'side' };
+    };
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor: createActionExecutor({
+        executionRunStart,
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+        detachedExecutionRunSend: async () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'gone' }),
+        executionRunGet: async () => completedRun(runId, localInputId, { done: true }),
+      }),
+      workDepth: 0,
+      buildActionContext: execution => ({
+        ...buildWorkflowActionContext(execution),
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          'execution.run.start': ['agent'], 'execution.run.send': ['agent'],
+        } }),
+      }),
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+    });
+    const first = baseParams();
+    const firstExecution = { ...first.execution, conversation: { kind: 'fresh' as const },
+      permissionMode: 'read-only' as const, approvalProfileId: null,
+      codingPromptBehaviorOverrides: { planStepsGuidance: false } };
+    let storedProgress: string | undefined;
+    const original = baseParams({ execution: firstExecution, onExecutionObservation: async (observation: Parameters<NonNullable<Parameters<WorkflowStepExecutor>[0]['onExecutionObservation']>>[0]) => {
+      if (observation.execution.kind === 'detached_run') {
+        storedProgress = JSON.stringify({ ...first.invocation, execution: observation.execution });
+      }
+    } });
+    await expect(execute(original)).resolves.toMatchObject({ kind: 'completed' });
+    if (!storedProgress) throw new Error('Native launch did not publish Workflow Progress');
+    const previous = WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(storedProgress)).execution;
+    expect(previous).toMatchObject({ kind: 'detached_run', providerResumeIdentity, runtimeSelection: {
+      approvalProfileId: null, codingPromptBehaviorOverrides: { planStepsGuidance: false },
+    } });
+
+    await expect(execute(baseParams({
+      invocation: { ...first.invocation, attempt: '1', logicalInvocationRecordId: 'recovery-invocation',
+        recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+      execution: { ...first.execution, approvalProfileId: 'builtin:full-trust',
+        codingPromptBehaviorOverrides: { planStepsGuidance: true },
+        modelSelection: { ...first.execution.modelSelection, ref: { ...first.execution.modelSelection.ref, modelId: 'edited-model' } } },
+      recoveryPreviousExecution: previous,
+      recoveryPreviousWorkspace: first.workspace,
+    }))).resolves.toMatchObject({ kind: 'completed' });
+    expect(nativeRequests).toHaveLength(2);
+    expect(nativeRequests[1]).toMatchObject({
+      resumeHandle: providerResumeIdentity,
+      modelId: 'sonnet', approvalProfileId: null, codingPromptBehaviorOverrides: { planStepsGuidance: false },
+    });
   });
 
   it('fails closed when a vanished retained Run has no matching provider resume identity', async () => {

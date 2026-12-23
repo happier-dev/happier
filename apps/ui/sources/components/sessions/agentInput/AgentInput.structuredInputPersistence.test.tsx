@@ -254,6 +254,35 @@ describe('AgentInput structured input persistence', () => {
         expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'removed' });
         await screen.unmount();
     });
+    it('says of a file that could not be uploaded what the row above says, never that it was removed', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const token = '[note.txt](happier-ref:attachment:note)';
+        const mention: ComposerStructuredInputMention = { kind: 'happier.attachment', ref: 'attachment:note',
+            label: 'note.txt', tokenText: token, start: 0, end: token.length };
+        const screen = await renderScreen(<AgentInput value={token} onChangeText={() => {}} onSend={() => {}} placeholder="p"
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []} structuredInputMentions={[mention]}
+            attachmentRowItems={projectAgentInputAttachmentRowItems({ transferAttachments: [{
+                key: 'note', label: 'note.txt', status: 'error', error: 'Not on this Machine', onRemove: () => {},
+            }] })} />);
+        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({
+            state: 'unavailable', label: 'note.txt', stateDetail: 'Not on this Machine',
+            accessibilityLabel: 'note.txt: Not on this Machine',
+        });
+        await screen.unmount();
+    });
+    it('does not call a file removed while the stored files are still being read', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const token = '[note.txt](happier-ref:attachment:note)';
+        const mention: ComposerStructuredInputMention = { kind: 'happier.attachment', ref: 'attachment:note',
+            label: 'note.txt', tokenText: token, start: 0, end: token.length };
+        const props = { value: token, onChangeText: () => {}, onSend: () => {}, placeholder: 'p', autocompleteKinds: [],
+            autocompleteSuggestions: async () => [], structuredInputMentions: [mention], attachmentRowItems: [] };
+        const screen = await renderScreen(<AgentInput {...props} attachmentsLoading />);
+        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'pending', label: 'note.txt' });
+        await screen.update(<AgentInput {...props} attachmentsLoading={false} />);
+        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'removed' });
+        await screen.unmount();
+    });
     it('inserts an inline picker reference at the active word and shifts the following bound reference', async () => {
         const { AgentInput } = await import('./AgentInput');
         const sessionToken = '[Auth fix](happier-ref:session:session-b)';

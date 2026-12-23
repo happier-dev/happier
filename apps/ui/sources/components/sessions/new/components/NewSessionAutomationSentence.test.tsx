@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
 import { formatOnceScheduleInstant } from '@/components/workflows/triggers/triggerSchedule';
 import type { NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
@@ -23,7 +23,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
     return createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 432, placement: 'bottom' });
 });
 
-const { createNewSessionTriggersActionChip } = await import('./NewSessionTriggersActionChip');
+const { createNewSessionTriggersActionChip, SessionAutomationDraftPopover } = await import('./NewSessionTriggersActionChip');
 
 type Availability = NewSessionAutomationControls['availability'];
 
@@ -132,6 +132,24 @@ describe('NewSessionAutomationSentence', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('new-session-automation-time')).toBeNull());
         await screen.pressByTestIdAsync('new-session-automation-add');
         expect(state.scheduled).toMatchObject([{ definition: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 * * * *' } } }]);
+    });
+
+    it('hands off the selected When when choosing a saved Workflow for a reusable Automation', async () => {
+        const onInitialTriggersChange = vi.fn();
+        const screen = await renderScreen(<SessionAutomationDraftPopover allowWorkflowTarget
+            anchorRef={React.createRef()} initialTriggers={[]} machineId="machine-a" serverId={null}
+            onInitialTriggersChange={onInitialTriggersChange} onRequestClose={vi.fn()} />);
+        await openMenu(screen, 'new-session-automation-when');
+        await screen.pressByTestIdAsync('new-session-automation-when:turnStarts');
+        await waitForTestEvent(screen.tree.subscribe, () => {
+            const when = screen.findHostByTestId('new-session-automation-when');
+            expect(when?.props.accessibilityLabel).toContain('workflows.triggers.kind.turnStarts');
+        });
+        await screen.pressByTestIdAsync('new-session-automation-workflow');
+        expect(screen.findByTestId('new-session-trigger-popover')).not.toBeNull();
+        expect(screen.findByProps({ testID: 'new-session-trigger-popover-when', selectedId: 'turnStarts' })).not.toBeNull();
+        expect(screen.findByProps({ testID: 'new-session-trigger-popover-then', selectedId: 'runWorkflow' })).not.toBeNull();
+        expect(onInitialTriggersChange).not.toHaveBeenCalled();
     });
 
     it('offers the workflow editor when the composer cannot save a schedule', async () => {

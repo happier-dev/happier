@@ -726,7 +726,7 @@ export default {
           icon: 'key',
           title:
             'Tokens for scripts, CI deploys to one environment, and embedded sessions',
-          text: 'Only people can create full-access tokens, each shown once and never stored readable, with an end-to-end encrypted kind for encrypted accounts. CI gets tokens that deploy to one environment, and your backend can issue short-lived tokens for embedded sessions. <a class="sec-inline-link" href="/features/cli-sdk">Use them from the CLI and SDK →</a>',
+          text: 'Only people can create full-access tokens, each shown once and never stored readable, with an end-to-end encrypted kind for encrypted accounts. CI gets tokens that deploy to one environment, and your backend can issue short-lived tokens for embedded sessions. In 0.3 development, assistants you connect sign in through Happier and appear in the same list, with the access you chose. <a class="sec-inline-link" href="/features/cli-sdk">Use them from the CLI and SDK →</a>',
           pic: { html: TOKENS_SHEET, ar: 1.1, w: 520, alt: 'API tokens: two full-access tokens, a CI token for Production and a short-lived embedded-session token.' },
         },
       ],
@@ -779,7 +779,7 @@ export default {
         },
         {
           title: 'Recovery secret never leaves your device',
-          text: 'Starting a session on a shared machine sends only the keys that session needs, and only after that machine proves it is the one you meant.',
+          text: 'When you start an end-to-end encrypted Session on a shared Machine, your Home vouches for the Machine’s identity. Your device sends the keys needed for that Session.',
         },
       ],
     },

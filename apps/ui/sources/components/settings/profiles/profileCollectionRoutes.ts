@@ -1,3 +1,4 @@
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createHappierCollectionVisitMemory } from '@happier-dev/plugin-ui/presentation';
 
 /** Settings › Profiles: the collection's own route. */
@@ -16,6 +17,11 @@ export function profileRoute(profileId: string): string {
 export function newProfileRoute(cloneFrom?: string | null): string {
     const base = `${PROFILES_COLLECTION_ROOT}/${NEW_PROFILE_SEGMENT}`;
     return cloneFrom ? `${base}?cloneFrom=${encodeURIComponent(cloneFrom)}` : base;
+}
+
+export function newProfileFromComposerRoute(draftId: string, scope: ServerAccountScope): string {
+    const query = new URLSearchParams({ fromDraft: draftId, draftServerId: scope.serverId, draftAccountId: scope.accountId });
+    return `${newProfileRoute()}?${query}`;
 }
 
 export type ProfileCollectionSelection =

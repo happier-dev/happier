@@ -224,4 +224,4 @@ it.each([
         await client.close();
     }
     value(await member.executeAsPerson('account.apiTokens.revoke', { tokenId }));
-}, 0);
+});

@@ -1,10 +1,10 @@
-export const MCP_OAUTH_AUTHORIZE_PATH = '/oauth/mcp/authorize';
+import { MCP_OAUTH_AUTHORIZE_PATH } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
 
 /** Preserve only a Home MCP authorization request through Web sign-in. */
 export function readMcpOAuthAuthorizeReturnUrl(): URL | null {
     if (typeof window === 'undefined' || !window.location?.href) return null;
     const location = new URL(window.location.href);
-    if (location.pathname !== '/' && location.pathname !== '/index.html') return null;
+    if (!['/', '/index.html', '/ui', '/ui/', '/ui/index.html'].includes(location.pathname)) return null;
     const returnTo = location.searchParams.get('returnTo');
     if (!returnTo) return null;
     try {

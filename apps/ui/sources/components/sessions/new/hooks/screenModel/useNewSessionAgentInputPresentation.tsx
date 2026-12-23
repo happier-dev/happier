@@ -58,6 +58,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    quickCreateWorktreeRef?: React.MutableRefObject<(() => void) | null>;
+    sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
@@ -118,6 +120,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         machineIds: params.selectedMachine ? [params.selectedMachine.id] : [] }], [params.targetServerId, params.selectedMachine?.id]);
     const selectedMachineReachability = useMachinePresenceSnapshot(readPresenceMachines, readReachability, presenceTargets);
     const selectedMachineReadinessStatus = params.selectedMachineSpawnReadiness?.status;
+    const selectedMachineKeyPending = params.selectedMachine?.access?.reason === 'recipient_key_pending';
     const hostResolvedMachine = Boolean(params.selectedMachineId)
         && params.selectedMachineId === params.hostBoundMachineId;
     const canAttemptSpawn = canAttemptMachineSpawn({
@@ -164,7 +167,9 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         if (canAttemptSpawn) return undefined;
         return {
             text: selectedMachineReadinessStatus === 'keyUnavailable'
-                ? t('machineRequester.keyPending', { machine: selectedMachineLabel })
+                ? selectedMachineKeyPending
+                    ? t('errors.machineKeyPending')
+                    : t('machineRequester.keyPending', { machine: selectedMachineLabel })
                 : t('newSession.machineOfflineInlineTitle'),
             color: params.theme.colors.state.danger.textForeground,
             dotColor: params.theme.colors.state.danger.foreground,
@@ -179,6 +184,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         wakeDescription,
         selectedMachineReachability,
         selectedMachineReadinessStatus,
+        selectedMachineKeyPending,
         selectedMachineLabel,
         params.theme.colors.state.danger.foreground,
         params.theme.colors.state.danger.textForeground,
@@ -224,6 +230,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         selectedPath: params.selectedPath,
         setSelectedPath: params.setSelectedPath,
         setCheckoutCreationDraft: params.setCheckoutCreationDraft,
+        quickCreateWorktreeRef: params.quickCreateWorktreeRef,
+        sameFolderSelectedRef: params.sameFolderSelectedRef,
         pendingGitWorktreeBaseRefRef: params.pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef: params.pendingGitWorktreeSourceKindRef,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef: params.shouldReconcileInitialHydratedCheckoutCreationDraftRef,

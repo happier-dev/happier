@@ -3,11 +3,13 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN
 
 import { decodeDesignWorkContent } from './decodeDesignWorkContent.js';
 
-import { createDesignPackageAssetV1, encodeDesignPackageV1 } from './designPackageV1.js';
+import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from './designPackageV1.js';
 import { stampDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE } from './designMarkup.js';
+import type { DesignSystemV1 } from './designSystemV1.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
 import { freezeDesignPreview } from './freezeDesignPreview.js';
+import { readDesignSystemSnapshot } from './projectDesignPrompt.js';
 import * as publishedDesign from './publishedDesignContentV1.js';
 
 const { decodePublishedDesignContentV1 } = publishedDesign;
@@ -27,7 +29,7 @@ const work = {
 const system = {
     v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: 'Use warm neutrals.', tokenModes: [],
     provenance: [], specimens: [], assets: [],
-};
+} satisfies DesignSystemV1;
 
 describe('published Design content V1', () => {
     it('freezes placed blocks without their source System address', () => {
@@ -76,10 +78,22 @@ describe('published Design content V1', () => {
         const text = publishedDesign.openPublishedDesignPreviewV1('designTemplate', inline);
         expect(text.preview?.body).toBe(text.snapshot);
         expect(decodeDesignWorkContent(text.preview!, undefined, { admit: 'work-or-preview' }).work.roots).toEqual(['frame']);
+    });
 
-        const systemBytes = textBytes.encode(JSON.stringify(system));
-        expect(publishedDesign.openPublishedDesignPreviewV1('designSystem', systemBytes))
-            .toEqual({ snapshot: JSON.stringify(system), preview: null });
+    it('opens the same saved System from inline or packaged viewer input', () => {
+        const inline = publishedDesign.openPublishedDesignPreviewV1('designSystem', textBytes.encode(JSON.stringify(system)));
+        expect(inline.preview).toEqual({ header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 }, body: inline.snapshot, bytes: undefined });
+        expect(readDesignSystemSnapshot(inline.snapshot).system).toEqual(system);
+
+        const withImage = { ...system, assets: [image.assetId] };
+        const bytes = publishedDesign.freezePublishedDesignSystemV1(withImage, {
+            assets: new Map([[image.assetId, image]]), fontFaces: [],
+        });
+        const packaged = publishedDesign.openPublishedDesignPreviewV1('designSystem', bytes);
+        expect(packaged.preview).toEqual({ header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 }, body: { mime: DESIGN_PACKAGE_MIME_V1 }, bytes });
+        const opened = readDesignSystemSnapshot({ mime: DESIGN_PACKAGE_MIME_V1, bytes });
+        expect(opened.system).toEqual(withImage);
+        expect(opened.media?.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
     });
 
     it('freezes System blocks and specimens without their private provenance', () => {

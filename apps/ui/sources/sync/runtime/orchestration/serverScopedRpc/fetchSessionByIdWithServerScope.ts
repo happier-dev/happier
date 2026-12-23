@@ -1,6 +1,6 @@
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
-import { createPlainSessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, readSessionMetadataMutationFailureCodeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
@@ -420,10 +420,14 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     };
 }
 
+export type SessionOwnerDisplayMaintenanceResult =
+    | Readonly<{ status: 'satisfied' }>
+    | Readonly<{ status: 'deferred'; cause?: unknown }>;
+
 type FullSessionReadResult = Awaited<ReturnType<typeof fetchAndApplySessionById>>;
 type CapturedTupleRead = FullSessionReadResult & Readonly<{
     metadataTupleWriterContext?: SessionMetadataTupleWriterContext;
-    displayProjectionMaintenance?: 'satisfied' | 'deferred';
+    displayProjectionMaintenance?: SessionOwnerDisplayMaintenanceResult;
 }>;
 
 /** Maintenance consumes this very full read; neither a display row nor a mount is a writer. */
@@ -446,7 +450,7 @@ async function maintainAuthorizedFullRead(params: Readonly<{
         if (!params.requestedTuple) {
             await yieldToEventLoop();
             if (params.signal?.aborted || params.isCurrent?.() === false || !params.accountCurrentnessSource.isCurrent()) {
-                return { ...params.result, displayProjectionMaintenance: 'deferred' };
+                return { ...params.result, displayProjectionMaintenance: { status: 'deferred' } };
             }
         }
         if (snapshot.mode !== 'shared_editor') await params.accountCurrentnessSource.read();
@@ -499,11 +503,10 @@ async function maintainAuthorizedFullRead(params: Readonly<{
             applyTupleSnapshot: () => {},
             updater: 'ensureDisplayProjection',
         });
-        return { ...params.result, displayProjectionMaintenance: 'satisfied' };
+        return { ...params.result, displayProjectionMaintenance: { status: 'satisfied' } };
     } catch (error) {
         if (params.requestedTuple) throw error;
-        console.warn('[SessionDisplay] Owner display maintenance deferred; readable full Session retained');
-        return { ...params.result, displayProjectionMaintenance: 'deferred' };
+        return { ...params.result, displayProjectionMaintenance: { status: 'deferred', cause: error } };
     }
 }
 
@@ -541,16 +544,20 @@ async function completeAuthorizedFullRead(params: Parameters<typeof maintainAuth
                 throw new Error('Session display maintenance Account changed');
             }
             maintenanceRequest = authority.request;
-            await maintainAuthorizedFullRead({ ...params, credentials, request: authority.request, accountCurrentnessSource: source,
+            const result = await maintainAuthorizedFullRead({ ...params, credentials, request: authority.request, accountCurrentnessSource: source,
                 readParams: { ...params.readParams, request: authority.request, readTransport: authority.readTransport,
                     fetchAccountCurrentness: source.read, ensureAccountCurrentness: source.ensureCurrent,
                     readAccountMaterial: source.readAccountMaterial,
                     isCurrent: () => source.isCurrent() && params.isCurrent?.() !== false },
             });
+            const outcome = result.displayProjectionMaintenance;
+            if (outcome?.status === 'deferred' && outcome.cause !== undefined) throw outcome.cause;
         });
     };
-    fireAndForget(maintain().finally(() => source.dispose()),
-        { onError: () => console.warn('[SessionDisplay] Owner display maintenance deferred; readable full Session retained') });
+    fireAndForget(maintain().finally(() => source.dispose()), {
+        onError: cause => console.warn('[SessionDisplay] Owner display maintenance deferred',
+            readSessionMetadataMutationFailureCodeV1(cause)),
+    });
     return params.result;
 }
 
@@ -618,7 +625,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     Awaited<ReturnType<typeof fetchAndApplySessionById>>
     & Readonly<{
         metadataTupleWriterContext?: SessionMetadataTupleWriterContext;
-        displayProjectionMaintenance?: 'satisfied' | 'deferred';
+        displayProjectionMaintenance?: SessionOwnerDisplayMaintenanceResult;
     }>
 > {
     if (params.sessionKey !== undefined) {

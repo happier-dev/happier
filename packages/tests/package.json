@@ -155,6 +155,8 @@
     }
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/core": "2.5.0",
     "@homebridge/node-pty-prebuilt-multiarch": "^0.15.0",
     "@playwright/test": "^1.65.2",
     "@types/node": ">=20",

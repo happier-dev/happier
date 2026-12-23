@@ -29,7 +29,7 @@ import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { AUTHORITY_CEILING_HEADER_V1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
     HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HostedDataViewInvalidateInputV1Schema,
@@ -77,6 +77,7 @@ type TestActionExecutorOverrides = Partial<Pick<
     | 'sessionPermissionRespond'
     | 'sessionUserActionAnswer'
     | 'pluginWebhookAction'
+    | 'discussionAction'
     | 'sessionList'
     | 'approvalsCreate'
     | 'sessionSendMessage'
@@ -94,7 +95,7 @@ type TestActionExecutorOverrides = Partial<Pick<
 
 function createActionExecutorForTest(overrides: TestActionExecutorOverrides = {}) {
     const deps: ActionExecutorDeps = {
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"agents.backends.list": Object.keys(ActionSurfaceSchema.shape), "execution.run.permission.respond": Object.keys(ActionSurfaceSchema.shape), "session.message.send": Object.keys(ActionSurfaceSchema.shape), "session.list": Object.keys(ActionSurfaceSchema.shape), "action.invoke": Object.keys(ActionSurfaceSchema.shape), "workflow.run.start": Object.keys(ActionSurfaceSchema.shape), "wait": Object.keys(ActionSurfaceSchema.shape), "teams.archive": Object.keys(ActionSurfaceSchema.shape), "teams.identity.connections.test.start": Object.keys(ActionSurfaceSchema.shape), "identity.providers.test.start": Object.keys(ActionSurfaceSchema.shape), "identity.providers.test.consume": Object.keys(ActionSurfaceSchema.shape), "teams.identity.connections.test.consume": Object.keys(ActionSurfaceSchema.shape), "teams.identity.workos.adminPortalLink.create": Object.keys(ActionSurfaceSchema.shape), "teams.directory.sources.remove.preview": Object.keys(ActionSurfaceSchema.shape), "identity.githubApps.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.sources.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.entitled.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.externalKeys.list": Object.keys(ActionSurfaceSchema.shape), "secrets.shared.list": Object.keys(ActionSurfaceSchema.shape), "secrets.shared.update": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "memory.search": Object.keys(ActionSurfaceSchema.shape), "session.user_action.answer": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.read": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.retarget": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.checkCorrespondence": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.convergeTarget": Object.keys(ActionSurfaceSchema.shape), "browser.navigate": Object.keys(ActionSurfaceSchema.shape), "session.permission.respond": Object.keys(ActionSurfaceSchema.shape), "session.transcript.get": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.request": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.revoke": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.grant": Object.keys(ActionSurfaceSchema.shape), "sessions.external.takeover.start": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.list": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.get": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.watch": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.upsert": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.updateStatus": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.complete": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"agents.backends.list": Object.keys(ActionSurfaceSchema.shape), "execution.run.permission.respond": Object.keys(ActionSurfaceSchema.shape), "session.message.send": Object.keys(ActionSurfaceSchema.shape), "session.list": Object.keys(ActionSurfaceSchema.shape), "action.invoke": Object.keys(ActionSurfaceSchema.shape), "workflow.run.start": Object.keys(ActionSurfaceSchema.shape), "wait": Object.keys(ActionSurfaceSchema.shape), "teams.archive": Object.keys(ActionSurfaceSchema.shape), "teams.identity.connections.test.start": Object.keys(ActionSurfaceSchema.shape), "identity.providers.test.start": Object.keys(ActionSurfaceSchema.shape), "identity.providers.test.consume": Object.keys(ActionSurfaceSchema.shape), "teams.identity.connections.test.consume": Object.keys(ActionSurfaceSchema.shape), "teams.identity.workos.adminPortalLink.create": Object.keys(ActionSurfaceSchema.shape), "teams.directory.sources.remove.preview": Object.keys(ActionSurfaceSchema.shape), "identity.githubApps.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.sources.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.entitled.list": Object.keys(ActionSurfaceSchema.shape), "teams.credentials.externalKeys.list": Object.keys(ActionSurfaceSchema.shape), "secrets.shared.list": Object.keys(ActionSurfaceSchema.shape), "secrets.shared.update": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "memory.search": Object.keys(ActionSurfaceSchema.shape), "session.user_action.answer": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.read": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.retarget": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.checkCorrespondence": Object.keys(ActionSurfaceSchema.shape), "plugin.webhook.endpoint.convergeTarget": Object.keys(ActionSurfaceSchema.shape), "browser.navigate": Object.keys(ActionSurfaceSchema.shape), "session.permission.respond": Object.keys(ActionSurfaceSchema.shape), "session.transcript.get": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.request": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.revoke": Object.keys(ActionSurfaceSchema.shape), "plugins.permissions.grants.grant": Object.keys(ActionSurfaceSchema.shape), "sessions.external.takeover.start": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.list": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.get": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.upsert": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.updateStatus": Object.keys(ActionSurfaceSchema.shape), "sessions.subagents.complete": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
         executionRunStart: async () => ({}),
         executionRunList: async () => ({}),
         executionRunGet: async () => ({}),
@@ -269,6 +270,37 @@ describe('plugin invocation ActionsService', () => {
         }
     });
 
+    it('publishes an approved agent proposal through the Session that asked, not the registry executor', async () => {
+        const pluginId = 'happier.design';
+        const parentAction = { pluginId, localId: 'proposals/create' };
+        const actionCaller = { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } as const;
+        const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+            runtimeAccountId: 'person', defaultSessionId: actionCaller.sessionId, actionCaller };
+        const published: unknown[] = [];
+        const sessionExecutor = createActionExecutorForTest({ discussionAction: async ({ actionId, context: child }) => {
+            published.push([actionId, readInitiatingActionCallerV1(child.actionCaller)]);
+            return { ok: false, errorCode: 'discussion_not_found', error: 'fixture_home_reached' };
+        } });
+        const service = createPluginInvocationActionsService({
+            seed: { plugin: { id: pluginId, version: '1.0.0' }, occurrenceId: 'design-fixture', surface: 'agent',
+                contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                sourceCustody: { kind: 'development', registeredRootId: 'design-fixture' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: { ...context, executeHostReviewedChildAction: (id, input, child) => sessionExecutor.execute(id, input, child) },
+                initiatingActionCaller: actionCaller,
+                currentIntentParent: createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    input: { action: parentAction, input: {} }, context, reviewAdmitted: true }).parent,
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+            actionExecutor: createActionExecutorForTest({ discussionAction: async () => (
+                { ok: false, errorCode: 'discussion_action_session_publisher_missing', error: 'discussion_action_session_publisher_missing' }) }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        await expect(service.execute('discussion.create', { creationLocalId: 'proposal', title: 'Shorter label',
+            firstMessage: { localId: 'proposal-message', content: { v: 1, parts: [{ t: 'text', text: 'Shorter label' }] } } }))
+            .rejects.toMatchObject({ code: 'discussion_not_found' });
+        expect(published).toEqual([['discussion.create', actionCaller]]);
+    });
+
     it('admits only the repository and Team credential from a local deployment setup press as a reviewed child', async () => {
         const { pluginId, deploymentReview, repository } = GITHUB_EVENT_SETUP_ACTIONS_V1;
         const parentAction = { pluginId, localId: deploymentReview };
@@ -422,7 +454,10 @@ describe('plugin invocation ActionsService', () => {
     it.each([
         { surface: 'ui', first: 'accepted' },
         { surface: 'plugin', first: 'held' },
-    ] as const)('spends the confirmed daemon Session Send authority at most once on $surface', async ({ surface, first }) => {
+        // A press in the plugin's own hosted UI, handing its input to the Session.
+        { surface: 'ui', first: 'accepted', hosted: true },
+    ] as const)('spends the confirmed daemon Session Send authority at most once on $surface', async ({ surface, first, ...press }) => {
+        const hosted = 'hosted' in press;
         const address = { serverId: 'bound-home', sessionId: 'pressed-session' };
         const pluginId = 'example.session-author';
         const resolveSessionReference: NonNullable<ActionExecutorDeps['resolveSessionReference']> = async ({ sessionId }) => ({
@@ -445,8 +480,10 @@ describe('plugin invocation ActionsService', () => {
                 sourceCustody: { kind: 'development', registeredRootId: 'session-send-root' },
                 resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
                 surface, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
-                presentUserIntent: 'confirmed',
-                approvalContext: { serverId: address.serverId, runtimeAccountId: 'bound-account', sessionTargetsV1 },
+                ...(hosted ? {} : { presentUserIntent: 'confirmed' as const }),
+                approvalContext: { serverId: address.serverId, runtimeAccountId: 'bound-account', sessionTargetsV1,
+                    ...(hosted ? { mountedHostedUiEffect: true as const, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+                        approvalWaivedSurfaces: { 'session.input.handoff': ['ui', 'plugin'] } }) } : {}) },
             },
             actionExecutor: createActionExecutorForTest({
                 resolveSessionReference,
@@ -456,9 +493,14 @@ describe('plugin invocation ActionsService', () => {
             }),
             invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
         });
-        const send = (idempotencyKey: string) => service.execute('session.message.send', {
-            sessionId: address.sessionId, message: 'Continue this Session', idempotencyKey,
-        }, { sessionAddress: address });
+        const send = async (idempotencyKey: string) => {
+            if (!hosted) return await service.execute('session.message.send', {
+                sessionId: address.sessionId, message: 'Continue this Session', idempotencyKey,
+            }, { sessionAddress: address });
+            const handoff = await service.execute('session.input.handoff', { v: 1, delivery: 'send', idempotencyKey,
+                sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [address] } }, input: { text: 'Build this' } });
+            return handoff && 'result' in handoff ? handoff.result : handoff;
+        };
         await expect(send('daemon-first-send')).resolves.toMatchObject({ status: first });
         await expect(send('daemon-second-send')).resolves.toMatchObject({ status: 'held' });
     });
@@ -2351,7 +2393,7 @@ describe('plugin invocation ActionsService', () => {
         const pluginPermissionGrantAction: NonNullable<ActionExecutorDeps['pluginPermissionGrantAction']> = vi.fn(async () => {
             throw createActionExecuteFailureError({
                 ok: false, errorCode: 'credential_scope_denied', error: 'Manage is required',
-                details: { requiredRole: 'manage' }, failureCause,
+                details: { requiredRole: 'manage' }, failureCause, effectAttempted: false,
             });
         });
         const actionExecutor = createPermissionActionExecutor(pluginPermissionGrantAction);
@@ -2380,7 +2422,7 @@ describe('plugin invocation ActionsService', () => {
         ])).rejects.toMatchObject({
             code: 'credential_scope_denied',
             details: { requiredRole: 'manage' },
-            data: { failureCause, details: { requiredRole: 'manage' } },
+            data: { failureCause, details: { requiredRole: 'manage' }, effectAttempted: false },
         });
         expect(pluginPermissionGrantAction).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'plugins.permissions.grants.request',
@@ -2907,7 +2949,7 @@ describe('plugin invocation ActionsService', () => {
         expect(execute).not.toHaveBeenCalled();
     });
 
-    it('exposes bounded Session-subagent reads to plugin callers and keeps lifecycle mutations internal', async () => {
+    it('exposes bounded Session-subagent reads to plugin callers', async () => {
         const operand = { sessionId: 'session-bound', entryId: 'child-1', toolId: 'tool-1', beforeSeq: 124 };
         const row = { id: 'child-1', title: 'Inspect repository', status: 'running' as const,
             startedAtMs: 123, endedAtMs: null, parentId: null, operand };
@@ -2927,7 +2969,6 @@ describe('plugin invocation ActionsService', () => {
                 contexts.push(context);
                 return { ...row, detail: null };
             },
-            subagentsWatch: async () => ({ kind: 'snapshot', subagents: [subagentRef] }),
             subagentsUpsert: async () => { mutations++; return subagentRef; },
             subagentsUpdateStatus: async () => { mutations++; return subagentRef; },
             subagentsComplete: async () => { mutations++; return subagentRef; },
@@ -2950,12 +2991,11 @@ describe('plugin invocation ActionsService', () => {
             .resolves.toEqual({ rows: [row], nextBeforeSeq: null });
         await expect(Reflect.apply(service.execute, service, ['sessions.subagents.get', operand]))
             .resolves.toEqual({ ...row, detail: null });
-        await expect(Reflect.apply(service.execute, service, ['sessions.subagents.watch', {}]))
-            .resolves.toEqual({ kind: 'snapshot', subagents: [subagentRef] });
         expect(contexts).toEqual([expect.objectContaining({ surface: 'plugin', authority: 'account_automation' }),
             expect.objectContaining({ surface: 'plugin', authority: 'account_automation' })]);
 
         for (const actionId of [
+            'sessions.subagents.watch',
             'sessions.subagents.upsert',
             'sessions.subagents.updateStatus',
             'sessions.subagents.complete',

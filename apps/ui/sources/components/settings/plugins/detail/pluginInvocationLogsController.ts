@@ -6,9 +6,11 @@ import type {
 } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 
 import type { PluginInvocationLogMachineReadTarget } from '@/sync/ops/pluginInvocationLogs';
+import { isAbortError } from '@/sync/http/abortError';
 
-/** One screen's bounded presentation window; this is not a second log sink. */
-export const PLUGIN_INVOCATION_LOG_VIEW_LIMIT = 100;
+const PLUGIN_INVOCATION_LOG_PAGE_SIZE = 100;
+/** Continuous Follow keeps a bounded window. Explicit pages stay until refresh or Follow. */
+const PLUGIN_INVOCATION_LOG_FOLLOW_WINDOW_SIZE = 100;
 
 export type PluginInvocationLogsPhase = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
 export type PluginInvocationLogsUnavailableReason = 'machineUnavailable' | 'readerUnavailable';
@@ -51,9 +53,6 @@ function initialState(correlationId = ''): PluginInvocationLogsControllerState {
     };
 }
 
-function isAbortError(error: unknown): boolean {
-    return Boolean(error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError');
-}
 
 function queryFor(params: Readonly<{
     pluginId: string;
@@ -66,22 +65,20 @@ function queryFor(params: Readonly<{
         ...(params.correlationId.length > 0 ? { correlationId: params.correlationId } : {}),
         ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
         ...(params.logId === undefined ? {} : { logId: params.logId }),
-        limit: PLUGIN_INVOCATION_LOG_VIEW_LIMIT,
+        limit: PLUGIN_INVOCATION_LOG_PAGE_SIZE,
     };
 }
 
-function appendBoundedRecords(
-    existing: readonly PluginInvocationLogRecordV1[],
-    next: readonly PluginInvocationLogRecordV1[],
-): readonly PluginInvocationLogRecordV1[] {
-    return [...existing, ...next].slice(-PLUGIN_INVOCATION_LOG_VIEW_LIMIT);
+function followWindow(records: readonly PluginInvocationLogRecordV1[]): readonly PluginInvocationLogRecordV1[] {
+    return records.length > PLUGIN_INVOCATION_LOG_FOLLOW_WINDOW_SIZE
+        ? records.slice(-PLUGIN_INVOCATION_LOG_FOLLOW_WINDOW_SIZE)
+        : records;
 }
 
 /**
- * Presentation controller for one selected plugin's bounded daemon-log view.
- * Every read re-resolves the current exact target, delegates filtering/cursors
- * to the daemon, forwards cancellation to the transport, and retains only the
- * visible screen window. It neither persists nor redacts log records.
+ * Presentation controller for one selected plugin's daemon-log view.
+ * The daemon supplies filtering and cursors. The view retains explicit pages
+ * and keeps a bounded window while following.
  */
 export function usePluginInvocationLogsController(params: Readonly<{
     pluginId: string;
@@ -179,18 +176,15 @@ export function usePluginInvocationLogsController(params: Readonly<{
         const current = stateRef.current;
         const cursorAdvanced = params.requestedCursor === undefined || params.result.cursor !== params.requestedCursor;
         logIdRef.current = params.result.logId;
-        const records = params.result.cursorReset
-            ? params.result.records.slice(-PLUGIN_INVOCATION_LOG_VIEW_LIMIT)
-            : params.append && cursorAdvanced
-            ? appendBoundedRecords(current.records, params.result.records)
-            : params.append
-                ? current.records
-                : params.result.records.slice(-PLUGIN_INVOCATION_LOG_VIEW_LIMIT);
+        let records: readonly PluginInvocationLogRecordV1[] = params.result.records;
+        if (params.append && !params.result.cursorReset) {
+            records = cursorAdvanced ? [...current.records, ...records] : current.records;
+        }
         commit({
             phase: 'ready',
             unavailableReason: null,
             correlationId: current.correlationId,
-            records,
+            records: params.following ? followWindow(records) : records,
             cursor: params.result.cursor,
             hasMore: params.result.hasMore,
             following: params.following,
@@ -294,6 +288,7 @@ export function usePluginInvocationLogsController(params: Readonly<{
             ...initial,
             phase: cursor === undefined ? 'loading' : 'ready',
             unavailableReason: null,
+            records: followWindow(initial.records),
             following: true,
         });
         try {

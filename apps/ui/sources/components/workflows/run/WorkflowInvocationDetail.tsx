@@ -6,10 +6,11 @@ import { View } from 'react-native';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
 
-import type {
-    WorkflowInvocationRecoveryV1,
-    WorkflowProgressEnvelopeV1,
-    WorkflowInvocationLifecycleV1,
+import {
+    WorkflowAuthoredInputV1Schema,
+    type WorkflowInvocationRecoveryV1,
+    type WorkflowProgressEnvelopeV1,
+    type WorkflowInvocationLifecycleV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
@@ -52,22 +53,9 @@ import type {
 } from './workflowRunDetailPresentation';
 import { resolveWorkflowRecoveryChoices } from './workflowRunDetailPresentation';
 import { projectWorkflowInvocationRequests } from './workflowPermissionRequests';
-import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
-import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
 
 const NO_PENDING_REQUESTS: ReadonlySet<string> = new Set();
-
-/** Detached Run cards carry their own responder, never a Session mutation authority. */
-function WorkflowRunPromptSource(props: Readonly<{ runId: string; children: React.ReactNode }>) {
-    const [source] = React.useState(() => createReadOnlySessionTranscriptSource({
-        sessionId: props.runId,
-        messages: [],
-        reducerState: null,
-        metadata: null,
-        agentState: null,
-    }));
-    return <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>;
-}
 
 /**
  * One exact selected invocation.
@@ -230,6 +218,18 @@ function useReviewedContinuation(
         },
         input: prepared?.input.kind === 'replacement' ? prepared.input.value.input : [],
     };
+}
+
+function prepareInvocationInput(progress: WorkflowProgressEnvelopeV1 | null, displayedWaitPrompt: string | null | undefined) {
+    const input = progress?.input;
+    if (input === undefined || progress?.blockKind !== 'wait' || !displayedWaitPrompt) return input;
+    const authored = WorkflowAuthoredInputV1Schema.safeParse(input);
+    if (!authored.success) return input;
+    const { document, input: values, renderedText } = authored.data;
+    const onlyRepeatedPrompt = document.text === displayedWaitPrompt
+        && document.references.length === 0 && document.attachments.length === 0 && values.length === 0
+        && (renderedText === undefined || renderedText === displayedWaitPrompt);
+    return onlyRepeatedPrompt ? undefined : input;
 }
 
 export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): React.ReactElement {
@@ -434,7 +434,9 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 lines.push({ key: 'failure-cause-phase', label: t('approvals.failureTechnicalLabels.causePhase'), value: diagnostics.phase });
                 lines.push({ key: 'failure-error-class', label: t('approvals.failureTechnicalLabels.errorClass'), value: diagnostics.errorClass });
                 if (diagnostics.errorCode !== null) lines.push({ key: 'failure-cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: diagnostics.errorCode });
-                if (diagnostics.httpStatus !== null) lines.push({ key: 'failure-http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(diagnostics.httpStatus) });
+                if (diagnostics.httpStatus !== null && diagnostics.httpStatus !== reportedFailure.runtimeIssue?.failureCause?.httpStatus) {
+                    lines.push({ key: 'failure-http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(diagnostics.httpStatus) });
+                }
             }
         }
         if (setupOperationId !== null) {
@@ -445,6 +447,10 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
         }
         return lines;
     }, [causeHeadline, reportedFailure, setupDirectory, setupOperationId]);
+    const showResult = props.resultShownAbove !== true && props.machineSetupStep !== true
+        && !(failureDetails !== undefined && showRecoveryCard)
+        && (visibleResult !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed')));
+    const visibleInput = prepareInvocationInput(props.progress, props.insideReviewCard === true || showResult ? props.waitPrompt : null);
     return (
         <View testID={`${testIDPrefix}-selected-detail`} style={styles.section}>
             {/* The state and the time are the pane's subtitle (DESIGN-16 D5); the body says what happened. */}
@@ -488,7 +494,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 <Text style={styles.provenance}>{props.progress.reason.message}</Text>
             )}
             {executionRunTarget === null || pendingRequests.length === 0 ? null : (
-                <WorkflowRunPromptSource key={executionRunTarget.executionRunId} runId={executionRunTarget.executionRunId}>
+                <ExecutionRunPromptSource key={executionRunTarget.executionRunId} runId={executionRunTarget.executionRunId}>
                 <View testID={`${testIDPrefix}-permission-requests`} style={styles.section}>
                     <Text style={styles.sectionLabel}>{t('workflows.run.needsYou')}</Text>
                     {pendingRequests.map((request) => {
@@ -522,7 +528,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         );
                     })}
                 </View>
-                </WorkflowRunPromptSource>
+                </ExecutionRunPromptSource>
             )}
             {/*
               * Recovery leads the pane (lab run-A_failed / run-A_interrupted, DESIGN-17 R1): one card in the
@@ -935,8 +941,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}
-            {props.resultShownAbove !== true && props.machineSetupStep !== true
-                && !(failureDetails !== undefined && showRecoveryCard) && (visibleResult !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed'))) ? (
+            {showResult ? (
                 // The answer reads as the card it was typed in: the Wait's question heads it and the value
                 // sits in the review card's own rows (DESIGN-16 D4, D5). Any other step's own result heads
                 // "Result"; "Final output" is the Run's, and only one step carries it.
@@ -983,11 +988,11 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 </ListPresentationProvider></View>
             ) : null}
             {/* What the step returned leads; what it was given follows it (FIN-DESIGN-REVIEW H4). */}
-            {props.progress?.input === undefined ? null : (
+            {visibleInput === undefined ? null : (
                 // What the step was given reads in the same card anatomy as what it returned.
                 <View testID={`${testIDPrefix}-invocation-input`}><ListPresentationProvider value="page" pageInsets={props.insideReviewCard === true ? 'contained' : 'standard'}>
                     <ItemGroup title={t('workflows.input.label')}>
-                        <WorkflowReviewValue value={props.progress.input} contract={undefined}
+                        <WorkflowReviewValue value={visibleInput} contract={undefined}
                             testIDPrefix={`${testIDPrefix}-invocation-input`} />
                     </ItemGroup>
                 </ListPresentationProvider></View>

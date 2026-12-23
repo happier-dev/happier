@@ -137,12 +137,20 @@ export function createModalPreparationRoles(client: ModalPreparationClient, sign
         });
         operation.sandboxId = sandbox.sandboxId;
         if (signal?.aborted) return unknown(operation, 'modal_operation_cancelled');
-        for (const [index, file] of input.cli.files.entries()) {
+        const stagedWrites = [
+          ...input.cli.files.map((file, index) => ({
+            bytes: Buffer.from(file.contentsBase64, 'base64'),
+            path: payload.payloadPaths[index]!,
+          })),
+          { bytes: Buffer.from(payload.script), path: payload.scriptPath },
+        ];
+        const settledWrites = await Promise.allSettled(stagedWrites.map(async (entry) => {
           signal?.throwIfAborted();
-          await sandbox.filesystem.writeBytes(Buffer.from(file.contentsBase64, 'base64'), payload.payloadPaths[index]!);
+          await sandbox.filesystem.writeBytes(entry.bytes, entry.path);
+        }));
+        for (const entry of settledWrites) {
+          if (entry.status === 'rejected') throw entry.reason;
         }
-        signal?.throwIfAborted();
-        await sandbox.filesystem.writeBytes(Buffer.from(payload.script), payload.scriptPath);
         signal?.throwIfAborted();
         await sandbox.stdin.writeBytes(Buffer.from(payload.scriptPath + '\n'));
         await sandbox.stdin.close();

@@ -127,7 +127,7 @@ it('keeps pins across fresh clients and daemon restart, and reads them with the 
     for (const client of clients.reverse()) await client.close();
     await daemon.stop(); await server.stop();
   }
-}, 0);
+});
 
 it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the %s person Inbox after another Account decides the shared findings', async mode => {
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
@@ -302,4 +302,4 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
     await ui?.close();
     try { await fixture.stop(); } finally { await postgres.stop(); }
   }
-}, 0);
+});

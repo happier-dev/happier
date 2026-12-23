@@ -9,6 +9,7 @@ import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@hap
 import { db } from "@/storage/db";
 import { createDbMaintenanceClient, getActivePrismaRuntime, onDbClientQuery } from '@/storage/prisma';
 import { inTx } from "@/storage/inTx";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 
@@ -420,12 +421,18 @@ describe("Account plan state on a real database", () => {
             meter: 'analytics_events', amount: 12, status: 'unredeemed', expiresAt: new Date(now.getTime() + DAY_MS),
         } });
         await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+            const discardedReads: string[] = [];
+            const stop = observeSqliteRequests({ before: ({ model }) => {
+                if (model === 'SupporterRecord' || model === 'ContributorRecord') discardedReads.push(model);
+            } });
             const response = await app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
-                headers: { 'x-test-user-id': account.id }, payload: { grantId: grant.id } });
+                headers: { 'x-test-user-id': account.id }, payload: { grantId: grant.id } }).finally(stop);
             expect(response.statusCode).toBe(200);
             const plan = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1',
                 headers: { 'x-test-user-id': account.id } });
             expect(plan.statusCode, plan.body).toBe(200);
+            expect(response.json().quota).toEqual(plan.json().quota);
+            expect(discardedReads).toEqual([]);
             expect(plan.json()).toMatchObject({ quota: { meters: expect.arrayContaining([
                 expect.objectContaining({ metric: 'analytics_events', used: 7, granted: 12 }),
                 expect.objectContaining({ metric: 'hosted_ingress_events', used: 19 }),

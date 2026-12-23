@@ -27,5 +27,8 @@
   "machineVercel.customSize": "Свой размер",
   "machineVercel.signIn": "Войти через Vercel",
   "machineVercel.signInTeamIdDescription": "Оставьте пустым, чтобы выбрать команду после входа.",
-  "machineVercel.projectRequired": "Выберите проект Vercel для песочниц"
+  "machineVercel.projectRequired": "Выберите проект Vercel для песочниц",
+  "plugins.machine.vercel.actions.prepare-build": "Создать снимок Vercel",
+  "plugins.machine.vercel.actions.prepare-inspect": "Проверить подготовленный снимок Vercel",
+  "plugins.machine.vercel.actions.prepare-destroy": "Удалить подготовленный снимок Vercel"
 }

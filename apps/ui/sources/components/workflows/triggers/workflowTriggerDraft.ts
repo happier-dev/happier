@@ -9,7 +9,7 @@ import type { WorkflowIntendedTriggerV1, WorkflowTriggerAddRequestV1, WorkflowTr
 import type { AutomationV3RulePriority } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
-import { readWorkflowTriggerWebhookRefusal } from '@/sync/domains/workflows/workflowActionError';
+import { readWorkflowTriggerPostWriteFailure, readWorkflowTriggerWebhookRefusal } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkflowDraftTriggerSnapshotV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { buildTriggerDefinition, readTriggerWhen } from './sessionTriggerForm';
@@ -428,7 +428,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             const { [triggerId]: _applied, ...updates } = remaining.updates;
             remaining = { ...remaining, updates };
             const refusal = receipt ? readWorkflowTriggerWebhookRefusal(receipt) : null;
-            params.onAcknowledged?.({ kind: 'update', triggerId: savedTriggerId, ...update }, undefined, set, refusal ? undefined : receipt?.postWriteFailure);
+            params.onAcknowledged?.({ kind: 'update', triggerId: savedTriggerId, ...update }, undefined, set, readWorkflowTriggerPostWriteFailure(receipt));
             if (receipt && armingContext !== undefined) {
                 const { context: _applied, ...rest } = remaining;
                 remaining = rest;
@@ -482,7 +482,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             set = result.set;
             const refusal = readWorkflowTriggerWebhookRefusal(result);
             params.onAcknowledged?.({ kind: 'add', ...firstAdd },
-                result.triggerId === undefined ? undefined : AutomationTriggerIdSchema.parse(result.triggerId), set, refusal ? undefined : result.postWriteFailure);
+                result.triggerId === undefined ? undefined : AutomationTriggerIdSchema.parse(result.triggerId), set, readWorkflowTriggerPostWriteFailure(result));
             remaining = { ...remaining, adds: remaining.adds.filter((item) => item.clientId !== firstAdd.clientId) };
             if (remaining.context !== undefined && set !== null) {
                 const { context: _seeded, ...rest } = remaining;
@@ -510,7 +510,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                     adoptLatestSet(result.set);
                     const refusal = readWorkflowTriggerWebhookRefusal(result);
                     params.onAcknowledged?.({ kind: 'add', ...add },
-                        result.triggerId === undefined ? undefined : AutomationTriggerIdSchema.parse(result.triggerId), set, refusal ? undefined : result.postWriteFailure);
+                        result.triggerId === undefined ? undefined : AutomationTriggerIdSchema.parse(result.triggerId), set, readWorkflowTriggerPostWriteFailure(result));
                     remaining = { ...remaining, adds: remaining.adds.filter((item) => item.clientId !== add.clientId) };
                     if (refusal && !hasError) {
                         hasError = true;

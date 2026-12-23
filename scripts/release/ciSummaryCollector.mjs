@@ -4,7 +4,7 @@ export const SELECTOR_JOBS = Object.freeze({
   run_workspace_sync_performance: ['workspace-sync-real'],
   run_mobile_e2e_android: ['mobile-e2e-android'],
   run_mobile_e2e_ios: ['mobile-e2e-ios'],
-  run_ui: ['ui-unit', 'ui-integration', 'ui', 'action-map-drift'],
+  run_ui: ['ui-unit', 'ui-integration', 'ui', 'action-map-drift', 'voice-visual-mit-only'],
   run_shared_packages: ['shared-packages-unit', 'process-identity-windows', 'session-holder-windows'],
   run_plugin_workspaces: ['plugin-workspaces-unit', 'action-map-drift'],
   run_server: ['server'],

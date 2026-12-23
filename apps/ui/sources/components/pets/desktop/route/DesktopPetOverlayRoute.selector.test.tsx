@@ -740,7 +740,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(item?.props.accessibilityRole).toBe('button');
         expect(item?.props.accessibilityLabel).toEqual(expect.any(String));
         expect(item?.props['data-pet-no-drag']).toBe('true');
-        expect(item?.props.dataSet).toEqual({
+        expect(screen.findByTestId('desktop-pet-overlay-tray-card-session-waiting')?.props.dataSet).toEqual({
             petNoDrag: 'true',
             petTraySessionId: 'session-waiting',
             petTrayServerId: 'server-pets',
@@ -1485,7 +1485,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         const inputStyle = StyleSheet.flatten(input.props.style);
         const inputShellStyle = StyleSheet.flatten(inputShell?.props.style);
         const replyRowStyle = StyleSheet.flatten(replyRow?.props.style);
-        expect(replyRowStyle?.marginTop).toBeGreaterThan(0);
+        expect(replyRowStyle?.marginBottom).toBeGreaterThan(0);
         expect(inputShellStyle?.position).toBe('relative');
         expect(input.props.multiline).toBe(true);
         expect(input.props.numberOfLines).toBe(1);

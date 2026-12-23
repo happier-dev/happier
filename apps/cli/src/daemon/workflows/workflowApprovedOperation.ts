@@ -149,16 +149,16 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         // Reuse the interpreter's ancestry, slot and value-reference owners.
         // Only exact selected rows are opened; repeated operands share one read
         // during this admission, with no retained cache or Run inventory scan.
-        type Row = WorkflowInvocationBindingRowV1 & Readonly<{ key: string; path: typeof invocation.invocationPath }>;
+        type Row = WorkflowInvocationBindingRowV1 & Readonly<{ key: string; path: typeof invocation.invocationPath; lifecycle: typeof index.lifecycle }>;
         const rows = new Map<string, Promise<Row | undefined>>();
         if (matchedWitness?.ancestorRowsById) {
           for (const [id, row] of matchedWitness.ancestorRowsById) {
-            rows.set(id, Promise.resolve(row ? { ...row, key: row.index.id, path: row.progress.invocationPath } : undefined));
+            rows.set(id, Promise.resolve(row ? { ...row, key: row.index.id, lifecycle: row.index.lifecycle, path: row.progress.invocationPath } : undefined));
           }
         }
         const openRow = (value: unknown): Row | undefined => {
           const row = admission.openInvocation(value);
-          return row ? { ...row, key: row.index.id, path: row.progress.invocationPath } : undefined;
+          return row ? { ...row, key: row.index.id, lifecycle: row.index.lifecycle, path: row.progress.invocationPath } : undefined;
         };
         const readInvocation = (id: string): Promise<Row | undefined> => {
           let pending = rows.get(id);
@@ -172,7 +172,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           }
           return pending;
         };
-        const current: Row = { index, progress: invocation, key: index.id, path: invocation.invocationPath };
+        const current: Row = { index, progress: invocation, key: index.id, lifecycle: index.lifecycle, path: invocation.invocationPath };
         rows.set(current.index.id, Promise.resolve(current));
         const structure = matchedWitness?.structure ?? await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
           frozenChildren: accepted.frozenChildren, inputs: accepted.inputs,
@@ -190,7 +190,8 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
             ? { workflowRef: accepted.source.definitionId } : {}),
         }))) return null;
         const slots = new Map<string, Promise<Row | undefined>>();
-        const producer = createWorkflowProducerBinding({ runId, frame: structure.frame, store: {
+        const producer = createWorkflowProducerBinding({ runId, frame: structure.frame,
+          resolveIndex: reference => resolveWorkflowValueReference(reference, runtime), store: {
           readCurrent: async ({ blockId, scope, parentKey, memberOrdinal }) => {
             const parentRecordId = parentKey ?? structure.rootConversationOwnerRecordId;
             const slotKey = JSON.stringify([parentRecordId, memberOrdinal]);
@@ -212,6 +213,16 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
             return row?.progress.invocationPath.blockId === blockId && sameStrictJsonValue(row.path.scope, scope) ? row : undefined;
           },
         } });
+        const runtime: Parameters<typeof resolveWorkflowValueReference>[1] = {
+          inputs: structure.inputs, triggerEventValues: accepted.triggerEventValues, item: structure.frame.item,
+          resolveResult: async reference => {
+            const row = await producer.resolve(reference);
+            if (row?.lifecycle !== 'completed' || row.progress.result === undefined)
+              throw new WorkflowInputResolutionError('missing_reference');
+            return row.progress.result;
+          },
+          resolveWorkspace: async () => { throw new WorkflowInputResolutionError('invalid_reference_scope'); },
+        };
         const actual = StrictJsonRecordSchema.safeParse(semanticInput ?? input);
         const prepared = StrictJsonRecordSchema.safeParse(input);
         if (!actual.success || !prepared.success || index.lifecycle === 'admitting'
@@ -245,15 +256,6 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           }
           if (!Object.entries(step.binding.references).every(([field, reference]) =>
             sameStrictJsonValue(actionLeaf.input[field], reference))) continue;
-          const runtime = { inputs: structure.inputs, triggerEventValues: accepted.triggerEventValues,
-            resolveResult: async reference => {
-              const row = await producer.resolve(reference);
-              if (row?.index.lifecycle !== 'completed' || row.progress.result === undefined)
-                throw new WorkflowInputResolutionError('missing_reference');
-              return row.progress.result;
-            },
-            resolveWorkspace: async () => { throw new WorkflowInputResolutionError('invalid_reference_scope'); },
-          } satisfies Parameters<typeof resolveWorkflowValueReference>[1];
           const operands = step.binding.kind === 'trigger_event'
             ? await Promise.all(Object.entries(step.binding.references).map(async ([field, reference]) =>
               [field, await resolveWorkflowActionFieldBinding(reference, runtime)] as const))

@@ -14,6 +14,12 @@ import { AutomationEventFilterV1Schema } from './automationEventFilterV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 
 export const AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 = '/v1/automations/actions/index';
+export const AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 = '/v1/automations/actions/session-send-selection';
+
+/** The signed Send can learn only whether its admission needs a private matcher. */
+export const AutomationSessionSendSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.enum(['ready', 'client_required']),
+}));
 
 function checkActionPhase(trigger: Readonly<{ phase: string; mode?: string; onFailure?: string }>,
   context: { addIssue: (issue: { code: 'custom'; path: string[]; message: string }) => void }) {

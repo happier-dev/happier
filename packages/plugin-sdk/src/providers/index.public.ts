@@ -1,3 +1,4 @@
+export { isLiteralInlineConfigCredential } from './projections.js';
 export type { AgentProviderRequirementsV1 } from './projections.js';
 export type { DaemonProviderUsageRefreshRequestV1, ProviderUsageParseResultV1 } from './projections.js';
 export type { ProviderBatchHandler, ProviderBatchRequest, ProviderBatchResult, ProviderBatchService } from './projections.js';
@@ -6,7 +7,9 @@ export type { ProviderReasoningEffortLevelV1 } from './projections.js';
 export {
     PROVIDER_REASONING_EFFORT_LEVELS_V1,
     PROVIDER_REASONING_EFFORT_OPTION_ID,
+    buildProviderThinkingControlBody,
     buildProviderReasoningModelOptions,
+    isProviderThinkingSwitchValue,
     readProviderReasoningEffortOption,
     readProviderReasoningEffortSelection,
 } from './projections.js';
@@ -48,6 +51,7 @@ export type { ProviderCredentialFormatV1 } from './projections.js';
 export type { ProviderCredentialTransportV1 } from './projections.js';
 export type { ProviderDetectionDescriptorV1 } from './projections.js';
 export type { ProviderEndpointTemplateV1 } from './projections.js';
+export { formatProviderRequestRoutingV1, PROVIDER_REQUEST_ROUTING_FORMATS_V1 } from './projections.js';
 export { ProviderEndpointUrlSyntaxSchema } from './projections.js';
 export type { ProviderLegacyProfileMigrationDescriptorV1 } from './projections.js';
 export type { ProviderLocalId } from './projections.js';
@@ -72,7 +76,7 @@ export type { ProviderProfileMigrationConflictConfirmRequest } from './projectio
 export type { ProviderProfileMigrationConflictConfirmResult } from './projections.js';
 export type { ProviderProfileMigrationPreviewRequest } from './projections.js';
 export type { ProviderProfileMigrationPreviewResult } from './projections.js';
-export { ProviderPublicHeadersV1Schema } from './projections.js';
+export { HAPPIER_PROVIDER_ATTRIBUTION_HEADERS, isHappierProviderAttributionHeader, ProviderPublicHeadersV1Schema } from './projections.js';
 export type { ProviderWireProtocol } from './projections.js';
 export type { ProvidersRegistrationApi } from './projections.js';
 export type { ProvidersService } from './projections.js';

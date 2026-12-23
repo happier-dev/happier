@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useRouter } from 'expo-router';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { ReviewFindingAnchorContext } from '@/components/reviews/ReviewFindingAnchor';
 import { filterReviewChangesComments } from '@/components/reviews/detail/reviewChangesComments';
 import { useReviewCommentDraftWriter } from '@/components/reviews/useReviewCommentDraftWriter';
@@ -42,7 +42,7 @@ function BoundReviewFileComments(props: ReviewFileCommentsProps & Readonly<{ acc
         { roundOrdinal: props.review.roundOrdinal, reviewerId: null }), [comments.comments, props.review.roundOrdinal]);
     const save = useReviewCommentDraftWriter(props.accountScope, props.review.reviewId, props.review.roundOrdinal);
     const router = useRouter();
-    const openFinding = useEventCallback((commentId: string) => router.push(artifactViewRoute(props.review.reviewId, { thread: commentId })));
+    const openFinding = useEventCallback((commentId: string) => router.push(reviewViewRoute(props.review.reviewId, { thread: commentId })));
     const notice = <>
         {comments.status === 'idle' || comments.status === 'loading'
             ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}

@@ -9,6 +9,7 @@ import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import {
     PluginPageLaunchInputScope, usePluginPageLaunch, usePluginPageLaunchInputStaging,
 } from '@/components/plugins/pages/pluginPageNavigation';
@@ -98,6 +99,23 @@ describe('Home widget Open', () => {
     });
 });
 
+describe('Home widget source', () => {
+    it('omits source provenance from Local services before its body opens', async () => {
+        const definition = { kind: 'builtin', id: 'local_services_app' } as const;
+        const descriptor = readWidgetDescriptor(null, definition);
+        if (!descriptor) throw new Error('Local services must be in the Home widget catalog');
+
+        const screen = await renderScreen(<Projection><HubWidgetSection widget={descriptor}
+            instance={{ v: 1, id: 'local-services', definition, bindings: {} }}
+            frameStyle="card" menu={null} tracker={createNearViewportTracker({ quantum: 40, initialViewportHeight: 0 })}
+            testID="home-local-services" /></Projection>);
+
+        expect(screen.getTextContent()).toContain(descriptor.title);
+        expect(screen.getTextContent()).not.toContain('widgetAdd.builtIn');
+        expect(screen.getTextContent()).not.toContain('settingsAccount.thisHomeTitle');
+    });
+});
+
 describe('Home widget switched off by its atmosphere moment', () => {
     const yourHome = { v: 1 as const, id: 'your-home-copy', definition: { kind: 'builtin' as const, id: 'your_home' as const }, bindings: {} };
     // Far below the viewport: the frame is drawn, its body stays deferred.
@@ -120,6 +138,18 @@ describe('Home widget switched off by its atmosphere moment', () => {
         const screen = await renderScreen(section());
         expect(screen.findAllHostsByTestId('home-your-home')).toHaveLength(0);
     });
+});
+
+it.each(['usage_daily', 'usage_breakdowns'] as const)('holds the %s caption line while the card has no read, without showing its configured cost basis', async id => {
+    const definition = { kind: 'builtin', id } as const;
+    const daily: WidgetInstanceV1 = { v: 1, id: `home-${id}`, definition, bindings: { costBasis: { kind: 'value', value: 'auto' } } };
+    const screen = await renderScreen(<Projection><HubWidgetSection instance={daily} widget={readWidgetDescriptor(null, definition)!}
+        frameStyle="card" menu={null} tracker={createNearViewportTracker({ quantum: 40, initialViewportHeight: 0 })}
+        testID="home-daily" /></Projection>);
+
+    expect(screen.getTextContent()).toContain(`usage.widgets.${id}`);
+    expect(screen.getTextContent()).not.toContain('widgetAdd.inputLabels.bestAvailableCost');
+    expect(screen.findByTestId('home-daily.frame.source.held')).not.toBeNull();
 });
 
 describe('a widget that follows its group', () => {

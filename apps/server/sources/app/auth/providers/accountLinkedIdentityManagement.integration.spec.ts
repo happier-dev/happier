@@ -1,3 +1,4 @@
+import { buildAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
@@ -252,6 +253,18 @@ describe("Account linked-identity management", () => {
         }))).resolves.toBe(true);
         await expect(db.accountIdentity.findFirst({ where: { accountId: member.id, provider: provider.id } }))
             .resolves.toMatchObject({ showOnProfile: false });
+        const { kind, entityId } = buildAccountIdentitiesChangeV1();
+        const identityChange = () => db.accountChange.findFirstOrThrow({
+            where: { accountId: member.id, kind, entityId },
+            select: { cursor: true },
+        });
+        const firstVisibilityChange = await identityChange();
+        await expect(inTx((tx) => setIdentityVisibilityInTx(tx, {
+            accountId: member.id,
+            provider: provider.id,
+            showOnProfile: false,
+        }))).resolves.toBe(true);
+        await expect(identityChange()).resolves.toEqual(firstVisibilityChange);
 
         await db.team.update({
             where: { id: team.id },

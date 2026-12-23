@@ -1,10 +1,11 @@
 import {
-  findWorkflowBlockListRef,
+  getWorkflowDraftBlockIndex,
   type WorkflowBlockListRef,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   compareWorkflowAuthoredOccurrenceOrderV1,
   createWorkflowAuthoredOccurrenceLocatorV1,
+  resolveWorkflowExecutionSeedTargetV1,
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAuthoredProducerRef } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -65,10 +66,20 @@ export function resolveWorkflowStepOccurrencePath(
   blockId: string,
 ): WorkflowInvocationPathV1 {
   const scope: WorkflowInvocationScopeEntry[] = [];
+  const index = getWorkflowDraftBlockIndex(draft);
   let current = blockId;
   for (;;) {
-    const list = findWorkflowBlockListRef(draft, current);
-    const parent = list === null ? null : enclosing(list);
+    const place = index.placeByBlockId.get(current);
+    if (place === undefined) {
+      // An evaluator runs inside its Repeat, but is not a movable Canvas slot.
+      const ownerId = index.parentBlockIdByBlockId.get(current);
+      const owner = ownerId === undefined ? undefined : index.blocksById.get(ownerId);
+      if (owner?.kind !== 'loop' || owner.repetition.kind !== 'evaluate' || owner.repetition.evaluator.id !== current) break;
+      scope.unshift({ kind: 'iteration', blockId: owner.id, index: 0 });
+      current = owner.id;
+      continue;
+    }
+    const parent = enclosing(place.list);
     if (parent === null) break;
     if (parent.entry !== null) scope.unshift(parent.entry);
     current = parent.ownerId;
@@ -85,6 +96,8 @@ export function resolveWorkflowProducerOccurrencePath(
   producer: WorkflowAuthoredProducerRef,
   consumerOccurrencePath: WorkflowInvocationPathV1,
 ): WorkflowInvocationPathV1 | null {
+  // The consumer's visible path cannot identify a different loop's selected item.
+  if (producer.scope.kind === 'item') return null;
   const fallback = resolveWorkflowStepOccurrencePath(draft, producer.blockId);
   const scope = fallback.scope.map((entry) => consumerOccurrencePath.scope.find(
     (candidate) => candidate.kind === entry.kind && candidate.blockId === entry.blockId,
@@ -110,6 +123,14 @@ function draftAsStructuralDefinition(draft: WorkflowEditorDraft): WorkflowDefini
     ...(draft.onRunFailure ? { onRunFailure: [...draft.onRunFailure] } : {}),
     ...(draft.alwaysAtEnd ? { alwaysAtEnd: [...draft.alwaysAtEnd] } : {}),
   };
+}
+
+export function canTestWorkflowStepOccurrence(
+  draft: WorkflowEditorDraft,
+  path: WorkflowInvocationPathV1,
+): boolean {
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
+  return resolveWorkflowExecutionSeedTargetV1(locate, path, 'test_step') !== undefined;
 }
 
 /**

@@ -45,11 +45,15 @@ import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, createV
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
 import { cancelAccountServiceOAuth, launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
+import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
 import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { Text } from '@/components/ui/text/Text';
@@ -178,6 +182,10 @@ function mapUsernameErrorToMessage(code: string): string {
         default:
             return t('errors.tokenExchangeFailed');
     }
+}
+
+function isAnotherHomeAnswer(error: unknown): boolean {
+    return error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE;
 }
 
 function mapFinalizeErrorToMessage(code: string): string {
@@ -431,6 +439,23 @@ function OAuthProviderReturnBody() {
                     ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
                 } : {});
             };
+            const showFinalizeFailure = async (presentation: ReturnType<typeof describeHomeOAuthFinalizeFailure>) => {
+                await clearTeamContinuationCustody();
+                pendingAuthContextRef.current = null;
+                const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
+                    ? getServerProfileById(ctx.serverId)
+                    : null;
+                let restart: Href;
+                if (home) {
+                    restart = buildHomeRecoveryHref({ profileRef: home.id, returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/' });
+                } else {
+                    restart = admitInternalRouteHref(failureReturnTo);
+                }
+                setExternalFailure({ presentation, iconName, restart, ...(home ? { retry: {
+                    profileRef: home.id, providerId: ctx.providerId,
+                    returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
+                } } : {}) });
+            };
             try {
                 if (!await ownsContinuation()) return;
                 if (params.mode === 'plain' && !ctx.proof) {
@@ -477,11 +502,14 @@ function OAuthProviderReturnBody() {
                 }
 
                 const base = typeof ctx.serverUrl === 'string' ? ctx.serverUrl.trim().replace(/\/+$/, '') : '';
-                const acquired = ctx.accountContinuation
+                // An ordinary sign-in keeps the address it started on: the one the person kept for this Home, which can
+                // need this device's certificate.
+                const acquired = base
                     ? await acquireAccountServiceAuthTransport({
-                        serverIdentityId: ctx.accountContinuation.homeServerIdentityId,
+                        serverIdentityId: ctx.accountContinuation?.homeServerIdentityId ?? ctx.serverId ?? '',
                         canonicalServerUrl: base,
-                    })
+                        certificateScope: 'home',
+                    }, ctx.accountContinuation ? undefined : { runtimeOrigin: resolveSavedHomeRuntimeOrigin(base) ?? base })
                     : null;
                 if (acquired) closeTransport = acquired.close;
                 if (!await ownsContinuation()) return;
@@ -499,6 +527,22 @@ function OAuthProviderReturnBody() {
                     : serverFetch;
 
                 const signal = ctx.continuationCustody?.signal;
+                // What follows carries the provider's one-time code and proof. Another machine may have this address by
+                // now, so it is asked first; an Account Service return was asked when its transport was acquired.
+                if (base && !ctx.accountContinuation) {
+                    try {
+                        await assertSameHomeAnswers({ serverUrl: base, runtimeOrigin: acquired?.transport.runtimeOrigin ?? base, signal });
+                    } catch (error) {
+                        if (signal?.aborted) return;
+                        // Asking another Home again can't help, so its card leads back to choosing how to sign in.
+                        await showFinalizeFailure(isAnotherHomeAnswer(error) ? {
+                            title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
+                            body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(base) }),
+                            action: { kind: 'leave', label: t('common.done') },
+                        } : describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }));
+                        return;
+                    }
+                }
                 const sendFinalize = async (body: object) => await request(finalizePath, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body), signal,
@@ -524,7 +568,7 @@ function OAuthProviderReturnBody() {
                         const serverIdentityId = ctx.accountContinuation?.homeServerIdentityId
                             ?? (features.status === 'ready' ? features.serverIdentityId : null);
                         if (!origin || !serverIdentityId) throw new Error('OAuth Key Challenge Home identity is unavailable');
-                        if (base) pqEnrollmentHome = {
+                        if (ctx.accountContinuation && base) pqEnrollmentHome = {
                             endpointUrl: base, canonicalServerUrl: base,
                             serverIdentityId, serverId: ctx.serverId ?? serverIdentityId,
                         };
@@ -593,18 +637,23 @@ function OAuthProviderReturnBody() {
                         } : {}),
                         signInMethodId: ctx.providerId,
                     } as const;
+                    let kept = false;
                     await presentFirstKeyCredentialLifecycle({
-                        run: async () =>
-                            params.mode === 'plain'
+                        run: async () => {
+                            const result = params.mode === 'plain'
                                 ? await auth.loginWithCredentials({ token: String(json.token) }, persistenceOptions)
-                                : await auth.login(String(json.token), secret!, persistenceOptions),
+                                : await auth.login(String(json.token), secret!, persistenceOptions);
+                            kept = result.kind === 'kept';
+                            return result;
+                        },
                         onCompleted: async () => {
                             if (!await ownsContinuation()) return;
+                            // Sync enrolls after applying the active Home's credentials.
+                            // An Account Directory continuation can link a Home without activating it.
                             if (json.accountCreated === true && pqEnrollmentHome) {
                                 const home = pqEnrollmentHome;
-                                scheduleCreatedAccountPqEnrollment(home, String(json.token), ctx.accountContinuation
-                                    ? () => acquireAccountServiceAuthTransport(home)
-                                    : undefined);
+                                scheduleCreatedAccountPqEnrollment(home, String(json.token),
+                                    () => acquireAccountServiceAuthTransport({ ...home, certificateScope: 'home' }));
                             }
                             // Only a retained invitation continuation keeps the
                             // pending record; the Team page claims it exactly once.
@@ -646,6 +695,12 @@ function OAuthProviderReturnBody() {
                             });
                         },
                     });
+                    if (kept) {
+                        // The person kept the sign-in this device has. This one is spent, so go back to where they started.
+                        await clearTeamContinuationCustody();
+                        pendingAuthContextRef.current = null;
+                        replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+                    }
                     return;
                 }
 
@@ -679,22 +734,7 @@ function OAuthProviderReturnBody() {
                     return;
                 }
 
-                const presentation = describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl);
-                await clearTeamContinuationCustody();
-                pendingAuthContextRef.current = null;
-                const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
-                    ? getServerProfileById(ctx.serverId)
-                    : null;
-                let restart: Href;
-                if (home) {
-                    restart = buildHomeRecoveryHref({ profileRef: home.id, returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/' });
-                } else {
-                    restart = admitInternalRouteHref(failureReturnTo);
-                }
-                setExternalFailure({ presentation, iconName, restart, ...(home ? { retry: {
-                    profileRef: home.id, providerId: ctx.providerId,
-                    returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
-                } } : {}) });
+                await showFinalizeFailure(describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl));
             } finally {
                 await closeTransport();
                 setBusy(false);
@@ -1634,6 +1674,12 @@ function OAuthProviderReturnBody() {
                 });
                 return lifecycle.kind === 'completed';
             };
+            const describeConnectFailure = (error: unknown): string => {
+                if (isAnotherHomeAnswer(error)) {
+                    return t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl) });
+                }
+                return error instanceof HappyError ? mapFinalizeErrorToMessage(error.message) : t('errors.operationFailed');
+            };
             const presentTeamConnectFailure = async (error: unknown): Promise<boolean> => {
                 if (!(error instanceof HappyError) || !isTeamAuthenticationFailureCode(error.message)) return false;
                 await TokenStorage.clearPendingExternalConnect();
@@ -1659,12 +1705,7 @@ function OAuthProviderReturnBody() {
                     if (!await finalizeConnectAndAdoptCredential({ pending, username })) return;
                 } catch (e) {
                     if (await presentTeamConnectFailure(e)) return;
-                    await Modal.alert(
-                        t('common.error'),
-                        e instanceof HappyError
-                            ? mapFinalizeErrorToMessage(e.message)
-                            : t('errors.operationFailed'),
-                    );
+                    await Modal.alert(t('common.error'), describeConnectFailure(e));
                 } finally {
                     safeSetBusy(false);
                 }
@@ -1704,8 +1745,8 @@ function OAuthProviderReturnBody() {
                 if (next == null) {
                     try {
                         await provider.cancelConnectPending(credentials, pending, connectRequestContext);
-                    } catch {
-                        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+                    } catch (error) {
+                        await Modal.alert(t('common.error'), isAnotherHomeAnswer(error) ? describeConnectFailure(error) : t('errors.operationFailed'));
                     } finally {
                         await finalizeConnectNavigation();
                     }
@@ -1735,12 +1776,12 @@ function OAuthProviderReturnBody() {
                             await finalizeConnectNavigation();
                             return;
                         }
-                        await Modal.alert(t('common.error'), mapFinalizeErrorToMessage(e.message));
+                        await Modal.alert(t('common.error'), describeConnectFailure(e));
                         await finalizeConnectNavigation();
                         return;
                     }
 
-                    await Modal.alert(t('common.error'), t('errors.operationFailed'));
+                    await Modal.alert(t('common.error'), describeConnectFailure(e));
                     await finalizeConnectNavigation();
                     return;
                 } finally {

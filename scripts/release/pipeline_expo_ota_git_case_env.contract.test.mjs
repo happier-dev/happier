@@ -81,8 +81,8 @@ function runExpoOtaUpdateWithStubbedCommands({
   extraArgs = [],
   extraEnv = {},
   prefix,
+  stub = createExpoOtaStubEnvironment(prefix),
 }) {
-  const stub = createExpoOtaStubEnvironment(prefix);
   execFileSync(
     process.execPath,
     [
@@ -183,25 +183,20 @@ test('expo ota update respects explicit Expo heap overrides for EAS update', () 
   assert.doesNotMatch(npxLog, /NODE_OPTIONS=.*--max-old-space-size=2048/);
 });
 
-test('expo ota update publishes production directly through EAS update instead of the legacy app script wrapper', () => {
-  const stub = runExpoOtaUpdateWithStubbedCommands({
+test('hosted production OTA refuses before preparation or publication', (t) => {
+  const stub = createExpoOtaStubEnvironment('happier-pipeline-eas-ota-hosted-production-');
+  t.after(() => fs.rmSync(stub.dir, { recursive: true, force: true }));
+  assert.throws(() => runExpoOtaUpdateWithStubbedCommands({
     environment: 'production',
-    message: 'production OTA direct publish contract test',
-    prefix: 'happier-pipeline-eas-ota-production-direct-',
+    message: 'hosted production OTA contract test',
+    stub,
     extraEnv: {
       EXPO_TOKEN: 'contract-test',
-      // GitHub Actions refuses a production update without the public app keys.
       GITHUB_ACTIONS: 'true',
       POSTHOG_API_KEY: 'phc_test',
       SENTRY_DSN: `https://${'0'.repeat(32)}@sentry.example.test/1`,
     },
-  });
-
-  const npxLog = fs.readFileSync(stub.npxLogPath, 'utf8');
-  const pnpmLog = fs.readFileSync(stub.pnpmLogPath, 'utf8');
-
-  assert.match(npxLog, /update --channel production/);
-  assert.match(pnpmLog, /tsx sources\/scripts\/parseChangelog\.ts/);
-  assert.match(pnpmLog, /tsx sources\/scripts\/parseReleaseNotes\.ts/);
-  assert.doesNotMatch(pnpmLog, /ota:production/);
+  }), /requires the local release operator/);
+  assert.equal(fs.existsSync(stub.pnpmLogPath), false);
+  assert.equal(fs.existsSync(stub.npxLogPath), false);
 });

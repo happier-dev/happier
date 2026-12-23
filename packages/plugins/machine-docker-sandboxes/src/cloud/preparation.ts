@@ -71,7 +71,12 @@ export function createCloudPreparation(client: Client, waitForNativeObservation:
         if (result.exitCode !== 0 || result.incomplete) throw new CloudError('docker_cloud_setup_failed');
       };
       await run(['mkdir', '-p', directory]);
-      for (const file of input.cli.files) await client.putFile(resource, directory + '/' + file.path, Buffer.from(file.contentsBase64, 'base64'), 0o600);
+      const settledUploads = await Promise.allSettled(input.cli.files.map(file =>
+        client.putFile(resource, directory + '/' + file.path, Buffer.from(file.contentsBase64, 'base64'), 0o600),
+      ));
+      for (const entry of settledUploads) {
+        if (entry.status === 'rejected') throw entry.reason;
+      }
       // Supplier-selected CLI installation and recipe-owner setup run in the
       // image only. No enrollment, daemon, Agent or Account credential is baked.
       await run(['sh', '-eu', '-c', 'trap \'rm -rf -- "$1"\' EXIT\n'

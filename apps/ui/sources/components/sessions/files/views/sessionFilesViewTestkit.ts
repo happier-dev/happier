@@ -145,7 +145,11 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     const serverIdentityId = input.serverIdentityId ?? `srv_${Buffer.from(serverUrl).toString('base64url')}`;
     const requests: FileViewRpcRequest[] = [];
     type ActionIssuer = Awaited<ReturnType<typeof import('@/dev/testkit/harness/externalActionAccountHttpBoundary').createExternalActionAccountHttpBoundary>>;
-    type FileViewActionId = FilesystemActionId | typeof ACTION_ID_FAMILIES_V1.scm_diff_summary[number];
+    const capturedFileActionId = ACTION_ID_FAMILIES_V1.scm_git.find(
+        actionId => getActionSpec(actionId).bindings?.rpcMethod === RPC_METHODS.SCM_DIFF_FILE,
+    );
+    type FileViewActionId = FilesystemActionId | NonNullable<typeof capturedFileActionId>
+        | typeof ACTION_ID_FAMILIES_V1.scm_diff_summary[number];
     const actionIssuers = new Map<FileViewActionId, ActionIssuer>();
     const emissions: FileViewTransport['emissions'] = [];
     const dispatch = (request: FileViewRpcRequest) => {
@@ -198,7 +202,7 @@ export async function createSessionFilesViewFixture(input: Readonly<{
         const handled = await input.request?.(url, init);
         if (handled && handled.status !== 404) return handled;
         const fileViewAction = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/.exec(path)?.[1];
-        if (fileViewAction && (isFilesystemActionId(fileViewAction)
+        if (fileViewAction && (isFilesystemActionId(fileViewAction) || fileViewAction === capturedFileActionId
             || (ACTION_ID_FAMILIES_V1.scm_diff_summary as readonly string[]).includes(fileViewAction)) && machine) {
             // The admitted Account carrier: the Home issues the authorization and the Machine executes the Action.
             const issuer = await issuerFor(fileViewAction as FileViewActionId);

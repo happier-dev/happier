@@ -1,9 +1,14 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import { buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -19,6 +24,8 @@ import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverSco
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+import { executeAccountHomeCloudAction, readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
+import { randomUUID } from '@/platform/randomUUID';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
 
@@ -34,7 +41,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   // The person can't know a folder that another person's Machine makes for their Session; a message needs only the Machine.
   const machineId = target?.machineId
     ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
-  return { sessionId: session.id, machineId, archived: session.archivedAt != null,
+  return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
     stopped: session.active === false,
     stoppedByPerson: session.active === false && isSessionHeldByPersonStop(session),
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
@@ -50,7 +57,6 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
     endpointUrl: string;
     credentialAuthorityKind: LazyActionAccountContext['credentialAuthorityKind'];
     facts: ReturnType<typeof projectSessionMessageTarget>;
-    hiddenByHome: boolean;
   }>;
 };
 
@@ -89,6 +95,8 @@ export type SessionMessageComposerSubmission = Readonly<{
 export function createSessionMessageDelivery(params: Readonly<{
   account?: LazyActionAccountContext;
   composerSubmission?: SessionMessageComposerSubmission;
+  /** A person wrote this message in the App. */
+  authoredInApp?: boolean;
   readTarget: (account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal)
     => ReturnType<typeof readMachineControlTargetForSessionAuthority>;
   assertExpectedAccount: (account: Pick<LazyActionAccountContext, 'accountId'>, context?: ActionExecutorContext) => void;
@@ -130,6 +138,17 @@ export function createSessionMessageDelivery(params: Readonly<{
         throw error;
       }
       if (target.archived) return buildUnavailableSessionInputTargetFailureV1();
+      if (target.runtimePlacement?.kind === 'home') {
+        if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
+          return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
+        }
+        const execution = await executeAccountHomeCloudAction({
+          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...args.authoredInput, sessionId },
+          sessionEncryptionMode: target.encryptionMode, requestId: actionContext.actionRequestId ?? randomUUID(),
+          context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
+        });
+        return execution.ok ? execution.result : execution;
+      }
       const { machineId, isRecipient, hostOccurrence } = target;
       const machine = !isRecipient && machineId !== null
         ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;
@@ -139,24 +158,53 @@ export function createSessionMessageDelivery(params: Readonly<{
         && resolveMachineReachability(account.accountLifetime.scope, machine) === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
-      const hiddenByHome = currentPreparation?.hiddenByHome === true;
+      // The Home may have stopped showing that Machine to the person since the Session stopped. An exact miss can't say
+      // why, so a message that may wait goes to the Home's own input admission, which can.
+      const hiddenByHome = params.authoredInApp === true && args.context.surface === 'ui' && target.stopped && !isRecipient
+        && machineId !== null && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // A committed Stop distinguishes a closed runtime from a new Session waiting to start.
       const reopensStoppedSession = target.stoppedByPerson && args.requestedAction?.kind !== 'reset_start'
         && (args.requestedAction?.kind !== 'enqueue' || offlineResumeWhenAvailable === true);
       if (pendingWithoutSignIn && !hiddenByHome && reopensStoppedSession) return refuseScopedSessionReopenV1();
+      // A finished approval's answer may wait at its own Home for an away computer.
+      const isApprovalResult = isHostApprovalResultInputV1({ authority: args.context.authority,
+        actionCaller: args.actionCaller, localId });
+      // The Home derives the queued sender from the Account, so its envelope carries no requester of its own.
+      const approvalResultAdmission = isApprovalResult ? buildTrustedHostSessionInputAdmissionV1('mcp') : undefined;
+      const requester = args.context.actionRequestAttributionV1?.requester;
+      const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null
+        && (!args.context.actionRequestAttributionV1
+          || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
+      const allowsForgeEvidence = isApprovalResult ? !(pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine)
+        : isRecipient && !pendingForHiddenMachine;
       const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
-        && args.context.authority !== 'account_automation'
+        && (isApprovalResult ? approvalResultMayWait
+          : args.context.authority !== 'account_automation' && !args.context.actionRequestAttributionV1)
         && args.context.externalActionTarget?.kind !== 'machine'
-        && !args.context.externalActionExecutionAuthorization && !args.context.actionRequestAttributionV1
+        && !args.context.externalActionExecutionAuthorization
         && !args.sessionInputSource && !composerSubmission?.legacyAttachments
         && 'message' in args.authoredInput
-        && (isRecipient && !pendingForHiddenMachine || args.authoredInput.forgeEvidence === undefined)
-        && supportsAccountPendingForSessionInput({ ...args.authoredInput, request: args.inputAdmission?.request });
+        && (allowsForgeEvidence || args.authoredInput.forgeEvidence === undefined)
+        && supportsAccountPendingForSessionInput({ ...args.authoredInput,
+          request: (approvalResultAdmission ?? args.inputAdmission)?.request });
       const waitAtHome = (resumeWhenAvailable?: true) => withActionAccountRequestSignal(account, signal, pendingSignal =>
-        deliverSessionMessageToAccountPending({ ...args, serverId: account.serverId, signal: pendingSignal }, resumeWhenAvailable));
-      if ((isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn) && canWaitAtHome) {
+        deliverSessionMessageToAccountPending({ ...args, serverId: account.serverId, signal: pendingSignal,
+          ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) }, resumeWhenAvailable));
+      const queueApprovalResult = async () => {
+        const queued = await waitAtHome();
+        if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId) return queued;
+        const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
+          message: args.message, isCurrent: account.accountLifetime.isCurrent });
+        return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId }
+          : arrival === 'absent' ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
+      };
+      if (isApprovalResult && canWaitAtHome && pendingWhileOffline) return await queueApprovalResult();
+      const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
+        && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
+      if (!isApprovalResult && canWaitAtHome
+        && (isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn)) {
         // Home owns exact placement and activation for guest Start and ordinary
         // offline enqueue. Managed sleep and immediate input keep their Action routes.
         return await waitAtHome(pendingDuringStart ? true
@@ -215,8 +263,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         } catch (error) {
           throwIfAborted(signal);
           account.assertCurrent();
-          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
-            failureCause: projectActionFailureCauseV1(error, 'session.message.input_schema') };
+          const queued = isApprovalResult ? await queueIfAway(normalizeActionExecutorThrownError(error).errorCode) : null;
+          if (queued) return queued;
+          const failureCause = projectActionFailureCauseV1(error, 'session.message.input_schema');
+          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', failureCause };
         }
         account.assertCurrent();
         throwIfAborted(signal);
@@ -270,12 +320,23 @@ export function createSessionMessageDelivery(params: Readonly<{
         await preparedAttachments?.releaseOnRejection();
         return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
       }
-      const result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
+      let result: Awaited<ReturnType<typeof execute>>;
+      try {
+        result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
+      } catch (error) {
+        const queued = isApprovalResult ? await queueIfAway(normalizeActionExecutorThrownError(error).errorCode) : null;
+        if (queued) return queued;
+        throw error;
+      }
       const failure = ActionExecuteFailureSchema.safeParse(result);
+      const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
+      if (queued) return queued;
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
         if (reopensStoppedSession) return refuseScopedSessionReopenV1();
-        if (canWaitAtHome && args.requestedAction?.kind !== 'reset_start') return await waitAtHome(offlineResumeWhenAvailable);
+        if (!isApprovalResult && canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
+          return await waitAtHome(offlineResumeWhenAvailable);
+        }
       }
       if (failure.success && failure.data.errorCode === 'session_attachment_upload_checkpoint_stale'
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {

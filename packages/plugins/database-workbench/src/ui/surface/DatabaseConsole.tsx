@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
+import { formatUsageCost } from '@happier-dev/plugin-sdk/usage';
 import {
   ContentInset,
   Action,
@@ -9,7 +10,9 @@ import {
   List,
   Menu,
   PageHeader,
+  PropertyListRow,
   Row,
+  ScrollArea,
   Select,
   Stack,
   Text,
@@ -31,11 +34,12 @@ import {
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, useSavedQueryMenu } from './SavedQueries.js';
-import type { ConsoleExecution } from '../console.js';
+import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.js';
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
 import { projectColumn } from '../projections.js';
-import { CellText } from './cells.js';
+import { CellText, presentCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
+import { InspectedValue } from './InspectedValue.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
@@ -45,8 +49,40 @@ import { useWorkbenchReadRecovery } from './readRecovery.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
-const NOOP = () => {};
 const historyClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+function ResultRowDetail(props: Readonly<{
+  row: GridRow;
+  columns: readonly GridColumn[];
+  translate: PluginTranslate;
+}>) {
+  return (
+    <ScrollArea>
+      <Stack gap="small">
+        {props.columns.map((column, index) => {
+          const cell = props.row.cells[index];
+          const identifier = isIdentifierColumn(column);
+          const display = presentCell(cell, props.translate, { identifier });
+          const preview = previewCellText(display.text);
+          const clipped = preview !== display.text;
+          return (
+            <PropertyListRow key={index} label={column.name} typeLabel={column.typeLabel} valueBelow={clipped}>
+              {clipped ? <InspectedValue
+                rowKey={props.row.rowKey}
+                column={column.name}
+                loaded={display.text}
+                preview={preview}
+                translate={props.translate}
+                json={display.code}
+                {...(cell?.type === 'partial' ? { range: cell.range } : {})}
+              /> : <CellText cell={cell} translate={props.translate} identifier={identifier} />}
+            </PropertyListRow>
+          );
+        })}
+      </Stack>
+    </ScrollArea>
+  );
+}
 
 const ResultRows = React.memo(function ResultRows(
   props: Readonly<{
@@ -74,27 +110,47 @@ const ResultRows = React.memo(function ResultRows(
   );
   const widthSource = React.useMemo(() => ({ rows }), [rows]);
   const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, widthSource, 'database-result-row');
+  const [selection, setSelection] = React.useState<Readonly<{ result: DatabaseStatementResultV1; key: string | null }>>({
+    result: props.result,
+    key: null,
+  });
+  // A later Run or Next page can reuse row positions, but it never reuses their open state.
+  if (selection.result !== props.result) setSelection({ result: props.result, key: null });
+  const result = props.result;
+  const hasClippedValues = React.useMemo(() => rows.some(row => row.cells.some(cell =>
+    cell.type !== 'null' && typeof cell.value === 'string' && cell.value.length > RESTING_CELL_PREVIEW_CHARACTERS
+    && presentCell(cell, props.translate).text.length > RESTING_CELL_PREVIEW_CHARACTERS)), [rows, props.translate]);
+  const openRow = React.useCallback((key: string | null) => {
+    if (hasClippedValues) setSelection({ result, key });
+  }, [hasClippedValues, result]);
   const model = useHappierCollection({
     items: rows,
     keyOf: gridRowKey,
-    openKey: null,
-    onOpenChange: NOOP,
+    openKey: selection.result === result ? selection.key : null,
+    onOpenChange: openRow,
   });
+  const resultLabel = props.translate('plugins.database.console.result', 'Result');
   return (
     <Collection
       testID="database-result"
-      accessibilityLabel={props.translate(
-        'plugins.database.console.result',
-        'Result',
-      )}
+      accessibilityLabel={resultLabel}
       model={model}
       anatomy={anatomy}
       presentation="table"
-      detail="none"
+      detail={hasClippedValues ? 'auto' : 'none'}
+      detailOpenIntent="explicit"
+      detailBackLabel={resultLabel}
+      detailHeader={key => ({
+        title: props.translate('plugins.database.console.resultRow', 'Result row {number}', { number: String(Number(key) + 1) }),
+      })}
+      renderDetail={key => {
+        const row = rows[Number(key)];
+        return row ? <ResultRowDetail key={key} row={row} columns={columns} translate={props.translate} /> : null;
+      }}
       collapsedGroups={EMPTY_SET}
       minListWidth={GRID_MIN_TABLE_WIDTH}
       minDetailWidth={320}
-      preferredListRatio={1}
+      preferredListRatio={0.66}
       empty={
         <ContentInset>
           <Text
@@ -153,6 +209,7 @@ function ConsoleResult(
   if (result.operation === 'statement.explain') return <ExplainResult result={result} translate={props.translate} />;
   if (result.operation !== 'statement.run') return null;
   const last = result.results[result.results.length - 1];
+  if (!last && result.cost) return null;
   if (!last)
     return (
       <ContentInset>
@@ -211,7 +268,7 @@ const HistoryMenu = React.memo(function HistoryMenu(
     showLabel: true,
     items: props.history.map((entry, index) => {
       const subtitle = describeHistoryEntry(entry, translate);
-      return { id: String(index), label: entry.sql, ...(subtitle === undefined ? {} : { subtitle }) };
+      return { id: String(index), label: entry.sql, identifier: true, ...(subtitle === undefined ? {} : { subtitle }) };
     }).reverse(),
   }, {
     id: 'history-actions',
@@ -240,7 +297,8 @@ const HistoryMenu = React.memo(function HistoryMenu(
     }
   };
   if (props.history.length === 0) return props.inRunBar
-    ? <Button title={translate('plugins.database.console.historyNone', 'No history yet')} variant="secondary" disabled />
+    ? <Button title={translate('plugins.database.console.historyNone', 'No history yet')} variant="secondary" disabled
+        onPress={() => setOpen(true)} />
     : null;
   return <Menu
     open={open}
@@ -251,7 +309,7 @@ const HistoryMenu = React.memo(function HistoryMenu(
     trigger={label}
     triggerAccessibilityLabel={label}
     triggerAppearance="control"
-    triggerSize={props.inRunBar ? 'normal' : 'small'}
+    triggerSize="normal"
     triggerDisclosure={!props.inRunBar}
     triggerHidden={props.folded}
     groups={groups}
@@ -368,10 +426,12 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const sql = useDatabaseConsole(props.targetKey);
   const host = useHostDatabaseWorkbench();
   const error = sql.error;
-  const cause = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause : undefined;
+  const cause = error?.cause;
   const nativeErrorCode = cause?.code;
   const descriptor = instance.target(props.targetKey);
-  const stoppedWaiting = cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting';
+  // The host stops waiting immediately. The provider may still be processing cancellation.
+  const stoppedWaiting = (sql.mode === 'read' && sql.error?.code === 'aborted')
+    || (cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting');
   const readModeRefusal = sql.mode === 'read' && cause?.source === 'engine' && (
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
@@ -385,7 +445,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const folded = useHappierPageChrome()?.showsTitle === true;
   const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
     onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText(''), folded });
-  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
+  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error, () => {
     if (error) sql.dismissError(error);
   });
   const access = useDatabaseAccess(props.targetKey, false);
@@ -396,6 +456,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     ? renderWorkbenchWriteSetup(host, access.environmentTarget, error.code, () => sql.dismissError(error))
     : null;
   const run = sql.run();
+  const priced = hasPricedDatabaseStatements(instance.target(props.targetKey));
   const explain = sql.explain();
   const analyze = sql.explain('analyze');
   const modes = React.useMemo(
@@ -428,7 +489,15 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
       onChange={(value) => sql.setMode(value === 'write' ? 'write' : 'read')}
     />
   );
-  // Keep the preparing control mounted until the host settles the run.
+  const pricingControl = priced && sql.mode === 'read' ? (
+    <Action.Control
+      {...sql.estimate()}
+      title={translate('plugins.database.console.estimate', 'Estimate bytes')}
+      variant="secondary"
+      disabled={sql.running}
+    />
+  ) : null;
+  const cost = sql.result?.ok && sql.result.operation === 'statement.run' ? sql.result.cost : undefined;
   const runControl = (
     <Action.Control
       key="run"
@@ -531,6 +600,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
         <ContentInset>
           <Row gap="small" align="center" wrap>
             {modeControl}
+            {pricingControl}
             {runControl}
             {stopControl}
             {explainControl}
@@ -555,7 +625,9 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
           <ContentInset>
             <Text
               tone="secondary"
-              value={translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
+              value={sql.result?.ok === false && sql.result.status === 'cancelled' && sql.result.reason
+                ? sql.result.reason
+                : translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
             />
           </ContentInset>
         ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error ? (
@@ -572,9 +644,45 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
-        ) : (
-          <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
-        ))}
+        ) : null)}
+        {sql.result?.ok || !sql.error ? (
+          <>
+            {cost ? (
+              <ContentInset>
+                {cost.estimatedBytes !== undefined ? (
+                  <Text value={translate('plugins.database.console.estimatedBytes', 'Estimated bytes: {count}', { count: cost.estimatedBytes })} />
+                ) : null}
+                {cost.estimatedUsd !== undefined ? (
+                  <Text value={translate('plugins.database.console.estimatedCost', 'Estimated cost: {amount}',
+                    { amount: formatUsageCost(cost.estimatedUsd, 'USD') })} />
+                ) : null}
+                {cost.maximumBytesBilled !== undefined ? (
+                  <Text value={translate('plugins.database.console.ceilingBytes', 'Maximum billed bytes: {count}', { count: cost.maximumBytesBilled })} />
+                ) : null}
+                {cost.billedBytes !== undefined ? (
+                  <Text value={translate('plugins.database.console.billedBytes', 'Billed bytes: {count}', { count: cost.billedBytes })} />
+                ) : null}
+                {cost.billedUsd !== undefined ? (
+                  <Text value={translate('plugins.database.console.billedCost', 'Billed cost: {amount}',
+                    { amount: formatUsageCost(cost.billedUsd, 'USD') })} />
+                ) : null}
+              </ContentInset>
+            ) : null}
+            <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
+            {sql.canContinue ? (
+              <ContentInset>
+                <Row justify="flex-end">
+                  <Action.Control
+                    {...sql.next()}
+                    title={translate('plugins.database.console.nextPage', 'Next page')}
+                    variant="secondary"
+                    disabled={sql.running}
+                  />
+                </Row>
+              </ContentInset>
+            ) : null}
+          </>
+        ) : null}
       </Stack>
       {stacked ? (
         <ContentInset>
@@ -586,6 +694,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             <Row gap="small" align="center" wrap testID="database-console-run-bar">
               {history}
               {explainControl}
+              {pricingControl}
               <Stack grow align="stretch">{runControl}</Stack>
             </Row>
           </Stack>

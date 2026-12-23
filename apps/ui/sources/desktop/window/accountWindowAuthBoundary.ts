@@ -28,6 +28,7 @@ const DesktopAdmittedAuthLogoutSchema = z.strictObject({
     forgetAll: z.boolean(),
     targeted: z.boolean(),
     localOnly: z.optional(z.literal(true)),
+    deliberateSignOut: z.optional(z.literal(true)),
     expectedCredentialScopeKey: z.optional(z.string()),
 });
 

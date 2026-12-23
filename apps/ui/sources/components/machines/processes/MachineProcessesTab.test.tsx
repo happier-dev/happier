@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { DaemonLocalServiceActionExecuteResponseV1Schema, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 
@@ -10,6 +11,8 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import {
@@ -21,6 +24,7 @@ import {
 import { publishMachineActivityForTest, publishMachineInventoryForTest as publishTruthMachineInventory } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 
@@ -61,11 +65,21 @@ vi.mock(
     return createServerScopedMachineRpcBoundaryMock(transport.rpc);
   },
 );
+// The live vitals stream is a second machine transport. Without one the store falls back as it does for an older CLI.
+const vitalsStream = vi.hoisted(() => ({ current: null as null | ((input: { onDispatched(): void; onUpdate(update: unknown): void; signal?: AbortSignal }) => Promise<unknown>) }));
+vi.mock('@/sync/domains/machines/resources/openMachineVitalsStream', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/sync/domains/machines/resources/openMachineVitalsStream')>();
+  return { ...actual, openMachineVitalsStream: (input: Parameters<typeof actual.openMachineVitalsStream>[0]) =>
+    vitalsStream.current ? vitalsStream.current(input as never) : actual.openMachineVitalsStream(input) };
+});
 // The device class is a platform boundary; a test that asks for the phone composition sets it.
 const device = vi.hoisted(() => ({ type: null as 'phone' | null }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/platform/responsive')>();
-  return { ...actual, useDeviceType: () => device.type ?? actual.useDeviceType() };
+  return { ...actual, useDeviceType: (enabled = true) => {
+    const platformType = actual.useDeviceType(enabled);
+    return device.type ?? platformType;
+  } };
 });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -73,7 +87,7 @@ vi.mock('@/modal', async () => {
 });
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -83,6 +97,29 @@ const { MachinePageStateContext } =
   await import('@/components/machines/page/machinePageContext');
 const { MachinePortActionsProvider, useMachinePortEntry } = await import('@/components/machines/localServices/MachinePortActions');
 const { MachineProcessesTab, ProcessesBarAccessory } = await import('./MachineProcessesTab');
+const { MachinePagePresenceProvider, useMachinePageOnline } = await import('@/components/machines/page/machinePagePresence');
+const { isMachineRequestReachabilityFailure, recordMachineRequestFailed, recordMachineRequestSucceeded } =
+  await import('@/sync/domains/machines/reachability/machineReachability');
+
+/** The tab as the Machine page mounts it: `online` from the page's one presence observer (`MachinePageScreen`). */
+function PageProcessesTab(props: Omit<React.ComponentProps<typeof MachineProcessesTab>, 'online'>) {
+  const online = useMachinePageOnline();
+  return <>
+    <Pressable testID="test-machine-page-online" accessibilityValue={{ text: String(online) }} />
+    <MachineProcessesTab {...props} online={online} />
+  </>;
+}
+const { SessionResourcesBody } = await import('@/components/sessions/panes/resources/SessionResourcesView');
+const { SESSION_RESOURCES_SPECIMEN_SCENES, SPECIMEN_SESSION_ID } = await import('@/components/dev/sessionResources/sessionResourcesSpecimenFixtures');
+const { useMachineDaemonReadTarget } = await import('@/sync/domains/machines/useMachineDaemonReadTarget');
+
+/** The Session's Resources over the same admitted Account, Actions and dialogs as the Machine's Processes. */
+function SessionResourcesConsumer(props: Readonly<{ serverId: string }>) {
+  const { accountBinding } = useMachineDaemonReadTarget({ serverId: props.serverId, machineId: 'machine' });
+  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="leeroy-mbp"
+    memoryTotal={64 * GB} cores={32} detail={SESSION_RESOURCES_SPECIMEN_SCENES['tab-partial']!.detail} connection="live" active
+    binding={accountBinding} onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />;
+}
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { measureMountedCollections } = await import('@/dev/testkit/render/renderInCollectionLayout');
@@ -127,18 +164,25 @@ type Rpc = Readonly<{ method: string; payload?: Record<string, unknown> }>;
 async function mount(
   options: Readonly<{
     answer?: MachineProcessesAnswerV1;
-    reply?: (rpc: Rpc) => unknown;
+    reply?: (rpc: Rpc, serverId: string) => unknown;
     machine?: Partial<Machine>;
     params?: Extract<MachinePageTabParams, { id: 'processes' }>;
     online?: boolean | null;
     waitForRows?: boolean;
+    followParams?: boolean;
+    createNodeMock?: NonNullable<Parameters<typeof renderScreen>[1]>['createNodeMock'];
+    prefetchVitals?: boolean;
     askBeforeKill?: boolean;
     denyProcessGet?: boolean;
     askBeforeStop?: boolean;
     askBeforePortStop?: boolean;
     sharedPort?: number;
+    /** Session Resources in the tab's place. */
+    sessionPane?: boolean;
     /** A wide page: the tab bar's end draws the tab's accessory beside the body. */
     barAccessory?: boolean;
+    /** The page's presence decides `online`, as the Machine page does. */
+    page?: boolean;
   }> = {},
 ) {
   const serverId = await home.addHome({
@@ -175,9 +219,14 @@ async function mount(
   await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [current]);
   const answer = options.answer ?? createProcessesAnswer();
   transport.rpc.mockImplementation(async (rpc: Rpc) => {
-    const reply = options.reply?.(rpc);
+    const reply = options.reply?.(rpc, serverId);
     if (reply !== undefined) return reply;
     if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_LIST) return answer;
+    // This Home has no relay. Settle source admission so Vitals can use its finite RPC.
+    if (rpc.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) return {
+      protocolVersion: 1,
+      result: { ok: false, reasonCode: 'capture_source_unavailable' },
+    } satisfies DaemonMachineLiveStreamSourceAdmitResponseV1;
     return new Promise(() => {});
   });
   if (options.reply) {
@@ -194,13 +243,18 @@ async function mount(
           const method = actionId === 'localServices.preview.openOrCreate'
             ? RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE
             : RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_EXECUTE;
-          const response = options.reply?.({ method, payload: request });
+          const response = options.reply?.({ method, payload: request }, serverId);
           if (response === undefined) throw new Error('Missing Local services HTTP fixture response');
           return actionId === 'localServices.preview.openOrCreate' || actionId === 'localServices.actions.copyUrl'
             ? response : DaemonLocalServiceActionExecuteResponseV1Schema.parse(response).result;
         },
       });
     }
+  }
+  if (options.prefetchVitals) {
+    await machineResourceStore.read({
+      serverId: resolveServerProfileScopeIdForIdentifier(serverId), expectedAccountId: 'owner', machineId: current.id, view: 'summary',
+    });
   }
   const pageState = {
     target: {
@@ -220,6 +274,21 @@ async function mount(
     reload: async () => {},
   } as unknown as React.ContextType<typeof MachinePageStateContext>;
   const setParams = vi.fn();
+  function MountedProcessesTab() {
+    const [params, setRenderedParams] = React.useState<MachinePageTabParams>(options.params ?? { id: 'processes' });
+    return <MachineProcessesTab
+      serverId={serverId}
+      machineId="machine"
+      machineName="leeroy-mbp"
+      online={options.online === undefined ? true : options.online}
+      params={params}
+      setParams={next => {
+        setParams(next);
+        if (options.followParams) setRenderedParams(next);
+      }}
+      barAccessoryShown={options.barAccessory === true}
+    />;
+  }
   const screen = await renderScreen(
     <AuthProvider initialCredentials={{ token: createAccountTokenForTests('owner', { currentAccount: true }) }}>
 <ModalProvider>
@@ -232,15 +301,12 @@ async function mount(
               params={options.params ?? { id: 'processes' }} setParams={setParams} />
           </Pressable>
         ) : null}
-        <MachineProcessesTab
-          serverId={serverId}
-          machineId="machine"
-          machineName="leeroy-mbp"
-          online={options.online === undefined ? true : options.online}
-          params={options.params ?? { id: 'processes' }}
-          setParams={setParams}
-          barAccessoryShown={options.barAccessory === true}
-        />
+        {options.sessionPane ? <SessionResourcesConsumer serverId={serverId} /> : options.page ? (
+          <MachinePagePresenceProvider serverId={serverId} machineId="machine">
+            <PageProcessesTab serverId={serverId} machineId="machine" machineName="leeroy-mbp"
+              params={options.params ?? { id: 'processes' }} setParams={setParams} />
+          </MachinePagePresenceProvider>
+        ) : <MountedProcessesTab />}
         </>
         ) : (
           <MachinePortActionsProvider serverId={serverId} machineId="machine">
@@ -249,17 +315,18 @@ async function mount(
         )}
       </MachinePageStateContext.Provider>
     </ModalProvider>
-    </AuthProvider>,
+    </AuthProvider>, { createNodeMock: options.createNodeMock },
   );
-  if (options.waitForRows !== false && options.sharedPort === undefined) await act(async () => {
-    await vi.waitFor(() =>
-      expect(
-        screen.root.findAll((node) => String(node.props.testID ?? '').startsWith('machine-processes-row-')).length,
-      ).toBeGreaterThan(0),
-    );
-  });
-  // A test renderer never lays out: measure the table the way the platform does on its first layout.
-  await measureMountedCollections(screen, { width: 1200 });
+  // The Collection renders fitted rows after layout. Deliver layout as its data arrives.
+  const size = { width: device.type === 'phone' ? 390 : 1200 };
+  if (options.waitForRows !== false && options.sharedPort === undefined) {
+    await waitForHomeGovernance(async () => {
+      await measureMountedCollections(screen, size);
+      expect(screen.root.findAll((node) => String(node.props.testID ?? '').startsWith('machine-processes-row-')).length).toBeGreaterThan(0);
+    });
+  } else {
+    await measureMountedCollections(screen, size);
+  }
   // FX77 makes the default direct; this scenario needs the person's explicit Account-owned Ask setting.
   if (options.askBeforeStop) await act(async () => { await home.requireUiApproval(serverId, 'machines.processes.stop'); });
   return { screen, serverId, setParams };
@@ -337,10 +404,80 @@ beforeEach(async () => {
 afterEach(async () => {
   standardCleanup();
   machineProcessesStore.reset();
+  machineResourceStore.reset();
   await home.reset();
 });
 
+function machinePageOnline(screen: Screen) {
+  return screen.findByTestId('test-machine-page-online')?.props.accessibilityValue?.text;
+}
+
+async function readPageMachineRequest(serverId: string) {
+  const credential = await resolveServerCredentialAccountScope(serverId);
+  if (credential.kind !== 'bound') throw new Error('Test Machine page Home has no credential scope');
+  return { ...credential.scope, machineId: 'machine' };
+}
+
 describe('MachineProcessesTab', () => {
+  it('blocks Kill on the Machine page once another request to an online Machine fails', async () => {
+    const { screen, serverId } = await mount({ page: true, machine: { active: true, presenceProtocolVersion: 1 } });
+    await vi.waitFor(() => expect(machinePageOnline(screen)).toBe('true'));
+    const request = await readPageMachineRequest(serverId);
+    // Another request to the Machine fails through its carrier's own verdict (`machineRpcWithServerScope`).
+    await act(async () => {
+      const failure = new RpcError('Home could not reach the Machine', 'target_unavailable');
+      if (isMachineRequestReachabilityFailure(failure)) recordMachineRequestFailed(request);
+    });
+    await vi.waitFor(() => expect(machinePageOnline(screen)).toBe('false'));
+    await act(async () => { screen.pressByTestId('machine-processes-row-o:session:refactor'); });
+    const menu = await vi.waitFor(() => {
+      const found = screen.root.findAll(node => node.props.testID === 'machine-processes-menu-p:vite' && Array.isArray(node.props.items))[0];
+      expect(found).toBeDefined(); return found!;
+    });
+    expect(menu.props.items.find((item: { id: string }) => item.id === 'kill')).toMatchObject({
+      disabled: true, subtitle: t('machineProcesses.menu.unavailable', { machine: 'leeroy-mbp' }) });
+    expect(transport.rpc.mock.calls.some(call => call[0]?.method === RPC_METHODS.MACHINES_PROCESSES_KILL)).toBe(false);
+  });
+
+  it('offers Retry on the Machine page when Home could not reach an online Machine, and the Retry reads it', async () => {
+    const firstReply = createDeferred<void>();
+    let reachable = false;
+    const { screen } = await mount({
+      page: true,
+      waitForRows: false,
+      machine: { active: true, presenceProtocolVersion: 1 },
+      reply: (rpc, serverId) => {
+        if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_LIST) return undefined;
+        return (async () => {
+          await firstReply.promise;
+          // The carrier verdict belongs to the same credential scope the Machine page observes.
+          const request = await readPageMachineRequest(serverId);
+          if (reachable) {
+            recordMachineRequestSucceeded(request);
+            return createProcessesAnswer();
+          }
+          const failure = new RpcError('Home could not reach the Machine', 'target_unavailable');
+          if (isMachineRequestReachabilityFailure(failure)) recordMachineRequestFailed(request);
+          throw failure;
+        })();
+      },
+    });
+    await vi.waitFor(() => expect(machinePageOnline(screen)).toBe('true'));
+    await act(async () => { firstReply.resolve(); });
+    await vi.waitFor(() => expect(machinePageOnline(screen)).toBe('false'));
+    await act(async () => {
+      await vi.waitFor(() => expect(screen.findByTestId('machine-processes-retry')).not.toBeNull());
+    });
+    expect(screen.findByTestId('machine-processes-offline-empty')).toBeNull();
+    reachable = true;
+    await act(async () => { screen.pressByTestId('machine-processes-retry'); });
+    await act(async () => {
+      await vi.waitFor(() => expect(screen.root.findAll(node =>
+        String(node.props.testID ?? '').startsWith('machine-processes-row-')).length).toBeGreaterThan(0));
+    });
+    expect(machinePageOnline(screen)).toBe('true');
+  });
+
   it('conceals hidden left-behind Session bylines and restores them after sharing', async () => {
     const { screen, serverId } = await mount({ params: { id: 'processes', filter: 'leftBehind' } });
     const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -408,14 +545,22 @@ describe('MachineProcessesTab', () => {
         clock.mockRestore();
       }
     };
+    const vitals = () => ({
+      state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+        cpu: { reported: true, busyPct: cpu },
+        memory: { reported: true, totalBytes: 128 * GB, availableBytes, usedBytes: 128 * GB - availableBytes, pressure: { level: 'calm', source: 'psi' } },
+        disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
+    });
+    let push: ((update: unknown) => void) | undefined;
+    vitalsStream.current = input => new Promise(resolve => {
+      push = update => input.onUpdate(update);
+      input.onDispatched();
+      push({ v: 1, kind: 'snapshot', snapshot: vitals() });
+      input.signal?.addEventListener('abort', () => resolve({ kind: 'closed', reasonCode: 'viewer_closed' }));
+    });
     try {
-      const { screen, serverId } = await mount({ reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
-        state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
-          cpu: { reported: true, busyPct: cpu },
-          memory: { reported: true, totalBytes: 128 * GB, availableBytes, usedBytes: 128 * GB - availableBytes, pressure: { level: 'calm', source: 'psi' } },
-          disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
-        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
-      } : undefined });
+      const { screen, serverId } = await mount();
       const key = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), expectedAccountId: 'owner', machineId: 'machine', view: 'summary' as const };
       await vi.waitFor(() => expect(machineResourceStore.getState(key).status).toBe('ready'));
       await vi.waitFor(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
@@ -428,7 +573,7 @@ describe('MachineProcessesTab', () => {
       cpu = 51;
       availableBytes = 69 * GB;
       await act(async () => {
-        await machineResourceStore.retry(key);
+        push!({ v: 1, kind: 'sample', sample: vitals().sample });
       });
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('51');
       expect(textOf(screen.findByTestId('machine-processes-tile-memory'))).toContain('69');
@@ -436,13 +581,14 @@ describe('MachineProcessesTab', () => {
       sampledAt += 15_000;
       cpu = null;
       await act(async () => {
-        await machineResourceStore.retry(key);
+        push!({ v: 1, kind: 'sample', sample: vitals().sample });
       });
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('51');
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).not.toContain('—');
       expectStableSnapshots();
       expect(errors.mock.calls.filter(args => args.some(value => String(value).includes('getSnapshot should be cached')))).toEqual([]);
     } finally {
+      vitalsStream.current = null;
       observe.mockRestore();
       errors.mockRestore();
     }
@@ -470,7 +616,7 @@ describe('MachineProcessesTab', () => {
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-p:vite')).not.toBeNull()); });
     const row = textOf(screen.findHostByTestId('machine-processes-row-p:vite:cell'));
     expect(row).toContain('Vite');
-    expect(row).toContain('Dev server · node');
+    expect(row).toContain('node · Dev server');
     // A row with no display name keeps its role in words, and external wire rows still carry no command.
     expect(textOf(screen.findHostByTestId('machine-processes-row-p:tsgo:cell'))).toContain('Type checker');
   });
@@ -595,6 +741,148 @@ describe('MachineProcessesTab', () => {
     expect(screen.findByTestId('machine-processes-checking')).toBeNull();
   });
 
+  it.each([false, true])('keeps owner-page Back available and dispatches native Stop when it has a target (%s)', async (hasRoot) => {
+    await import('@/sync/ops/actions/defaultActionExecutor');
+    const answer = createProcessesAnswer();
+    const owner = answer.owners.find(row => row.rowId === 'session:refactor')!;
+    if (!hasRoot) delete owner.root;
+    const stops: unknown[] = [];
+    const { screen, serverId, setParams } = await mount({
+      answer, params: { id: 'processes', page: 'owner', owner: owner.rowId }, waitForRows: false,
+      reply: (rpc) => {
+        if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
+        stops.push(rpc.payload);
+        return { status: 'ended', outcomes: [{ ref: 'runner', outcome: 'ended' }] };
+      },
+    });
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull());
+    const stop = screen.root.findAll(node => node.props.title === t('machineProcesses.menu.stopSession') && node.props.onPress)[0];
+    if (hasRoot) {
+      expect(stop).toBeDefined();
+      await act(async () => { stop!.props.onPress(); });
+      await vi.waitFor(() => expect(stops).toEqual([expect.objectContaining({ targets: [
+        { ref: 'runner', expect: { level: 'proven', owner: owner.owner } },
+      ] })]));
+    } else {
+      expect(stop).toBeUndefined();
+      await act(async () => { screen.pressByTestId('machine-processes-back'); });
+      expect(stops).toEqual([]);
+    }
+    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+  });
+
+  it('stops only the selected hosted Session after the owner page goes Back', async () => {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    const syncRuntime = await loadSyncSingletonForTests();
+    onTestFinished(syncRuntime.dispose);
+    const answer = createProcessesAnswer();
+    const owner = answer.owners.find(row => row.rowId === 'session:refactor')!;
+    delete owner.root;
+    owner.hostedSession = true;
+    const sessionId = 'refactor';
+    const providers = new Set([sessionId, 'sibling']);
+    const { screen, serverId, setParams } = await mount({
+      answer, params: { id: 'processes', page: 'owner', owner: owner.rowId }, waitForRows: false, followParams: true,
+      reply: (rpc) => {
+        if (rpc.method !== RPC_METHODS.STOP_SESSION) return undefined;
+        return {
+          status: typeof rpc.payload?.sessionId === 'string' && providers.delete(rpc.payload.sessionId)
+            ? 'stopped' : 'not_found',
+        };
+      },
+    });
+    const persistence = createSessionMetadataHttpBoundary(() => ({}));
+    persistence.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: true, metadata: { ...createSessionFixture().metadata!, machineId: 'machine' },
+    }));
+    for (const path of [`/v2/sessions/${sessionId}`, `/v1/sessions/${sessionId}/turns`]) {
+      home.answer(serverId, path, {
+        select: async (_input, request) => {
+          const response = persistence.handle(request.url, request.init)!;
+          return { status: response.status, body: await response.json() };
+        },
+      });
+    }
+    await act(async () => { await home.setActionPolicy(serverId, 'session.stop', 'ui', 'allowed'); });
+    const current = machine();
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    const stop = await waitForHomeGovernance(() => {
+      expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull();
+      const button = screen.root.findAll(node => node.props.title === t('machineProcesses.menu.stopSession') && node.props.onPress)[0];
+      expect(button).toBeDefined();
+      expect(button!.props.disabled).toBe(false);
+      return button!;
+    });
+    const firstHomeRequest = home.requests.length;
+    const firstMachineRequest = transport.rpc.mock.calls.length;
+    await act(async () => { stop.props.onPress(); });
+    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+    expect(screen.findHostByTestId('machine-processes-owner-page')).toBeNull();
+    try {
+      await waitForHomeGovernance(() => expect([...providers], 'providers remaining after mounted Stop').toEqual(['sibling']));
+    } catch (error) {
+      console.info('Mounted Stop boundary receipts', {
+        home: home.requests.slice(firstHomeRequest).map(({ method, path }) => [method, path]),
+        machine: transport.rpc.mock.calls.slice(firstMachineRequest).map(([request]) => request.method),
+        notice: readPresentationNotice()?.message,
+      });
+      throw error;
+    }
+  });
+
+  it('returns from phone Process Detail to the process control that opened it', async () => {
+    const focused: string[] = [];
+    const processId = 'machine-processes-owner-row-p:shell';
+    const { screen, serverId } = await mount({
+      params: { id: 'processes', page: 'owner', owner: 'session:refactor' },
+      waitForRows: false,
+      followParams: true,
+      createNodeMock: ({ props }) => ({
+        focus: () => { if (typeof props.testID === 'string') focused.push(props.testID); },
+      }),
+    });
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    await vi.waitFor(() => expect(screen.findHostByTestId(processId)).not.toBeNull());
+    await act(async () => { screen.pressByTestId(processId); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-processes-detail-shell')).not.toBeNull());
+
+    const back = screen.findHostByTestId('machine-processes-back');
+    expect.soft(back?.props.role ?? back?.props.accessibilityRole).toBe('button');
+    await act(async () => { screen.pressByTestId('machine-processes-back'); });
+    await vi.waitFor(() => expect(screen.findHostByTestId(processId)).not.toBeNull());
+    expect(screen.findHostByTestId('machine-processes-detail-shell')).toBeNull();
+    expect(focused).toEqual([processId]);
+  });
+
+  it('returns from the phone owner page to the list row that opened it', async () => {
+    const focused: string[] = [];
+    device.type = 'phone';
+    try {
+      const { screen } = await mount({
+        followParams: true,
+        createNodeMock: ({ props }) => ({
+          scrollTo: () => {},
+          focus: () => { if (typeof props.testID === 'string') focused.push(props.testID); },
+        }),
+      });
+      const ownerId = 'machine-processes-row-o:session:refactor';
+      await screen.pressByTestIdAsync(ownerId);
+      expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull();
+      focused.length = 0;
+      await screen.pressByTestIdAsync('machine-processes-back');
+      await measureMountedCollections(screen, { width: 390 });
+      expect(screen.findHostByTestId('machine-processes-owner-page')).toBeNull();
+      await vi.waitFor(() => expect(focused).toContain(ownerId), { timeout: 5_000 });
+    } finally {
+      device.type = null;
+    }
+  });
+
   it.each([null, 0])('keeps unknown owner meters distinct from measured zero (%s)', async (value) => {
     await import('@/sync/ops/actions/defaultActionExecutor');
     const answer = createProcessesAnswer();
@@ -606,13 +894,19 @@ describe('MachineProcessesTab', () => {
     const current = machine();
     publishMachineActivityForTest([current]);
     await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
-    const descriptions = () => screen.root.findAll(node => typeof node.props.accessibilityLabel === 'string')
-      .map(node => node.props.accessibilityLabel as string);
-    await act(async () => { await vi.waitFor(() => expect(descriptions().some(label => label.startsWith(`${t('machineProcesses.tiles.cpu')} `) && label.includes(' / '))).toBe(true)); });
-    const cpu = descriptions().find(label => label.startsWith(`${t('machineProcesses.tiles.cpu')} `) && label.includes(' / '));
-    const memory = descriptions().find(label => label.startsWith(`${t('machineProcesses.tiles.memory')} `) && label.includes(' / '));
-    expect(cpu).toContain(value === null ? 'Unknown / ' : ', 0 / ');
-    expect(memory).toContain(value === null ? 'Unknown / ' : ', 0 / ');
+    const page = await vi.waitFor(() => {
+      const ownerPage = screen.findHostByTestId('machine-processes-owner-page');
+      expect(ownerPage).not.toBeNull();
+      return ownerPage!;
+    });
+    const descriptions = page.findAll(node => node.props.accessible === true)
+      .map(node => node.props.accessibilityLabel);
+    const cpu = t('machineProcesses.tiles.cpu');
+    const memory = t('machineProcesses.tiles.memory');
+    const unknown = t('common.unknown');
+    expect(descriptions).toEqual(expect.arrayContaining(value === null
+      ? [`${cpu} ${unknown}`, `${memory} ${unknown}`]
+      : [`${cpu} 0%`, expect.stringMatching(new RegExp(`^${memory} 0 \\S+$`, 'u'))]));
   });
 
   it.each([
@@ -703,14 +997,14 @@ describe('MachineProcessesTab', () => {
   it('keeps Memory, CPU with its load and Started by Happier in the one stat card on a phone (D5-12)', async () => {
     device.type = 'phone';
     try {
-      const { screen } = await mount({ reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
+      const { screen } = await mount({ prefetchVitals: true, reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
         state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
           cpu: { reported: true, busyPct: 39, load1: 2.5 },
           memory: { reported: true, totalBytes: 128 * GB, availableBytes: 71 * GB, usedBytes: 57 * GB, pressure: { level: 'calm', source: 'psi' } },
           disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
         series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
       } : undefined });
-      await vi.waitFor(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
+      await waitForHomeGovernance(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('2.5');
       expect(screen.findByTestId('machine-processes-tile-memory')).not.toBeNull();
       expect(screen.findByTestId('machine-processes-tile-happier')).not.toBeNull();
@@ -748,16 +1042,8 @@ describe('MachineProcessesTab', () => {
 
   it('labels only what it cannot prove', async () => {
     const { screen } = await mount();
-    await act(async () => {
-      screen.pressByTestId('machine-processes-row-o:session:refactor');
-    });
-    await act(async () => {
-      await vi.waitFor(() =>
-        expect(
-          screen.findByTestId('machine-processes-row-p:vite'),
-        ).not.toBeNull(),
-      );
-    });
+    await screen.pressByTestIdAsync('machine-processes-row-o:session:refactor');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-processes-row-p:vite')).not.toBeNull());
     expect(labelledRows(screen)).toEqual(['machine-processes-label-p:vite']);
     const text = screen.getTextContent();
     expect(text).toContain('Likely');
@@ -811,6 +1097,19 @@ describe('MachineProcessesTab', () => {
       machineId: 'machine',
       refs: ['left-postgres'],
     });
+  });
+
+  it('asks to kill a Session process by the name its Resources row shows', async () => {
+    const kills: unknown[] = [];
+    const { screen } = await mount({ sessionPane: true, askBeforeKill: true, reply: (rpc) => {
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL) kills.push(rpc.payload);
+      return undefined;
+    } });
+    await act(async () => { chooseMenuItem(screen, 'p:r48231', 'kill'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-process-confirm')).not.toBeNull()); });
+    expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
+      chrome: { title: t('machineProcesses.kill.processTitle', { name: 'node scripts/seed.js' }) } });
+    expect(kills).toEqual([]);
   });
 
   it.each([false, true])('checks a process before killing and honors Get policy (denied=%s)', async denyProcessGet => {
@@ -1042,6 +1341,39 @@ describe('MachineProcessesTab', () => {
     expect(effects).toEqual([]);
     await act(async () => { screen.pressByTestId('machine-processes-kill-tree-alternative'); });
     await act(async () => { await vi.waitFor(() => expect(effects).toEqual([RPC_METHODS.MACHINES_PROCESSES_STOP])); });
+  });
+
+  it('says a conversation is kept only when the tree it kills belongs to a Session', async () => {
+    // A terminal tree rooted at its shell, as the daemon reports a linked terminal.
+    const answer = terminalPortsAnswer();
+    answer.owners = answer.owners.map(owner => owner.rowId === 'terminal:dev'
+      ? { ...owner, root: { ref: owner.members[0]!.ref, level: 'proven' as const } } : owner);
+    const { screen } = await mount({ answer, askBeforeKill: true });
+    await act(async () => { await vi.waitFor(() => chooseMenuItem(screen, 'o:terminal:dev', 'kill-tree')); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree')).not.toBeNull()); });
+    const terminal = textOf(screen.findByTestId('machine-processes-kill-tree'));
+    expect(terminal).toContain(t('machineProcesses.kill.workTreeBody'));
+    expect(terminal).not.toContain(t('machineProcesses.kill.treeBody'));
+    await act(async () => { screen.pressByTestId('machine-processes-kill-tree-cancel'); });
+    await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree-alternative')).not.toBeNull()); });
+    expect(textOf(screen.findByTestId('machine-processes-kill-tree'))).toContain(t('machineProcesses.kill.treeBody'));
+  });
+
+  it("promises a continuing Session only when killing a Session's own process", async () => {
+    const { screen } = await mount({ answer: terminalPortsAnswer(), askBeforeKill: true });
+    const openKill = async (owner: string, process: string) => {
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`machine-processes-row-o:${owner}`)).not.toBeNull()); });
+      await act(async () => { screen.pressByTestId(`machine-processes-row-o:${owner}`); });
+      await act(async () => { await vi.waitFor(() => chooseMenuItem(screen, `p:${process}`, 'kill')); });
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-process')).not.toBeNull()); });
+      return textOf(screen.findByTestId('machine-processes-kill-process'));
+    };
+    const terminalBody = await openKill('terminal:dev', 'term-server');
+    expect(terminalBody).toContain('It ends at once');
+    expect(terminalBody).not.toContain('The session keeps working');
+    await act(async () => { screen.pressByTestId('machine-processes-kill-process-cancel'); });
+    expect(await openKill('session:refactor', 'vite')).toContain('The session keeps working');
   });
 
   it.each([

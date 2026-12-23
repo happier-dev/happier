@@ -16,8 +16,15 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 beforeEach(async () => { await home.reset(); });
 afterEach(() => standardCleanup());
 
-it.each([['compose', 'store.kind.app.pasteCompose'], ['image', 'store.kind.app.runImage']] as const)(
-  'opens the %s definition in the chosen Project\'s own draft', async (kind, testID) => {
+/** Store → Apps has one create menu ("New app"); each definition opens its Project choice as a submenu (DESIGN-ACCEPT-STORE-S10-1218 fix 6). */
+const findMenu = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+  screen.tree.findAll(node => node.props.testID === 'store.kind.app.newApp.menu' && typeof node.props.onSelect === 'function')[0];
+const entryOf = (menu: NonNullable<ReturnType<typeof findMenu>>, kind: 'compose' | 'image') =>
+  (menu.props.items as readonly { id: string; submenu?: { items: readonly { id: string }[]; emptyLabel?: unknown;
+    renderContent?: () => React.ReactElement; onOpen?: () => void } }[]).find(item => item.id === kind)!;
+
+it.each(['compose', 'image'] as const)(
+  'opens the %s definition, from the one New app menu, in the chosen Project\'s own draft', async (kind) => {
     const serverId = await home.addHome({ name: 'Entries', serverUrl: `https://entries-${kind}.test`, accountId: 'alice',
       serverIdentityId: `srv_${(kind === 'compose' ? 'd' : 'e').repeat(32)}`, currentAccount: true });
     home.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true,
@@ -26,35 +33,37 @@ it.each([['compose', 'store.kind.app.pasteCompose'], ['image', 'store.kind.app.r
     const account = await captureLazyActionAccountContext(serverId);
     routerMock.spies.push.mockClear();
     const screen = await renderScreen(<StoreAppDefinitionEntriesFor scope={account.accountLifetime.scope} />);
-    const find = () => screen.tree.findAll(node => node.props.testID === `${testID}.menu` && typeof node.props.onSelect === 'function')[0];
-    const menu = () => find()!;
+    const menu = () => findMenu(screen)!;
     // The entries render once the active Account scope has resolved.
-    await vi.waitFor(() => expect(find(), 'the entries render for the Account').toBeDefined(), { timeout: 20000 });
+    await vi.waitFor(() => expect(findMenu(screen), 'the entries render for the Account').toBeDefined(), { timeout: 20000 });
+    // One menu holds both definitions; neither has a menu of its own.
+    expect(menu().props.items.map((item: { id: string }) => item.id)).toEqual(['compose', 'image']);
+    expect(screen.tree.findAll(node => node.props.testID === 'store.kind.app.pasteCompose.menu')).toHaveLength(0);
     await act(async () => menu().props.onOpenChange(true));
-    await vi.waitFor(() => expect(menu().props.items.length, 'the opened menu lists the Account\'s Projects').toBeGreaterThan(0), { timeout: 20000 });
-    await act(async () => menu().props.onSelect('source-app'));
+    await vi.waitFor(() => expect(entryOf(menu(), kind).submenu!.items.map(item => item.id), 'the opened submenu lists the Account\'s Projects')
+      .toEqual([`${kind}:new`, `${kind}:source-app`]), { timeout: 20000 });
+    await act(async () => menu().props.onSelect(`${kind}:source-app`));
     expect(routerMock.spies.push).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^/deployments/source-app\\?serverId=[^&]+&newDefinition=${kind}$`)));
     await screen.unmount();
     account.dispose();
   });
 
 it.each([
-  ['offline', { status: 503, body: { ok: false, error: 'source_backend_unavailable' } }, 'store.kind.app.pasteCompose.offline'],
-  ['refused', { status: 403, body: { ok: false, error: 'action_forbidden' } }, 'store.kind.app.pasteCompose.refused'],
+  ['offline', { status: 503, body: { ok: false, error: 'source_backend_unavailable' } }, 'store.kind.app.newApp.offline'],
+  ['refused', { status: 403, body: { ok: false, error: 'action_forbidden' } }, 'store.kind.app.newApp.refused'],
 ] as const)('never reads a %s Project list as "Add a project first"', async (state, answer, stateTestID) => {
   const serverId = await home.addHome({ name: 'Entries', serverUrl: `https://entries-${state}.test`, accountId: 'alice',
     serverIdentityId: `srv_${(state === 'offline' ? 'f' : 'a').repeat(32)}`, currentAccount: true });
   home.answer(serverId, 'GET /v1/projects/sources', answer);
   const account = await captureLazyActionAccountContext(serverId);
   const screen = await renderScreen(<StoreAppDefinitionEntriesFor scope={account.accountLifetime.scope} />);
-  const find = () => screen.tree.findAll(node => node.props.testID === 'store.kind.app.pasteCompose.menu' && typeof node.props.onSelect === 'function')[0];
-  await vi.waitFor(() => expect(find()).toBeDefined(), { timeout: 20000 });
+  await vi.waitFor(() => expect(findMenu(screen)).toBeDefined(), { timeout: 20000 });
   const { t } = await import('@/text');
-  // Before the read answers, the menu says it is reading.
-  expect(find()!.props.emptyLabel).toBe(t('common.loading'));
-  await act(async () => find()!.props.onOpenChange(true));
-  await vi.waitFor(() => expect(find()!.props.emptyLabel?.props?.testID).toBe(stateTestID), { timeout: 20000 });
-  expect(find()!.props.emptyLabel).not.toBe(t('capabilities.store.definitionNoProjects'));
+  // Before the read answers, the submenu says it is reading.
+  expect(entryOf(findMenu(screen)!, 'compose').submenu!.emptyLabel).toBe(t('common.loading'));
+  await act(async () => entryOf(findMenu(screen)!, 'compose').submenu!.onOpen?.());
+  await vi.waitFor(() => expect(entryOf(findMenu(screen)!, 'compose').submenu!.renderContent?.().props.testID).toBe(stateTestID), { timeout: 20000 });
+  expect(entryOf(findMenu(screen)!, 'compose').submenu!.emptyLabel).not.toBe(t('capabilities.store.definitionNoProjects'));
   await screen.unmount();
   account.dispose();
 });
@@ -65,12 +74,12 @@ it.each(['compose', 'image'] as const)('opens a %s draft for a reviewed new Proj
   home.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
   const account = await captureLazyActionAccountContext(serverId);
   const screen = await renderScreen(<StoreAppDefinitionEntriesFor scope={account.accountLifetime.scope} />);
-  const testID = kind === 'compose' ? 'store.kind.app.pasteCompose' : 'store.kind.app.runImage';
-  const menu = () => screen.tree.findAll(node => node.props.testID === `${testID}.menu` && typeof node.props.onSelect === 'function')[0]!;
+  const menu = () => findMenu(screen)!;
+  await vi.waitFor(() => expect(findMenu(screen)).toBeDefined(), { timeout: 20000 });
   await act(async () => menu().props.onOpenChange(true));
-  await vi.waitFor(() => expect(menu().props.items).toContainEqual(expect.objectContaining({ id: 'new' })), { timeout: 20000 });
+  await vi.waitFor(() => expect(entryOf(menu(), kind).submenu!.items).toContainEqual(expect.objectContaining({ id: `${kind}:new` })), { timeout: 20000 });
   routerMock.spies.push.mockClear();
-  await act(async () => menu().props.onSelect('new'));
+  await act(async () => menu().props.onSelect(`${kind}:new`));
   expect(routerMock.spies.push).toHaveBeenCalledWith(`/deployments/new?serverId=${encodeURIComponent(serverId)}&newDefinition=${kind}`);
   expect(home.requests.some(request => request.method === 'POST' && request.path === '/v1/projects/sources')).toBe(false);
   expect(home.requests.some(request => request.path.startsWith('/v1/deployments/environments'))).toBe(false);

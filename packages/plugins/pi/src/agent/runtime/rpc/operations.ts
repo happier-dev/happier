@@ -215,6 +215,7 @@ type PiRuntimeOperationsParams = Readonly<{
   cwd: string;
   env: Readonly<Record<string, string>>;
   providerModelId?: string;
+  providerConnectionId?: string;
   providerModelAcceptsImageInput?: boolean;
   unsetEnvKeys?: readonly string[];
   permissionMode?: PiPermissionMode;
@@ -1886,6 +1887,7 @@ async function createPiConversationRuntimeOperations(
   const modelsSource = params.models
     ? createPiSessionModelsSource({
         providerModelId: params.providerModelId,
+        providerConnectionId: params.providerConnectionId,
         readState: async () => (await rpc.send({ type: 'get_state' }, 30_000)).data,
         onError: (error) => {
           params.logger.warn('[PiRuntime] Model catalog refresh failed', {

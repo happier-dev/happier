@@ -11,7 +11,10 @@ import { Item } from '@/components/ui/lists/Item';
  * inline form or the add flow; it never carries a chevron.
  */
 export const ItemAddRow = React.memo(function ItemAddRow(
-  props: HappierItemAddRowContentProps,
+  { treeGuide, ...props }: HappierItemAddRowContentProps & Readonly<{
+    /** The add row closes a drawn tree, on the tree's own line. */
+    treeGuide?: React.ComponentProps<typeof Item>['treeGuide'];
+  }>,
 ) {
   const { theme } = useUnistyles();
   return (
@@ -19,7 +22,7 @@ export const ItemAddRow = React.memo(function ItemAddRow(
       {...props}
       renderIcon={(icon) => <Icon {...icon} color={theme.colors.text.secondary} />}
       // The plus keeps to the add row's own column, so the rows it adds to keep their section's edge.
-      renderRow={({ accessibilityExpanded, ...row }) => <Item {...row} reservesSectionLeadingColumn={false}
+      renderRow={({ accessibilityExpanded, ...row }) => <Item {...row} treeGuide={treeGuide} reservesSectionLeadingColumn={false}
         {...(accessibilityExpanded === undefined ? {} : { accessibilityState: { expanded: accessibilityExpanded } })}
       />}
     />

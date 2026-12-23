@@ -10,7 +10,6 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { admitAutomationEventV1 } from "./automationEventAdmissionService";
-import { settleErasedHostedSandboxLeasesInTx } from "@/app/sandboxes/sandboxLedger";
 import { setSessionTagAssignmentsForSessionsInTx } from "@/app/session/organization/organizationMutations";
 
 function countTableVerb(
@@ -138,51 +137,6 @@ describe("W57-B Server Automations P2029, SandboxLedger N+1 & SessionOrg Re-read
         });
         expect(["admitted", "ineligible", "skipped"]).toContain(result.kind);
     }, 60_000);
-
-    it("2. settleErasedHostedSandboxLeasesInTx batches 20 ManagedMachine lookups into 1 SELECT (20x SQL reduction)", async () => {
-        const account = await db.account.create({
-            data: { publicKey: `w57b-sandbox-${randomUUID()}`, encryptionMode: "plain" },
-        });
-        const leaseCount = 20;
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + 3_600_000);
-
-        for (let i = 0; i < leaseCount; i++) {
-            const machine = await db.managedMachine.create({
-                data: {
-                    homeId: `home-${account.id}`,
-                    custodianAccountId: account.id,
-                    admittedActionRequestId: `req-${account.id}-${i}`,
-                    admittedInput: {},
-                    launch: {},
-                    allocation: "confirmed-absent",
-                    retention: {},
-                    wakeOnAcceptedMessage: false,
-                },
-            });
-            await db.hostedSandboxLease.create({
-                data: {
-                    accountId: account.id,
-                    managedMachineId: machine.id,
-                    provider: "e2b",
-                    resourceTier: "standard_2vcpu_4gb",
-                    reservedCredits: 0,
-                    includedReservedCredits: 0,
-                    expiresAt,
-                    fenceToken: `fence-${i}`,
-                    status: "hibernated",
-                },
-            });
-        }
-
-        const { result, summary } = await captureSqlTelemetry(
-            async () => await inTx(async (tx) => await settleErasedHostedSandboxLeasesInTx(tx, account.id, now)),
-        );
-        expect(result).toBe(true);
-        const managedMachineSelects = countTableVerb(summary!, "SELECT", "ManagedMachine");
-        // BEFORE: 20 sequential findUnique SELECTs. AFTER: 1 batched findMany SELECT.
-        expect(managedMachineSelects).toBe(1);
-    });
 
     it("3. setSessionTagAssignmentsForSessionsInTx eliminates redundant post-write SessionTagAssignment SELECT re-read", async () => {
         const account = await db.account.create({

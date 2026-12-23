@@ -27,6 +27,8 @@ import { resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1
 import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 // Native portal/window measurement is the system boundary; the picker and catalog stay real.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -215,7 +217,7 @@ describe('role engine exact Home qualification', () => {
     it('retains a session-authored role in an unavailable Home rail without naming focused Account engines', async () => {
         const hook = await renderHook(() => useRoleRailItems(undefined, 'another-home', {
             sessionRoles: { 'session:review': {
-                roleId: 'session:review', name: 'Session review', instructions: 'Review this work',
+                roleId: 'session:review', name: 'Session review', instructions: roleInstructionsFromTextV1('Review this work'),
                 runsAs: { kind: 'session' }, engine,
                 workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
             } },
@@ -310,10 +312,13 @@ describe('role engine exact Home qualification', () => {
     });
 
     it('does not offer a role that was turned off, and says when a role names an engine this Account has not enabled', async () => {
-        const base = { instructions: 'Review this work', runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' } as const;
+        const base = { instructions: roleInstructionsFromTextV1('Review this work'), runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' } as const;
+        const unavailableAgentTargetKey = buildBackendTargetKeyV2({
+            kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'not-enabled',
+        });
         const hook = await renderHook(() => useRoleRailItems([
             { roleId: 'workflow:elsewhere', name: 'Elsewhere', ...base,
-                engine: { agentTargetKey: 'backend:not-enabled:configured:not-enabled' } },
+                engine: { agentTargetKey: unavailableAgentTargetKey } },
             { roleId: 'workflow:here', name: 'Here', ...base, engine },
         ], 'focused-home', { overrides: {}, notes: '', sessionRoles: {
             'session:off': { roleId: 'session:off', name: 'Turned off', ...base, enabled: false },
@@ -322,7 +327,7 @@ describe('role engine exact Home qualification', () => {
 
         const items = hook.getCurrent();
         expect(items.map(item => item.roleId)).toEqual(['workflow:elsewhere', 'workflow:here']);
-        expect(items[0]?.unavailable).toBe('engine');
+        expect(items[0]).toMatchObject({ unavailable: 'engine', agentTargetKey: unavailableAgentTargetKey });
         expect(items[1]?.unavailable).toBeUndefined();
     });
     it('keeps an unavailable role in the rail grid with its reason and way out, never as an ordinary choice', async () => {

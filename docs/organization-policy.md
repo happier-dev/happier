@@ -1,12 +1,12 @@
 # Organization policy
 
-Organization policy supplies machine-level defaults and locks for the Tauri desktop app and the CLI/daemon on that machine. It keeps Account-service selection, Home selection, Personal Home admission, feature decisions, and local Iroh relay configuration at their existing owners.
+Organization policy supplies local defaults and locks for enrolled mobile clients, the Tauri desktop app, and the CLI/daemon. It keeps Account-service selection, Home selection, Personal Home admission, feature decisions, and local Iroh relay configuration at their existing owners.
 
 **Release basis:** unreleased 0.3 development. The operator guide is [Organization policy](../apps/docs/content/docs/self-hosting/organization-policy.mdx).
 
 ## Scope and authority
 
-The system administrator supplies a machine JSON file or a device-channel macOS managed preference. The desktop and CLI/daemon read local sources at startup. Browser and mobile clients read the selected Machine's published summary. The full policy stays on the Machine.
+The system administrator supplies a machine JSON file or a device-channel macOS managed preference. The desktop and CLI/daemon read local sources at startup. The mobile App reads its own OS-managed configuration before selecting a Home. The browser can read the selected Machine's published summary. Each full policy stays on the device that received it.
 
 Policy does not distribute itself, protect against a modified binary, or replace filesystem administration. Administrators must control the file and its parent directory. The file contains no credentials, tokens, private keys, or other secrets.
 
@@ -26,11 +26,33 @@ The Rust desktop adapter supplies file and managed-preference observations throu
 
 If both sources are absent the Machine is unmanaged. A present unreadable or invalid source resolves to a typed invalid result. Reads occur at process startup and explicit operator inspection.
 
+## Managed phone lifecycle
+
+Android delivers `organizationPolicyJson` through app restrictions. iOS and iPadOS 18.4 or later deliver the same string in a ManagedApp configuration plist. Both feed `resolveInstalledOrganizationPolicy` with a mobile source observation. The App registers its native router synchronously and resolves the policy before selecting Home credentials or preparing a protected request. When the OS delivers a configuration change, the App reads the current observation again and refreshes the open certificate control for the affected Home origin. If policy locks the identity and the device grant is unavailable, the control shows IT recovery and clears its previous personal certificate display. A failed policy read surfaces the policy diagnostic.
+
+The local iOS development simulator can exercise ordinary Home startup without a ManagedApp deployment. Verify managed configuration and managed identities on an enrolled physical device.
+
+The certificate endpoint resolves the applicable Home or Account Service reference through the native grant provider. It scopes the association to the HTTPS origin and the policy entry. Android uses a KeyChain alias authorized for the app in its device profile. iOS uses the ManagedApp identity identifier. The native adapters retire access when the OS withdraws the grant and create a fresh endpoint when a new leaf is observed. Personal credentials remain under the local selection owner. The development implementation still requires enrolled-device verification and a managed proxy path.
+
 ## Schema owner
 
 `packages/protocol/src/organizationPolicy/organizationPolicyV1.ts` owns the strict, versioned Zod schema, parsing result, errors, and lock metadata. Shared profile field definitions live alongside it in `buildDefaultProfile.ts`. The existing `resolveBuildDefaultProfile` API in `packages/cli-common/src/happierCloud.ts` consumes and re-exports those definitions; policy does not introduce a competing profile parser.
 
 All versions require a nonempty `organization`. Optional `supportUrl` supplies the organization's support destination. Version 1 retains its shape. Version 2 requires `sessionDefaults: { values, locked }`, whose values use `ManagedSessionDefaultsV1Schema`. Version 3 supports optional `sessionDefaults` and optional Agent/permission `limits`. Unknown fields, feature ids, unsupported versions, malformed URLs, inconsistent relays, and locked permission defaults above the ceiling are invalid.
+
+Version 4 adds the optional `signInMethod` and `clientCertificate` fields to each HTTPS Home or Account Service entry. The sign-in preference applies to the complete endpoint, including its mount path. The App and interactive Account Service CLI can suggest an offered login at that endpoint. The person chooses whether to sign in.
+
+The desktop and interactive CLI derive the certificate selector's origin from its entry, including its port. Home and Account Service resolve their own entries. The reference stays on the Machine and inspection projects only the lock. A locked managed selector whose identity is unavailable blocks the route before file selection. Follow the operating system's certificate recovery steps or contact IT.
+
+The 0.3 native computer path resolves the local grant before opening an authenticated connection. The operating system or managed key provider signs the TLS handshake. Requests and sockets use the same scoped certificate transport. A separately authorized origin needs its own pairing. The native transport verifies the gateway and puts the Home TLS connection inside the selected CONNECT route when the operator's proxy configuration requires it. Proxy authentication uses the proxy connection and the Home key signs only the Home handshake.
+
+The reference format depends on the signed-in user's certificate provider:
+
+- Windows uses the 40-character hexadecimal certificate thumbprint in `CurrentUser\My`. The certificate must have an accessible CNG signing key.
+- macOS uses `keychain:<absolute path>#<exact certificate label>`. Unlock that keychain and grant the Happier process access to the matching private key.
+- Linux uses a PKCS#11 URI with `token` and `id` for a provider installed through p11-kit. Use `serial` to distinguish otherwise identical tokens. For a provider without a protected PIN prompt, a `pin-source=file:///...` URI can identify a local PIN file readable only by the operating user. The policy contains the reference, with the PIN provisioned independently on that computer.
+
+The installed daemon continues to use the service identity and its file permissions. An interactive certificate grant cannot satisfy an unattended service's identity requirement. The policy observation is loaded at process startup. A new certificate behind a retained native reference is resolved at the transport's next refresh or reconnect.
 
 For the exact accepted field shapes, use the schema owner rather than maintaining a separate settings catalog here. A complete deployment example appears in the operator guide.
 

@@ -179,10 +179,6 @@ describe('session handoff start — a requester Session exports from its recorde
       loadSessionMetadata,
       stopSessionForHandoff: stop,
       resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
-      machineTransferChannel: {
-        onEnvelope: () => () => undefined,
-        sendEnvelope: () => undefined,
-      },
       requesterSessionRuntime: {
         serverId: SERVER_ID,
         resolve: async () => requesterRuntime,

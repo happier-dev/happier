@@ -8,9 +8,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 }));
 
 const {
-    inspectSessionContinuationOnMachine,
-    inspectSessionContinuationsOnMachine,
-} = await import('./sessionContinuationInspection');
+    readSessionContinuationOnMachine: inspectSessionContinuationOnMachine,
+    readSessionContinuationsOnMachine: inspectSessionContinuationsOnMachine,
+} = await import('./sessionContinuationInspectionRpc');
 
 const AVAILABLE = {
     type: 'available',

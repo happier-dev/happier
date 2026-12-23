@@ -231,9 +231,6 @@ vi.mock('@/components/sessions/shell/SessionsListEmptyState', () => ({
 vi.mock('@/components/sessions/shell/ExternalSessionsEmptyState', () => ({
     ExternalSessionsEmptyState: () => React.createElement('ExternalSessionsEmptyState'),
 }));
-vi.mock('@/components/sessions/shell/HiddenInactiveSessionsEmptyState', () => ({
-    HiddenInactiveSessionsEmptyState: () => React.createElement('HiddenInactiveSessionsEmptyState'),
-}));
 vi.mock('@/components/sessions/guidance/SessionGettingStartedGuidance', () => ({
     SessionGettingStartedGuidance: () => React.createElement('SessionGettingStartedGuidance'),
 }));

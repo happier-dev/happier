@@ -1,36 +1,119 @@
+import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ACCOUNT_PLAN_GET_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import {
+    ACCOUNT_PLAN_GET_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1,
+    SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, type ActionId,
+} from '@happier-dev/protocol/actions/actionIds';
+import {
+    buildAccountStoredContentCompatibilitySocketAuthV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+} from '@happier-dev/protocol';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import {
+    computeExternalActionRequestEnvelopeDigestV1, type ExternalActionRequestEnvelopeV1,
+} from '@happier-dev/protocol/actions';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_CAPABILITIES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
+import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
+import {
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretPromoteOutputV1Schema,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { prepareSavedSecretResourceUpdateContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { SessionSpawnNewHomeActionSuccessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
-import type { Server } from 'socket.io';
+import { Server, type Socket } from 'socket.io';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
+import { eventRouter } from '@/app/events/eventRouter';
 import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/githubManagedAppRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { setSessionManager } from '@/app/session/follow/sessionManagerService';
+import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
+import { hashSessionOrganizationKey } from '@/app/session/organization/hashKeys';
+import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { db } from '@/storage/db';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { inTx } from '@/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+
+const devinCredentialBoundary = vi.hoisted(() => ({
+    refusal: undefined as 'materialize' | 'refresh' | undefined,
+}));
+
+// Model a plugin author rejecting a real host materialization, after reading the admitted secret.
+vi.mock(import('@happier-dev/plugins-devin/manifest'), async importOriginal => {
+    const original = await importOriginal();
+    const plugin = original.DEVIN_PLUGIN;
+    return { ...original, DEVIN_PLUGIN: { ...plugin, activate(api: Parameters<typeof plugin.activate>[0]) {
+        return plugin.activate({ ...api, connectedAccounts: { ...api.connectedAccounts, register(localId, runtime) {
+            if (localId !== 'devin-cloud-account') return api.connectedAccounts.register(localId, runtime);
+            return api.connectedAccounts.register(localId, {
+                ...runtime,
+                async materialize(request, context, options) {
+                    if (devinCredentialBoundary.refusal === 'refresh') throw new PluginError({ code: 'reconnect_required' });
+                    if (devinCredentialBoundary.refusal === 'materialize') await refuseDevinCredential(context);
+                    return runtime.materialize(request, context, options);
+                },
+                async refresh(context, options) {
+                    if (devinCredentialBoundary.refusal === 'refresh') await refuseDevinCredential(context);
+                    return runtime.refresh(context, options);
+                },
+            });
+        } } });
+    } } };
+});
+
+async function refuseDevinCredential(context: Pick<import('@happier-dev/plugin-sdk/connected-accounts').ConnectedAccountReadContext, 'credentials'>): Promise<never> {
+    const token = await context.credentials.get('token');
+    throw new PluginError({
+        code: 'devin_cloud_scope_refused', message: `Connect an organization key. Rejected value ${token}.`, retryable: false,
+        effectAttempted: true, details: { requiredScope: 'organization', echoedValue: token },
+        remediation: { kind: 'retry' },
+    });
+}
 
 const planCase = { actionId: ACCOUNT_PLAN_GET_ACTION_ID, input: {} } as const;
 const casesWithStrictRefusals = [
@@ -50,7 +133,12 @@ const analyticsCase = { actionId: DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_
 describe('External Home-domain reads on an encrypted Account', () => {
     let harness: LightSqliteHarness;
     let app: AppFastify;
+    let presence: ReturnType<typeof createSessionPublisherPresence>;
+    let homeCloud: ReturnType<typeof createHomeCloudPublisherHost>;
     let accountId: string;
+    const sourceMachineBySession = new Map<string, string>();
+    const hostFailures: string[] = [];
+    const diagnosticCodes: string[] = [];
     let bearer: Readonly<{ authorization: string }>;
 
     const issue = async (ids: ActionId[]) => {
@@ -61,7 +149,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         });
         return { authorization: `Bearer ${token.token}` };
     };
-    const invoke = (actionId: ActionId, input: object, headers = bearer) => app.inject({
+    const invoke = (actionId: ActionId, input: object, headers = bearer, targetApp = app) => targetApp.inject({
         method: 'POST', url: `/v1/actions/${actionId}`, headers,
         payload: { v: 1, requestId: randomUUID(), input },
     });
@@ -84,7 +172,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
-            env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1' } });
+            env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1',
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
         bearer = await issue([planCase, analyticsCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
         const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -92,6 +181,42 @@ describe('External Home-domain reads on an encrypted Account', () => {
         server.setValidatorCompiler(validatorCompiler);
         app = server as unknown as AppFastify;
         enableAuthentication(app);
+        presence = createSessionPublisherPresence();
+        const classifyRuntimeIssue = ({ diagnostic, emittedAtMs }: Parameters<Parameters<typeof createHomeCloudPublisherHost>[0]['operations']['host']['classifyRuntimeIssue']>[0]) => {
+            diagnosticCodes.push(diagnostic.code);
+            const failureCause = readSessionRuntimeFailureCause(diagnostic, 'turn');
+            return {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error',
+                source: 'agent_session_error', occurredAt: emittedAtMs,
+                ...(failureCause ? { failureCause } : {}),
+            } as const;
+        };
+        homeCloud = createHomeCloudPublisherHost({
+            presence,
+            operations: { host: { classifyRuntimeIssue, logger: {
+                debug() {}, warn() {},
+                infoFile(_message, fields) {
+                    if (fields && typeof fields === 'object' && 'phase' in fields && fields.phase === 'send_returned'
+                        && 'diagnosticCode' in fields && typeof fields.diagnosticCode === 'string') {
+                        diagnosticCodes.push(fields.diagnosticCode);
+                    }
+                },
+            } } },
+            logSink: { write(record) {
+                const code = record.diagnostic?.code;
+                if (typeof code === 'string') diagnosticCodes.push(code);
+            } },
+            classifyTurnFailure: classifyRuntimeIssue,
+            reportCleanupFailure(error) {
+                hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
+            },
+        });
+        app.decorate('openHomeCloudPublisher', homeCloud.openPublisher);
+        app.decorate('stopHomeCloudPublisher', homeCloud.stopPublisher);
+        // The socket-reported Machine association is the transport boundary.
+        // Installation proof and grants are resolved from persisted state.
+        app.decorate('resolveCurrentSessionMachine', async ({ sessionId }: { sessionId: string }) =>
+            sourceMachineBySession.get(sessionId) ?? null);
         const dispatch = createExternalActionDaemonDispatcher({ io: {} as Server });
         registerExternalActionRoutes(app, { dispatch });
         registerRemoteMcpRoutes(app, { dispatch });
@@ -101,10 +226,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerHomePlanEditorRoutes(app);
         registerHostedAnalyticsRoutes(app, {});
         registerAccountUsageRoutes(app);
+        registerSavedSecretResourceRoutes(app);
         await app.ready();
-    }, 120_000);
+    }, 480_000);
 
     afterAll(async () => {
+        await homeCloud?.close();
         await app?.close();
         await harness?.close();
     });
@@ -115,6 +242,266 @@ describe('External Home-domain reads on an encrypted Account', () => {
         expect(response.json()).toEqual({ error: 'present_user_required' });
         await expect(mcp(actionId, input)).resolves.toMatchObject({ errorCode: 'present_user_required' });
     });
+
+    it.each(['plain', 'e2ee'] as const)('returns a typed Account custody refusal for a %s Temporary Computer preview', async mode => {
+        const [actionId] = SESSION_CAPABILITIES_ACTION_IDS_V1;
+        const plainAccount = mode === 'plain' ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } }) : null;
+        const token = await auth.createToken(plainAccount?.id ?? accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const headers = { authorization: `Bearer ${token}` };
+        const input = { machineId: EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1, agentId: 'codex' };
+        const errorCode = 'client_required';
+        const response = await invoke(actionId, input, headers);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode } });
+        await expect(mcp(actionId, input, headers)).resolves.toMatchObject({ errorCode });
+    });
+
+    it.each([
+        { pluginId: 'happier.agent.cursor', localId: 'cursor' },
+        { pluginId: 'happier.agent.devin', localId: 'devin' },
+        { pluginId: 'happier.agent.droid', localId: 'droid' },
+    ])('refuses $localId Cloud Start without pinned E2EE custody before Session birth', async (identity) => {
+        const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        expect(await db.machine.count({ where: { accountId } })).toBe(0);
+        const existingSessions = await db.session.count({ where: { accountId } });
+        const response = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+            agentTarget: { kind: 'agent', identity },
+            directory: { kind: 'managed' },
+            sessionPlacement: { kind: 'home' },
+            configuration: {
+                mode: { value: null, updatedAtMs: 0 },
+                model: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: null, updatedAtMs: 0 },
+                options: {},
+                providerEnvironment: { selection: { savedEnvironmentId: 'vendor-env-a' } },
+            },
+            initialInput: { text: 'Write a short README' },
+        }, { authorization: `Bearer ${token}` });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'encryption_material_unavailable' } });
+        expect(await db.session.count({ where: { accountId } })).toBe(existingSessions);
+    });
+
+    it.each([
+        { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'returns the typed Devin credential refusal on signed Home Start', refusal: 'start', agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'returns the typed Devin refresh refusal on signed Home reopen', refusal: 'reopen', agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'reopens Droid Cloud on Home', refusal: undefined, agent: 'droid', service: 'factory-cloud',
+            environment: 'environment:env-one', origin: 'https://api.factory.ai' },
+    ] as const)('$name', async ({ agent, service, environment, origin, refusal }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const headers = { authorization: `Bearer ${token}` };
+        const target = { pluginId: `happier.agent.${agent}`, localId: agent };
+        const ref = { service: { pluginId: target.pluginId, localId: service }, accountId: `selected-${agent}-account` };
+        const canary = `synthetic-${agent}-vendor-boundary`;
+        const rotated = `synthetic-${agent}-rotated-after-open`;
+        let currentCanary = canary;
+        const resourceId = randomUUID();
+        const vendorId = `retained-${agent}-session`;
+        const devinSessions = '/v3/organizations/org-fixture/sessions';
+        const vendorPath = agent === 'devin' ? `${devinSessions}/${vendorId}` : `/api/v0/sessions/${vendorId}`;
+        const droidExecute = '/api/v0/droid/execute';
+        const requests: string[] = [];
+        const submissions: unknown[] = [];
+        let usesExpectedCredential = true;
+        const priorFetch = globalThis.fetch;
+        const fetchVendor: typeof globalThis.fetch = async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (url.origin !== origin) {
+                if (url.hostname === 'api.devin.ai' || url.hostname === 'api.factory.ai') {
+                    return new Response(null, { status: 404 });
+                }
+                return priorFetch(input, init);
+            }
+            const method = input instanceof Request ? input.method : init?.method ?? 'GET';
+            const requestHeaders = new Headers(input instanceof Request ? input.headers : init?.headers);
+            usesExpectedCredential &&= requestHeaders.get('authorization') === `Bearer ${currentCanary}`;
+            requests.push(`${method} ${url.pathname}`);
+            const i = submissions.length;
+            const devin = {
+                session_id: vendorId, org_id: 'org-fixture', url: `https://app.devin.ai/sessions/${vendorId}`,
+                status: 'running', tags: [], created_at: 1700000000, updated_at: 1700000010, acus_consumed: 1.25, pull_requests: [],
+            };
+            if (method === 'POST' && [devinSessions, vendorPath + '/messages', droidExecute].includes(url.pathname)) {
+                submissions.push(input instanceof Request ? await input.json() : await new Response(init?.body).json());
+                return agent === 'devin' ? Response.json(devin)
+                    : Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
+            }
+            if (url.pathname === vendorPath) return Response.json(agent === 'devin'
+                ? { ...devin, status_detail: 'finished' }
+                : { sessionId: vendorId, computerId: 'factory-computer', status: 'idle' });
+            if (url.pathname === vendorPath + '/messages') {
+                const reply = `reply from ${agent} ${i} and ${currentCanary}`;
+                return Response.json(agent === 'devin' ? {
+                    items: [{ event_id: `reply-${i}`, source: 'devin', message: reply, created_at: 1700000010 }],
+                    has_next_page: false,
+                } : {
+                    messages: [
+                        { id: `prompt-${i}`, role: 'user', createdAt: 2 * i,
+                            content: [{ type: 'text', text: i === 1 ? 'first prompt' : 'different on reopen' }] },
+                        { id: `reply-${i}`, role: 'assistant', createdAt: 2 * i + 1, content: [{ type: 'text', text: reply }] },
+                    ],
+                    pagination: { hasMore: false, nextCursor: null },
+                });
+            }
+            if (url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
+            return new Response(null, { status: 404 });
+        };
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubGlobal('fetch', fetchVendor);
+        let stop: (() => ReturnType<typeof invoke>) | undefined;
+        try {
+            const promoteUrl = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote'];
+            const promote = async (payload: Record<string, unknown>) => {
+                const response = await app.inject({
+                    method: 'POST', url: promoteUrl, headers,
+                    payload: {
+                        nextSettings: null, profileMutations: [],
+                        referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: {} },
+                        ...payload,
+                    },
+                });
+                expect(response.statusCode, response.json()?.error ?? '').toBe(200);
+                return SharedSavedSecretPromoteOutputV1Schema.parse(response.json());
+            };
+            const tokenResourceId = randomUUID();
+            const credentialWrite = await promote({
+                resourceId: tokenResourceId, displayName: 'Manual Cloud credential', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Manual Cloud credential', kind: 'token', value: canary } },
+                connectedAccountCredentialMutation: {
+                    ref, authenticationModeId: 'token', metadata: { scopes: [] },
+                    savedSecretResourceIds: [tokenResourceId],
+                    content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({
+                        v: 1, values: agent === 'devin' ? { organizationId: 'org-fixture' } : {},
+                        secretRefs: { token: formatSharedSavedSecretRefV1(tokenResourceId) },
+                    }) },
+                    expectedCredentialRevision: null,
+                },
+            });
+            expect(credentialWrite.connectedAccountCredential).toBeDefined();
+            const saved = await promote({
+                resourceId, displayName: agent, kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: {
+                    v: 3, name: agent, kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                } },
+                termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+            });
+            expect(saved.resourceId).toBe(resourceId);
+            expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            const assertCredentialRefusal = (reply: Awaited<ReturnType<typeof invoke>>) => {
+                expect(reply.statusCode).toBe(200);
+                expect(reply.body).not.toContain(canary);
+                expect(reply.json()).toMatchObject({ execution: {
+                    ok: false, errorCode: 'devin_cloud_scope_refused', effectAttempted: false,
+                    error: expect.stringContaining('Connect an organization key.'),
+                    details: { code: 'devin_cloud_scope_refused', retryable: false,
+                        details: { requiredScope: 'organization' }, remediation: { kind: 'retry' } },
+                    failureCause: { errorCode: 'devin_cloud_scope_refused' },
+                } });
+            };
+            if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
+            const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                agentTarget: { kind: 'agent', identity: target }, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
+                configuration: {
+                    mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+                    providerEnvironment: { selection: { savedEnvironmentId: environment } },
+                },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [`${ref.service.pluginId}/${ref.service.localId}`]: {
+                        source: 'connected', selection: 'profile', profileId: ref.accountId,
+                    },
+                } },
+                initialInput: { text: 'first prompt' },
+            }, headers);
+            if (refusal === 'start') {
+                expect(submissions).toEqual([]);
+                assertCredentialRefusal(started);
+                return;
+            }
+            const execution = started.json().execution;
+            expect(execution?.ok, JSON.stringify({
+                code: execution?.errorCode ?? null, effectAttempted: execution?.effectAttempted ?? null,
+                requests, hostFailures, diagnosticCodes,
+            })).toBe(true);
+            const { sessionId } = SessionSpawnNewHomeActionSuccessV1Schema.parse(execution.result);
+            stop = () => invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, headers);
+            const compatibility = evaluateAccountStoredContentSocketCompatibility(
+                buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            ).evaluation;
+            const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
+            } }), { handshake: { auth: { token } } });
+            registerSocketRpcHandlers({
+                userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
+                sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+            });
+            const observe = async (count: number) => {
+                await vi.waitFor(async () => {
+                    const turns = await db.sessionTurn.findMany({ where: { sessionId }, select: { status: true } });
+                    expect(turns, JSON.stringify({ requests, hostFailures, diagnosticCodes }))
+                        .toHaveLength(count);
+                    expect(turns.some(turn => turn.status === 'in_progress')).toBe(true);
+                }, { timeout: 30_000 });
+                const result = vi.fn();
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                    method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`,
+                    params: {},
+                }, result);
+                expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                await vi.waitFor(async () => {
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                    const text = JSON.stringify(messages);
+                    expect(text.includes(`reply from ${agent} ${count}`), JSON.stringify({ requests, hostFailures, diagnosticCodes })).toBe(true);
+                    expect(text.includes(canary) || text.includes(rotated)).toBe(false);
+                }, { timeout: 30_000 });
+            };
+            await observe(1);
+            expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+            await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: false });
+            if (refusal === 'reopen') devinCredentialBoundary.refusal = 'refresh';
+            const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers);
+            if (refusal === 'reopen') {
+                expect(submissions).toHaveLength(1);
+                await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: false });
+                assertCredentialRefusal(reopened);
+                return;
+            }
+            expect(reopened.json()).toMatchObject({ execution: { ok: true } });
+            const replacement = await app.inject({
+                method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers,
+                payload: {
+                    resourceId: tokenResourceId, expectedRevision: 1, displayName: 'Manual Cloud credential', kind: 'token',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Manual Cloud credential', kind: 'token', value: rotated } },
+                },
+            });
+            expect(replacement.statusCode, replacement.json()?.error ?? '').toBe(200);
+            currentCanary = rotated;
+            expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'different on reopen' }, headers)).json())
+                .toMatchObject({ execution: { ok: true } });
+            await observe(2);
+            expect(usesExpectedCredential).toBe(true);
+            expect(submissions).toEqual(agent === 'devin' ? [
+                expect.objectContaining({ prompt: 'first prompt' }), { message: 'different on reopen' },
+            ] : [
+                { target: { kind: 'environment', environmentId: 'env-one' }, prompt: 'first prompt' },
+                { target: { kind: 'session', sessionId: vendorId }, prompt: 'different on reopen' },
+            ]);
+        } finally {
+            devinCredentialBoundary.refusal = undefined;
+            try { await stop?.(); } finally {
+                vi.unstubAllGlobals();
+                vi.unstubAllEnvs();
+            }
+        }
+    }, 300_000);
 
     it('serves Account Plan without a Machine through both external Action surfaces', async () => {
         const response = await direct(planCase.actionId, planCase.input);
@@ -130,6 +517,589 @@ describe('External Home-domain reads on an encrypted Account', () => {
         expect(external.statusCode, external.body).toBe(200);
         expect(external.json()).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
     });
+
+    it.each([
+        { name: 'admits Cursor credentials on Home', agent: 'cursor', savedEnvironmentId: 'vendor-env-a' },
+        { name: 'admits Devin credentials on Home', agent: 'devin', savedEnvironmentId: 'org/owner/repo' },
+        { name: 'admits Droid credentials on Home', agent: 'droid', savedEnvironmentId: 'environment:env-one' },
+    ] as const)('$name', async ({ agent, savedEnvironmentId }) => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await createAccountTokenForTests(requester.id, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        });
+        expect(await db.machine.count({ where: { accountId: requester.id } })).toBe(0);
+        const response = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agent}`, localId: agent } },
+            directory: { kind: 'managed' },
+            sessionPlacement: { kind: 'home' },
+            configuration: {
+                mode: { value: null, updatedAtMs: 0 },
+                model: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: null, updatedAtMs: 0 },
+                options: {},
+                providerEnvironment: { selection: { savedEnvironmentId } },
+            },
+            initialInput: { text: 'Write a short README' },
+        }, { authorization: `Bearer ${token}` });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+        expect(await db.session.count({ where: { accountId: requester.id } })).toBe(0);
+    });
+
+    it('keeps ordinary Send in stopped Home Pending and refuses an unrelated person’s Open', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const cursor = { pluginId: 'happier.agent.cursor', localId: 'cursor' } as const;
+        const providerSessionId = 'bc-00000000-0000-0000-0000-000000000075';
+        const birth = await createHomeCloudSessionBirth({
+            homeId: await getOrCreateServerIdentityId(),
+            authentication: createPresentUserSessionAccessAuthentication(),
+            input: {
+                agentTarget: { kind: 'agent', identity: cursor }, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
+                configuration: {
+                    mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+                    providerSessionResume: { kind: 'provider_session.v1', providerSessionId },
+                },
+            },
+            descriptor: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId } },
+            providerSessionId,
+            birth: { accountId: owner.id, tag: randomUUID(), accountEncryptionMode: 'plain',
+                defaultAccountMode: 'plain', storagePolicy: 'optional' },
+        });
+        expect(birth.kind).toBe('created');
+        if (birth.kind !== 'created') throw new Error('Expected a retained Home Session');
+        const { id: sessionId, publisherGeneration } = birth.session;
+        const headers = async (id: string) => ({ authorization: `Bearer ${await createAccountTokenForTests(id, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        })}` });
+        const denied = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, await headers(outsider.id));
+        expect(denied.json()).toMatchObject({ execution: { ok: false, errorCode: 'session_access_session_not_found' } });
+        const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Keep this for the next Open' }, await headers(owner.id));
+        expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId: expect.any(String) } } });
+        await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true, publisherGeneration: true } }))
+            .resolves.toEqual({ active: false, publisherGeneration });
+        await expect(db.sessionPendingMessage.findMany({ where: { sessionId }, select: { status: true } }))
+            .resolves.toEqual([{ status: 'queued' }]);
+    });
+
+    it.each([
+        { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
+        { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
+        { name: 'starts Cursor via normal Home startup', branch: 'startup' },
+        { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
+        { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
+        { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
+        { name: 'starts Cursor with owner Default', branch: 'default' },
+        { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
+    ] as const)('$name', async ({ branch }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const credential = async (id: string) => ({
+            authorization: `Bearer ${await createAccountTokenForTests(id, {
+                kind: 'account', authority: 'present_user', signIn: 'new',
+            })}`,
+        });
+        const startHeaders = await credential(owner.id);
+        const reopenHeaders = await credential(requester.id);
+        const outsiderHeaders = await credential(outsider.id);
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'selected-cursor-account' };
+        const resourceId = randomUUID();
+        const vendorAgentId = 'bc-00000000-0000-0000-0000-000000000001';
+        const agentPath = `/v1/agents/${vendorAgentId}`;
+        const selectedEnvironment = 'saved-at-birth';
+        const syntheticVendorCanary = 'cursor-owner-fake-boundary-key';
+        const requesterCanary = 'cursor-requester-fake-boundary-key';
+        const installedCanary = 'cursor-installed-fake-boundary-key';
+        const vendorRequests: string[] = [];
+        const usedOwnerCredential: boolean[] = [];
+        const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
+        const priorFetch = globalThis.fetch;
+        const fetchVendor: typeof globalThis.fetch = async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (url.origin !== 'https://api.cursor.com') return priorFetch(input, init);
+            vendorRequests.push(url.pathname);
+            const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
+            usedOwnerCredential.push(headers.get('authorization') === `Basic ${Buffer.from(`${syntheticVendorCanary}:`).toString('base64')}`);
+            if (url.pathname === `/v1/environments/${selectedEnvironment}`) {
+                if (branch === 'refusal') {
+                    return Response.json({ error: { code: 'UNAUTHORIZED', message: syntheticVendorCanary } }, { status: 401 });
+                }
+                return Response.json({ id: selectedEnvironment, name: 'Environment selected at birth' });
+            }
+            if (init?.method === 'POST' && (url.pathname === '/v1/agents' || url.pathname === agentPath + '/runs')) {
+                vendorSubmissions.push({ path: url.pathname, input: await new Response(init.body).json() });
+                const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
+                return Response.json({ agent: { id: vendorAgentId }, run });
+            }
+            if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
+                return Response.json({ id: 'run-1' }, { status: 202 });
+            }
+            const stream = new RegExp(`^${agentPath}/runs/(run-[12])/stream$`).exec(url.pathname);
+            if (url.pathname === agentPath + '/runs/run-2') {
+                return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
+            }
+            if (stream && branch === 'cancel') {
+                const signal = init?.signal;
+                const { readable, writable } = new TransformStream<Uint8Array>();
+                const writer = writable.getWriter();
+                const close = () => { void writer.close().catch(() => undefined); };
+                if (signal?.aborted) close();
+                else signal?.addEventListener('abort', close, { once: true });
+                return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
+            }
+            if (stream) {
+                if (stream[1] === 'run-2') return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${syntheticVendorCanary}` });
+                return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+            }
+            if (url.pathname === agentPath + '/usage') return Response.json({ runs: [] });
+            if (url.pathname === agentPath + '/runs') return Response.json({ runs: [] });
+            if (url.pathname === agentPath) return Response.json({ id: vendorAgentId });
+            return new Response(null, { status: 404 });
+        };
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubGlobal('fetch', fetchVendor);
+        try {
+            let targetApp = app;
+            let closePublisherHost: (() => Promise<void>) | undefined;
+            if (branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal') {
+                const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+                server.setSerializerCompiler(serializerCompiler);
+                server.setValidatorCompiler(validatorCompiler);
+                targetApp = server as unknown as AppFastify;
+                enableAuthentication(targetApp);
+                const closeSockets = startSocket(targetApp);
+                let closing: Promise<void> | undefined;
+                const shutdown = () => closing ??= closeSockets();
+                closePublisherHost = shutdown;
+                onTestFinished(async () => {
+                    try { await shutdown(); } finally { await server.close(); }
+                });
+                registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
+                registerSavedSecretResourceRoutes(targetApp);
+                if (branch === 'refusal') sessionPendingRoutes(targetApp);
+                await targetApp.ready();
+            }
+            const connectFixture = (accountId: string, apiKey: string) => expect(mutateQualifiedConnectedServiceCredential({
+                accountId, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey } }) },
+                metadata: { scopes: [] },
+            })).resolves.toMatchObject({ status: 'written' });
+            await connectFixture(owner.id, syntheticVendorCanary);
+            await connectFixture(requester.id, requesterCanary);
+            const cloudConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
+            const otherConsent = { service: 'always_on', purpose: 'growth_x_publish' } as const;
+            const storedContent = { t: 'plain', v: {
+                v: 3, name: 'Cursor Cloud', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                hostedWorkerConsents: branch === 'reopen' ? [cloudConsent, otherConsent] : [cloudConsent],
+            } } as const;
+            const saved = await targetApp.inject({
+                method: 'POST', url: '/v1/account/saved-secrets/resources', headers: startHeaders,
+                payload: {
+                    resourceId, displayName: 'Cursor Cloud', kind: 'token', encryptionMode: 'plain',
+                    storedContent,
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            // The person picked a Section before starting on Home cloud compute.
+            const section = branch === 'filed' ? await db.sessionOrganizationFolder.create({ data: {
+                accountId: owner.id, folderKey: 'release', folderHash: hashSessionOrganizationKey('release'),
+            } }) : null;
+            const startInput = {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
+                configuration: {
+                    mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                    permissionIntent: { value: branch === 'default' ? 'default' : 'yolo', updatedAtMs: 1 }, options: {},
+                    providerEnvironment: { selection: { savedEnvironmentId: selectedEnvironment } },
+                },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+                } },
+                initialInput: { text: 'first prompt' },
+                ...(section ? { organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
+            };
+            const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, startHeaders, targetApp);
+            expect(started.statusCode, started.body).toBe(200);
+            expect(started.json()).toMatchObject({ execution: {
+                ok: true, result: { type: 'success', executionTarget: { kind: 'home' } },
+            } });
+            const start = SessionSpawnNewHomeActionSuccessV1Schema.parse(started.json().execution.result);
+            const { sessionId } = start;
+            if (branch === 'refusal') {
+                expect(start.initialInput?.status).toBe('accepted');
+                await vi.waitFor(async () => {
+                    const response = await targetApp.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ pending: [{ deliveryStatus: {
+                        status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                        runtimeIssueV1: { code: 'credential_unavailable' },
+                    } }] });
+                    expect(response.body).not.toContain(syntheticVendorCanary);
+                }, { timeout: 30_000 });
+                expect(vendorRequests).toEqual([`/v1/environments/${selectedEnvironment}`]);
+                expect(usedOwnerCredential).toEqual([true]);
+                return;
+            }
+            await db.sessionGrant.create({ data: {
+                principalKind: 'account', sessionId, createdByAccountId: owner.id,
+                accountId: requester.id, accessLevel: 'edit', canApprovePermissions: true,
+            } });
+            const readSession = () => db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
+                active: true, accountId: true, runtimeMachineTarget: true, publisherGeneration: true,
+            } });
+            await expect(readSession()).resolves.toMatchObject({
+                active: true, accountId: owner.id,
+                runtimeMachineTarget: { ...start.executionTarget, accountId: owner.id, sessionId },
+            });
+            if (section) {
+                expect(start.organizationPlacement).toEqual({ sectionId: section.id, tagIds: [] });
+                await expect(db.sessionFolderAssignment.findUnique({ where: { accountId_sessionId: { accountId: owner.id, sessionId } },
+                    select: { folderId: true } })).resolves.toEqual({ folderId: section.id });
+                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { sessionId, stopped: true } } });
+                return;
+            }
+            if (branch === 'cancel') {
+                const turnWhere = { sessionId, agentTurnId: 'run-1' };
+                await vi.waitFor(async () => {
+                    expect(vendorRequests).toContain(agentPath + '/runs/run-1/stream');
+                    const turn = await db.sessionTurn.findFirst({ where: turnWhere, select: { status: true } });
+                    expect(turn).toMatchObject({ status: 'in_progress' });
+                }, { timeout: 30_000 });
+                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { sessionId, stopped: true } } });
+                expect(vendorRequests.filter(path => path === agentPath + '/runs/run-1/cancel')).toHaveLength(1);
+                await expect(readSession()).resolves.toMatchObject({ active: false });
+                const turn = await db.sessionTurn.findFirstOrThrow({ where: turnWhere, select: { status: true } });
+                expect(turn.status).not.toBe('cancelled');
+                expect(vendorSubmissions).toHaveLength(1);
+                return;
+            }
+            const waitForReply = (text: string) => vi.waitFor(async () => {
+                const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                const committed = messages.map(message => JSON.stringify(message.content));
+                const replyFound = committed.some(content => content.includes(text));
+                if (!replyFound) {
+                    const pending = await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
+                        status: true, deliveryState: true, deliveryBlockedReason: true,
+                    } });
+                    const turns = await db.sessionTurn.findMany({ where: { sessionId }, select: { status: true } });
+                    expect(replyFound, JSON.stringify({ vendorRequests, pending, turns, hostFailures, diagnosticCodes })).toBe(true);
+                }
+                expect(committed.some(content => content.includes(syntheticVendorCanary))).toBe(false);
+            }, { timeout: 30_000 });
+            await waitForReply('reply from run-1');
+            await vi.waitFor(async () => {
+                const turn = await db.sessionTurn.findFirst({ where: { sessionId, agentTurnId: 'run-1' },
+                    select: { status: true } });
+                expect(turn?.status).toBe('completed');
+                if (branch === 'reopen') {
+                    const queued = await db.sessionPendingMessage.count({ where: { sessionId, status: 'queued' } });
+                    expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
+                }
+            }, { timeout: 30_000 });
+
+            if (branch === 'quiet' || branch === 'retire') {
+                const { preparePresenceTimeouts, resolvePresenceTimeoutConfig, runPresenceTimeoutTick } = await import('@/app/presence/timeout');
+                const config = resolvePresenceTimeoutConfig();
+                const agedFence = new Date(Date.now() - config.sessionTimeoutMs - 1);
+                await db.session.update({ where: { id: sessionId }, data: {
+                    lastActiveAt: agedFence, publisherGenerationLastActiveAt: agedFence,
+                } });
+                const observePresence = vi.spyOn(eventRouter, 'emitEphemeral');
+                const inactivePublication = { userId: owner.id, payload: expect.objectContaining({
+                    type: 'activity', id: sessionId, active: false,
+                }), recipientFilter: { type: 'user-scoped-only' } };
+                try {
+                    await runPresenceTimeoutTick(config);
+                    await expect(readSession(), 'a Machine heartbeat deadline cannot retire a running Home publisher')
+                        .resolves.toMatchObject({ active: true });
+                    expect(observePresence).not.toHaveBeenCalledWith(inactivePublication);
+                    const assertRetired = async () => {
+                        await expect(readSession()).resolves.toMatchObject({ active: false });
+                        await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
+                            publisherGenerationLastActiveAt: true,
+                        } })).resolves.toEqual({ publisherGenerationLastActiveAt: null });
+                        expect(observePresence).toHaveBeenCalledWith(inactivePublication);
+                    };
+                    if (branch === 'retire') {
+                        vi.stubEnv('HAPPIER_PRESENCE_TIMEOUT_TICK_MS', '500');
+                        // Stand up the deadline owner with no pending wake after the sweep above.
+                        const deadlines = preparePresenceTimeouts();
+                        try {
+                            await db.$executeRawUnsafe(`CREATE TRIGGER reject_publisher_retirement
+                                BEFORE UPDATE OF active ON "Session" WHEN NEW.active = FALSE
+                                BEGIN SELECT RAISE(ABORT, 'fixture retirement write unavailable'); END`);
+                            try {
+                                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                                expect(stopped.json()).toMatchObject({ code: 'action_outcome_unknown' });
+                                await expect(readSession()).resolves.toMatchObject({ active: true });
+                                expect(observePresence).not.toHaveBeenCalledWith(inactivePublication);
+                            } finally {
+                                await db.$executeRawUnsafe('DROP TRIGGER reject_publisher_retirement');
+                            }
+                            await vi.waitFor(assertRetired, { timeout: 10_000 });
+                        } finally {
+                            await deadlines.stop();
+                        }
+                    } else {
+                        if (!closePublisherHost) throw new Error('Expected the single API publisher host');
+                        await closePublisherHost();
+                        await vi.waitFor(assertRetired);
+                    }
+                } finally {
+                    observePresence.mockRestore();
+                }
+                return;
+            }
+            if (branch === 'startup' || branch === 'default') {
+                expect(vendorSubmissions).toHaveLength(1);
+                expect(usedOwnerCredential.length).toBeGreaterThan(0);
+                expect(usedOwnerCredential.every(Boolean)).toBe(true);
+                return;
+            }
+
+            const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.sessionGrant.create({ data: {
+                principalKind: 'account', sessionId, createdByAccountId: owner.id,
+                accountId: viewer.id, accessLevel: 'view',
+            } });
+            const compatibility = evaluateAccountStoredContentSocketCompatibility(
+                buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            ).evaluation;
+            const io = new Server();
+            const viewerSocket = createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                userId: viewer.id, clientType: 'session-scoped', authAuthority: 'present_user',
+                accountStoredContentCompatibility: compatibility,
+            } });
+            const viewerConnection = {
+                connectionType: 'session-scoped' as const, userId: viewer.id, sessionId,
+                socket: viewerSocket as unknown as Socket,
+            };
+            eventRouter.addConnection(viewer.id, viewerConnection);
+            onTestFinished(() => eventRouter.removeConnection(viewer.id, viewerConnection));
+            const observeTranscript = async (accountId: string) => {
+                const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+                const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                    clientType: 'user-scoped', accountStoredContentCompatibility: compatibility,
+                } }), { handshake: { auth: { token } } });
+                registerSocketRpcHandlers({
+                    userId: accountId, socket: socket as unknown as Socket, io,
+                    sessionPublisherPresence: presence,
+                    observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+                });
+                const result = vi.fn();
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                    method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`,
+                    params: {},
+                }, result);
+                return result;
+            };
+            await expect(readSession()).resolves.toMatchObject({ active: true, accountId: owner.id });
+
+            const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+            expect(stopped.json()).toMatchObject({ execution: { ok: true } });
+            const retired = await readSession();
+            expect(retired.active).toBe(false);
+
+            const requestsBeforeRefusal = [...vendorRequests];
+            const denied = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, outsiderHeaders);
+            expect(denied.json()).toMatchObject({
+                execution: { ok: false, errorCode: 'session_access_session_not_found' },
+            });
+            expect(vendorRequests).toEqual(requestsBeforeRefusal);
+            await expect(readSession()).resolves.toEqual(retired);
+
+            const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await connectFixture(installed.id, installedCanary);
+            const keyPair = tweetnacl.sign.keyPair();
+            const installationId = randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: installed.id, installationId,
+                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                metadata: encodePlainMachineStoredContent({
+                    host: 'signed-agent-fixture', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
+                }),
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+                active: true, lastActiveAt: new Date(), accessClass: 'full', driveReach: { kind: 'any' },
+            } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: installed.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+            const sourceSession = await db.session.create({ data: {
+                accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            } });
+            await db.accessKey.create({ data: {
+                accountId: requester.id, machineId: machine.id, sessionId: sourceSession.id, data: 'test-source-binding',
+            } });
+            sourceMachineBySession.set(sourceSession.id, machine.id);
+            expect(await db.machine.count({ where: { accountId: { in: [owner.id, requester.id] } } })).toBe(0);
+            const invokeFromAgent = async (actionId: ActionId, input: object) => {
+                const origin = SessionActionRpcOriginV1Schema.parse({
+                    v: 1, caller: { kind: 'session', sessionId: sourceSession.id, starterDepth: 0, turnDepth: 0 },
+                    callerPermissionMode: 'yolo',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+                    sourceTurnId: 'independent-agent-turn',
+                    requestId: randomUUID(),
+                });
+                const source = { machineId: machine.id, installationId };
+                const envelope: ExternalActionRequestEnvelopeV1 = {
+                    v: 1, requestId: origin.requestId, target: { kind: 'machine', machineId: machine.id }, input,
+                };
+                const installationProof = signMachineInstallationProof({
+                    privateKey: keyPair.secretKey,
+                    payload: { version: 1, accountId: requester.id, ...source, externalActionOrigin: {
+                        homeId: await getOrCreateServerIdentityId(), actionId, requestId: origin.requestId, origin,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    } },
+                });
+                return app.inject({
+                    method: 'POST', url: `/v1/actions/${actionId}`, headers: reopenHeaders,
+                    payload: { v: 1, machineId: machine.id, envelope, installationProof,
+                        sessionActionOrigin: origin, sessionActionSource: source },
+                });
+            };
+            try {
+                const beforeManager = [...vendorRequests];
+                const notManaged = await invokeFromAgent(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' });
+                expect(notManaged.statusCode).toBe(200);
+                expect(notManaged.json()).toMatchObject({ execution: {
+                    ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' },
+                } });
+                expect(vendorRequests).toEqual(beforeManager);
+                await expect(readSession()).resolves.toEqual(retired);
+                await expect(setSessionManager({
+                    accountId: requester.id, sessionId, managerSessionId: sourceSession.id,
+                    expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication(),
+                })).resolves.toMatchObject({ ok: true });
+
+                // Even its direct manager cannot lift a person's explicit Stop.
+                const held = await invokeFromAgent(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' });
+                expect(held.json()).toMatchObject({ execution: { ok: false, errorCode: 'held_by_person' } });
+                expect(vendorRequests).toEqual(beforeManager);
+                await expect(readSession()).resolves.toEqual(retired);
+                const ownerOpened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                expect(ownerOpened.json()).toMatchObject({ execution: { ok: true } });
+                const beforeEditorStop = await readSession();
+                const requestsBeforeEditorStop = [...vendorRequests];
+                const editorStop = await invokeFromAgent(SESSION_STOP_ACTION_ID_V1, { sessionId });
+                expect(editorStop.json()).toMatchObject({
+                    execution: { ok: false, errorCode: 'session_access_session_not_found' },
+                });
+                expect(vendorRequests).toEqual(requestsBeforeEditorStop);
+                await expect(readSession()).resolves.toEqual(beforeEditorStop);
+
+                const lifecycleStop = await invoke(SESSION_STOP_ACTION_ID_V1, {
+                    sessionId, stopIntent: 'lifecycle_control',
+                }, startHeaders);
+                expect(lifecycleStop.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                const lifecycleRetired = await readSession();
+                expect(lifecycleRetired.active).toBe(false);
+
+                const reopened = await invokeFromAgent(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json()).toMatchObject({ execution: { ok: true } });
+                const next = await readSession();
+                expect(next.active).toBe(true);
+                expect(next.publisherGeneration).toBeGreaterThan(lifecycleRetired.publisherGeneration);
+                expect(next.runtimeMachineTarget).toEqual(retired.runtimeMachineTarget);
+
+                const sent = await invokeFromAgent(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' });
+                expect(sent.statusCode, sent.body).toBe(200);
+                expect(sent.json()).toMatchObject({ execution: { ok: true } });
+                await vi.waitFor(async () => {
+                    const turn = await db.sessionTurn.findFirst({ where: { sessionId, agentTurnId: 'run-2' },
+                        select: { status: true } });
+                    if (turn?.status !== 'failed') {
+                        const pending = await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
+                            status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true,
+                        } });
+                        expect(turn?.status, JSON.stringify({ vendorRequests, pending, hostFailures, diagnosticCodes })).toBe('failed');
+                    }
+                }, { timeout: 30_000 });
+                const requestsBeforeRefresh = [...vendorRequests];
+                expect(await observeTranscript(viewer.id)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                }));
+                expect(vendorRequests).toEqual(requestsBeforeRefresh);
+                expect(await observeTranscript(requester.id)).toHaveBeenCalledExactlyOnceWith({
+                    ok: true, result: { status: 'observed' },
+                });
+                expect(vendorRequests.slice(requestsBeforeRefresh.length)).toEqual([agentPath + '/runs/run-2']);
+                await waitForReply('reply from run-2');
+                const replies = await db.sessionMessage.findMany({ where: { sessionId }, select: { id: true, content: true } });
+                const recoveredReply = replies.find(message => JSON.stringify(message.content).includes('reply from run-2'));
+                expect(recoveredReply).toBeDefined();
+                await vi.waitFor(() => {
+                    expect(viewerSocket.emit).toHaveBeenCalledWith('update', expect.objectContaining({
+                        body: expect.objectContaining({
+                            t: 'new-message', sid: sessionId,
+                            message: expect.objectContaining({ id: recoveredReply?.id }),
+                        }),
+                    }));
+                }, { timeout: 30_000 });
+                expect(usedOwnerCredential.length).toBeGreaterThan(1);
+                expect(usedOwnerCredential.every(Boolean)).toBe(true);
+                const contribution = await db.sessionMessage.findFirstOrThrow({
+                    where: { sessionId, messageRole: 'user', authorAccountId: requester.id },
+                    select: { content: true, inputAdmissionReceipt: true },
+                });
+                expect(JSON.stringify(contribution.content)).toContain('follow-up prompt');
+                expect(contribution.inputAdmissionReceipt).toMatchObject({
+                    issuer: 'authenticatedAccount', actorAccountId: requester.id, sessionRelationship: 'sharedEditor',
+                });
+                expect(contribution.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+                const uses = await db.homeAdministrationEvent.findMany({
+                    where: { action: 'hosted_worker.secret_used', targetId: owner.id, actorAccountId: requester.id },
+                    select: { summary: true },
+                });
+                expect(uses).toEqual(expect.arrayContaining([{ summary: expect.objectContaining({
+                    resourceId, service: 'always_on', purpose: 'cloud_session',
+                }) }]));
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' },
+                        env: { type: 'cloud', name: 'Environment selected at birth' } }) },
+                    { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'follow-up prompt' } }) },
+                ]);
+                const updated = prepareSavedSecretResourceUpdateContentV1({ resourceId, resourceMode: 'plain',
+                    accountMode: 'plain', storedContent, withdrawHostedWorkerConsent: cloudConsent });
+                expect(updated?.content).toEqual({ ...storedContent.v, hostedWorkerConsents: [otherConsent] });
+                const withdrawal = await app.inject({
+                    method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers: startHeaders,
+                    payload: { resourceId, expectedRevision: 1, displayName: 'Cursor Cloud', kind: 'token',
+                        storedContent: { t: 'plain', v: updated?.content },
+                    },
+                });
+                expect(withdrawal.statusCode, withdrawal.body).toBe(200);
+                expect(withdrawal.json()).toMatchObject({ resourceId, revision: 2 });
+                const beforeWithdrawalSend = [...vendorRequests];
+                const afterWithdrawal = await invokeFromAgent(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, message: 'Send after the Session owner withdrew consent',
+                });
+                expect(afterWithdrawal.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await vi.waitFor(() => expect(diagnosticCodes).toContain('resource_changed'), { timeout: 30_000 });
+                const startAfterWithdrawal = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startInput, initialInput: { text: 'Start after withdrawal' },
+                }, startHeaders);
+                expect(startAfterWithdrawal.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                expect(vendorRequests).toEqual(beforeWithdrawalSend);
+                await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+            } finally {
+                sourceMachineBySession.delete(sourceSession.id);
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+        }
+    }, 300_000);
 
     it('passes the admitted Hosted Analytics query to Home over Action HTTP and MCP while refusing direct PAT access', async () => {
         const { actionId, input } = analyticsCase;

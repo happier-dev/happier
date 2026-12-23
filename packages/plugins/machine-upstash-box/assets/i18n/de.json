@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Zugriff auf Upstash Box prüfen",
+  "plugins.machine.upstash-box.actions.options": "Größe für Upstash Box auswählen",
+  "plugins.machine.upstash-box.actions.acquire": "Upstash-Box-Sandbox erstellen",
+  "plugins.machine.upstash-box.actions.reconcile": "Upstash-Box-Sandbox wiederherstellen",
+  "plugins.machine.upstash-box.actions.bootstrap": "Upstash-Box-Gast vorbereiten",
+  "plugins.machine.upstash-box.actions.inspect": "Upstash-Box-Sandbox prüfen",
+  "plugins.machine.upstash-box.actions.power": "Betriebszustand der Upstash-Box-Sandbox ändern",
+  "plugins.machine.upstash-box.actions.destroy": "Upstash-Box-Sandbox löschen",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Upstash-Box-Löschung beobachten",
+  "plugins.machine.upstash-box.actions.prepare-build": "Vorbereiteten Upstash-Box-Snapshot erstellen",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Vorbereiteten Upstash-Box-Snapshot prüfen",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Vorbereiteten Upstash-Box-Snapshot löschen",
+  "plugins.machine.upstash-box.actions.exec": "Im Upstash-Box-Gast ausführen",
+  "plugins.machine.upstash-box.actions.put-file": "Datei im Upstash-Box-Gast schreiben"
+}

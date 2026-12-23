@@ -98,6 +98,16 @@ async function loadCodeDefinedChannels(): Promise<LoadedPlugin> {
 }
 
 describe('plugin SDK public installable examples', () => {
+  it('projects an authored portable Crew from a cold declared plugin', async () => {
+    const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-bot-templates/manifest');
+    const plugin = loadedExamplePluginFromManifest(examplesRoot, '/bundle/starter/manifest.json', PLUGIN_MANIFEST);
+    const registry = createResolvedContributionRegistry(projectLoadedPluginContributes({
+      loadResult: { loadedPlugins: [plugin], diagnosticsByPluginId: {} }, provenance: 'external',
+    }));
+    const entries = buildPluginProjectionV2({ registry, generation: 1 }).familiesById.crews?.entriesById;
+    expect(entries?.[`${PLUGIN_MANIFEST.id}/release-review`]?.definition.copy.crew.name).toBe('Release review');
+  });
+
   it('projects every public-authored Bot template descriptor without a runtime entrypoint', async () => {
     const exampleRoot = join(examplesRoot, 'public-authoring');
     const entryPath = join(exampleRoot, 'botTemplates.ts');

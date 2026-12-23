@@ -76,9 +76,10 @@ function setup(actionId: string, onFailure: 'refuse' | 'ask' = 'refuse',
       ...port,
       wait: async () => ({ state: 'failed', errorCode: 'command_failed' }),
     },
-    approvalsCreate: async ({ request }) => {
-      stored = request;
-      return { artifactId: 'approval' };
+    approvalsCreate: async ({ request, prepareNewRequest }) => {
+      const artifactId = 'approval';
+      stored = await prepareNewRequest?.(artifactId) ?? request;
+      return { artifactId, request: stored };
     },
     approvalsGet: async () => stored,
     approvalsUpdate: async ({ request }) => {

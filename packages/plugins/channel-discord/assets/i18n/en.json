@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "Select the Connected Account for the Discord bot to verify.",
   "channels.discord.setup.submit": "Verify bot",
   "channels.discord.setup.credential": "Discord bot account",
-  "channels.discord.setup.credential.description": "Choose the existing Discord bot Connected Account; bot tokens are never entered here."
+  "channels.discord.setup.credential.description": "Choose the existing Discord bot Connected Account; bot tokens are never entered here.",
+  "plugins.channel.discord.actions.notifications.setup": "Choose Discord notification destination",
+  "plugins.channel.discord.actions.discord.prepare-bot": "Set up Discord Channels",
+  "plugins.channel.discord.actions.discord.inspect-connection": "Test Discord connection",
+  "plugins.channel.discord.actions.discord.choose-channel": "Resolve Discord destination",
+  "plugins.channel.discord.actions.discord.resolve-user": "Resolve Discord member"
 }

@@ -69,6 +69,7 @@ import {
     resolvePluginDaemonOperationsAvailability,
     readPluginInstallationReviewChange,
     readPluginInstallRegistryRequirement,
+    resolvePluginInstallTargetPrompt,
     resolvePluginReadOnlySnapshotNotice,
     resolvePluginTruthReadState,
     type DevelopmentPluginEntry,
@@ -189,6 +190,8 @@ export type PluginSettingsScreenState = Readonly<{
     /** Install on Machines picks its Machines in its own sheet: it needs a current catalog, not one chosen Machine. */
     canChooseDiscoverInstallMachines: boolean;
     discoverInstallDisabledReason: string | null;
+    /** What Install says while no Machine is chosen, from the selection's typed need. */
+    installTargetPrompt: string;
     canRefreshInstalledPlugins: boolean;
     daemonOperationsAvailable: boolean;
     /** Exact daemon administration RPCs; independent of contribution projection readiness. */
@@ -262,7 +265,6 @@ export type PluginSettingsScreenState = Readonly<{
     }>) => Promise<DevelopmentCreateSettlement>;
     resolveDevelopmentEditTarget: (pluginId: string) => Promise<DevelopmentEditTargetSettlement>;
     runDevelopmentSourceInstall: (sourceRootPath: string) => void;
-    runGitSourceInstall: (source: PluginGitSourceV1, onAccepted: () => void) => Promise<void>;
     /** What a Git link resolves to on the selected Machine (`plugins.git.preview`), before Review; nothing installs. */
     previewGitSource: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
     runDevelopmentAction: (action: 'test' | 'pack' | 'unregister', sourceRootPath: string) => void;
@@ -281,7 +283,11 @@ export type PluginSettingsScreenState = Readonly<{
 
 /** A Git link's preview, or why it could not be read (the Action's own error words). */
 export type PluginGitSourcePreviewResult =
-    | Readonly<{ kind: 'preview'; preview: z.infer<typeof PluginGitPreviewActionOutputSchema> }>
+    | Readonly<{
+        kind: 'preview';
+        preview: z.infer<typeof PluginGitPreviewActionOutputSchema>;
+        review: (onAccepted: () => void) => Promise<PluginGitPreviewFailure | void>;
+    }>
     | PluginGitPreviewFailure;
 
 type PluginListingActionExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
@@ -501,9 +507,15 @@ export function usePluginSettingsScreenState(params: Readonly<{
                 action: params.actionLabel, name: params.name, machine: label.machine, server: label.server,
             }));
     }, [refreshPluginTruth]);
-    const canRefreshInstalledPlugins = daemonOperationsAvailable;
+    // Lifecycle changes act on the Machine's current inventory. They are withheld only while the page's notice says why,
+    // never silently while contribution details are still loading.
+    const canRefreshInstalledPlugins = daemonAdministrationAvailable
+        && (readOnlySnapshotNotice === null || readOnlySnapshotNotice.reason === 'refreshing');
+    const canRefreshInstalledPluginsRef = React.useRef(canRefreshInstalledPlugins);
+    canRefreshInstalledPluginsRef.current = canRefreshInstalledPlugins;
+    const installTargetPrompt = resolvePluginInstallTargetPrompt(readOnlySnapshotNotice);
     const discoverInstallDisabledReason = !daemonTransportOnline
-        ? t('settingsPlugins.surfaces.listingChooseMachine')
+        ? installTargetPrompt
         : !catalog.current ? t('settingsPlugins.discover.status.stale') : null;
     const canRunDiscoverActions = discoverInstallDisabledReason === null;
 
@@ -543,7 +555,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         const isTargetCurrent = captureMutationPublication();
         const isAuthorityCurrent = () => isTargetCurrent() && (paneExecution?.isCurrent() ?? true);
         if (
-            (params.method !== 'install' && !daemonOperationsAvailableRef.current)
+            (params.method !== 'install' && !canRefreshInstalledPluginsRef.current)
             || !selectedMachineScopeKey
             || !initialTarget
             || isPluginActionInFlight(params.pluginId)
@@ -1078,33 +1090,10 @@ export function usePluginSettingsScreenState(params: Readonly<{
             }
         })();
     }, [developmentSourceInstallAvailable, executionTarget, invokeDevelopmentAction, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, selectedMachineScopeKey, captureMutationPublication, refreshPluginTruth, resolveCurrentExecutionTarget]);
-    const runGitSourceInstall = React.useCallback(async (source: PluginGitSourceV1, onAccepted: () => void) => {
-        const target = resolveCurrentExecutionTarget(executionTarget);
-        const isAuthorityCurrent = captureMutationPublication();
-        if (!target || !isAuthorityCurrent() || !selectedMachineScopeKey || isPluginActionInFlight(source.locator)) return;
-        let accepted = false;
-        const accept = () => {
-            if (accepted || !isAuthorityCurrent()) return;
-            accepted = true;
-            onAccepted();
-        };
-        markPluginActionStarted(selectedMachineScopeKey, source.locator);
-        try {
-            const installed = await invokeDevelopmentAction('plugins.install', { machineId: target.machine.id, source: { kind: 'git', ...source } },
-                target, isAuthorityCurrent, accept);
-            if (installed) {
-                accept();
-                refreshPluginTruth();
-            }
-        } finally {
-            markPluginActionFinished(selectedMachineScopeKey, source.locator);
-        }
-    }, [captureMutationPublication, executionTarget, invokeDevelopmentAction, isPluginActionInFlight, markPluginActionFinished,
-        markPluginActionStarted, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
     const previewGitSource = React.useCallback(async (source: PluginGitSourceV1): Promise<PluginGitSourcePreviewResult | null> => {
         const target = resolveCurrentExecutionTarget(executionTarget);
-        // No Machine to read the link on runs nothing, so there is no authority to hold: say why, with Retry.
         if (!target) return describePluginGitPreviewNeedsMachine();
+        const account = captureActiveServerAccountScopeCurrentness();
         const isAuthorityCurrent = captureMutationPublication();
         if (!isAuthorityCurrent()) return null;
         const response = await installedExecution.execute('plugins.git.preview', { machineId: target.machine.id, source },
@@ -1112,10 +1101,35 @@ export function usePluginSettingsScreenState(params: Readonly<{
         if (!isAuthorityCurrent()) return null;
         if (!response.ok) return describePluginGitPreviewFailure(response);
         const parsed = PluginGitPreviewActionOutputSchema.safeParse(response.result);
-        // An answer this Happier cannot read says so, with what to do; the same link cannot succeed by retrying.
-        return parsed.success ? { kind: 'preview', preview: parsed.data }
-            : { kind: 'failed', message: t('settingsPlugins.gitInstall.previewUnreadable'), retryable: false };
-    }, [captureMutationPublication, executionTarget, installedExecution.execute, resolveCurrentExecutionTarget]);
+        if (!parsed.success) return { kind: 'failed', message: t('settingsPlugins.gitInstall.previewUnreadable'), retryable: false };
+
+        // Review carries the Machine that read this link. Retry obtains a new preview from the current Machine.
+        const review = async (onAccepted: () => void) => {
+            if (!account.isCurrent()) return;
+            const reviewTarget = resolveCurrentExecutionTarget(target);
+            if (!reviewTarget) return describePluginGitPreviewNeedsMachine();
+            if (!isAuthorityCurrent() || !selectedMachineScopeKey || isPluginActionInFlight(source.locator)) return;
+            let accepted = false;
+            const accept = () => {
+                if (accepted || !isAuthorityCurrent()) return;
+                accepted = true;
+                onAccepted();
+            };
+            markPluginActionStarted(selectedMachineScopeKey, source.locator);
+            try {
+                const installed = await invokeDevelopmentAction('plugins.install', { machineId: reviewTarget.machine.id, source: { kind: 'git', ...source } },
+                    reviewTarget, isAuthorityCurrent, accept);
+                if (installed) {
+                    accept();
+                    refreshPluginTruth();
+                }
+            } finally {
+                markPluginActionFinished(selectedMachineScopeKey, source.locator);
+            }
+        };
+        return { kind: 'preview', preview: parsed.data, review };
+    }, [captureMutationPublication, executionTarget, installedExecution.execute, invokeDevelopmentAction, isPluginActionInFlight,
+        markPluginActionFinished, markPluginActionStarted, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
     return {
         activeView,
         administrationTargetSelection,
@@ -1141,6 +1155,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         canRunDiscoverActions,
         canChooseDiscoverInstallMachines: catalog.current,
         discoverInstallDisabledReason,
+        installTargetPrompt,
         canRefreshInstalledPlugins,
         daemonOperationsAvailable,
         daemonAdministrationAvailable,
@@ -1167,7 +1182,6 @@ export function usePluginSettingsScreenState(params: Readonly<{
         runDevelopmentCreate,
         resolveDevelopmentEditTarget,
         runDevelopmentSourceInstall,
-        runGitSourceInstall,
         previewGitSource,
         runDevelopmentAction,
         runInstalledPluginAction,

@@ -14,7 +14,9 @@ import {
   installSessionFilesViewBoundaries,
   prepareSessionFilesViewTestkit,
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 // The round section (U8 R3 B2, lab `detail-rounds`): who reviewed, each by name with how it ended.
 installSessionFilesViewBoundaries({ platformOS: 'web' });
@@ -95,7 +97,7 @@ it('keeps captured historical Review A names with no individual state or timing 
   }
 });
 
-it('uses the same persisted reviewer results on the round, Runs, notice and Activity despite running execution markers', async () => {
+it('uses the same persisted reviewer results on the round, Runs, notice and Activity despite running execution markers, and opens each reviewer\'s own Run', async () => {
   // Stored output captured from the real P02 round start/settlement producer; no internal reader is mocked.
   const reviewId = 'sealed-review';
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://sealed-review.test', request: async url =>
@@ -108,8 +110,13 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
         runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 5000 }) };
       return undefined;
     } });
+  // As the daemon's Workflow settlement saves a detached reviewer's Run (Machine, no Session), beside a native reviewer
+  // whose Run its Session saved.
+  const round = settledRound.rounds[0]!;
+  const record = { ...settledRound, rounds: [{ ...round, runs: [{ ...round.runs[0]!, machineId: 'native-review-machine' },
+    { ...round.runs[1]!, sessionId: fixture.session.id }] }] };
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Addition', isDecrypted: true,
-    header: { kind: 'review.v1', v: 1, reviewId, title: 'Addition' }, body: JSON.stringify(settledRound),
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Addition' }, body: JSON.stringify(record),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
@@ -126,6 +133,11 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
       .find((reviewer: { id: string }) => reviewer.id === 'first')?.tone).toBe('attention');
     expect(textOf('review-detail:participant:second')).toContain(t('reviewWalkthrough.collection.stateCompleted'));
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('activity'));
+    await vi.waitFor(() => {
+      expect(textOf('review-activity:reviewer:1:first')).toContain('Claude reviewer');
+      expect(textOf('review-activity:reviewer:1:second')).toContain('Codex reviewer');
+    });
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:claude')).toContain('Claude reviewer');
     expect(textOf('review-detail:run:claude')).toContain(t('reviewWalkthrough.collection.statePartial'));
@@ -133,9 +145,62 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
     expect(textOf('review-detail:run:claude')).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
     expect(textOf('review-detail:run:codex')).toContain(t('reviewWalkthrough.collection.stateCompleted'));
     expect(textOf('review-detail:run:codex')).toContain(formatElapsedDuration(3000));
-    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('activity'));
-    expect(textOf('review-activity:reviewer:1:first')).toContain('Claude reviewer');
-    expect(textOf('review-activity:reviewer:1:second')).toContain('Codex reviewer');
+    // Each reviewer opens its own Run: the Session's Run page, or the detached Run on its exact Home and Machine.
+    const { router } = await import('expo-router');
+    const { Modal } = await import('@/modal');
+    const { SessionExecutionRunDetailsView } = await import('@/components/sessions/runs/details/SessionExecutionRunDetailsView');
+    vi.mocked(router.push).mockClear();
+    vi.mocked(Modal.show).mockClear();
+    await screen.pressByTestIdAsync('review-detail:run:codex');
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledExactlyOnceWith(
+      `/session/${encodeURIComponent(fixture!.session.id)}/runs/codex?serverId=${encodeURIComponent(fixture!.scope.serverId)}`));
+    expect(Modal.show).not.toHaveBeenCalled();
+    const detachedReviewer = screen.findByTestId('review-detail:run:claude');
+    expect(detachedReviewer?.props.onPress ?? detachedReviewer?.props.onClick).toBeTypeOf('function');
+    await screen.pressByTestIdAsync('review-detail:run:claude');
+    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      component: SessionExecutionRunDetailsView,
+      props: expect.objectContaining({ sessionId: null, serverId: fixture!.scope.serverId,
+        workspace: { machineId: 'native-review-machine' }, runId: 'claude' }) })));
+    expect(router.push).toHaveBeenCalledTimes(1);
+  } finally { await screen.unmount(); }
+});
+
+it('opens a running detached reviewer\'s own Run on its Machine, not the Workflow that runs it', async () => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-detached-review.test' });
+  const { ReviewRoundRuns } = await import('./ReviewDetailHost');
+  const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
+  const { SessionExecutionRunDetailsView } = await import('@/components/sessions/runs/details/SessionExecutionRunDetailsView');
+  const { router } = await import('expo-router');
+  const { Modal } = await import('@/modal');
+  const run = ExecutionRunPublicStateSchema.parse({
+    runId: 'claude', callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 5000,
+  });
+  const screen = await fixture.render(<ReviewRoundRuns
+    scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }}
+    round={{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'],
+      reviewerDisplayNames: { first: 'Claude reviewer' }, runs: [
+        { kind: 'workflow', runId: '44444444-4444-4444-8444-444444444444' },
+        { kind: 'execution', runId: run.runId, machineId: fixture.scope.machineId },
+      ] }}
+    reads={new Map([[run.runId, { run, findingsCount: null, unavailableReason: null }]])}
+  />);
+  try {
+    vi.mocked(router.push).mockClear();
+    vi.mocked(Modal.show).mockClear();
+    const row = screen.findByType(ExecutionRunRow);
+    expect(row.props.onPress).toBeTypeOf('function');
+    await act(async () => { row.props.onPress(); });
+    // RED opens the Workflow route. GREEN opens the reviewer's exact detached Run through the shared opener.
+    expect(router.push).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      component: SessionExecutionRunDetailsView,
+      props: expect.objectContaining({ sessionId: null, serverId: fixture!.scope.serverId,
+        workspace: { machineId: fixture!.scope.machineId }, runId: run.runId }) })));
+    await screen.pressByTestIdAsync('review-detail:runs:workflow');
+    expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('44444444-4444-4444-8444-444444444444'));
   } finally { await screen.unmount(); }
 });
 
@@ -156,8 +221,10 @@ it('names two same-Agent reviewers by step everywhere, counts Runs by its rows a
   const first = t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 1 });
   const second = t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 2 });
   try {
-    await vi.waitFor(() => expect(textOf('review-detail:participant:step-1-reviewer-1')).toContain(first));
-    expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(second);
+    // Inside its step group a reviewer reads by its Agent alone: the group already says the step (J5 N5).
+    await vi.waitFor(() => expect(textOf('review-detail:participant:step-1-reviewer-1')).toContain('Claude'));
+    expect(textOf('review-detail:participant:step-1-reviewer-1')).not.toContain(first);
+    expect(textOf('review-detail:participant:step-2-reviewer-1')).not.toContain(second);
     expect(textOf('review-detail:participant:step-1-reviewer-1')).toContain(t('reviewWalkthrough.collection.statePartial'));
     // Retry stays in the coverage line; no second warning repeats the round card.
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();
@@ -206,12 +273,12 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
     expect(textOf('review-detail:partial:retry')).toContain(t('reviewWalkthrough.detail.retryReviewer', { name: stepTwo }));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:run-2')).toContain(stepTwo);
-    expect(textOf('review-detail:run:run-2')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(textOf('review-detail:run:run-2')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
     const refusal = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
       .find(node => node.props.diagnosticCode === 'provider_model_not_found');
     expect(refusal?.props.diagnosticDetail).toContain('settled-reviewer-request');
     expect(refusal?.props.diagnosticDetail).toContain('review.start');
-    expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
   } finally { await screen.unmount(); }
 });
 
@@ -256,7 +323,7 @@ it('says Stopped once for every reviewer a stopped round withdrew, and keeps the
   try {
     await vi.waitFor(() => expect(textOf('review-detail:participant:agent')).toContain(stopped));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
-    expect(textOf('review-detail:run:failed')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(textOf('review-detail:run:failed')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
     expect(errorCodes('failed')).toEqual(['provider_model_not_found']);
     // The outcome is the whole story: no error card for the withdrawn input, and the word once.
     for (const id of ['agent', 'engine']) {
@@ -300,6 +367,98 @@ it('lets a running Review be stopped through its run, lists its running reviewer
     expect(textOf('review-detail:run:step-1-reviewer-1')).toContain('Claude');
     expect(textOf('review-detail:run:step-1-reviewer-1')).toContain(t('reviewWalkthrough.collection.stateRunning'));
     expect(screen.findByTestId('review-detail:runs:empty')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopens the direct Review with outcome %s', async mode => {
+  const reachable = mode !== 'unreachable';
+  const storedState = mode === 'settled' ? 'completed' : 'running';
+  const reviewId = 'attached-managed-service-refusal';
+  const runId = 'attached-review-run';
+  const metadata = { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+    state: storedState, currentRoundOrdinal: 1, startedAt: 1, finishedAt: storedState === 'running' ? null : 3, createdAt: 1, updatedAt: 1,
+    counts: { total: 0, needsDecision: 0 } };
+  const needsYou = { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+    pendingDecisions: false, canSubmitVerdict: false };
+  const error = { code: 'plugin_managed_service_establishment_failed', message: 'Managed service was refused.',
+    runtimeIssueV1: { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const,
+      code: 're_link_required', source: 'dependency_failure' as const, occurredAt: 2 },
+    failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } };
+  const reads: string[] = [];
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://attached-managed-service-refusal.test',
+    request: createSessionReadBatchFetchBoundary(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v2/sessions/s1') return Response.json(createPlainSessionByIdResponseFixture(
+        createSessionFixture({ id: 's1', metadata: { path: '/repo', host: 'test', machineId: 'm1' } })));
+      if (path === '/v1/sessions/s1/turns') return Response.json({ v: 1, sessionId: 's1', updatedAt: 1, turns: [] });
+      if (path === '/v1/reviews/get') return Response.json({
+        review: metadata, human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou },
+        contentArtifact: projectArtifactBoundaryReadRow(fixture!.artifacts.read(reviewId)!),
+      });
+      return path === '/v1/reviews/comments'
+        ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 });
+    }),
+    rpc: request => {
+      if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+      if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET) return undefined;
+      const input = ExecutionRunGetRequestSchema.parse(request.payload);
+      reads.push(input.runId);
+      if (mode === 'denied') return { ok: false, errorCode: 'permission_denied', error: 'Access denied' };
+      if (!reachable) return { ok: false, errorCode: 'machine_offline', error: 'Disconnected' };
+      return { run: ExecutionRunPublicStateSchema.parse({
+        runId, callId: 'refused-review-call', sidechainId: 'refused-review-sidechain', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'streaming', status: 'failed', startedAtMs: 1, finishedAtMs: 2, error,
+      }) };
+    },
+  });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Code review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Code review' },
+    body: JSON.stringify({ v: 1, rounds: [
+      { ordinal: 1, state: storedState, startedAt: 1, finishedAt: storedState === 'running' ? null : 3,
+      reviewerIds: ['opencode'], runs: [{ kind: 'execution', runId, sessionId: 's1', machineId: fixture.scope.machineId }],
+    }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewDetailHost reviewId={reviewId} />);
+  try {
+    const view = () => screen.findByType(ReviewDetailView);
+    if (storedState === 'completed') {
+      await vi.waitFor(() => expect(view().props.rounds[0].state).toBe('completed'), { timeout: 5000 });
+      await act(async () => { view().props.onSelectTab('runs'); });
+      await vi.waitFor(() => expect(reads).toContain(runId), { timeout: 5000 });
+      expect(view().props.rounds[0].state).toBe('completed');
+      return;
+    }
+    await vi.waitFor(() => expect(reads).toContain(runId), { timeout: 5000 });
+    if (mode === 'denied') {
+      expect(view().props.rounds[0].state).toBe('running');
+      expect(screen.findHostByTestId('review-detail:questions-unavailable')).toBeNull();
+      return;
+    }
+    if (!reachable) {
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:questions-unavailable')).not.toBeNull(), { timeout: 5000 });
+      expect(view().props.rounds[0].state).toBe('running');
+      expect(view().props.primaryAction?.title).not.toBe(t('reviewWalkthrough.detail.newRound'));
+      return;
+    }
+    await vi.waitFor(() => expect(view().props.glance?.tone).toBe('failed'), { timeout: 5000 });
+    expect(view().props.rounds[0].state).toBe('failed');
+    await vi.waitFor(() => expect(view().props.primaryAction?.title).toBe(t('reviewWalkthrough.detail.newRound')), { timeout: 5000 });
+    await act(async () => { view().props.onSelectTab('runs'); });
+    const refusal = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === error.code);
+    await vi.waitFor(() => expect(refusal()?.props.diagnosticDetail).toContain(error.failureCause.errorCode), { timeout: 5000 });
+    expect(refusal()?.props.title).toBe(t('settingsAccount.encryptionMachineKeyUnavailable', {
+      name: t('machine.thisMachineInSentence'),
+    }));
+    await act(async () => { view().props.onSelectTab('activity'); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-activity:round:1:end')).not.toBeNull(), { timeout: 5000 });
+    expect(fixture.artifacts.readPlainBody(reviewId)).toBe(artifact.body);
   } finally { await screen.unmount(); }
 });
 

@@ -45,6 +45,7 @@ To sync your devices, Happier Cloud needs some data it can read:
 - **Session and message identifiers and timestamps**, used to order and sync messages.
 - **Push notification tokens**, so notifications can reach your devices.
 - **Operational data** such as request times and the IP address a request came from, in server logs.
+- **Agent usage reports:** The Home associates usage reports with your Account. A report can include the Session it relates to, when it was recorded, token counts, and costs. These reports are separate from product analytics.
 - **Project source metadata:** When you register a Project Source, its display name, repository descriptor (owner/name, clone URL, base URL), default branch/ref, and subdirectory are stored server-readable so Happier can match checkouts and coordinate reviews or deployments.
 
 - **Session discussion metadata (0.3 development)**: The Conversations feature is
@@ -116,13 +117,13 @@ Bug reports go to our report service at `reports.happier.dev`. Nothing is sent u
 
 ### Push notifications
 
-There are two kinds of push notification, and they are not handled the same way:
+Happier delivers mobile push notifications through Expo, which forwards them to Apple or Google.
 
-- **From your computer.** When an agent finishes or needs your approval, the Happier CLI on your computer sends the notification through Expo's push service, which hands it to Apple or Google. **Push notification payloads are not end-to-end encrypted.** By default, Happier sends status-only notifications without session titles, message previews, tool details, or private self-hosted server addresses. If you explicitly opt into rich previews in notification settings, the notification can include the session title, a short preview of the agent's last message, or approval details (with secrets redacted before sending), and Expo, Apple and Google can see that text.
-- **From Happier Cloud.** Our server sends badge updates (the number on your app icon) and short account notices: a new sign-in to your account, Backup Vault billing and deletion warnings, and general alerts such as "A machine you follow went offline". These never include session titles, message text or other session content, but Expo, Apple and Google can read the notice text.
-- **Live Activities (iPhone).** If you turn on lock-screen updates while Happier is closed, your server passes each session's status to Apple, through Happier's relay when your server uses it. When previews are allowed for Live Activities, the update also carries the session title and a short preview, and the relay and Apple can read it. With previews off, it carries only the status. These updates stop when you sign that phone out.
+- **From your computer.** The Happier CLI can send an alert when an agent finishes or needs your input. Alerts show status only by default. If you enable previews, they can include a Session title, a short message preview, or approval details. On compatible builds, when the CLI can encrypt a preview, it sends generic text with encrypted details your device can open if its settings allow them. If a suitable key is unavailable, the CLI can send readable preview text when your settings allow it. Turn on **Only send encrypted notification content** to use generic text in that case.
+- **From your Home.** Your Home sends badge updates and generic Session and Machine alerts with routing details, such as the event and the Session or Machine identifier. Your device can add a preview if it has access and your settings allow it. Happier servers also send Account notices, such as a new sign-in or a Backup Vault deletion warning. These can carry readable notice text.
+- **Live Activities (iPhone).** If you turn on lock-screen updates while Happier is closed, your Home can send Session status to Apple, through Happier's relay when your Home uses it. With previews off, the update carries status only. When your settings allow a readable preview, the relay and Apple can read any Session title or preview they receive. With **Only send encrypted notification content** on, your Home can send a best-effort background push through Expo with status and, when available, encrypted details the app can open. When those details are unavailable, the update contains status only. These updates stop when you sign that phone out.
 
-We store your device's push token so notifications can reach you. Expo, Apple and Google see that token.
+We store a push token for your app installation so Expo can route notifications to the platform's delivery service. Expo and the relevant platform delivery service can read routing metadata and any unencrypted text they receive.
 
 ### Purchases and Supporter Pack
 
@@ -176,8 +177,9 @@ Where Happier processes personal data for a business customer, for example in a 
 
 ## Data Security
 
-- **End-to-end encryption.** In E2EE mode, messages are encrypted on your device under a per-session key (32 random bytes, AES-256-GCM, a fresh nonce per message). By default, the app also gives your account post-quantum keys: X-Wing (ML-KEM-768 combined with X25519) for sealing keys to a recipient, and ML-DSA-65 for signatures. Once every computer connected to your account has upgraded, new session keys and account-scoped data are sealed with keys derived from your account's secret, and keys for other recipients with X-Wing when the recipient has those keys too. Keys and data sealed before then keep their original protection: session keys sealed to your account's own key with an ephemeral X25519 exchange, and account-scoped data sealed with AES-256-GCM or XSalsa20-Poly1305. We claim no certification and no external audit; the implementation is open for you to read.
-- **What that means in practice.** We cannot read content stored in end-to-end encrypted mode, and we could not hand it over in readable form if asked. This does not cover data a hosted service you turn on processes on our side; see [Hosted services you turn on](#hosted-services-you-turn-on).
+- **End-to-end encryption.** Happier encrypts supported Session content end to end on encrypted Accounts. Sessions with a separate Session key encrypt messages on your device with AES-256-GCM, using a 32-byte random key and a fresh nonce per message. Messages added to an existing Session after an ordinary upgrade use that Session's existing key. Copies of a key sealed with X25519 alone keep that protection. The [encryption model](/security/encryption) describes the 0.3 development changes. We claim no certification or external audit. The implementation is open for you to read.
+- **Shared Machines.** If your device cannot independently verify a shared Machine's key, its identity comes from your Home. A compromised Home could substitute that key.
+- **What that means in practice.** We cannot read content stored in end-to-end encrypted mode, and we could not hand it over in readable form if asked. A hosted service you turn on can process the data described under [Hosted services you turn on](#hosted-services-you-turn-on).
 - **Plaintext mode.** The server can read plaintext content, including content it seals with a server-owned key at rest. Authentication, authorization and TLS still restrict access.
 - **Key exchange.** Keys travel between your own devices only in encrypted form.
 - **Public source.** The encryption code, and every analytics and crash-report call described on this page, is in the public repository.

@@ -45,6 +45,8 @@ export type AuthMethodModule = Readonly<{
     id: string;
     /** Persisted AccountIdentity provider namespace owned by this native method, when it has one. */
     accountIdentityProviderId?: string;
+    /** Opt in when the native method uses the external identity unlink lifecycle. */
+    allowsExternalIdentityDisconnect?: true;
     resolveAuthMethod: (params: {
         env: NodeJS.ProcessEnv;
         policy: AuthPolicy;

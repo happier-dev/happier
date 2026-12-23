@@ -17,9 +17,9 @@ import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 const packaged = vi.hoisted(() => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
-    channelsAccountBytes: new Uint8Array(), detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
+    channelsAccountBytes: new Uint8Array(), channelsGlanceBytes: new Uint8Array(), channelsGlanceHostModules: [] as string[], detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
     machineRpc: vi.fn(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
-    nativeTaskSurfaceHostModules: [] as string[] }));
+    nativeTaskSurfaceHostModules: [] as string[], latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}), latestWidgetHostModules: [] as string[] }));
 
 // Only packaged-asset IO is substituted. Compile the current authored Account
 // entry with its production compiler; admission, activation and dispatch stay real.
@@ -109,10 +109,24 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         entry: sessionEntriesPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: sessionEntriesPath, bytes: sessionEntriesCompiled.bytes }]),
         files: [{ relativePath: sessionEntriesPath, digest: computePluginUiArtifactSha256DigestV1(sessionEntriesCompiled.bytes), byteSize: sessionEntriesCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: sessionEntriesCompiled.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
+    const latestWidget = await compileUniversalPluginUiCommonJs({ projectRoot,
+        entryPath: join(projectRoot, 'src/ui/widget/latestWidget.tsx'), artifactId: 'triage-latest-widget-native',
+        requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
+        resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
+            ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
+    });
+    packaged.latestWidgetBytes = latestWidget.bytes;
+    packaged.latestWidgetHostModules = [...latestWidget.externalSpecifiers];
+    const latestPath = `react-native/${latestWidget.artifactId}/entry.cjs.bundle`;
+    const latestArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: latestWidget.artifactId, tier: 'reactNative',
+        entry: latestPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: latestPath, bytes: latestWidget.bytes }]),
+        files: [{ relativePath: latestPath, digest: computePluginUiArtifactSha256DigestV1(latestWidget.bytes), byteSize: latestWidget.bytes.byteLength }],
+        builtWith: { bundler: 'esbuild', version: latestWidget.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
+    const artifactGraphs = [artifact, detailArtifact, pageArtifact, mountedArtifact, sessionEntriesArtifact, latestArtifact];
     const uiDeclaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
-        packageName: '@happier-dev/plugins-triage', normalizedManifest: manifest, artifactGraphs: [artifact, detailArtifact, pageArtifact, mountedArtifact, sessionEntriesArtifact],
+        packageName: '@happier-dev/plugins-triage', normalizedManifest: manifest, artifactGraphs,
         collectionContracts,
-        entriesById: projectPluginPortableUiDeclarationsV1(manifest, [artifact, detailArtifact, pageArtifact, mountedArtifact, sessionEntriesArtifact]),
+        entriesById: projectPluginPortableUiDeclarationsV1(manifest, artifactGraphs),
         declaredExecution: { daemonActions: true, contributionPoints: true } };
     const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
     const triageFirstPaint = await projectBundledPluginUiFirstPaintDeclaration(uiDeclaration);
@@ -163,14 +177,28 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         entry: channelsPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: channelsPath, bytes: channelsCompiled.bytes }]),
         files: [{ relativePath: channelsPath, digest: computePluginUiArtifactSha256DigestV1(channelsCompiled.bytes), byteSize: channelsCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
+    const channelsGlance = await compileUniversalPluginUiCommonJs({
+        projectRoot: channelsRoot, entryPath: join(channelsRoot, 'src/ui/glance/channelsGlance.tsx'),
+        artifactId: 'channels-glance-native', requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
+        resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
+            ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
+    });
+    packaged.channelsGlanceBytes = channelsGlance.bytes;
+    packaged.channelsGlanceHostModules = [...channelsGlance.externalSpecifiers];
+    const glancePath = 'react-native/channels-glance-native/entry.cjs.bundle';
+    const glanceArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: channelsGlance.artifactId, tier: 'reactNative',
+        entry: glancePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: glancePath, bytes: channelsGlance.bytes }]),
+        files: [{ relativePath: glancePath, digest: computePluginUiArtifactSha256DigestV1(channelsGlance.bytes), byteSize: channelsGlance.bytes.byteLength }],
+        builtWith: { bundler: 'esbuild', version: channelsGlance.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
+    const channelsArtifacts = [channelsArtifact, glanceArtifact];
     const channelsDeclaration = { pluginId: channelsManifest.id, pluginVersion: channelsManifest.version, displayName: channelsManifest.displayName,
-        packageName: '@happier-dev/plugins-channels', normalizedManifest: channelsManifest, artifactGraphs: [channelsArtifact],
+        packageName: '@happier-dev/plugins-channels', normalizedManifest: channelsManifest, artifactGraphs: channelsArtifacts,
         collectionContracts: channelsManifest.contributes.accountCollections.map(contribution => {
             const contract = normalizePluginAccountCollectionContractV1({ pluginId: channelsManifest.id, contribution });
             return { pluginId: contract.pluginId, collectionId: contract.collectionId,
                 schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
         }),
-        entriesById: projectPluginPortableUiDeclarationsV1(channelsManifest, [channelsArtifact]),
+        entriesById: projectPluginPortableUiDeclarationsV1(channelsManifest, channelsArtifacts),
         declaredExecution: { daemonActions: true, contributionPoints: true } };
     return { BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [{ ...triageFirstPaint, async loadDeclaration() {
         await packaged.readTriageDeclarationBytes();
@@ -188,11 +216,15 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
         artifactId: githubAccountArtifact.artifactId, tier: githubAccountArtifact.tier, digest: githubAccountArtifact.digest, artifactGraph: githubAccountArtifact,
         files: [{ relativePath: githubAccountPath, asset: 5 }] }, { pluginId: channelsManifest.id, releaseVersion: channelsManifest.version,
         artifactId: channelsArtifact.artifactId, tier: channelsArtifact.tier, digest: channelsArtifact.digest, artifactGraph: channelsArtifact,
-        files: [{ relativePath: channelsPath, asset: 6 }] }, { pluginId: manifest.id, releaseVersion: manifest.version,
+        files: [{ relativePath: channelsPath, asset: 6 }] }, { pluginId: channelsManifest.id, releaseVersion: channelsManifest.version,
+        artifactId: glanceArtifact.artifactId, tier: glanceArtifact.tier, digest: glanceArtifact.digest, artifactGraph: glanceArtifact,
+        files: [{ relativePath: glancePath, asset: 11 }] }, { pluginId: manifest.id, releaseVersion: manifest.version,
         artifactId: mountedArtifact.artifactId, tier: mountedArtifact.tier, digest: mountedArtifact.digest, artifactGraph: mountedArtifact,
         files: [{ relativePath: mountedPath, asset: 7 }] }, { pluginId: manifest.id, releaseVersion: manifest.version,
         artifactId: sessionEntriesArtifact.artifactId, tier: sessionEntriesArtifact.tier, digest: sessionEntriesArtifact.digest, artifactGraph: sessionEntriesArtifact,
-        files: [{ relativePath: sessionEntriesPath, asset: 9 }] }, ...[detailArtifact, pageArtifact].map((graph, index) => ({
+        files: [{ relativePath: sessionEntriesPath, asset: 9 }] }, { pluginId: manifest.id, releaseVersion: manifest.version,
+        artifactId: latestArtifact.artifactId, tier: latestArtifact.tier, digest: latestArtifact.digest, artifactGraph: latestArtifact,
+        files: [{ relativePath: latestPath, asset: 10 }] }, ...[detailArtifact, pageArtifact].map((graph, index) => ({
             pluginId: manifest.id, releaseVersion: manifest.version, artifactId: graph.artifactId, tier: graph.tier,
             digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: index + 3 }],
         }))], BUNDLED_PLUGIN_BRAND_MARKS: [] };
@@ -202,14 +234,26 @@ vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: number) => ({ localU
 vi.mock('expo-file-system', () => ({ File: class {
     exists = true;
     constructor(private readonly uri: string) {}
-    bytes = async () => this.uri.endsWith('/9.bundle') ? packaged.sessionEntriesBytes
+    bytes = async () => {
+        if (this.uri.endsWith('/10.bundle')) {
+            await packaged.readTriageLatestWidgetBytes();
+            return packaged.latestWidgetBytes;
+        }
+        return this.uri.endsWith('/11.bundle') ? packaged.channelsGlanceBytes
+        : this.uri.endsWith('/9.bundle') ? packaged.sessionEntriesBytes
         : this.uri.endsWith('/7.bundle') ? packaged.mountedBytes
         : this.uri.endsWith('/6.bundle') ? packaged.channelsAccountBytes
         : this.uri.endsWith('/5.bundle') ? packaged.githubAccountBytes
         : this.uri.endsWith('/2.bundle') ? packaged.githubBytes
         : this.uri.endsWith('/3.bundle') ? packaged.detailBytes
             : this.uri.endsWith('/4.bundle') ? packaged.pageBytes : packaged.bytes;
+    };
 } }));
+// Render the native overlay inline so the real Edit inputs wizard can mount.
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(() => importOriginal<typeof import('@/components/ui/popover/Popover')>());
+});
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     // The user-presentation boundary approves the real present-user gate.
@@ -339,6 +383,214 @@ it('retries Triage Investigate on a retained failed Run after a cold declaration
     } finally {
         await screen?.unmount();
     }
+});
+
+it('discovers the default Triage widget from Home on a cold Account with no Machines', async () => {
+    await account.restore({ machines: [], features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
+        ui: { enabled: true, reactNativeBundles: { enabled: true } } } } }) });
+    const { PluginAvailabilityActionHttpPathsV1: paths } = await import('@happier-dev/protocol/plugins/availability');
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.materializations.read']}`, {
+        body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] },
+    });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
+        body: { availabilityCursor: 1, pluginIds: [], failedPluginIds: [], intentReads: [] },
+    });
+    clearPluginAccountAvailabilityProjection();
+    const declarationId = 'surfacePlacement:happier.triage:latest';
+    expect(BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]?.entriesById[declarationId]).toMatchObject({ home: { default: 'shown' } });
+    const { useHomeWidgetCandidates } = await import('@/components/hub/layout/useHomeWidgetCandidates');
+    let triage: ReturnType<typeof useHomeWidgetCandidates>[number] | undefined;
+    function HomeInventory() {
+        triage = useHomeWidgetCandidates().find(candidate => candidate.key === 'happier.triage/latest');
+        return null;
+    }
+    const screen = await renderMountedCurrentUiContext(<HomeInventory />, { withAppShellActions: true });
+    try {
+        await waitForHomeGovernance(() => expect(triage).toMatchObject({ homeDefault: 'shown', target: 'app' }));
+        expect(packaged.machineRpc).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+});
+
+it.each([
+    { size: 'small' as const, hasMachine: false },
+    { size: 'medium' as const, hasMachine: true },
+])('settles one $size Channels body in the preview and on Home (Machine present: $hasMachine)', async ({ size, hasMachine }) => {
+    const { Platform } = await import('react-native');
+    const { findAllHostTestInstances } = await import('@/dev/testkit/render/renderScreen');
+    const previousPlatform = Platform.OS;
+    Object.assign(Platform, { OS: 'ios' });
+    onTestFinished(() => { Object.assign(Platform, { OS: previousPlatform }); });
+    await bridgePackagedHostModules(packaged.channelsGlanceHostModules);
+    await account.restore({ machines: hasMachine ? [createMachineFixture({ id: 'existing-channels-machine', active: false, activeAt: 0 })] : [],
+        features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
+            ui: { enabled: true, reactNativeBundles: { enabled: true } } } } }) });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(entry => entry.packageName === '@happier-dev/plugins-channels');
+    if (!declaration) throw new Error('Expected the bundled Channels declaration');
+    const pluginId = declaration.pluginId;
+    const { CHANNELS_HOME_WIDGET_ID } = await import('../../../../../../../packages/plugins/channels/src/sessionSurfaceIds');
+    const { useHomeWidgetCandidates } = await import('@/components/hub/layout/useHomeWidgetCandidates');
+    const { HubWidgetSection } = await import('@/components/hub/HubWidgetSection');
+    const { WidgetSetupPreview } = await import('@/components/widgets/surface/WidgetSetupPreview');
+    const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+    const { WidgetMachineAddRecoveryContext } = await import('@/components/widgets/surface/WidgetMachineNotice');
+    const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
+    const { useWidgetBodyRowHeight, widgetFootprintBodyRows } = await import('@/components/widgets/frame/widgetFrameBody');
+    const { PluginAvailabilityActionHttpPathsV1: paths } = await import('@happier-dev/protocol/plugins/availability');
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+        availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+        intent: { pluginId, desiredVersion: null, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: declaration.collectionContracts, revision: 'channels-empty-body' },
+    });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intent.read']}`, { body: response });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
+        body: { availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads: [{ pluginId, response }] },
+    });
+    const owner = await declaration.loadDeclaration?.() ?? declaration;
+    if (!owner.normalizedManifest) throw new Error('Expected the full Channels declaration');
+    const contracts = owner.normalizedManifest.contributes.accountCollections.map(contribution =>
+        normalizePluginAccountCollectionContractV1({ pluginId, contribution }));
+    account.home.answer(account.serverId, 'POST /v1/plugins/data/contract', { select: input => {
+        const { ref } = PluginCollectionContractReadRequestV1Schema.parse(input);
+        const contract = contracts.find(entry => entry.collectionId === ref.collectionId && entry.pluginId === ref.pluginId);
+        if (!contract) throw new Error('Expected the declared Channels Collection');
+        return { body: { access: 'writable', contract } };
+    } });
+    const collectionRead = Promise.withResolvers<void>();
+    account.home.answer(account.serverId, 'POST /v1/plugins/data/query', { select: input => {
+        const request = PluginCollectionQueryRequestV1Schema.parse(input);
+        if (request.pluginId !== pluginId) throw new Error('Expected the Channels query');
+        return { body: { rows: [], changeCursor: 1 }, respondAfter: collectionRead.promise };
+    } });
+    const home = { ...scope, owner: { kind: 'home' } } as const;
+    const instance = { v: 1, id: 'empty-channels', definition: { kind: 'installed', surface: { pluginId, localId: CHANNELS_HOME_WIDGET_ID } }, bindings: {} } as const;
+    const footprint = getWidgetSizeFootprintV1('home', size)!;
+    let expectedRoom: number | undefined;
+    function ChannelsCards() {
+        expectedRoom = widgetFootprintBodyRows(footprint) * useWidgetBodyRowHeight();
+        const candidate = useHomeWidgetCandidates().find(widget => widget.key === `${pluginId}/${CHANNELS_HOME_WIDGET_ID}`);
+        if (!candidate) return null;
+        return <>
+            <WidgetFrame testID="channels-setup-frame" frameStyle="card" placement="home" title="Channels" mark="squares-four"
+                widgetPresentation={{ size, footprint }} body={{ kind: 'content', children: (
+                    <WidgetSetupPreview scope={home} candidate={candidate} providedContext={{}} draft={{ bindings: {}, size }} testID="channels-setup" />
+                ) }} />
+            <WidgetMachineAddRecoveryContext.Provider value={!hasMachine}>
+                <HubWidgetSection instance={instance} widget={candidate} size={size} menu={null} frameStyle="card" tracker={null} testID="channels-placed" />
+            </WidgetMachineAddRecoveryContext.Provider>
+        </>;
+    }
+    const screen = await renderMountedCurrentUiContext(<ChannelsCards />, { withAppShellActions: true });
+    const frames = () => ['channels-setup-frame', 'channels-placed'].map(id => screen.findByTestId(id));
+    const contains = (frame: NonNullable<ReturnType<typeof screen.findByTestId>>, testID: RegExp) =>
+        findAllHostTestInstances(frame, node => typeof node.props.testID === 'string' && testID.test(node.props.testID)).length > 0;
+    const room = () => ['channels-setup-frame', 'channels-placed.frame'].map(id =>
+        screen.findHostByTestId(`${id}.viewportBody`)?.props.style?.minHeight);
+    try {
+        await waitForHomeGovernance(() => {
+            expect(account.home.requestsFor('/v1/plugins/data/query').length).toBeGreaterThan(0);
+            for (const frame of frames()) {
+                expect(frame).not.toBeNull();
+                expect(contains(frame!, /^channels-widget-loading$/)).toBe(true);
+                expect(contains(frame!, /-machine-required$/)).toBe(false);
+                expect(contains(frame!, /^channels-widget-empty$/)).toBe(false);
+                expect(contains(frame!, /\.open$/)).toBe(false);
+            }
+        });
+        expect(expectedRoom).toBeGreaterThan(0);
+        expect(room()).toEqual([expectedRoom, expectedRoom]);
+        await act(async () => { collectionRead.resolve(); });
+        await waitForHomeGovernance(() => {
+            const [setup, placed] = frames();
+            expect(setup).not.toBeNull();
+            expect(placed).not.toBeNull();
+            for (const frame of [setup, placed]) {
+                expect(frame).not.toBeNull();
+                expect(contains(frame!, /^channels-widget-loading$/)).toBe(false);
+                expect(contains(frame!, /-machine-required$/)).toBe(!hasMachine);
+                expect(contains(frame!, /-machine-required-action$/)).toBe(frame === setup && !hasMachine);
+                expect(contains(frame!, /^channels-widget-empty$/)).toBe(hasMachine);
+                expect(contains(frame!, /^channels-widget-open$/)).toBe(hasMachine);
+                expect(contains(frame!, /\.open$/)).toBe(false);
+                expect(contains(frame!, /^plugin-surface-connecting-line$/)).toBe(false);
+            }
+        });
+        expect(room()).toEqual([undefined, undefined]);
+    } finally {
+        collectionRead.resolve();
+        await screen.unmount();
+    }
+});
+
+it('opens a saved Tall Channels card at Medium and copies it to a WorkBoard at Medium', async () => {
+    await account.restore({ machines: [], waivedActions: ['widgets.item.add'],
+        features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
+            ui: { enabled: true, reactNativeBundles: { enabled: true } } } } }) });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, getHomeHubDefaultLayoutV1, createHomeHubArtifactPortV1 } = await import('@happier-dev/protocol/home');
+    const { WidgetInstanceV1Schema } = await import('@happier-dev/protocol/widgets');
+    const { CHANNELS_HOME_WIDGET_ID } = await import('../../../../../../../packages/plugins/channels/src/sessionSurfaceIds');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { buildWidgetCopySetup, placeWidgetCopyWhenReady } = await import('@/components/widgets/definitions/WidgetCopyPanel');
+    const { resolveWidgetGroupCopyDestinations } = await import('@/components/widgets/group/widgetGroupCopy');
+    const { useHomeHubLayoutReading } = await import('@/components/hub/layout/useHomeHubLayout');
+    const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(entry => entry.packageName === '@happier-dev/plugins-channels');
+    if (!declaration) throw new Error('Expected the bundled Channels declaration');
+    const { PluginAvailabilityActionHttpPathsV1: paths, PluginAvailabilityIntentsListActionOutputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const pluginId = declaration.pluginId;
+    const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+        availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+        intent: { pluginId, desiredVersion: null, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: declaration.collectionContracts, revision: 'saved-channels-size' },
+    });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intent.read']}`, { body: response });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
+        body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+            availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads: [{ pluginId, response }],
+        }),
+    });
+    const instance = WidgetInstanceV1Schema.parse({ v: 1, id: 'legacy-channels', definition: { kind: 'installed',
+        surface: { pluginId: declaration.pluginId, localId: CHANNELS_HOME_WIDGET_ID } }, bindings: {} });
+    const artifact = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    onTestFinished(artifact.dispose);
+    await artifact.homeHubArtifactTransport.create({ artifactId: buildHomeHubArtifactIdV1(scope.accountId),
+        header: { kind: HOME_HUB_ARTIFACT_KIND_V1, v: 1, title: 'Home layout' }, body: JSON.stringify({
+            ...getHomeHubDefaultLayoutV1(), items: [{ kind: 'widget', instance, size: 'tall' }],
+        }) });
+    const execute = scopedHomeActionExecutor(scope);
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const boardId = '22222222-2222-4222-8222-222222222246';
+    expect(await execute('boards.apply', { intent: { kind: 'create', board: { id: boardId, name: 'Channels board' } } }, context))
+        .toMatchObject({ ok: true, result: { boardId, board: { id: boardId } } });
+    const home = { ...scope, owner: { kind: 'home' } } as const;
+    const [destination] = resolveWidgetGroupCopyDestinations({ current: home, projects: [], boards: [{ boardId, label: 'Channels board' }] });
+    let mounted: ReturnType<typeof useHomeHubLayoutReading> | undefined;
+    function ChannelsHome() {
+        mounted = useHomeHubLayoutReading();
+        return null;
+    }
+    const screen = await renderMountedCurrentUiContext(<ChannelsHome />, { withAppShellActions: true });
+    try {
+        await waitForHomeGovernance(() => {
+            expect(mounted?.sections.find(section => section.id === instance.id)).toMatchObject({
+                kind: 'widget', widget: { key: `${declaration.pluginId}/${CHANNELS_HOME_WIDGET_ID}` }, size: 'medium',
+            });
+        });
+        const section = mounted?.sections.find(entry => entry.id === instance.id);
+        const saved = mounted?.items.find(entry => entry.kind === 'widget' && entry.instance.id === instance.id);
+        if (!destination || section?.kind !== 'widget' || !section.widget || saved?.kind !== 'widget') {
+            throw new Error('Choose a WorkBoard for the persisted Channels widget');
+        }
+        expect(saved.size).toBe('tall');
+        const setup = buildWidgetCopySetup({ candidate: section.widget, current: home, destination,
+            instance: saved.instance, size: saved.size, providedContext: {}, promoted: { current: null }, testID: 'channels-copy' });
+        await act(async () => { expect(await placeWidgetCopyWhenReady(setup)).toEqual({ ok: true }); });
+        expect(await execute('widgets.item.list', { surface: destination.surface }, context)).toMatchObject({
+            ok: true, result: { instances: [{ size: 'medium', instance: { definition: instance.definition, bindings: {} } }] },
+        });
+        expect((await createHomeHubArtifactPortV1(artifact.homeHubArtifactTransport, { accountId: scope.accountId }).read()).items)
+            .toEqual([{ kind: 'widget', instance, size: 'tall' }]);
+    } finally { await screen.unmount(); }
 });
 
 it('reads the Account census when an already-bound Account notice dispatches Triage’s native failure Action', async () => {
@@ -618,7 +870,11 @@ afterEach(async () => {
 
 const TRIAGE_ACCOUNT_DISPATCH_SCENARIOS = ['client mounted E2EE', 'Account GitHub detail plain', 'Account GitHub detail E2EE', 'Account GitHub Session plain', 'Account GitHub Session E2EE', 'mixed sources', 'personal CRUD', 'personal detail', 'personal search', 'Home search', 'unavailable optional Machine', 'available Machine sources', 'available Machine linked Resource'] as const;
 
-async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls') {
+async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCOUNT_DISPATCH_SCENARIOS[number] | 'personal send picker' | 'personal host controls' | 'Home widget inputs') {
+    const homeWidgets = scenario === 'Home widget inputs';
+    if (homeWidgets) await bridgePackagedHostModules([
+        ...new Set([...packaged.investigationHostModules, ...packaged.latestWidgetHostModules]),
+    ]);
     const hostControls = scenario === 'personal host controls';
     const personalDetail = scenario === 'personal detail' || scenario === 'personal send picker' || hostControls;
     if (personalDetail || scenario === 'client mounted E2EE') {
@@ -1056,6 +1312,148 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
         return <PluginSurfaceFocusEligibilityProvider active={focused} presentationActive currentUiContextActive>
             {hostControls ? page : <AppShellPluginUiProjectionProvider>{page}</AppShellPluginUiProjectionProvider>}
         </PluginSurfaceFocusEligibilityProvider>;
+    }
+    if (homeWidgets) {
+        const { HomeHub } = await import('@/components/hub/HomeHub');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { WidgetInstanceV1Schema } = await import('@happier-dev/protocol/widgets');
+        const { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, getHomeHubDefaultLayoutV1, createHomeHubArtifactPortV1 } = await import('@happier-dev/protocol/home');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
+        const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+        const { Dropdown } = await import('@happier-dev/plugin-ui/components');
+        const { useNavigation } = await import('expo-router');
+        const { NavigationContext } = await import('@react-navigation/native');
+        const scope = lifetime.scope;
+        const artifactId = buildHomeHubArtifactIdV1(scope.accountId);
+        const first = 'triage-first';
+        const second = 'triage-second';
+        const copies = [first, second].map((id, index) => WidgetInstanceV1Schema.parse({
+            v: 1, id, displayName: index === 0 ? 'Review activity' : 'Sibling review activity',
+            definition: { kind: 'installed', surface: { pluginId: declaration.pluginId, localId: 'latest' } },
+            bindings: { view: { kind: 'value', value: 'needsYou' } },
+        }));
+        const writer = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+        try {
+            await writer.homeHubArtifactTransport.create({ artifactId,
+                header: { kind: HOME_HUB_ARTIFACT_KIND_V1, v: 1, title: 'Home layout' }, body: JSON.stringify({
+                    ...getHomeHubDefaultLayoutV1(), order: [first, second], hidden: [`default:${declaration.pluginId}/latest`],
+                    items: copies.map(instance => ({ kind: 'widget', instance, size: 'medium' })),
+                }) });
+        } finally { writer.dispose(); }
+        const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
+        const { useWidgetBodyRowHeight, widgetFootprintBodyRows } = await import('@/components/widgets/frame/widgetFrameBody');
+        const footprint = getWidgetSizeFootprintV1('home', 'medium')!;
+        let expectedRoom: number | undefined;
+        function RoutedHome() {
+            expectedRoom = widgetFootprintBodyRows(footprint) * useWidgetBodyRowHeight();
+            return <NavigationContext.Provider value={useNavigation()}>
+                <InboxSummaryProvider><HomeHub /></InboxSummaryProvider>
+            </NavigationContext.Provider>;
+        }
+        const packagedRead = Promise.withResolvers<void>();
+        packaged.readTriageLatestWidgetBytes.mockImplementation(() => packagedRead.promise);
+        onTestFinished(() => {
+            packagedRead.resolve();
+            packaged.readTriageLatestWidgetBytes.mockReset();
+        });
+        const measureInWindow = (done: (x: number, y: number, width: number, height: number) => void) =>
+            done(0, 0, 780, 330);
+        const contentNode = { measureInWindow };
+        const screen = await renderMountedCurrentUiContext(<RoutedHome />, {
+            withAppShellActions: true,
+            createNodeMock: () => ({ measureInWindow, getInnerViewNode: () => contentNode, scrollTo: () => {} }),
+        });
+        return { dispose: () => screen.unmount(), run: async () => {
+            const section = (id: string) => screen.findByTestId(`home-hub.section.${id}`);
+            const header = (id: string) => screen.tree.root.findAllByType(Dropdown)
+                .find(node => node.props.testID === `home-hub.section.${id}.headerInput`);
+            const renderer = (id: string) => section(id)?.findAllByType(PluginReactNativeSurface)[0];
+            const widgetBody = (id: string) => section(id)?.findAll(node =>
+                typeof node.props.testID === 'string' && node.props.testID.startsWith('triage-latest-widget.'))
+                .map(node => node.props.testID) ?? [];
+            // This Account has no Machine. The settled frame shares the owner's offline first-run state.
+            const expectSettledBody = (id: string) => expect(widgetBody(id)).toContain('triage-latest-widget.offline');
+            const renderStatus = (id: string) => section(id)?.findAll(node =>
+                typeof node.type === 'string' && typeof node.props.testID === 'string'
+                && /^(plugin-rn-ui-|triage-latest-widget\.)/u.test(node.props.testID))
+                .map(node => node.props.testID as string) ?? [];
+            const layout = { nativeEvent: { layout: { x: 0, y: 0, width: 780, height: 330 } } };
+            await waitForHomeGovernance(() => {
+                expect(header(first)?.props.trigger).toBe('Needs you');
+                expect(header(second)?.props.trigger).toBe('Needs you');
+            });
+            await act(async () => {
+                screen.findByTestId('home-hub')?.props.onLayout(layout);
+                section(first)?.props.onLayout(layout);
+                section(second)?.props.onLayout(layout);
+            });
+            const room = (id: string) => screen.findHostByTestId(`home-hub.section.${id}.frame.viewportBody`)?.props.style?.minHeight;
+            try {
+                await waitForHomeGovernance(() => {
+                    expect(packaged.readTriageLatestWidgetBytes).toHaveBeenCalled();
+                    for (const id of [first, second]) {
+                        expect(section(id)?.findAll(node => node.props.testID === 'plugin-rn-ui-loading').length).toBeGreaterThan(0);
+                    }
+                });
+                expect(expectedRoom).toBeGreaterThan(0);
+                expect([room(first), room(second)]).toEqual([expectedRoom, expectedRoom]);
+            } finally { await act(async () => { packagedRead.resolve(); }); }
+            await waitForHomeGovernance(() => {
+                expect(renderer(first)?.props.renderContext.launchInput).toEqual({ view: 'needsYou' });
+                expect(renderer(second)?.props.renderContext.launchInput).toEqual({ view: 'needsYou' });
+                expectSettledBody(first);
+                expectSettledBody(second);
+                for (const id of [first, second]) {
+                    const status = renderStatus(id);
+                    expect(status, id).not.toContain('plugin-rn-ui-unavailable');
+                    expect(status, id).not.toContain('plugin-rn-ui-loading');
+                    expect(status, id).not.toContain('triage-latest-widget.loading');
+                }
+                expect([room(first), room(second)], JSON.stringify([renderStatus(first), renderStatus(second)]))
+                    .toEqual([undefined, undefined]);
+            });
+            const writes = () => account.home.requests.filter(row => row.method === 'POST' && row.path === `/v1/artifacts/${artifactId}`).length;
+            const reads = () => account.home.requestsFor('/v1/tasks').length;
+            const before = writes();
+            const settledReads = reads();
+            await act(async () => { header(first)!.props.onSelect('1'); });
+            await waitForHomeGovernance(() => {
+                expect(header(first)?.props.trigger).toBe('By repository');
+                expect(header(second)?.props.trigger).toBe('Needs you');
+                expect(renderer(first)?.props.renderContext.launchInput).toEqual({ view: 'byRepository' });
+                expect(renderer(second)?.props.renderContext.launchInput).toEqual({ view: 'needsYou' });
+                expectSettledBody(first);
+                expect(renderStatus(first)).not.toContain('plugin-rn-ui-unavailable');
+            });
+            expect(writes()).toBe(before + 1);
+            await act(async () => { header(first)!.props.onSelect('1'); });
+            expect(writes()).toBe(before + 1);
+            expect(reads()).toBe(settledReads);
+            expect(packaged.machineRpc).not.toHaveBeenCalled();
+
+            const menu = screen.findByTestId(`home-hub.${second}.menu`)?.findByType(ItemRowActions);
+            const edit = (menu?.props.openActions?.() ?? menu?.props.actions)?.find((action: { id: string }) => action.id === 'editInputs');
+            if (!edit) throw new Error('Expected Edit inputs for the saved Triage copy');
+            await act(async () => { edit.onPress(); });
+            const editor = `home-hub.section.${second}.editInputs`;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${editor}.field.view.option.1`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${editor}.field.view.option.1`);
+            await screen.pressByTestIdAsync(`${editor}.submit`);
+            await waitForHomeGovernance(() => {
+                expect(renderer(second)?.props.renderContext.launchInput).toEqual({ view: 'byRepository' });
+                expect(renderer(first)?.props.renderContext.launchInput).toEqual({ view: 'byRepository' });
+            });
+            expect(writes()).toBe(before + 2);
+            const secondClient = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+            try {
+                const saved = await createHomeHubArtifactPortV1(secondClient.homeHubArtifactTransport, { accountId: scope.accountId }).read();
+                expect(saved.items).toMatchObject([
+                    { kind: 'widget', instance: { ...copies[0], bindings: { view: { kind: 'value', value: 'byRepository' } } } },
+                    { kind: 'widget', instance: { ...copies[1], bindings: { view: { kind: 'value', value: 'byRepository' } } } },
+                ]);
+            } finally { secondClient.dispose(); }
+        } };
     }
     const screen = personalDetail || scenario === 'client mounted E2EE'
         ? await renderMountedCurrentUiContext(<PhysicalPageScene />, { withAppShellActions: hostControls })
@@ -1607,6 +2005,28 @@ describe.each(TRIAGE_ACCOUNT_DISPATCH_SCENARIOS)('runs actual Triage through the
 it('opens the existing Session picker from actual native Task Send without a Machine', async () => {
     const fixture = await prepareTriageAccountDispatchScenario('personal send picker');
     try { await fixture.run(); } finally { await fixture.dispose(); }
+});
+
+it('carries a bundled Triage header choice through Home persistence into one mounted renderer', async () => {
+    const { Platform } = await import('react-native');
+    const previous = Platform.OS;
+    Object.assign(Platform, { OS: 'ios' });
+    try {
+        const fixture = await prepareTriageAccountDispatchScenario('Home widget inputs');
+        try { await fixture.run(); } finally { await fixture.dispose(); }
+        const { readIndexedBundledDeclarationManifest } = await import('../../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const shippedManifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../../cli/assets/bundled-plugin-manifests/triage.json', import.meta.url),
+        ));
+        expect(shippedManifest.contributes.ui.views.find(view => view.id === 'latest')).toMatchObject({
+            headerInputPath: 'view',
+            inputs: { fields: expect.arrayContaining([expect.objectContaining({ path: 'view', contextMode: 'own', widget: 'select',
+                options: [expect.objectContaining({ value: 'needsYou' }), expect.objectContaining({ value: 'byRepository' })],
+            })]) },
+            inputSchema: { properties: { view: { enum: ['needsYou', 'byRepository'] } } },
+        });
+    } finally { Object.assign(Platform, { OS: previous }); }
 });
 
 it('completes a Triage task through the real mounted inline host control', async () => {

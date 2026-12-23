@@ -1,3 +1,11 @@
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+    ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, openProfileRecordContentV1,
+    type ProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCreationKeyV1Schema, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -16,7 +24,7 @@ import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -468,6 +476,9 @@ it.each([
         if (mode === 'e2ee' && 'secret' in credentials) {
             expect(requesterCredentials.encryption?.machineKey === encodeBase64(resolveAccountContentSecretKey({ type: 'legacy',
                 secret: decodeBase64(credentials.secret, 'base64url') }), 'base64')).toBe(true);
+            // The other Machine seals this person's Ask only to their own Account key, which it can't derive.
+            const ownAccountKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url')));
+            expect(requesterCredentials.encryption?.accountXWingPublicKey === encodeBase64(ownAccountKey, 'base64')).toBe(true);
         }
     }
     expect(homes.requests.some(request => request.path.includes('/rpc'))).toBe(false);
@@ -478,11 +489,12 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     { mode: 'e2ee', requireApproval: true }] as const)('instantiates released content and private instance through browser birth before Pending activation ($mode/approval=$requireApproval)', async ({ mode, requireApproval }) => {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true });
-    if (requireApproval) await homes.requireUiApproval(serverId, 'template.instantiate');
     const storedCredentials = await TokenStorage.getCredentialsForServerUrl('https://browser-template.test', { serverId });
     if (!storedCredentials) throw new Error('Missing credentials');
     const credentials = mode === 'e2ee' ? { token: storedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : storedCredentials;
     if (mode === 'e2ee') await homes.switchAccount(serverId, 'recipient', credentials);
+    // The E2EE Account's own secret seals its approval policy at the Home.
+    if (requireApproval) await homes.requireUiApproval(serverId, 'template.instantiate');
     // Artifact custody on an e2ee Home seals to the Account's signed current recipient.
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
         body: mode === 'e2ee'
@@ -498,10 +510,12 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     };
     const sourceId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
     const released = { v: 1, state: 'released', release: { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-        content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help carefully.' },
-            memoryRules: [], skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
+        content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help carefully.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [{ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1', entries: [
                 { path: 'SKILL.md', contentBase64: 'LS0tCm5hbWU6IGd1aWRlCmRlc2NyaXB0aW9uOiBndWlkZQotLS0KSGVscC4=', contentKind: 'utf8' },
-            ] }], needs: { software: [], connectedAccounts: [], mcpServers: [{ key: 'docs', requirement: 'required', name: 'Docs',
+            ] }] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [{ key: 'docs', requirement: 'required', name: 'Docs',
                 purpose: 'Read documentation', skipConsequence: '', definition: { name: 'docs', transport: 'http', env: {},
                     remote: { url: { baseUrl: { kind: 'literal', value: 'https://example.com/mcp' }, query: [] },
                         headers: { 'X-Docs-Topic': { kind: 'input', key: 'topic' } } },
@@ -524,6 +538,29 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     };
     const boundary = createSessionMetadataHttpBoundary(() => ({}));
     const catalogMaterial = mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null;
+    const presetRows = new Map<string, { id: string; revision: number; content: ProfileRecordContentV1 }>();
+    let profileGuard = 0;
+    homes.answer(serverId, PROFILE_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows: [...presetRows.values()],
+        nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: profileGuard, transferControl: { status: 'absent' } } }) });
+    homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { select: () => ({ body: { status: 'ready', revision: profileGuard } }) });
+    homes.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: { status: 'absent' } });
+    homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: raw => {
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(raw);
+        const row = presetRows.get(id);
+        const read = row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' };
+        // An addressed launch read also captures the transfer control row (ProfileRowReadWithTransferV1).
+        return { body: includeTransferControl ? { row: read, transferControl: { status: 'absent' } } : read };
+    } });
+    homes.answer(serverId, `POST ${PROFILE_RECORDS_ROUTE_V1}`, { select: (raw, http) => {
+        expectBearer(http.init);
+        const mutation = ProfileRowMutationV1Schema.parse(raw);
+        expect(mutation).toMatchObject({ operation: 'create', expectedRevision: 'absent' });
+        if (!mutation.content) throw new Error('Expected installed Preset');
+        expect(presetRows.has(mutation.id)).toBe(false);
+        presetRows.set(mutation.id, { id: mutation.id, content: mutation.content, revision: 1 });
+        profileGuard += 1;
+        return { body: { status: 'updated', revision: 1, cursor: profileGuard, referenceGuardRevision: profileGuard } };
+    } });
     let catalogRevision = 0;
     let catalogContent = sealMcpServerCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode, material: catalogMaterial,
         catalog: { v: 1, servers: [], bindings: [] } });
@@ -617,7 +654,20 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     const owner = readOwnerMetadata(stored.session.ownerMetadata);
     expect(owner.work?.templateInstance).toMatchObject({ v: 1,
         source: { kind: 'artifact', artifactId: sourceId }, acceptedVersion: '1.0.0' });
-    expect(owner.work?.promptStack).toBeDefined();
+    const instance = owner.work?.templateInstance;
+    if (!instance) throw new Error('Expected the born Bot’s installed setup');
+    expect(presetRows.size).toBe(1);
+    const installed = presetRows.get(instance.installedPreset.id);
+    if (!installed) throw new Error('Expected the Preset selected by the born Bot');
+    const openedPreset = openProfileRecordContentV1({ mode, material: catalogMaterial, content: installed.content, expectedId: installed.id });
+    expect(openedPreset).toMatchObject({ status: 'opened', record: { definition: { kind: 'inline', profile: {
+        startsAs: { kind: 'role', roleId: instance.installedRole.id },
+    } } } });
+    expect(owner.workspace?.profileId).toBe(installed.id);
+    const role = await executor.execute('roles.get', { roleId: instance.installedRole.id }, { surface: 'ui', authority: 'present_user', serverId });
+    if (!role.ok) throw new Error(`Installed Role unavailable: ${role.errorCode}`);
+    expect(readRoleInlineInstructionsV1(RoleActionOutputSchemasV1['roles.get'].parse(role.result).role.instructions))
+        .toBe('Help carefully.');
     const selections = readSessionCapabilitySelectionFromMetadataV1(owner.runtime);
     expect(selections.skills.forceIncludeSkillIds).toHaveLength(1);
     const opened = openMcpServerCatalogContentV1({ mode, material: catalogMaterial, content: catalogContent });

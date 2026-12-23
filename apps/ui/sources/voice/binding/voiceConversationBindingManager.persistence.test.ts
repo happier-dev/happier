@@ -207,14 +207,18 @@ describe('binding publication through actual resolver and HTTP persistence', () 
         const diagnostics = vi.spyOn(console, 'info');
         try {
             rejectNextBindingFor = 'carrier-s1';
-            const admitted = await voiceSessionBindingManager.ensureBound({ ...input(), deferPersistence: true });
-            expect(admitted?.conversationSessionId).toBe('carrier-s1');
+            const deferred = await voiceSessionBindingManager.ensureBound({ ...input(), deferPersistence: true });
+            if (!deferred) throw new Error('Expected a deferred binding admission');
+            const { persistence, ...admitted } = deferred;
+            expect(admitted.conversationSessionId).toBe('carrier-s1');
             expect(voiceSessionBindingStore.getState().getByControlSessionId('__voice_agent__')).toEqual(admitted);
+            // The Start that defers this write awaits it before its Run reads the binding.
+            await expect(persistence).rejects.toMatchObject({ status: 500 });
             await vi.waitFor(() => expect(diagnostics).toHaveBeenCalledWith('[fireAndForget] VoiceConversation.persistBinding'));
             expect(await persistedBinding('carrier-s1')).toBeNull();
 
             expect(await voiceSessionBindingManager.ensureBound(input())).toEqual(admitted);
-            expect(await persistedBinding('carrier-s1')).toMatchObject(admitted!);
+            expect(await persistedBinding('carrier-s1')).toMatchObject(admitted);
         } finally {
             diagnostics.mockRestore();
         }

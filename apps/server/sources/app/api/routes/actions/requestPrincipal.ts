@@ -1,5 +1,7 @@
 import type { FastifyRequest } from 'fastify';
-import type { ExternalActionServerPrincipalV1, ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionSessionPluginChildV1, readExternalActionPatAdmissionSurfaceV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { findActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSignedRootActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -14,7 +16,10 @@ export function readExternalActionRequestPrincipal(
     const pluginInvocation = origin?.envelope?.pluginInvocation;
     // This claim only narrows an original Account root. The signed envelope
     // digest retains it; the exact receiving daemon derives plugin authority.
-    if ((pluginInvocation || isPluginProvenanceOnlyActionId(actionId))
+    // A Session's own plugin child (bound below by Home at issuance) proposes through the Session proof.
+    const sessionPluginChild = !origin?.workflowActionOrigin && projectExternalActionSessionPluginChildV1({
+        actionId, envelope: origin?.envelope, sessionActionOrigin: origin?.sessionActionOrigin }) !== undefined;
+    if ((pluginInvocation || isPluginProvenanceOnlyActionId(actionId)) && !sessionPluginChild
         && (request.authTokenKind !== 'account' || origin?.sessionActionOrigin || origin?.workflowActionOrigin)) return null;
     if (isPluginProvenanceOnlyActionId(actionId)
         && (!pluginInvocation || origin?.envelope?.target?.kind !== 'machine')) return null;
@@ -67,6 +72,13 @@ export function readExternalActionRequestPrincipal(
     // retain the opaque relay for a newer daemon to classify; signed Account
     // roots above intentionally retain their separate signed-root admission.
     const knownSpec = findActionSpec(actionId);
+    if (knownSpec && (knownSpec.serverTransport?.path === ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1
+        || isAccountApiTokenApprovalProfileActionIdV1(knownSpec.id))) {
+        const admission = resolveCredentialActionAdmissionV1({
+            spec: knownSpec, authority: verified.authority, grant: verified.grant, surface: 'api', hasExternalCredential: true,
+        });
+        if (!admission.ok) return admission.errorCode;
+    }
     if (knownSpec !== undefined && (!isSignedRootActionSpec(knownSpec) || knownSpec.surfaces.api !== true)) return null;
     return {
         accountId: verified.accountId,
@@ -74,6 +86,7 @@ export function readExternalActionRequestPrincipal(
         credentialId: verified.credentialId,
         grant: verified.grant,
         authority: verified.authority,
+        ...(origin?.envelope ? { patSurface: readExternalActionPatAdmissionSurfaceV1(origin.envelope.surface) } : {}),
     };
 }
 

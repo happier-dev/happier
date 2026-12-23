@@ -91,4 +91,26 @@ describe('matchesHookRegistrationFilters', () => {
       createRegistration({ providerId: 'acme.runtime' }),
     )).toBe(false);
   });
+
+  it('matches actionIds filters against envelope payload.actionId and rejects non-matching Actions', () => {
+    const actionEnvelope = (actionId?: string) => createEnvelope({
+      eventId: 'action.execute.after',
+      category: 'lifecycle',
+      scope: 'tool',
+      payload: actionId ? { actionId } : {},
+    });
+    const actionRegistration = (actionIds: readonly string[]) => ({
+      ...createRegistration({ actionIds }),
+      definition: {
+        ...createRegistration({ actionIds }).definition,
+        id: 'action.execute.after',
+        category: 'lifecycle' as const,
+        scope: 'tool' as const,
+      },
+    }) as unknown as ResolvedActivatedHookRegistration;
+
+    expect(matchesHookRegistrationFilters(actionEnvelope('review.start'), actionRegistration(['review.start']))).toBe(true);
+    expect(matchesHookRegistrationFilters(actionEnvelope('workflow.run.start'), actionRegistration(['review.start']))).toBe(false);
+    expect(matchesHookRegistrationFilters(actionEnvelope(), actionRegistration(['review.start']))).toBe(false);
+  });
 });

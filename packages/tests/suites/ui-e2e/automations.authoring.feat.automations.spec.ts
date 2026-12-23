@@ -220,7 +220,7 @@ async function startP04ComposerSession(params: Readonly<{
     const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
     const sessionComposer = page.getByTestId('session-composer-input');
     const confirmCreate = page.getByTestId('actions.confirmation-review.decision-approve')
-        .or(page.getByRole('dialog').getByRole('button', { name: 'Create session', exact: true }))
+        .or(page.getByRole('dialog').getByRole('button', { name: 'Create Session', exact: true }))
         .filter({ visible: true })
         .first();
     let confirmedCreate = false;
@@ -1541,10 +1541,7 @@ test.describe('ui e2e: automations authoring', () => {
         const pending = page.locator('[data-testid^="workflow-editor-trigger:new:"][data-testid$="-toggle"]');
         const attention = (option: 'decision' | 'blocked' | 'any') => page.getByTestId(`session-lifecycle-attention-kind-${option}`);
         await attention('decision').click();
-        const clause = 'automation-event-filter-clause-persisted-0';
-        await page.getByTestId(`${clause}-operator-picker`).click();
-        await page.getByTestId(`${clause}-operator-option-in`).click();
-        await page.getByTestId(`${clause}-value`).fill('["decision","blocked"]');
+        await expect(page.getByTestId('automation-event-filter-clause-persisted-0')).toHaveCount(0);
         await expect(pending).toBeChecked();
         await pending.click();
         await expect(pending).not.toBeChecked();
@@ -1556,15 +1553,25 @@ test.describe('ui e2e: automations authoring', () => {
             expect(response.ok, JSON.stringify(response)).toBe(true);
             return WorkflowTriggerListResultV1Schema.parse(response.data).sets
                 .filter(set => set.automationId === automationId)
-                .flatMap(set => set.triggers.filter(trigger => trigger.kind === 'sessionLifecycle'))
-                .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter }));
+                .flatMap(set => set.triggers.filter(trigger => trigger.kind === 'sessionLifecycle')
+                    .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter })));
         };
         await expect.poll(readAttention, { message: 'Save the disabled attention trigger on the original placement', timeout: 60_000 })
-            .toMatchObject([{ enabled: false, filter: { v: 1, all: [{ field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] }] } }]);
+            .toMatchObject([{ enabled: false, filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] } }]);
+        const [created] = await readAttention();
+        if (!created) throw new Error('The saved attention trigger is missing on the next read');
+        await page.setViewportSize({ width: 390, height: 900 });
+        await openEditor();
+        await expect(attention('decision')).toHaveAttribute('aria-pressed', 'true');
+        await expect(attention('blocked')).toHaveAttribute('aria-pressed', 'false');
+        await attention('blocked').click();
+        await page.getByTestId('workflow-editor-save').click();
+        const filter = { v: 1, all: [{ field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] }] };
+        await expect.poll(readAttention, { message: 'Save both choices on the same disabled trigger', timeout: 60_000 })
+            .toMatchObject([{ id: created.id, enabled: false, filter }]);
         const [saved] = await readAttention();
         if (!saved) throw new Error('The saved attention trigger is missing on the next read');
-
-        await page.setViewportSize({ width: 390, height: 900 });
+        expect(saved.revision).toBeGreaterThan(created.revision);
         await openEditor();
         await expect(attention('decision')).toHaveAttribute('aria-pressed', 'true');
         await expect(attention('blocked')).toHaveAttribute('aria-pressed', 'true');

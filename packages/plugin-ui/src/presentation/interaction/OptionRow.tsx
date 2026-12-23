@@ -61,7 +61,11 @@ export type HappierOptionRowProps = Readonly<{
     controlProps?: HappierOptionRowControlProps;
     /** The incumbent adapter supplies exact themed styles; this anatomy does not choose another density. */
     styles: HappierOptionRowStyles;
-    rowStyle: (pressed: boolean) => HappierStyleProp;
+    /**
+     * The row's paint for its press and focus state. `focused` is the pressable's raw focus (React Native Web reports
+     * every focus, pointer ones included): a caller that draws a ring narrows it with `resolveHappierFocusRingVisible`.
+     */
+    rowStyle: (pressed: boolean, focused: boolean) => HappierStyleProp;
     themeSurface?: SurfaceAddress;
     splitPressOpacity: number;
     /** A host can retain its text binding; unhosted presentation uses the public text owner. */
@@ -96,9 +100,10 @@ export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOption
         ? { role: role as React.ComponentProps<typeof Pressable>['role'] }
         : undefined;
     const control = { ...controlProps, ...platformRoleProps, ref: bindRef, disabled: props.disabled, onPress: props.disabled ? undefined : props.onSelect };
-    if (props.rightElementOutsidePressable && props.right) return <View {...{ dataSet: surfaceBinding.dataSet }} style={[props.rowStyle(false), surfaceBinding.style] as StyleProp<ViewStyle>}>
+    if (props.rightElementOutsidePressable && props.right) return <View {...{ dataSet: surfaceBinding.dataSet }} style={[props.rowStyle(false, false), surfaceBinding.style] as StyleProp<ViewStyle>}>
         <OptionRowPressable {...control} style={({ pressed }) => [styles.splitPressable, pressed && !props.disabled ? { opacity: props.splitPressOpacity } : null]}>{content(false)}</OptionRowPressable>
         <View style={styles.right}>{props.right}</View>
     </View>;
-    return <OptionRowPressable {...control} {...{ dataSet: surfaceBinding.dataSet }} style={({ pressed }) => [props.rowStyle(pressed), surfaceBinding.style] as StyleProp<ViewStyle>}>{content(true)}</OptionRowPressable>;
+    // React Native Web reports focus in the press state; the `react-native` types do not model it.
+    return <OptionRowPressable {...control} {...{ dataSet: surfaceBinding.dataSet }} style={(state) => [props.rowStyle(state.pressed, (state as typeof state & { focused?: boolean }).focused === true), surfaceBinding.style] as StyleProp<ViewStyle>}>{content(true)}</OptionRowPressable>;
 });

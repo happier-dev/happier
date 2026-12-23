@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
 import type { PluginAccountApi, PluginInvocationContext } from "@happier-dev/plugin-sdk";
 import type { BackgroundServiceContext } from "@happier-dev/plugin-sdk/background-services";
@@ -2354,8 +2355,8 @@ describe("Channels first-party provider Automation Event composition", () => {
         if (!dispatch) throw new Error("Missing enrolled daemon reply handler");
         const dispatchReply = async (request: unknown) => await dispatch(request) as AutomationReplyHandoffDispatchResultV1;
         if (outcome === "confirmed reply after worker loss") {
-            const daemonAccepted = Promise.withResolvers<void>();
-            const releaseAcknowledgement = Promise.withResolvers<void>();
+            const daemonAccepted = createDeferred<void>();
+            const releaseAcknowledgement = createDeferred<void>();
             // Hold the transport acknowledgement after the daemon has accepted custody.
             const firstPass = runAutomationReplyHandoffWorkerPass({ now: () => new Date(), dispatch: async request => {
                 const result = await dispatchReply(request);

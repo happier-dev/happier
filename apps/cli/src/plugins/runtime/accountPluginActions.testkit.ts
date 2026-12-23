@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createPackageAssetArchiveV1, readDeclaredPackageAssetsV1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
@@ -105,8 +106,10 @@ export async function buildAuthoredAccountActionRelease(input: Readonly<{ manife
         path: asset.path, bytes: await readFile(join(authored?.projectRoot ?? projectRoot, asset.path)),
     }))) });
     if (!packageAssetArchive) throw new Error('invalid fixture package asset archive');
+    const collectionContracts = normalizePluginAccountCollectionContractsV1({ pluginId, contributions: manifest.contributes.accountCollections })
+        .map(({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }));
     const release = normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version },
-        archiveDigestSha256: `sha256:${input.archiveDigestCharacter.repeat(64)}`, normalizedManifest: manifest, collectionContracts: [],
+        archiveDigestSha256: `sha256:${input.archiveDigestCharacter.repeat(64)}`, normalizedManifest: manifest, collectionContracts,
         uiSlots: projectVerifiedPluginUiReleaseSlotsV2({ manifest, generatedUiArtifacts: generated }),
         packageAssetArchive: packageAssetArchive.descriptor });
     return { pluginId, artifactId: input.accountArtifactId, manifest, generated, files, archive, hostedArtifacts, release };
@@ -136,7 +139,7 @@ export async function registerAuthoredAccountActionRelease(app: FastifyInstance,
         hostingCapability: { enabled: true, maxArtifactBytes: 16 * 1024 * 1024, maxAccountBytes: 256 * 1024 * 1024 },
         intent: !fixture || (bundledFallback && fixture === primary) ? null : {
             pluginId: fixture.pluginId, desiredVersion: fixture.manifest.version, enabled: enabled.get(fixture.pluginId),
-            offlineUiHosting: 'enabled', revision: '1', writableCollections: [],
+            offlineUiHosting: 'enabled', revision: '1', writableCollections: fixture.release.collectionContracts,
             ...(fixture === primary && options.scopedProjectKeys
                 ? { projectScope: { kind: 'only', projectKeys: [...options.scopedProjectKeys] } } : {}) },
         release: !fixture || (bundledFallback && fixture === primary) ? null : fixture.release,

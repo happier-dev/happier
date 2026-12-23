@@ -92,6 +92,22 @@ describe('Team credential usage limits', () => {
         });
     });
 
+    it('denies exactly exhausted USD for the selected member without counting another member', () => {
+        const monthly = limit({ metric: 'cost_usd', period: 'month', maximum: '0.8', subjectKind: 'each_member' });
+        const first = event({ effectiveCostUsd: 0.1 });
+        const second = event({ effectiveCostUsd: 0.7 });
+        const custodian = event({ actorAccountId: 'custodian', effectiveCostUsd: 1 });
+        const input = { limits: [monthly], actorAccountId: 'member-1', now };
+        expect(evaluateTeamCredentialUsageLimits({ ...input, events: [first, custodian] }))
+            .toMatchObject({ ok: true, applied: [{ recorded: 0.1, maximum: 0.8 }] });
+        expect(evaluateTeamCredentialUsageLimits({ ...input, events: [first, second, custodian] }))
+            .toMatchObject({ ok: false, denied: { recorded: 0.8, maximum: 0.8 } });
+        const under = event({ effectiveCostUsd: 0.19999999999999998 });
+        expect(evaluateTeamCredentialUsageLimits({ ...input, limits: [{ ...monthly, maximum: '0.30' }],
+            events: [first, under, custodian] }))
+            .toMatchObject({ ok: true, applied: [{ recorded: 0.30, maximum: 0.30 }] });
+    });
+
     it('does not reinterpret the request-count admission fact as missing terminal cost', () => {
         const result = evaluateTeamCredentialUsageLimits({
             limits: [limit({ metric: 'cost_usd', maximum: '5' })],

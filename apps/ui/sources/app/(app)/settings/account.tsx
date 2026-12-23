@@ -32,6 +32,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { SettingsHistorySection } from '@/components/settings/account/SettingsHistorySection';
+import { PaidAutomaticWorkSettingsSection } from '@/components/settings/account/PaidAutomaticWorkSettingsSection';
 import { AccountServiceSettingsSection } from '@/components/settings/account/AccountServiceSettingsSection';
 import { AccountIdentifier } from '@/components/settings/account/AccountIdentifier';
 import { resolveAccountIdentityFacts } from '@/components/settings/account/accountIdentityFacts';
@@ -57,6 +58,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { isAbortError } from '@/sync/http/abortError';
 
 export const WorkspaceRouteBody = React.memo(() => {
     const { theme } = useUnistyles();
@@ -233,7 +235,7 @@ export const WorkspaceRouteBody = React.memo(() => {
         try {
             await executeLeavingAction('account.delete');
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') return;
+            if (isAbortError(error)) return;
             // The Home's typed verdict names the real obstacle — the last Home
             // or Team owner must hand ownership on first — so it is shown
             // through the same owner that names it for administrators. Only an
@@ -419,6 +421,8 @@ export const WorkspaceRouteBody = React.memo(() => {
             footer={<>
 
             <AccountDirectConnectionsSection />
+
+            {accountScope ? <PaidAutomaticWorkSettingsSection key={JSON.stringify([accountScope.serverId, accountScope.accountId])} /> : null}
 
             <ItemGroup title={t('settingsAccount.privacy')}>
                 <SettingRow

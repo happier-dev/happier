@@ -267,7 +267,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const transcriptMessageSendToSessionEnabled = useSetting('transcriptMessageSendToSessionEnabled');
     const transcriptStreamingMarkdownRenderingEnabled = useSetting('transcriptStreamingMarkdownRenderingEnabled');
     const transcriptStreamingPartialOutputEnabled = useSetting('transcriptStreamingPartialOutputEnabled');
-    const transcriptStreamingSettleDelayMs = useSetting('transcriptStreamingSettleDelayMs');
+    const transcriptStreamingSettleDelayMs = TRANSCRIPT_STREAMING_SETTLE_DELAY_MS;
     const transcriptStreamingSmoothingEnabled = useSetting('transcriptStreamingSmoothingEnabled');
     const transcriptHideSuggestedRepliesAfterReply = useSetting('transcriptHideSuggestedRepliesAfterReply');
     const transcriptToolCallsCollapsedPreviewCount = useTranscriptSetting('transcriptToolCallsCollapsedPreviewCount');
@@ -371,3 +371,5 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         toolRoute,
     }), [fork, messageDisplay, toolChrome, toolRoute]);
 }
+
+export const TRANSCRIPT_STREAMING_SETTLE_DELAY_MS = 250;

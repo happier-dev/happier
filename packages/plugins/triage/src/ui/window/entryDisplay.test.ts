@@ -258,6 +258,29 @@ describe('projectTriageEntryDisplay', () => {
     expect(display.lifecycleLabel).toBe('Resolved');
   });
 
+  it.each([
+    { nativeLabel: 'Open', shown: 'Offen' },
+    { nativeLabel: 'In Review', shown: 'In Review' },
+  ])('says the state $nativeLabel in the App language only when the word is ours', ({ nativeLabel, shown }) => {
+    const german = (key: string, fallback = ''): string => (
+      key === 'plugins.triage.surface.filters.state.open' ? 'Offen' : fallback
+    );
+    const display = projectTriageEntryDisplay(row({
+      observations: [{
+        sourceInstanceId: INSTANCE_A,
+        observedAtMs: 1_000,
+        outcome: {
+          kind: 'present',
+          locator: testkitLocator(),
+          snapshot: testkitSnapshot({ state: { presentation: 'active', nativeLabel } }),
+          viewer: testkitViewer(),
+        },
+      }],
+    }), german);
+
+    expect(display.lifecycleLabel).toBe(shown);
+  });
+
   it('resolves its own presence sentences through the plugin catalog', () => {
     // These are product-authored words, not provider text: shipping them as
     // hardcoded English made two surfaces announce English on every locale.

@@ -1456,6 +1456,7 @@ export function createDaemonControlApp({
                   authority,
                 },
                 localRootInvocation: { caller: { kind: 'host' }, surface, authority },
+                ...(proof?.requesterAppReview ? { localRootRequesterAppReview: true } : {}),
                 surface,
                 currentMachineId: machineId,
                 currentServerId: externalActionApi.currentServerId,
@@ -2477,6 +2478,9 @@ export function createDaemonControlApp({
         ok: false as const,
         errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const,
       };
+    }
+    if (sourceAuthorization?.status === 'scoped_access_ended' || sourceAuthorization?.status === 'not_classified') {
+      return { ok: true as const, result: sourceAuthorization };
     }
     classification = applyAuthorizedRuntimeAuthFailureSourceBinding(classification, sourceAuthorization);
     let resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;

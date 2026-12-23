@@ -80,6 +80,7 @@ export class PreflightPreparationResponseError extends Error {
 export type PreparedColdModelsProbe = Readonly<{
   env: NodeJS.ProcessEnv;
   materializedEnv: Readonly<Record<string, string>>;
+  modelContextWindows?: Readonly<Record<string, number>>;
   acquireEnvironment: PreflightSessionControlsProbeParams['acquireEnvironment'];
   commandArgsSuffix?: readonly string[];
 }>;
@@ -486,6 +487,7 @@ async function probeAgentModels(params: {
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
+  modelContextWindows?: PreparedColdModelsProbe['modelContextWindows'];
   acquireEnvironment?: PreflightSessionControlsProbeParams['acquireEnvironment'];
   commandArgsSuffix?: readonly string[];
   modelId?: string;
@@ -621,6 +623,7 @@ async function probeAgentModels(params: {
     const effectiveMaterializedEnv = preparedCold?.materializedEnv ?? params.materializedEnv;
     const effectiveAcquireEnvironment = preparedCold?.acquireEnvironment ?? params.acquireEnvironment;
     const effectiveCommandArgsSuffix = preparedCold?.commandArgsSuffix ?? params.commandArgsSuffix;
+    const modelContextWindows = preparedCold?.modelContextWindows ?? params.modelContextWindows;
 
     const configuredAcpSignal = runtimeContext.signal && runtimeContext.deadlineSignal
       ? AbortSignal.any([runtimeContext.signal, runtimeContext.deadlineSignal])
@@ -741,11 +744,16 @@ async function probeAgentModels(params: {
           emptySuccess: 'success',
         });
         if (decision.kind === 'success') {
+          const models = modelContextWindows ? decision.value.map(model => {
+            const contextWindowTokens = Object.hasOwn(modelContextWindows, model.id) ? modelContextWindows[model.id] : undefined;
+            return model.contextWindowTokens === undefined && contextWindowTokens !== undefined
+              ? { ...model, contextWindowTokens } : model;
+          }) : decision.value;
           if (provenance.refreshError || provenance.spawnFailure) {
-            return failedResult({ ...fallback, availableModels: decision.value, source: 'dynamic', ...provenance }, PROBE_MODELS_FAILURE_TTL_MS, catalogObserved);
+            return failedResult({ ...fallback, availableModels: models, source: 'dynamic', ...provenance }, PROBE_MODELS_FAILURE_TTL_MS, catalogObserved);
           }
           const res: ProbedAgentModelsResult = {
-            ...fallback, availableModels: decision.value, source: 'dynamic',
+            ...fallback, availableModels: models, source: 'dynamic',
             ...(provenance.source !== 'static' ? { observedAt: Date.now() } : {}),
             ...provenance,
           };

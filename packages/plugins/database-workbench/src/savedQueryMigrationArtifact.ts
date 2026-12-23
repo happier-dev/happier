@@ -16,6 +16,11 @@ const migrations = {
         migrate(value) {
             return { ...value, ...projectSavedDatabaseQueryConnection(SavedDatabaseQueryRevisionContentV1Schema.parse(value.body)) };
         },
+    }, {
+        id: 'saved-database-query-v2-to-v3',
+        fromSchemaVersion: 2,
+        toSchemaVersion: 3,
+        migrate(value) { return value; },
     }],
 } satisfies Record<string, readonly PluginAccountCollectionMigration[]>;
 

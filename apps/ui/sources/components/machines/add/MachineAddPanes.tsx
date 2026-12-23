@@ -18,6 +18,9 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { projectReportedSteps } from '@/components/systemTasks/planChecklist/projectReportedSteps';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { InlineCode } from '@/components/ui/text/InlineCode';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { hapticsSuccess } from '@/components/ui/theme/haptics';
 import { Typography } from '@/constants/Typography';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
@@ -73,6 +76,38 @@ function Elapsed(props: Readonly<{ sinceMs: number }>) {
     const styles = stylesheet;
     const elapsed = useElapsedTime(props.sinceMs);
     return <Text style={styles.elapsed}>{formatElapsed(elapsed * 1000)}</Text>;
+}
+
+/** Published docs: setting up certificate sign-in, including the files a new computer needs. */
+const MTLS_GUIDE_URL = 'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development';
+
+/**
+ * A remote computer's CLI cannot use this device's certificate: it joins with its own files (MTLS M3).
+ * A quiet note led by its key, with the guide that explains the files (lab r2 `machines`, Command step).
+ */
+export function MachineCertificateFilesNote(props: Readonly<{ testID: string }>) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    return (
+        <View testID={props.testID} style={styles.certificateNote}>
+            <Icon name="key" size={14} color={theme.colors.text.secondary} />
+            <View style={styles.certificateNoteText}>
+                <Text variant="meta" style={styles.secondaryInk}>
+                    {t('addFlows.certificateFilesNeeded')}{' '}
+                    <InlineCode>happier server add …</InlineCode>{' '}
+                    <InlineCode>--client-certificate …</InlineCode>{' '}
+                    <InlineCode>--client-key …</InlineCode>
+                </Text>
+                <TextLinkButton
+                    testID={`${props.testID}.guide`}
+                    label={t('addFlows.certificateFilesGuide')}
+                    size="meta"
+                    trailingIcon="arrow-square-out"
+                    onPress={() => { void requestOpenExternalUrl(MTLS_GUIDE_URL); }}
+                />
+            </View>
+        </View>
+    );
 }
 
 /**
@@ -243,8 +278,8 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     }, [discovery, firstInventoryCount, rows]);
     const next = props.next ?? 'session';
     const { machineId, serverId, onStartSession } = props;
-    const openMachine = React.useCallback(() => {
-        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId } }) as never);
+    const openServices = React.useCallback(() => {
+        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId }, tab: { id: 'services' } }) as never);
     }, [machineId, router, serverId]);
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
@@ -303,7 +338,7 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
                     testID={`${props.testID}.continue`}
                     size="small"
                     title={t(next === 'picker' ? 'addFlows.machineUse' : 'addFlows.machineOpen', { machine: props.name })}
-                    onPress={next === 'picker' ? onStartSession : openMachine}
+                    onPress={next === 'picker' ? onStartSession : openServices}
                 />}
                 <RoundButton
                     testID={`${props.testID}.addAnother`}
@@ -364,6 +399,20 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     watchDetail: {
         ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+    certificateNote: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s6,
+    },
+    certificateNoteText: {
+        flex: 1,
+        minWidth: 0,
+        alignItems: 'flex-start',
+        gap: theme.space.s2,
+    },
+    secondaryInk: {
         color: theme.colors.text.secondary,
     },
     elapsed: {

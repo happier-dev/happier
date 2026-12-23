@@ -25,6 +25,10 @@ import { AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
+import {
+  SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema,
+  SessionRecordHistoryRowV1Schema, SessionRecordRefV1Schema,
+} from '../sessions/listing/recordHistory.js';
 import { BrowserCaptureComposerContextV1Schema } from '../browser/context/composerAttachment.js';
 export { mutateAccountNoticeArtifactV1 } from '../activity/accountNoticeDismissalV1.js';
 
@@ -160,18 +164,59 @@ export const NewSessionDraftAgentIntentSchema = lazyZodSchema(() => z.discrimina
 ]));
 export type NewSessionDraftAgentIntent = z.infer<typeof NewSessionDraftAgentIntentSchema>;
 
+const SideChatHomeIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const SideChatTargetSchema = lazyZodSchema(() => z.strictObject({
-  serverId: z.string().check(z.trim(), z.minLength(1)),
+  serverId: SideChatHomeIdSchema,
   sessionId: z.string().check(z.trim(), z.minLength(1)),
 }));
 const SideChatTargetInputSchema = lazyZodSchema(() => z.strictObject({ target: SideChatTargetSchema }));
+const sideChatDraftPrompt = () => z.optional(z.string().check(z.refine(text => text.trim().length > 0)));
+const SideChatRecordTargetSchema = lazyZodSchema(() => z.strictObject({
+  serverId: SideChatHomeIdSchema,
+  record: SessionRecordRefV1Schema,
+}));
 const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
-  z.strictObject({ target: SideChatTargetSchema }),
+  z.strictObject({ target: SideChatTargetSchema, record: z.optional(SessionRecordRefV1Schema) }),
   z.strictObject({
     fresh: z.literal(true),
-    prompt: z.optional(z.string().check(z.refine(text => text.trim().length > 0))),
+    prompt: sideChatDraftPrompt(),
+  }),
+  z.strictObject({
+    fresh: z.literal(true),
+    serverId: SideChatTargetSchema.shape.serverId,
+    record: SessionRecordRefV1Schema,
+    prompt: sideChatDraftPrompt(),
   }),
   z.strictObject({ fresh: z.literal(true), browserContext: BrowserCaptureComposerContextV1Schema }),
+]));
+export const SideChatPlacementSchema = lazyZodSchema(() => z.enum(['docked', 'floating']));
+export type SideChatPlacement = z.infer<typeof SideChatPlacementSchema>;
+const SideChatSwitchInputSchema = lazyZodSchema(() => {
+  const target = z.union([SideChatTargetSchema, z.strictObject({
+    serverId: SideChatTargetSchema.shape.serverId,
+    draft: z.literal(true),
+  })]);
+  return z.union([
+    z.strictObject({ target }),
+    z.strictObject({ target, minimize: z.literal(true) }),
+    z.strictObject({ target, placement: SideChatPlacementSchema }),
+  ]);
+});
+const SideChatListInputSchema = lazyZodSchema(() => z.union([
+  z.strictObject({}),
+  z.strictObject({ ...SideChatRecordTargetSchema.shape, cursor: SessionRecordHistoryRequestV1Schema.shape.cursor }),
+]));
+export const SideChatListResultSchema = lazyZodSchema(() => z.union([
+  ReadUnavailableSchema,
+  z.strictObject({
+    status: z.literal('ready'),
+    chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),
+  }),
+  z.strictObject({
+    status: z.literal('ready'),
+    sessions: z.array(z.strictObject({ ...SessionRecordHistoryRowV1Schema.shape, serverId: SideChatHomeIdSchema })),
+    nextCursor: SessionRecordHistoryResponseV1Schema.shape.nextCursor,
+  }),
 ]));
 const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
 const SideChatOpenResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -183,8 +228,8 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenInputSchema,
   [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatTargetInputSchema,
-  [SIDE_CHAT_ACTION_IDS.switch]: SideChatTargetInputSchema,
-  [SIDE_CHAT_ACTION_IDS.list]: z.strictObject({}),
+  [SIDE_CHAT_ACTION_IDS.switch]: SideChatSwitchInputSchema,
+  [SIDE_CHAT_ACTION_IDS.list]: SideChatListInputSchema,
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'inbox.get': z.union([z.strictObject({}), z.strictObject({
     projection: z.literal('automation_attention'), cursor: z.optional(z.string().check(z.minLength(1))),
@@ -212,10 +257,7 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.close]: SideChatMutationResultSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatMutationResultSchema,
   [SIDE_CHAT_ACTION_IDS.switch]: SideChatOpenResultSchema,
-  [SIDE_CHAT_ACTION_IDS.list]: z.discriminatedUnion('status', [ReadUnavailableSchema, z.strictObject({
-    status: z.literal('ready'),
-    chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),
-  })]),
+  [SIDE_CHAT_ACTION_IDS.list]: SideChatListResultSchema,
   'session.work.get': z.discriminatedUnion('status', [ReadUnavailableSchema, ReadLoadingSchema, z.strictObject({
     status: z.literal('ready'), sessionId: z.string(),
     summary: z.strictObject({ outstanding: z.number(), needsYou: z.number(), stalled: z.number(), sessions: z.number(), runs: z.number() }),
@@ -253,21 +295,23 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
 } as const));
 
 function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>(operation: Operation) {
-  const titles = {
-    open: 'Open a Session in Side Chat',
-    close: 'Close a Side Chat window',
-    focus: 'Bring an open Side Chat to the front',
-    switch: 'Switch to an open Side Chat',
-    list: 'List open Side Chats',
+  const copy = {
+    open: ['Open a Side Chat', 'Open an existing Session or start a fresh Side Chat with an optional record pin.'],
+    close: ['Close a Side Chat window', 'Close the selected Side Chat window and leave its Session available.'],
+    focus: ['Bring an open Side Chat to the front', 'Bring the selected Side Chat window into focus.'],
+    switch: ['Switch to an open Side Chat', 'Restore, minimize, dock or float the selected Side Chat window.'],
+    list: ['List open Side Chats', 'See open Side Chat windows in order of recent focus without reading their conversations.'],
   } as const;
   const id = SIDE_CHAT_ACTION_IDS[operation];
   return {
-    id, title: titles[operation],
+    id, title: copy[operation][0],
     description: operation === 'list'
-      ? 'Read open Side Chat windows in focus order from one signed-in app. This returns window state only.'
+      ? 'List open Side Chat windows in focus order or page through a qualified record’s Side Chat history without reading transcripts.'
       : operation === 'open'
-        ? 'Open one exact Session and bind its private screen route when the caller owns the Session.'
-        : 'Change one Side Chat window for an exact Home and Session. This affects the app presentation only.',
+        ? 'Open an exact Session or a fresh draft in this signed-in app. A fresh draft may carry an exact Home and record pin.'
+        : operation === 'switch'
+          ? 'Restore, minimize, dock or float a Session or the current draft in the addressed Home.'
+          : 'Change one Side Chat window for an exact Home and Session. This affects the app presentation only.',
     safety: 'safe', sideEffectClass: operation === 'list' ? 'read' : 'external',
     requiredAuthority: 'account_automation', executionPlacement: 'client',
     approval: { result: 'required' },
@@ -276,9 +320,9 @@ function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>
     cli: { acceptsServerId: true, commands: [{ path: ['side-chat', operation], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas[id], outputSchema: AppShellActionOutputSchemas[id],
-    inputHints: { fields: operation === 'list' ? [] : [
-      { path: 'target.serverId', title: 'Home', widget: 'text', required: true },
-      { path: 'target.sessionId', title: 'Session', widget: 'text', required: true },
+    inputHints: { description: copy[operation][1], fields: operation === 'list' ? [] : [
+      { path: 'target.serverId', title: 'Home', widget: 'text', required: operation !== 'open' },
+      { path: 'target.sessionId', title: 'Session', widget: 'text', required: operation !== 'open' && operation !== 'switch' },
     ] },
   } as const satisfies PreNormalizedActionSpec;
 }
@@ -300,7 +344,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'reminder', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AccountNoticeReminderSetInputV1Schema, outputSchema: AccountNoticeReminderSetResultV1Schema,
-    inputHints: { fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
+    inputHints: { description: 'Set or clear a reminder on an Inbox notice in your Account.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
       { path: 'remindAt', title: 'Reminder time (epoch milliseconds) or null', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
@@ -313,7 +357,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'dismiss'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.notice.dismiss'], outputSchema: AppShellActionOutputSchemas['inbox.notice.dismiss'],
-    inputHints: { fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
+    inputHints: { description: 'Dismiss a notice from your Inbox while keeping its supporting information.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
   {
@@ -325,7 +369,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'open'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.open'], outputSchema: AppShellActionOutputSchemas['session.draft.open'],
-    inputHints: { fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
+    inputHints: { description: 'Open the selected saved New Session draft for editing.', fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
   },
   {
     id: 'session.draft.append', approval: {result: 'required'}, title: 'Append to a Session draft',
@@ -337,7 +381,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'append'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.append'], outputSchema: AppShellActionOutputSchemas['session.draft.append'],
-    inputHints: { fields: [{ path: 'sessionId', title: 'Destination Session', widget: 'text', required: true },
+    inputHints: { description: 'Add content to the selected Session draft.', fields: [{ path: 'sessionId', title: 'Destination Session', widget: 'text', required: true },
       { path: 'text', title: 'Draft text', widget: 'text', required: true },
       { path: 'sourceSessionId', title: 'Source Session', widget: 'text' }] },
   },
@@ -351,7 +395,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'work', 'get'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.work.get'], outputSchema: AppShellActionOutputSchemas['session.work.get'],
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }] },
+    inputHints: { description: 'See work associated with this Session.', fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }] },
   },
   {
     id: 'inbox.get', approval: {result: 'required'}, title: 'Read Inbox',
@@ -363,7 +407,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'get'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.get'], outputSchema: AppShellActionOutputSchemas['inbox.get'],
-    inputHints: { fields: [
+    inputHints: { description: 'Read your Inbox and see which notices, approvals or Automation occurrences need attention.', fields: [
       { path: 'projection', title: 'Source projection (automation_attention)', widget: 'text' },
       { path: 'cursor', title: 'Next Automation attention page cursor', widget: 'text' },
     ] },
@@ -377,7 +421,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'mark-all-read'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.mark_all_read'], outputSchema: AppShellActionOutputSchemas['inbox.mark_all_read'],
-    inputHints: { fields: [{ path: 'targets', title: 'Inbox snapshot', widget: 'json', required: true }] },
+    inputHints: { description: 'Mark the current Inbox items read. Approvals and mentions still need their own response.', fields: [{ path: 'targets', title: 'Inbox snapshot', widget: 'json', required: true }] },
   },
   {
     id: 'session.draft.delete', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, title: 'Delete draft',
@@ -390,7 +434,7 @@ function createAppShellActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.delete'], outputSchema: AppShellActionOutputSchemas['session.draft.delete'],
     approvalPresentation: { technicalInputPaths: ['draftId'] },
-    inputHints: { fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
+    inputHints: { description: 'Delete the selected draft.', fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
   },
   {
     id: 'session.draft.model.set', approval: {result: 'required'}, title: 'Set draft model',
@@ -401,7 +445,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'model', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.model.set'], outputSchema: AppShellActionOutputSchemas['session.draft.model.set'],
-    inputHints: { fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
+    inputHints: { description: 'Change the model selected in the New Session draft.', fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
       { path: 'model', title: 'Model selection', widget: 'json', required: true }] },
   },
   {
@@ -413,7 +457,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'agent', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.agent.set'], outputSchema: AppShellActionOutputSchemas['session.draft.agent.set'],
-    inputHints: { fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
+    inputHints: { description: 'Change the Agent selected in the New Session draft.', fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
       { path: 'agent', title: 'Agent selection', widget: 'json', required: true }] },
   },
   {
@@ -425,7 +469,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'directory', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.directory.set'], outputSchema: AppShellActionOutputSchemas['session.draft.directory.set'],
-    inputHints: { fields: [{ path: 'ref', title: 'Exact New Session composer', widget: 'json', required: true },
+    inputHints: { description: 'Change the working directory for the New Session draft.', fields: [{ path: 'ref', title: 'Exact New Session composer', widget: 'json', required: true },
       { path: 'directory', title: 'Directory intent', widget: 'json', required: true }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];

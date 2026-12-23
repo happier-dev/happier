@@ -6,7 +6,7 @@ import type { InputFieldHint } from '@happier-dev/protocol/inputs';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HappierWidgetFrame } from '@happier-dev/plugin-ui/presentation';
 import { USAGE_QUERY_INPUT_FIELDS } from '@happier-dev/protocol/inputs';
-import type { WidgetInputBindingsV1, WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetInputBindingsV1, WidgetInstanceV1, WidgetLayoutGroupV1 } from '@happier-dev/protocol/widgets';
 
 import { createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
@@ -104,7 +104,7 @@ it('keeps the Home group header clear when its widgets use their own values', as
         kind: 'group', id: 'group', width: 'full', frameStyle: 'plain', dividers: 'hairline',
         children: [{ kind: 'widget', instance: { v: 1, id: 'child', definition, bindings: { period: last90 } } }],
         context: { period: { kind: 'value', value: { relative: '30days' } } },
-    } as const;
+    } satisfies WidgetLayoutGroupV1;
     const home = { serverId: 'home', accountId: 'actor', owner: { kind: 'home' } } as const;
     const header = await renderHook(() => {
         const { readings } = useWidgetGroupInputsEditor({ group, candidates: [candidate], title: 'Group',

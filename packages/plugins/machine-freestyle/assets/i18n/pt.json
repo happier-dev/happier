@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Verificar acesso ao Freestyle",
+  "plugins.machine.freestyle.actions.options": "Escolher snapshot do Freestyle",
+  "plugins.machine.freestyle.actions.acquire": "Criar VM no Freestyle",
+  "plugins.machine.freestyle.actions.reconcile": "Recuperar VM do Freestyle",
+  "plugins.machine.freestyle.actions.bootstrap": "Preparar sistema convidado do Freestyle",
+  "plugins.machine.freestyle.actions.inspect": "Inspecionar VM do Freestyle",
+  "plugins.machine.freestyle.actions.power": "Alterar estado de energia da VM do Freestyle",
+  "plugins.machine.freestyle.actions.destroy": "Excluir VM do Freestyle",
+  "plugins.machine.freestyle.actions.prepare-build": "Gerar snapshot pré-configurado do Freestyle",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Inspecionar snapshot pré-configurado do Freestyle",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Excluir snapshot pré-configurado do Freestyle",
+  "plugins.machine.freestyle.actions.exec": "Executar no sistema convidado do Freestyle",
+  "plugins.machine.freestyle.actions.put-file": "Gravar arquivo no sistema convidado do Freestyle"
+}

@@ -1,0 +1,112 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { materializePortableCrewV1, type PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { MAX_SESSION_PRESET_NAME_LENGTH, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { CREW_CREATE_ACTION_ID_V1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import type { CrewRowV1, CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+
+import { randomUUID } from '@/platform/randomUUID';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+
+type CrewDraftSave = (crew: CrewArtifactV1) => Promise<ActionExecuteResult>;
+export type PreparedPortableCrewDraft = Readonly<{
+    crew: CrewArtifactV1;
+    crewId: string;
+    roles: readonly Readonly<{ roleId: string; role: RoleArtifactV1 }>[];
+    presets: readonly LaunchProfileV2[];
+    storeCopy?: CrewStoreCopyV1;
+    save: CrewDraftSave;
+}>;
+
+/** The copied Roles and Presets still used by the edited Crew. */
+export function crewCopiesInUse(crew: CrewArtifactV1, presets: Iterable<LaunchProfileV2>) {
+    const rows = crew.lead ? [crew.lead, ...crew.members] : crew.members;
+    const roleIds = new Set(rows.flatMap(row => row.roleId ? [row.roleId] : []));
+    const presetIds = new Set(rows.flatMap(row => row.setup?.kind === 'preset' ? [row.setup.presetId] : []));
+    for (const { id, startsAs } of presets) {
+        if (presetIds.has(id) && startsAs?.kind === 'role') roleIds.add(startsAs.roleId);
+    }
+    return { roleIds, presetIds };
+}
+
+/** This Account's own lifetime while it is signed in on that Home, whichever page asks. */
+export function readCrewDraftAccount(scope: ServerAccountScope): ServerAccountScopeLifetime | null {
+    const lifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId) ?? captureActiveServerAccountScopeLifetime();
+    return lifetime?.isCurrent() && areServerAccountScopesEqual(lifetime.scope, scope) ? lifetime : null;
+}
+
+export function preparePortableCrewDraft(
+    copy: PortableCrewV1,
+    scope: ServerAccountScope,
+    prepared?: Readonly<{ artifactId: string; storeCopy: CrewStoreCopyV1 }>,
+): PreparedPortableCrewDraft {
+    const crewId = prepared?.artifactId ?? randomUUID();
+    const { crew, roles, presets } = materializePortableCrewV1(copy, randomUUID, Date.now());
+    const rolesToSave = new Map(roles.map(entry => [entry.roleId, entry]));
+    const presetsById = new Map(presets.map(profile => [profile.id, profile]));
+    const savedPresetIds = new Set<string>();
+    const execute = scopedHomeActionExecutor(scope);
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+    async function save(editedCrew: CrewArtifactV1): Promise<ActionExecuteResult> {
+        // The page the draft was opened from is usually closed by now; only the Account has to be the same.
+        if (!readCrewDraftAccount(scope)) return failure('account_scope_changed');
+        const { roleIds, presetIds } = crewCopiesInUse(editedCrew, presetsById.values());
+
+        for (const id of roleIds) {
+            const entry = rolesToSave.get(id);
+            if (!entry) continue;
+            const result = await execute.confirmed('roles.create', entry, context);
+            if (!result.ok) return result;
+            if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== id) return failure('invalid_action_output');
+            rolesToSave.delete(id);
+        }
+        for (const id of presetIds) {
+            const profile = presetsById.get(id);
+            if (!profile || savedPresetIds.has(id)) continue;
+            const result = await savePreset(profile);
+            if (!result.ok) return result;
+            presetsById.set(id, result.profile);
+            savedPresetIds.add(id);
+        }
+        const useSavedPresetName = (row: CrewRowV1): CrewRowV1 => {
+            if (row.setup?.kind !== 'preset') return row;
+            const preset = presetsById.get(row.setup.presetId);
+            return preset && preset.name !== row.setup.presetName
+                ? { ...row, setup: { ...row.setup, presetName: preset.name } } : row;
+        };
+        const crew = {
+            ...editedCrew, members: editedCrew.members.map(useSavedPresetName),
+            ...(editedCrew.lead ? { lead: useSavedPresetName(editedCrew.lead) } : {}),
+        };
+        return execute(CREW_CREATE_ACTION_ID_V1, { crewId, crew,
+            ...(prepared ? { storeCopy: prepared.storeCopy } : {}) }, context);
+    }
+
+    async function savePreset(source: LaunchProfileV2) {
+        let profile = source;
+        for (let copy = 2; ; copy += 1) {
+            const result = await execute.confirmed('launch_profiles.create', { expectedRevision: 'absent', profile }, context);
+            if (!result.ok) return result;
+            const saved = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(result.result);
+            if (saved.status === 'invalid' && saved.reason === 'duplicate-name') {
+                const suffix = ` (${copy})`;
+                profile = { ...source, name: source.name.slice(0, MAX_SESSION_PRESET_NAME_LENGTH - suffix.length).trimEnd() + suffix };
+                continue;
+            }
+            if (saved.status !== 'updated') return failure(saved.status === 'conflict' ? 'currentness_conflict' : saved.reason);
+            if (saved.id !== source.id) return failure('invalid_action_output');
+            return { ok: true as const, profile };
+        }
+    }
+    return { crew, crewId, roles, presets, ...(prepared ? { storeCopy: prepared.storeCopy } : {}), save };
+}
+
+function failure(code: string): Extract<ActionExecuteResult, { ok: false }> {
+    return { ok: false, error: code, errorCode: code };
+}

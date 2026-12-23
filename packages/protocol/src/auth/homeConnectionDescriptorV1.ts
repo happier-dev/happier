@@ -13,7 +13,7 @@ import {
 } from '../connectivity/iroh/endpointDescriptorV1.js';
 
 export const ACCOUNT_DIRECTORY_MAX_ENDPOINTS = 16;
-export const ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES = 128;
+export { ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES } from './accountDirectoryLimits.js';
 
 const ServerIdentityIdSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeServerIdentityIdCapability), z.string().check(z.trim(), z.minLength(1), z.maxLength(64), z.regex(SERVER_IDENTITY_ID_PATTERN))));
 const PositiveRevisionSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)));

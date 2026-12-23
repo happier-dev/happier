@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { getReleaseRingCatalogEntry, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingCatalogEntry, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration } from '@/configuration';
 import {
@@ -61,10 +61,12 @@ async function findStateLessDaemonProcessForCurrentRuntimeRoot(): Promise<HappyP
   return matching[0] ?? null;
 }
 
-export async function evaluateCurrentDaemonOwner(): Promise<DaemonOwnerEvaluation> {
+export async function evaluateCurrentDaemonOwner(
+  expectedReleaseRing: PublicReleaseRingId = configuration.publicReleaseRing,
+): Promise<DaemonOwnerEvaluation> {
   const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
   const currentCliVersion = resolveCurrentCliVersion();
-  const currentPublicReleaseChannel = getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel;
+  const currentPublicReleaseChannel = getReleaseRingCatalogEntry(expectedReleaseRing).publicLabel;
 
   if (inspection.status === 'not-running') {
     const processOnlyOwner = await findStateLessDaemonProcessForCurrentRuntimeRoot();

@@ -69,6 +69,12 @@ export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.str
 }));
 export type DeploymentTelemetryCollectorPinV1 = z.infer<typeof DeploymentTelemetryCollectorPinV1Schema>;
 
+/** A saved observer is bound to the installation recorded on its trigger. */
+export const DeploymentSavedHealthWatcherPinV1Schema = lazyZodSchema(() => z.extend(
+    DeploymentTelemetryCollectorPinV1Schema, { installationId: DeploymentIdentifierV1Schema },
+));
+export type DeploymentSavedHealthWatcherPinV1 = z.infer<typeof DeploymentSavedHealthWatcherPinV1Schema>;
+
 /** An events-only credential that can be included in an app's client code. */
 export const DeploymentEventsPublicKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^pub_[A-Za-z0-9_-]+$/u)));
 

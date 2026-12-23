@@ -246,6 +246,7 @@ type IndexedDiffHunk = Readonly<{
 
 type SnapshotResolverContext = Readonly<{
     reads: SnapshotReads;
+    hostedFiles: Map<string, Promise<ScmComparisonFile | null>>;
     files: ComparisonFileIndexes;
     readBlob: ReturnType<typeof createComparisonBlobReader>;
     decodedBuffers: WeakMap<Buffer, DecodedSnapshotBuffer>;
@@ -258,6 +259,7 @@ type SnapshotResolverContext = Readonly<{
 function createSnapshotResolverContext(): SnapshotResolverContext {
     return {
         reads: new Map(),
+        hostedFiles: new Map(),
         files: new WeakMap(),
         readBlob: createComparisonBlobReader(),
         decodedBuffers: new WeakMap(),
@@ -302,9 +304,20 @@ async function resolveComparisonSnapshot(params: Readonly<{
     filePath: string;
     capturedAt: number;
     context: SnapshotResolverContext;
+    readCapturedFile?: SnapshotParams['readCapturedFile'];
 }>): Promise<ReviewCommentSnapshotV1 | null> {
-    const { comparison, anchor, filePath, capturedAt } = params;
-    const file = comparisonFile(comparison, filePath, params.context.files);
+    const { comparison, anchor, filePath, capturedAt, context, readCapturedFile } = params;
+    let file = comparisonFile(comparison, filePath, context.files);
+    if (comparison.source.kind === 'pullRequest' && readCapturedFile
+        && (!file || (file.evidence.state === 'deferred' && !file.beforeBlobId && !file.afterBlobId))) {
+        const path = file?.path ?? filePath;
+        let pending = context.hostedFiles.get(path);
+        if (!pending) {
+            pending = readCapturedFile(path);
+            context.hostedFiles.set(path, pending);
+        }
+        file = await pending;
+    }
     if (!file) return null;
     const side = 'side' in anchor && anchor.side ? anchor.side
         : file.previousPath === filePath || !file.afterBlobId ? 'before' : 'after';
@@ -369,6 +382,7 @@ type SnapshotParams = Readonly<{
     anchor: ReviewCommentAnchorV1;
     /** Present only for a Review bound to captured evidence; null means unavailable. */
     comparison?: ScmComparison | null;
+    readCapturedFile?: (path: string) => Promise<ScmComparisonFile | null>;
     now?: () => number;
 }>;
 
@@ -393,7 +407,7 @@ async function resolveSnapshot(params: SnapshotParams, context = createSnapshotR
     const capturedAt = Math.max(0, Math.trunc((params.now ?? Date.now)()));
     if (params.comparison !== undefined) {
         return params.comparison ? resolveComparisonSnapshot({ comparison: params.comparison,
-            anchor: params.anchor, filePath, capturedAt, context }) : null;
+            anchor: params.anchor, filePath, capturedAt, context, readCapturedFile: params.readCapturedFile }) : null;
     }
     let pendingStat = context.lstats.get(resolvedPath);
     if (!pendingStat) {

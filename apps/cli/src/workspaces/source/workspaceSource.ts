@@ -55,6 +55,8 @@ export type WorkspaceSpawnRequest = Readonly<{
   env?: Readonly<Record<string, string | undefined>>;
   /** Host-owned descriptor receiving stdout instead of a pipe (stdout is then not readable). */
   stdoutFd?: number;
+  /** Lower CPU and disk I/O priority as far as the host OS permits. */
+  scheduling?: 'background';
 }>;
 export type WorkspaceChildProcess = Pick<ChildProcessWithoutNullStreams,
   'stdin' | 'stdout' | 'stderr' | 'on' | 'once' | 'kill' | 'pid' | 'exitCode' | 'signalCode' | 'killed'> & Readonly<{

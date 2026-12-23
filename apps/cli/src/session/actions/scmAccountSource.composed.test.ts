@@ -156,7 +156,7 @@ it('preserves the admitted request identity on a real public Account provider re
   }
 });
 
-it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 'foreign-account', 'changed-home'] as const)(
+it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 'foreign-account', 'changed-home'] as const)(
   'captures Files through the source-owned Account Action from the Machine SCM %s ingress', async ingress => {
   const home = await mkdtemp(join(tmpdir(), 'scm-account-source-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
@@ -168,7 +168,8 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
   const app = fastify();
-  const reviewed = ingress !== 'ui' && ingress !== 'rpc';
+  const guestRpc = ingress === 'guest-manage-rpc' || ingress === 'guest-use-rpc';
+  const reviewed = ingress !== 'ui' && ingress !== 'rpc' && !guestRpc;
   const asks = ingress === 'guest-ask' || ingress === 'agent-guest-ask';
   const agent = ingress === 'agent-review' || ingress === 'agent-guest-ask';
   const hostAccountId = reviewed ? 'installed-account' : accountId;
@@ -436,11 +437,18 @@ it.each(['ui', 'rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 
         })
       : await handlers.get('scm.diffSummary.capture')!(createTargetedActionRpcRequestV1(input, target), {
           signal: new AbortController().signal,
-          machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
-            installationId: 'source-installation', role: 'manage', encryptionMode: 'plain' },
+          machineAdmission: { actorAccountId: guestRpc ? 'guest-account' : accountId, custodianAccountId: accountId, machineId,
+            installationId: 'source-installation', role: ingress === 'guest-use-rpc' ? 'use' : 'manage', encryptionMode: 'plain' },
           verifyMachineAdmissionCurrent: async () => true,
           transportRequestId: 'rpc-source-comparison',
         });
+    if (guestRpc) {
+      // The guest has no connection of its own; the installed owner's connection never serves it.
+      expect(result, JSON.stringify(result)).toMatchObject({ success: false });
+      expect(credentialReads).not.toContain('requester');
+      expect(paths).toEqual([]);
+      return;
+    }
     const capture = ingress === 'ui' && result && typeof result === 'object' && 'result' in result ? result.result : result;
     expect(capture, JSON.stringify(result)).toMatchObject({ success: true, comparison: {
       source, freshness: 'current', inventory: { state: 'complete', files: [expect.objectContaining({ path: 'current.ts',

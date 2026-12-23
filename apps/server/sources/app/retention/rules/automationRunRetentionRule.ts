@@ -15,6 +15,7 @@ import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleC
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { prismaRuntime } from '@/storage/prisma';
 import { log } from '@/utils/logging/log';
 
 const ACCOUNT_DEFAULT_AUTOMATION_RUN_RETENTION_DAYS = 30;
@@ -119,6 +120,11 @@ function automationRunAgeRetentionWhere(
             account: { automationRunRetention: 'keepForever' },
             finishedAt: { lt: ageCutoff(now, operatorDays) },
         });
+        // A receipt kept for its Team has no Account preference left. The Home's limit still applies.
+        ageWhere.push({
+            detachedOwnerCurrentness: { not: prismaRuntime.DbNull },
+            finishedAt: { lt: ageCutoff(now, operatorDays) },
+        });
     }
     return ageWhere;
 }
@@ -130,7 +136,9 @@ function isAutomationRunEligibleForDeletion(
 ): boolean {
     if (run.finishedAt === null) return false;
     const operatorDays = readOperatorAutomationRunRetentionDays(policy);
-    const retentionDays = run.account.automationRunRetention === 'thirtyDays'
+    const retentionDays = run.account === null
+        ? operatorDays
+        : run.account.automationRunRetention === 'thirtyDays'
         ? (operatorDays === null
             ? ACCOUNT_DEFAULT_AUTOMATION_RUN_RETENTION_DAYS
             : Math.min(ACCOUNT_DEFAULT_AUTOMATION_RUN_RETENTION_DAYS, operatorDays))
@@ -235,6 +243,9 @@ async function deleteAutomationRunHistoriesInTx(
             sessionFollowReceiverAccountIds,
         });
     }
+
+    // An erased owner has no change feed. The follow wakes above reach the remaining readers.
+    if (deletedRows.every(row => row.account === null)) return { deleted: removed, interrupted };
 
     const automationsById = new Map<string, NonNullable<AutomationRunDeletionRow['automation']>>();
     const standaloneEntityIds = new Set<string>();
@@ -391,7 +402,7 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                     break;
                 }
                 const accountResult = await inTx(async tx => {
-                    if (!params.dryRun) {
+                    if (!params.dryRun && accountCandidates.some(candidate => candidate.account !== null)) {
                         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
                         if (fence.status !== 'ready') {
                             return {

@@ -294,6 +294,7 @@ export function teamCredentialSourceResourceFixture(
     const resource = teamCredentialResourceFixture();
     return TeamCredentialSourceResourceAdministrationV1Schema.parse({
         id: resource.id,
+        team: { id: resource.teamId, name: 'Platform' },
         displayName: typeof displayNameOverride === 'string'
             ? teamCredentialDisplayNameFixture(displayNameOverride)
             : displayNameOverride ?? resource.displayName,

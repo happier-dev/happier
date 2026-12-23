@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -15,6 +16,8 @@ import {
 import { designCaptureAltText, designFormatRows } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { DesignBulkRowOutcome } from '../../actions/designBulkApplyResult.js';
+import { readableDesignMessage } from '../designMessages.js';
 
 import {
   applyDesignParameters,
@@ -63,6 +66,10 @@ export type DesignFillCreateRequest = Readonly<{
 export type DesignFilledFormat = Readonly<{
   frameId: string; frameRevision: number; viewportId: string; modeId?: string; altText: string;
 }>;
+type DesignFillBatch = Readonly<{
+  outcomes: readonly DesignBulkRowOutcome[];
+  retry(request: DesignFillCreateRequest): Promise<readonly DesignBulkRowOutcome[] | void>;
+}>;
 /** What the mount gives Fill: the Work's packaged media (images the parameters point at) and Create. */
 export type DesignFillControls = Readonly<{
   media?: DesignParameterMedia;
@@ -70,7 +77,7 @@ export type DesignFillControls = Readonly<{
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
   onSendToSocial?(formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<string | undefined>;
   onAskAgent?(frameId: string): void;
-  onCreate(request: DesignFillCreateRequest): Promise<void>;
+  onCreate(request: DesignFillCreateRequest): Promise<DesignFillBatch | void>;
 }>;
 
 type AppliedFrame = Readonly<{ sourceFrameId: string; frameId: string }>;
@@ -477,6 +484,37 @@ type BulkState = Readonly<{
   editedRecords: ReadonlyMap<number, DesignBulkRecord>;
   mapping: DesignBulkMapping;
 }>;
+type SubmittedBulk = DesignFillBatch & Readonly<{
+  request: DesignFillCreateRequest;
+}>;
+type FillDraft = Readonly<{
+  kind: 'single' | 'bulk';
+  perRow: boolean;
+  format: string;
+  bulk: BulkState | null;
+  creating: boolean;
+  submitted: SubmittedBulk | undefined;
+}>;
+
+/** Keep the Work's Bulk input and settlement when its Fill surface is closed. */
+export function createDesignFillDraft() {
+  let draft: FillDraft = { kind: 'single', perRow: false, format: '', bulk: null, creating: false, submitted: undefined };
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => draft,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    set(fields: Partial<FillDraft>) {
+      draft = { ...draft, ...fields };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+type DesignFillDraft = ReturnType<typeof createDesignFillDraft>;
+
 type BulkComputed = Readonly<{
   baseEntries: readonly BulkEntry[];
   failedByIndex: ReadonlyMap<number, BulkFailureEntry>;
@@ -492,13 +530,9 @@ const EMPTY_BULK_COMPUTED: BulkComputed = {
   failedByIndex: new Map(),
 };
 
-function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
+function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, { bulk, format: frameId }: FillDraft) {
   const parameters = useMemo(() => work.parameters ?? [], [work]);
-  const [bulk, setBulk] = useState<BulkState | null>(null);
   const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
-  const [frameId, setFrameId] = useState(
-    () => Object.keys(work.frames)[0] ?? '',
-  );
   const format = work.frames[frameId]
     ? frameId
     : (Object.keys(work.frames)[0] ?? '');
@@ -541,13 +575,13 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
     const emptyEdits = new Map<number, DesignBulkRecord>();
     editedRecordsRef.current = emptyEdits;
     setOverrides(null);
-    setBulk({
+    draft.set({ submitted: undefined, bulk: {
       source,
       text,
       baseRecords: source.records,
       editedRecords: emptyEdits,
       mapping: designBulkMapping(source.columns, parameters),
-    });
+    } });
   };
   const edit = (index: number, column: string, value: string) => {
     if (!bulk) return;
@@ -564,9 +598,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
     const nextFailedByIndex = new Map(failedByIndex);
     if (applied.ok) nextFailedByIndex.delete(index);
     else nextFailedByIndex.set(index, applied);
-    setBulk((current) =>
-      current ? { ...current, editedRecords: nextEditedRecords } : current,
-    );
+    draft.set({ bulk: { ...bulk, editedRecords: nextEditedRecords } });
     setOverrides({
       base: baseComputed,
       editedEntries: nextEditedEntries,
@@ -574,27 +606,21 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
     });
   };
   const map = (column: string, key: string | null) => {
+    if (!bulk) return;
     setOverrides(null);
-    setBulk(
-      (current) =>
-        current && {
-          ...current,
-          mapping: Object.fromEntries(
-            Object.entries(current.mapping).map(([name, mapped]) => [
-              name,
-              name === column
-                ? key
-                : key !== null && mapped === key
-                  ? null
-                  : mapped,
-            ]),
-          ),
-        },
-    );
+    draft.set({ bulk: {
+      ...bulk,
+      mapping: Object.fromEntries(
+        Object.entries(bulk.mapping).map(([name, mapped]) => [
+          name,
+          name === column ? key : key !== null && mapped === key ? null : mapped,
+        ]),
+      ),
+    } });
   };
   const addRow = () => {
     if (bulk) {
-      setBulk({ ...bulk, baseRecords: [...bulk.baseRecords, {}] });
+      draft.set({ bulk: { ...bulk, baseRecords: [...bulk.baseRecords, {}] } });
     } else {
       const columns = designFillParameters(work).map(parameter => parameter.key);
       loadSource({ name: 'Manual rows', columns, records: [{}] }, '');
@@ -611,8 +637,9 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
     failedByIndex,
     collectRows,
     addRow,
+    clear: () => { draft.set({ bulk: null, submitted: undefined }); setOverrides(null); },
     format,
-    setFormat: setFrameId,
+    setFormat: (format: string) => draft.set({ format }),
     load: (text: string, name: string) => loadSource(parseDesignBulkRows(text, name), text),
     edit,
     map,
@@ -937,6 +964,15 @@ function BulkStrip(props: {
   );
 }
 
+function bulkRowResult(outcome: DesignBulkRowOutcome | undefined) {
+  if (!outcome) return undefined;
+  if (outcome.status === 'created') return 'Created';
+  const reason = outcome.status === 'unknown'
+    ? 'Check Design Home to see if this Work was created.'
+    : readableDesignMessage(outcome.failure.message) ?? 'This Work could not be created.';
+  return `Row ${outcome.rowIndex + 1} · ${reason}`;
+}
+
 /** The rows table, windowed: a cell press edits it in place; Enter or leaving it writes the row. */
 function BulkTable(props: {
   bulk: BulkState;
@@ -948,6 +984,7 @@ function BulkTable(props: {
   onSelect: (index: number) => void;
   onEdit: (index: number, column: string, value: string) => void;
   onAddRow: () => void;
+  outcomes: readonly DesignBulkRowOutcome[] | undefined;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { range, onScroll } = useDesignRowWindow(scrollRef, ROW_HEIGHT);
@@ -966,7 +1003,7 @@ function BulkTable(props: {
     },
   );
   const template = {
-    gridTemplateColumns: `34px repeat(${columns.length}, minmax(0, 1fr))`,
+    gridTemplateColumns: `34px repeat(${columns.length + (props.outcomes ? 1 : 0)}, minmax(0, 1fr))`,
   };
   // Enter and the blur that follows it are one commit: the ref is cleared by whichever arrives first.
   const open = useRef(editing);
@@ -987,6 +1024,7 @@ function BulkTable(props: {
     if (!record) continue;
     const entry = props.entryAt(index);
     const failed = entry && !entry.applied.ok ? entry.applied : null;
+    const result = bulkRowResult(props.outcomes?.[index]);
     visibleRows.push(
       <div
         key={index}
@@ -1042,6 +1080,7 @@ function BulkTable(props: {
             <span key={column} role="cell">
               <button
                 type="button"
+                disabled={!!props.outcomes}
                 className={`dcf-cellv${missing ? ' miss' : ''}`}
                 aria-label={name}
                 onClick={() =>
@@ -1058,6 +1097,7 @@ function BulkTable(props: {
             </span>
           );
         })}
+        {props.outcomes ? <span role="cell" className="dcf-row-result" title={result}>{result}</span> : null}
       </div>,
     );
   }
@@ -1065,11 +1105,8 @@ function BulkTable(props: {
     <div className="dcf-grid" role="table" aria-label="Rows">
       <div className="gh">
         <b>Rows</b>
-        <span>
-          {count(props.length, 'row', 'rows')} · press a cell to
-          edit
-        </span>
-        <button type="button" className="dce-btn ghost" onClick={props.onAddRow}>Add row</button>
+        <span>{count(props.length, 'row', 'rows')}{props.outcomes ? null : ' · press a cell to edit'}</span>
+        {props.outcomes ? null : <button type="button" className="dce-btn ghost" onClick={props.onAddRow}>Add row</button>}
       </div>
       <div className="dcf-th" role="row" style={template}>
         <span role="columnheader" />
@@ -1081,6 +1118,7 @@ function BulkTable(props: {
             ) : null}
           </span>
         ))}
+        {props.outcomes ? <span role="columnheader">Save status</span> : null}
       </div>
       <div
         ref={scrollRef}
@@ -1129,6 +1167,7 @@ function BulkPhoneCells({ index, mapping, record, onEdit }: {
 
 /** The phone's rows: number, first text and second text, windowed; a press picks the slide. */
 function BulkPhoneRows(props: {
+  outcomes: readonly DesignBulkRowOutcome[] | undefined;
   length: number;
   entryAt: (index: number) => BulkEntry | undefined;
   parameters: readonly DesignParameterV1[];
@@ -1146,6 +1185,7 @@ function BulkPhoneRows(props: {
     const entry = props.entryAt(index);
     if (!entry) continue;
     const failed = entry.applied.ok ? null : entry.applied;
+    const result = bulkRowResult(props.outcomes?.[index]);
     const [first, second] = texts
       .map((parameter) => entry.row.values[parameter.key])
       .map((value) => (typeof value === 'string' ? value : ''));
@@ -1158,6 +1198,7 @@ function BulkPhoneRows(props: {
         key={index}
         type="button"
         aria-label={`Select row ${index + 1}`}
+        aria-description={result}
         aria-pressed={index === props.selected}
         className={`dcf-prow${index === props.selected ? ' on' : ''}${failed ? ' err' : ''}`}
         style={{
@@ -1173,7 +1214,7 @@ function BulkPhoneRows(props: {
               ? `${missing} missing`
               : first || '—'}
           </b>
-          <span>{second}</span>
+          <span>{result ?? second}</span>
         </span>
       </button>,
     );
@@ -1202,6 +1243,7 @@ export function DesignFill(props: {
   work: DesignWorkV1;
   title: string;
   controls: DesignFillControls;
+  draft: DesignFillDraft;
   chrome: 'studio' | 'touch';
   /** Start a new format from the frame selected before opening Fill. */
   sourceFrameId?: string | undefined;
@@ -1214,15 +1256,14 @@ export function DesignFill(props: {
   /** The phone's Back returns to Design. */
   onBack: () => void;
 }) {
-  const { work, controls } = props;
+  const { work, controls, draft } = props;
   const media = controls.media;
-  const [kind, setKind] = useState<'single' | 'bulk'>('single');
-  const [perRow, setPerRow] = useState(false);
+  const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
+  const { kind, perRow, creating, submitted: batch } = fill;
   const [values, setValues] = useState<Readonly<Record<string, DesignParameterValue>>>({});
   const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>(
     {},
   );
-  const [creating, setCreating] = useState(false);
   const [addingFormat, setAddingFormat] = useState(false);
   const [sendingSocial, setSendingSocial] = useState(false);
   const [socialError, setSocialError] = useState<string>();
@@ -1232,7 +1273,9 @@ export function DesignFill(props: {
   const [editingPhoneRow, setEditingPhoneRow] = useState(false);
   const phoneFormats = useRef<HTMLDivElement>(null);
   const phonePager = useRef<HTMLElement>(null);
-  const bulk = useBulk(work, media);
+  const bulk = useBulk(work, media, draft, fill);
+  const retryRows = useMemo(() => batch?.outcomes.filter(row => row.status === 'failed') ?? [], [batch]);
+  const createdCount = useMemo(() => batch?.outcomes.filter(row => row.status === 'created').length ?? 0, [batch]);
   const parameters = bulk.parameters;
   const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
   const fillParameters = useMemo(() => designFillParameters(work), [work]);
@@ -1261,8 +1304,8 @@ export function DesignFill(props: {
     [bulk.failedByIndex, parameters],
   );
   const create = (request: DesignFillCreateRequest) => {
-    setCreating(true);
-    void controls.onCreate(request).finally(() => setCreating(false));
+    draft.set({ creating: true });
+    void controls.onCreate(request).finally(() => draft.set({ creating: false }));
   };
   const createSingle = () => {
     const title = rowTitle(parameters, values);
@@ -1286,13 +1329,36 @@ export function DesignFill(props: {
       setSocialError(error instanceof Error ? error.message : 'The formats could not be sent to Social.');
     }).finally(() => setSendingSocial(false));
   };
-  const createBulk = () =>
-    create({
+  const createBulk = () => {
+    const source = bulk.bulk?.source;
+    if (!source) return;
+    const request: DesignFillCreateRequest = {
       title: props.title,
       rows: bulk.collectRows(),
       frameIds: [bulk.format],
       ...(perRow ? { output: 'per-row' } : {}),
-    });
+    };
+    draft.set({ creating: true });
+    void controls.onCreate(request).then(settled => {
+      if (settled && draft.getSnapshot().bulk?.source === source) draft.set({ submitted: { request, ...settled } });
+    }).finally(() => draft.set({ creating: false }));
+  };
+  const retryBulk = () => {
+    if (!batch) return;
+    draft.set({ creating: true });
+    void batch.retry({
+      ...batch.request,
+      rows: retryRows.map(({ rowIndex, title }) => ({ ...batch.request.rows[rowIndex]!, title })),
+    }).then(outcomes => {
+      if (!outcomes || draft.getSnapshot().submitted !== batch) return;
+      const updated = [...batch.outcomes];
+      for (const outcome of outcomes) {
+        const original = retryRows[outcome.rowIndex];
+        if (original) updated[original.rowIndex] = { ...outcome, rowIndex: original.rowIndex };
+      }
+      draft.set({ submitted: { ...batch, outcomes: updated } });
+    }).finally(() => draft.set({ creating: false }));
+  };
   const downloadBulkPngs = () => {
     setDownloading(true);
     setDownloadError(undefined);
@@ -1340,7 +1406,7 @@ export function DesignFill(props: {
         ['single', 'Single'],
         ['bulk', 'Bulk'],
       ]}
-      onPick={setKind}
+      onPick={kind => draft.set({ kind })}
     />
   );
   const fields = visibleParameters.map((parameter) => (
@@ -1388,14 +1454,14 @@ export function DesignFill(props: {
       Ask agent to fill rows
     </button>
   ) : null;
-  const addRow = (
+  const addRow = !batch && (
     <button type="button" className="dce-btn ghost" onClick={bulk.addRow}>Add row</button>
   );
-  const phoneRecord = editingPhoneRow ? bulk.recordAt(selected) : undefined;
-  const outputChoice = controls.canCreatePerRow && slides > 0 ? (
+  const phoneRecord = !batch && editingPhoneRow ? bulk.recordAt(selected) : undefined;
+  const outputChoice = !batch && controls.canCreatePerRow && slides > 0 ? (
     <Segmented name="Bulk output" value={perRow ? 'per-row' : 'single-work'}
       options={[['single-work', 'One Work'], ['per-row', 'One Work per row']]}
-      onPick={output => setPerRow(output === 'per-row')} />
+      onPick={output => draft.set({ perRow: output === 'per-row' })} />
   ) : null;
   const downloadSlides = slides ? <>
     {downloadError ? <p className="dcf-err" role="alert">{downloadError}</p> : null}
@@ -1403,7 +1469,23 @@ export function DesignFill(props: {
       {downloading ? 'Preparing PNGs…' : 'Download PNGs'}
     </button>
   </> : null;
-  const createSlides = (
+  const selectedResult = bulkRowResult(batch?.outcomes[selected]);
+  const createSlides = batch ? <>
+    <p className="dcf-bulk-status" role="status">{count(createdCount, 'design', 'designs')} created</p>
+    {selectedResult && batch.outcomes[selected]?.status !== 'created' ? (
+      <p className="dcf-bulk-status">{selectedResult}</p>
+    ) : null}
+    <button type="button" className="dce-btn secondary" disabled={creating} onClick={() => {
+      bulk.clear();
+      setSelected(0);
+      setEditingPhoneRow(false);
+    }}>New batch</button>
+    {retryRows.length ? (
+      <button type="button" className="dce-btn primary" disabled={creating} onClick={retryBulk}>
+        {creating ? 'Creating…' : `Retry ${count(retryRows.length, 'failed row', 'failed rows')}`}
+      </button>
+    ) : null}
+  </> : (
     <button
       type="button"
       className="dce-btn primary"
@@ -1438,7 +1520,7 @@ export function DesignFill(props: {
     </DesignMenu>
   ) : null;
   const formatPicker =
-    formats.length > 1 ? (
+    !batch && formats.length > 1 ? (
       <div className="dcf-fld">
         <span className="l">Format</span>
         <DesignMenu
@@ -1593,6 +1675,7 @@ export function DesignFill(props: {
                 {bulkError}
                 {bulk.bulk ? (
                   <BulkPhoneRows
+                    outcomes={batch?.outcomes}
                     length={bulk.length}
                     entryAt={bulk.entryAt}
                     parameters={parameters}
@@ -1646,7 +1729,7 @@ export function DesignFill(props: {
               {!bulk.bulk ? addRow : null}
               {formatPicker}
               {outputChoice}
-              {bulk.bulk ? (
+              {!batch && bulk.bulk ? (
                 <BulkMapping
                   bulk={bulk.bulk}
                   parameters={parameters}
@@ -1711,6 +1794,7 @@ export function DesignFill(props: {
             className="dce-canvas"
           />
           <BulkTable
+            outcomes={batch?.outcomes}
             bulk={bulk.bulk}
             length={bulk.length}
             recordAt={bulk.recordAt}
@@ -1821,6 +1905,8 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-tr.on{background:color-mix(in srgb,var(--dce-sel) 10%,transparent)}
 .dcf-tr.err{background:color-mix(in srgb,var(--happier-plugin-color-red,#FF3B30) 8%,transparent)}
 .dcf-tr [role=cell]{min-width:0}
+.dcf-row-result{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcf-bulk-status{flex-basis:100%;margin:0;font-size:var(--dce-meta-size);color:var(--dce-text2)}
 .dcf-cellv{display:flex;align-items:center;gap:6px;width:100%;height:30px;padding:0 6px;margin-left:-6px;border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dce-text)}
 .dcf-cellv:hover{background:var(--dce-row-sel)}
 .dcf-cellv.miss{color:var(--happier-plugin-color-red,#FF3B30);font-style:italic}

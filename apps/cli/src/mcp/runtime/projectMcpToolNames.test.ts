@@ -20,6 +20,21 @@ describe('MCP transport tool naming', () => {
     await expect(resolve({ serverName: 'happier', toolNameMaxLength: 40 }, { signal: abort.signal })).rejects.toBeDefined();
   });
 
+  it('preserves the published original for each projected name across listing pages', () => {
+    const originalName = 'plugin_' + 'long_'.repeat(12);
+    const page = projectMcpToolNames([originalName], 40);
+    const publishedName = page[0]!.projectedName;
+    const publishedAliases = new Map([[publishedName, originalName]]);
+
+    expect(projectMcpToolNames([originalName, 'other_tool'], 40, publishedAliases)).toEqual([
+      page[0],
+      { originalName: 'other_tool', projectedName: 'other_tool' },
+    ]);
+    const existing = new Map([[publishedName, 'published_original']]);
+    expect(() => projectMcpToolNames([originalName], 40, existing)).toThrow('MCP transport tool-name alias collision');
+    expect(existing.get(publishedName)).toBe('published_original');
+  });
+
   it('keeps default names and projects a stable distinct portable name within the requested model budget', () => {
     const originals = ['change_title', 'action_spec_search', 'plugin_' + 'long_tool_'.repeat(10), 'file.read', 'file_read', '日本語工具', 'h__reserved'];
     expect(projectMcpToolNames(originals).map(tool => tool.projectedName)).toEqual(originals);

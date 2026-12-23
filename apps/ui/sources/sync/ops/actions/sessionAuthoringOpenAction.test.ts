@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { readNewSessionDraftFromRepository, writeNewSessionPresetToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { openSessionAuthoringDraft } from './sessionAuthoringOpenAction';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -98,6 +98,48 @@ describe('source Session authoring Action', () => {
         expect(await opening).toMatchObject({ kind: 'stale' });
         expect(readNewSessionDraftFromRepository({ scope, draftId: 'retired-surface' })).toBeNull();
         expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('replaces the selected Crew with the Preset saved for the authored draft', async () => {
+        const result = await createFrontDoorActionExecute()('session.authoring.open', { seed: { crewId: 'release' } },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: scope.serverId, expectedAccountId: scope.accountId });
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error('Expected Crew draft admission');
+        const opened = SessionAuthoringOpenResultV1Schema.parse(result.result);
+        if (opened.kind !== 'opened') throw new Error('Expected Crew draft');
+        expect(writeNewSessionPresetToRepository({ scope, draftId: opened.draftId, profileId: 'release-preset' })).toBe(true);
+        const draft = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
+        expect(draft?.selectedProfileId).toBe('release-preset');
+        expect(draft?.authoredAgentChoice).toBeUndefined();
+        expect(draft?.keepRunningAsBot).toBeUndefined();
+    });
+
+    it('opens the ordinary authoring draft with only the addressed Crew selected', async () => {
+        const result = await createFrontDoorActionExecute()('session.authoring.open', { seed: { crewId: 'release' } },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: scope.serverId, expectedAccountId: scope.accountId });
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(result.errorCode);
+        const opened = SessionAuthoringOpenResultV1Schema.parse(result.result);
+        if (opened.kind !== 'opened') throw new Error(`Crew selection did not open a draft: ${opened.kind}`);
+        const draft = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
+        expect(draft).toMatchObject({
+            authoredAgentChoice: { kind: 'crew', crewId: 'release' },
+            selectedProfileId: null,
+        });
+        expect(draft).not.toHaveProperty('keepRunningAsBot');
+        expect(navigation.push).toHaveBeenLastCalledWith({
+            pathname: '/new', params: expect.objectContaining({ draftId: opened.draftId, draftServerId: scope.serverId }),
+        });
+
+        const { writeNewSessionAuthoringDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        if (!draft) throw new Error('Missing admitted Crew draft');
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId: opened.draftId, draft: { ...draft, keepRunningAsBot: true } });
+        expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).toMatchObject({
+            authoredAgentChoice: { kind: 'crew', crewId: 'release' }, keepRunningAsBot: true,
+        });
     });
 
     it('uses ordinary page navigation when no embedded presentation is provided', async () => {

@@ -467,17 +467,34 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     } finally { await h.close(); }
   });
 
-  it('keeps unchanged None metadata free of an elevated task or prompt', async () => {
+  it('settles a cold None Retry from native observation without launching elevation', async () => {
     const h = await createHostBoundary('plain');
     try {
       h.denyRoot();
-      expect(await h.set({ adminAccess: none }, h.operation())).toMatchObject({ policy: none });
+      const [grant] = buildManagedSudoersSteps({ daemonUsername: 'happier', previousPolicy: none, policy: preauthorized });
+      if (grant?.content?.kind !== 'literal') throw new Error('Expected the canonical native grant');
+      await writeFile(MANAGED_SUDOERS_PATH, grant.content.value, { mode: 0o440 });
+
+      expect(await h.set({ adminAccess: none }, h.operation())).toMatchObject({
+        status: 'unchanged', policy: none, effect: { outcome: 'not_applied', reasonCode: 'denied' },
+        observation: { managedDropIn: 'valid' },
+      });
+      expect(h.counts().writes).toBe(0);
+      expect(h.launches).toEqual([]);
+    } finally { await h.close(); }
+  });
+
+  it('keeps a desired-only unchanged None write free of an elevated task or prompt', async () => {
+    const h = await createHostBoundary('plain');
+    try {
+      h.denyRoot();
+      expect(await h.set({ adminAccess: none })).toMatchObject({ policy: none });
       expect(h.launches).toEqual([]);
       expect(h.passwords).toEqual([]);
       expect(h.records).toEqual([]);
       expect(h.counts().probes).toBe(0);
       const operations = await h.readOperations();
-      expect(operations.items.filter(item => item.actionId === 'machines.setup.adminAccess.set')).toHaveLength(1);
+      expect(operations.items.filter(item => item.actionId === 'machines.setup.adminAccess.set')).toHaveLength(0);
       expect(operations.items.some(item => item.domainRef?.kind === 'machineSetup' && item.domainRef.setupTask)).toBe(false);
     } finally { await h.close(); }
   });

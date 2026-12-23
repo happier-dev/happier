@@ -3,7 +3,7 @@ import { crawlSite as crawlHtml } from './crawler.js';
 import { httpUrl } from './sites.js';
 
 export { auditCrawl } from './audit.js';
-export { fetchHostedGscSync, projectSearchDecayNotice } from './gsc.js';
+export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice } from './gsc.js';
 export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential,
     invokeHostedGscCredential } from './gscAccount.js';
 
@@ -21,3 +21,7 @@ export { cloudCrawlRows, createCrawlRecord } from './crawlRepository.js';
 export { hostedIndexNowReceiptId, hostedIndexNowReceiptRow, readHostedIndexNowReceipt } from './indexNow.js';
 export { submitHostedDeployIndexNow } from './hostedIndexNow.js';
 export { projectHostedCriticalRegressionNotice, readHostedDeployComparison, type HostedDeployComparison } from './history.js';
+
+export { readCloudDeployLearningDocument } from './deployLearning.js';
+export { deployImpactLearning, SEO_DEPLOY_IMPACT_LEARNING } from './workflow.js';
+export { measureHostedSpeed } from './hostedSpeed.js';

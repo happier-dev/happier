@@ -29,6 +29,57 @@ vi.mock('@/platform/digest', async importOriginal => {
 const READS_FOR_COLD_CATALOGUE = 31;
 
 describe('deferred Machine projection demand', () => {
+    it('reopens cached Agent purposes from before switch timing was declared', async () => {
+        const purpose = {
+            purpose: 'session-auth',
+            service: { pluginId: 'happier.agent.codex', localId: 'codex-account' },
+        };
+        const sections = ['agentsById'] as const;
+        const built = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+            projection: { ...PluginProjectionV2Schema.parse({ v: 2, generation: 7 }), agentsById: {
+                codex: { id: 'codex', providerOwnedEnvironmentKeys: [], connectedAccounts: [purpose] },
+            } },
+        });
+        const scope = { serverId: 'agent-purpose-before-switch-timing', accountId: 'account' };
+        const manifest = built.describe(sections);
+        await readDeferredProjection({
+            manifest, sections, held: new Map(), store: openDaemonProjectionSectionStore(scope, 'machine')!,
+            read: async (digest, offset, peers) => built.read(digest, offset, peers),
+        });
+        const reopened = await readDeferredProjection({
+            manifest, sections, held: new Map(), store: openDaemonProjectionSectionStore(scope, 'machine')!,
+            read: async () => { throw new Error('Expected to reopen the retained Agent declaration'); },
+        });
+        expect(reopened.projection.agentsById.codex?.connectedAccounts).toEqual([purpose]);
+    });
+
+    it('admits bundled Agent account switch timing while retaining closed purpose validation', async () => {
+        // Sanitized Codex Describe row from the shared-source switch-timing producer.
+        const purpose = {
+            purpose: 'session-auth',
+            service: { pluginId: 'happier.agent.codex', localId: 'codex-account' },
+            accountSwitchTiming: 'mid_turn' as const,
+        };
+        const describe = (extra: object) => buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+            projection: { ...PluginProjectionV2Schema.parse({ v: 2, generation: 7 }), agentsById: {
+                codex: { id: 'codex', providerOwnedEnvironmentKeys: [], connectedAccounts: [{ ...purpose, ...extra }] },
+            } },
+        });
+        const read = (built: ReturnType<typeof describe>) => readDeferredProjection({
+            manifest: built.describe(['agentsById']), sections: ['agentsById'], held: new Map(),
+            read: async (digest, offset, peers) => built.read(digest, offset, peers),
+        });
+        await expect(read(describe({}))).resolves.toMatchObject({
+            projection: { agentsById: { codex: { connectedAccounts: [purpose] } } },
+        });
+        await expect(read(describe({ futureCredentialScope: 'cloud' }))).rejects.toMatchObject({
+            reason: 'projection-parse',
+            issuePaths: ['projection.agentsById.*.connectedAccounts[]'],
+        });
+    });
+
     it('restores the same Composer families from the device store as from a cold read', async () => {
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 7,
             installedPackagesById: { 'happier.triage': { id: 'happier.triage', displayName: 'Triage', enabled: true,

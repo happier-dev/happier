@@ -9,7 +9,8 @@ import {
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
+import { completeReviewComment, createReviewPublicationPreviewFixture } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
+import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import {
   TriageEvidenceDisclosureProvider,
   TriagePostMutationCompletionProvider,
@@ -117,6 +118,25 @@ const PROPOSALS: GitlabReviewProposalReadV1 = {
   proposals: [PROPOSAL],
 };
 
+/** The host's `review.publication.preview` answer: the real Protocol owner over this admitted Review and its proposals. */
+function publicationPreviewFor(review: Readonly<{ reviewId: string; roundOrdinal: number }>, proposals: readonly object[], options: Readonly<{
+  reviewedHead?: string;
+  withWalkthrough?: boolean;
+}> = {}) {
+  return createReviewPublicationPreviewFixture({
+    reviewId: review.reviewId,
+    qualityAggregation: 'median',
+    comments: proposals.map(proposal => completeReviewComment({ ...proposal, reviewId: review.reviewId } as { id: string })),
+    rounds: [{
+      ordinal: review.roundOrdinal,
+      reviewedHead: options.reviewedHead ?? HEAD,
+      reviewerQuality: [{ displayName: 'Claude', score: 2 }, { displayName: 'Codex', score: 5 }],
+      ...(options.withWalkthrough ? { walkthrough: [{ id: 'retry', title: 'Retry ownership',
+        explanationMarkdown: 'The new scheduler owns retries. Keep this extra detail in Happier.' }] } : {}),
+    }],
+  });
+}
+
 const SETTLED = {
   kind: 'settled',
   publication: {
@@ -156,6 +176,8 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
   proposals: GitlabReviewProposalReadV1;
   withWalkthrough?: boolean;
   reviewedHead?: string;
+  /** The host's `review.publication.preview` Action refuses or cannot be reached. */
+  previewError?: PluginError;
   pages?: readonly (readonly GitlabStringReviewProposalV1[])[];
   panelActions?: TriageSourcePanelActionsV1;
 }>): Promise<MountedFixture> {
@@ -170,6 +192,8 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
       },
     } as TriageDetailSurfaceInputV1)
     : INPUT;
+  const review = options?.input.admittedReview;
+  const preview = review ? publicationPreviewFor(review, (options?.proposals ?? PROPOSALS).proposals, options) : undefined;
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
     recorded.push({ action, input });
     if (nextError !== null) return { ok: false, errorCode: nextError.diagnostics?.some(diagnostic => diagnostic.code === 'plugin_action_current_intent_rejected') ? 'approval_rejected' : nextError.code, error: nextError.message,
@@ -216,20 +240,18 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
           ];
           return { reason: failure.message ?? failure.error ?? failure.errorCode, nextStep: null, technicalDetails };
         },
-        ...(options?.input.admittedReview ? {
+        ...(review ? {
           readResource: async () => ({
             contentType: 'application/json',
             digest: `sha256:${'1'.repeat(64)}`,
             bytes: new TextEncoder().encode(JSON.stringify({
-              roundRevision: { roundOrdinal: 1, reviewedHead: options.reviewedHead ?? HEAD },
-              roundQuality: { roundOrdinal: 1, aggregation: 'median', score: 3.5, reviewers: [{ displayName: 'Claude', score: 2 }, { displayName: 'Codex', score: 5 }] },
-              ...(options.withWalkthrough ? { roundWalkthrough: { roundOrdinal: 1, stops: [
-                { title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries. Keep this extra detail in Happier.' },
-              ] } } : {}),
+              roundRevision: { roundOrdinal: review.roundOrdinal, reviewedHead: options?.reviewedHead ?? HEAD },
             })),
           }),
         } : {}),
         executeAction: async ({ action, input }) => {
+          if (action === 'review.publication.preview' && options?.previewError) throw options.previewError;
+          if (action === 'review.publication.preview' && preview) return await preview.preview(input);
           if (typeof action !== 'string' && Object.values(GITLAB_TRIAGE_MUTATION_ACTION_IDS).some(localId => localId === action.localId)) {
             throw new Error('A press write must execute through the host Action control.');
           }
@@ -244,7 +266,11 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
   return { ...fixture, controls };
 }
 
-async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<MountedFixture> {
+async function mountRenderedDetail(
+  input: TriageDetailSurfaceInputV1,
+  renderReviewRoundChanges?: (input: Readonly<{ reviewId: string; roundOrdinal: number }>) => React.ReactElement,
+): Promise<MountedFixture> {
+  const preview = input.admittedReview ? publicationPreviewFor(input.admittedReview, [PROPOSAL]) : undefined;
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
     recorded.push({ action, input });
     if (nextError !== null) return { ok: false, errorCode: nextError.diagnostics?.some(diagnostic => diagnostic.code === 'plugin_action_current_intent_rejected') ? 'approval_rejected' : nextError.code, error: nextError.message,
@@ -257,11 +283,17 @@ async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<M
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-197', mountNonce: 'fixture-mount-197' },
       authorPlugin: { id: GITLAB_PLUGIN_ID, version: '0.0.0' },
-      surface: (context) => (
-        <TriagePostMutationCompletionProvider onComplete={async () => { completed += 1; }}>
-          {renderSurface(context) as React.ReactNode}
-        </TriagePostMutationCompletionProvider>
-      ),
+      surface: (context) => {
+        const body = renderSurface(context);
+        const content = renderReviewRoundChanges && React.isValidElement(body)
+          ? React.cloneElement(body as React.ReactElement<{ presentationHost?: unknown }>, {
+            presentationHost: { renderReviewRoundChanges, renderIcon: () => null },
+          })
+          : body as React.ReactNode;
+        return <TriagePostMutationCompletionProvider onComplete={async () => { completed += 1; }}>
+          {content}
+        </TriagePostMutationCompletionProvider>;
+      },
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: input as unknown as JsonValue,
@@ -290,6 +322,7 @@ async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<M
         },
         watchResource: async () => ({ digest: `sha256:${'1'.repeat(64)}` }),
         executeAction: async ({ action, input: dispatched }) => {
+          if (action === 'review.publication.preview' && preview) return await preview.preview(dispatched);
           if (typeof action !== 'string' && Object.values(GITLAB_TRIAGE_MUTATION_ACTION_IDS).some(localId => localId === action.localId)) {
             throw new Error('A press write must execute through the host Action control.');
           }
@@ -309,7 +342,8 @@ async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<M
                 ...PROPOSAL,
                 linkedRefs: [{ kind: 'pullRequest', url: input.observation.locator.webUrl }],
               };
-            return { items: [proposal], cursor: null } as unknown as JsonValue;
+            // The Account lists canonical rows: complete, and in the proposed state the app requests.
+            return { items: [completeReviewComment({ ...proposal, reviewId: 'review-publication' })], cursor: null } as unknown as JsonValue;
           }
           const localId = (action as Readonly<{ localId?: string }>).localId;
           if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readApprovals) {
@@ -491,6 +525,28 @@ describe('mounted GitLab Review publication controls', () => {
     await act(async () => detail.press(await detail.getByRole('radio', { name: 'No verdict' })));
     expect(detail.controls.presentation('Publish 1 comment')).toMatchObject({ disabled: false });
     expect(recorded).toHaveLength(0);
+  });
+
+  it('keeps a verdict unavailable, with its reason, while the preview cannot be read, and posts no summary without its findings', async () => {
+    const detail = await mountControl('merge-request', {
+      input: { ...INPUT, admittedReview: { reviewId: 'selected-review', roundOrdinal: 1 } },
+      previewError: new PluginError({ code: 'review_record_unavailable', message: 'The Review could not be read.' }),
+      proposals: PROPOSALS,
+    });
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'Comment' })));
+    const box = document.body.querySelector('textarea');
+    if (!box) throw new Error('Expected the verdict summary editor');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Findings are not loaded.');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(detail.getByText('Publishing waits until the review’s commit can be verified.')).resolves.toBeDefined();
+    expect(detail.controls.presentation('Publish 1 comment')).toMatchObject({ disabled: true });
+    await expect(detail.controls.press('Publish 1 comment')).rejects.toThrow('Disabled host-rendered Action control');
+    expect(recorded).toHaveLength(0);
+
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'No verdict' })));
+    expect(detail.controls.presentation('Publish 1 comment')).toMatchObject({ disabled: false });
   });
 
   it.each([false, true])('previews the verdict as Markdown with a native Walkthrough fold (walkthrough=%s)', async withWalkthrough => {
@@ -706,7 +762,7 @@ describe('mounted GitLab Review publication controls', () => {
     await expect(detail.getByText('The linked review does not allow publication.')).resolves.toBeDefined();
     expect(document.body.textContent).not.toContain('gitlab-review-request');
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
-    expect(document.body.textContent).toContain('Code: review_comment_permission_denied');
+    expect(document.body.textContent).toContain('review_comment_permission_denied');
     expect(document.body.textContent).toContain('Request ID: gitlab-review-request');
     expect(document.body.textContent).toContain('Cause: gitlab_forbidden');
     expect(document.body.textContent).toContain('Reason code: publication_claim');

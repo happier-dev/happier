@@ -28,6 +28,23 @@ function withMetadata(overrides: Partial<Metadata>): Metadata {
 }
 
 describe('modelOptions', () => {
+    it('offers the active model’s explicit effort choices before the runtime reports a selected value', () => {
+        const effort = {
+            id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: null,
+            options: [{ value: 'minimal', name: 'Minimal' }, { value: 'low', name: 'Low' }],
+        };
+        const metadata = projectComposerOptionsInputV1({
+            sessionModelsV1: {
+                v: 1, agentId: 'muse', updatedAt: 1, currentModelId: 'meta/muse-spark-1.3',
+                availableModels: [{ id: 'meta/muse-spark-1.3', name: 'Spark', modelOptions: [effort] }],
+            },
+        });
+        const control = computeSessionModelConfigOptionControls({ agentId: 'muse', metadata, modelId: 'meta/muse-spark-1.3' })?.[0];
+        expect(control?.option).toMatchObject(effort);
+        expect(control?.effectiveValue).toBeNull();
+        expect(control?.isPending).toBe(false);
+    });
+
     it.each([true, false])('keeps global override rules on projected selected-model controls (on=%s)', on => {
         const thinking = { id: 'thinking', name: 'Thinking', type: 'select', currentValue: 'medium',
             options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] };

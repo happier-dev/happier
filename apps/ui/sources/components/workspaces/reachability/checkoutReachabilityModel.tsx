@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { presentMachineUnreachable } from '@/components/ui/surfaces/presentMachineUnreachable';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { readLastSeenRefreshAtMs } from '@/utils/sessions/sessionUtils';
 
@@ -36,7 +37,6 @@ export type CheckoutReachability = Readonly<{
   unreachable: boolean;
   runtime: MachineRuntimePresence;
   machineName: string;
-  lastSeenAt: number | null;
   /** A page above already says it; this surface only inherits. */
   announced: boolean;
   /** The checkout is an attached workspace reached through this Machine: it recovers when the Machine is back. */
@@ -58,11 +58,12 @@ const AnnouncedCheckoutMachine =
 
 /** Declares that this subtree's page announces its checkout machine's reachability. */
 export function CheckoutReachabilityScope(
-  props: Readonly<{ scope: CheckoutMachineScope; children: React.ReactNode }>,
+  props: Readonly<{ scope?: CheckoutMachineScope; children: React.ReactNode }>,
 ) {
-  const { serverId, machineId } = props.scope;
+  const parent = useAnnouncedCheckoutMachine();
+  const { serverId, machineId } = props.scope ?? parent ?? {};
   const scope = React.useMemo(
-    () => ({ serverId, machineId }),
+    () => serverId !== undefined && machineId !== undefined ? { serverId, machineId } : null,
     [serverId, machineId],
   );
   return (
@@ -77,6 +78,11 @@ export function useAnnouncedCheckoutMachine(): CheckoutMachineScope | null {
   return React.useContext(AnnouncedCheckoutMachine);
 }
 
+export function useCheckoutReachabilityAnnouncement(serverId?: string, machineId?: string): boolean {
+  const announced = useAnnouncedCheckoutMachine();
+  return announced !== null && announced.serverId === serverId && announced.machineId === machineId;
+}
+
 export function useCheckoutReachability(
   scope: CheckoutMachineScope | null,
 ): CheckoutReachability {
@@ -89,13 +95,12 @@ export function useCheckoutReachabilityPresentation(
   scope: CheckoutMachineScope | null,
   presence: Parameters<typeof describeMachinePresenceSummary>[0],
 ): CheckoutReachability {
-  const announcedScope = React.useContext(AnnouncedCheckoutMachine);
+  const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(scope?.serverId, scope?.machineId);
   const baseRuntime = React.useMemo(() => describeMachinePresenceSummary(presence), [presence]);
-  const lastSeenAt = baseRuntime.showStatus ? (presence.lastSeenAt ?? null) : null;
+  const { lastSeenAt } = baseRuntime;
   const readNextRefreshAtMs = React.useCallback((nowMs: number) =>
-    baseRuntime.nativeWord || presence.presenceOnline !== false || lastSeenAt === null
-      ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs),
-  [baseRuntime.nativeWord, lastSeenAt, presence.presenceOnline]);
+    lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs),
+  [lastSeenAt]);
   const presented = useLayoutPresentationActive();
   const viewed = useHostActivelyViewed();
   const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && viewed);
@@ -104,14 +109,10 @@ export function useCheckoutReachabilityPresentation(
   // Every use of this name is inside a sentence, so a Machine still loading reads "this machine", never "Loading…".
   const machineName = presence.sentenceName ?? scope?.machineId ?? '';
   const reachedThrough = scope?.workspace?.kind === 'managed';
-  const announced =
-    unreachable &&
-    scope != null &&
-    announcedScope?.serverId === scope.serverId &&
-    announcedScope.machineId === scope.machineId;
+  const announced = unreachable && parentAnnouncesMachine;
   return React.useMemo(
-    () => ({ unreachable, machineName, lastSeenAt, announced, reachedThrough, runtime }),
-    [unreachable, machineName, lastSeenAt, announced, reachedThrough, runtime],
+    () => ({ unreachable, machineName, announced, reachedThrough, runtime }),
+    [unreachable, machineName, announced, reachedThrough, runtime],
   );
 }
 
@@ -131,9 +132,22 @@ export async function retryMachineReachability(): Promise<unknown> {
  * the Machine's absence disables, so one cause reads the same everywhere.
  */
 export function describeCheckoutUnreachable(reachability: CheckoutReachability): string {
-  return reachability.runtime.nextAction === 'retry'
-    ? t('projects.checkouts.outOfReach', { machine: reachability.machineName })
-    : reachability.runtime.label;
+  return presentCheckoutUnreachable(reachability).cause;
+}
+
+export function presentCheckoutUnreachable({ machineName, runtime, reachedThrough }: CheckoutReachability): Readonly<{
+  cause: string;
+  lastSeen?: string;
+  retry?: typeof retryMachineReachability;
+}> {
+  if (reachedThrough) {
+    return { cause: runtime.status === 'offline' ? t('projects.checkouts.reachedThroughOffline', { machine: machineName }) : runtime.label };
+  }
+  if (runtime.nextAction !== 'retry') return { cause: runtime.label };
+  return {
+    ...presentMachineUnreachable({ name: machineName, lastSeenAt: runtime.lastSeenAt }),
+    retry: retryMachineReachability,
+  };
 }
 
 /**

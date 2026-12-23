@@ -1,47 +1,54 @@
 import type { DestinationInstanceTitleEntry } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { DocumentTabPresentation } from '@/components/ui/navigation/DocumentTabStrip';
 import * as React from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { shallow } from 'zustand/shallow';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { sessionListRuntimeClock, useSessionListRuntimeNowMs, useSessionListRuntimeWake } from '@/hooks/session/sessionListRuntimeClock';
-import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { useStorage } from '@/sync/domains/state/storageStore';
+import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { buildSessionListRowLeafSubscriptionPaths, useStoragePathsSelector } from '@/sync/store/hooks';
 import { getSessionStatus, readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 
+const EMPTY_TAB_SUBSCRIPTION_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([]);
+
 /** Tab chrome consumes the same Home-scoped summary and awareness answer as Session rows. */
 export function useDestinationInstanceTabPresentations(entries: readonly DestinationInstanceTitleEntry[]): ReadonlyMap<string, DocumentTabPresentation> {
     const sessionEntries = React.useMemo(() => entries.filter((entry) => entry.ref.kind === 'session'), [entries]);
     const activeServer = useActiveServerSnapshot(sessionEntries.some((entry) => !entry.ref.params.serverId));
+    const profileGeneration = useServerProfilesGeneration();
+    const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
     // Only this strip's freshness boundary consumes time; another date leaf's wake does not.
     const wakeToken = React.useRef({}).current;
     const nowMs = useSessionListRuntimeNowMs(sessionEntries.length > 0, sessionListRuntimeClock, wakeToken);
     // Select the tab chrome itself, not the rows: every message or agent-state write replaces an open
     // tab's row, and the strip must redraw only when a tab's status or its freshness deadline changes.
-    // The selector runs on every storage publish; a tab whose row and time are unchanged reuses its
-    // answer, so unrelated publishes (navigation, settings) derive nothing.
-    const subscriptionScope = React.useMemo(() => {
-        if (sessionEntries.length === 0) return { sessionListRowsByServerId: [] as readonly string[] };
-        const keys = new Set<string>();
-        for (const entry of sessionEntries) {
-            for (const key of resolveSessionListHomeSubscriptionKeys(entry.ref.params.serverId || activeServer.serverId)) {
-                keys.add(key);
-            }
-        }
-        return { sessionListRowsByServerId: [...keys] };
-    }, [activeServer.serverId, sessionEntries]);
+    // Exact leaf paths ensure unrelated Session writes on the same Home never wake this selector.
+    const subscriptionPaths = React.useMemo(() => {
+        if (sessionEntries.length === 0) return EMPTY_TAB_SUBSCRIPTION_PATHS;
+        return buildSessionListRowLeafSubscriptionPaths(
+            sessionEntries.map((entry) => ({
+                serverId: entry.ref.params.serverId || activeServer.serverId,
+                sessionId: entry.ref.params.id,
+            })),
+            resolveScopeId,
+            false,
+        );
+    }, [activeServer.serverId, resolveScopeId, sessionEntries]);
     const [derived] = React.useState(() => new Map<string, Readonly<{ row: object; nowMs: number; selected: string }>>());
-    const statuses = useStorage(useShallow((state) => {
+    const statuses = useStoragePathsSelector(subscriptionPaths, (state) => {
         const selected: Record<string, string> = {};
         for (const entry of sessionEntries) {
             const row = readSessionListRowForServerId(
                 state.sessionListRowsByServerId,
                 entry.ref.params.serverId || activeServer.serverId,
                 entry.ref.params.id,
+                resolveScopeId,
             );
             if (!row) continue;
             const held = derived.get(entry.key);
@@ -61,7 +68,7 @@ export function useDestinationInstanceTabPresentations(entries: readonly Destina
         // A closed tab's answer leaves with it.
         if (derived.size > sessionEntries.length) for (const key of derived.keys()) if (!(key in selected)) derived.delete(key);
         return selected;
-    }), subscriptionScope);
+    }, shallow);
     const [previous] = React.useState<{ current: ReadonlyMap<string, DocumentTabPresentation> }>(() => ({ current: new Map() }));
     const [marks] = React.useState(() => new Map<string, Readonly<{ faceKey: string; mark: React.ReactElement }>>());
     const projection = React.useMemo(() => {

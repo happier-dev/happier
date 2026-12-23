@@ -234,6 +234,20 @@ describe('private stat card renderer', () => {
         expect(square.getTextContent()).toContain('Agent 8');
         standardCleanup();
     });
+    it('colours each Agent of the mix with its own hue from the Agent colour owner, as every Usage chart does (USAGE 346 D12)', async () => {
+        const { CompositionStrip } = await import('@happier-dev/plugin-ui/presentation');
+        const { createUsageAgentSeriesColor } = await import('../../usageAccent');
+        const { useUnistyles } = await import('react-native-unistyles');
+        let owner: ((agentId: string) => string) | null = null;
+        function Probe() { owner = createUsageAgentSeriesColor(useUnistyles().theme, []); return null; }
+        const model = buildUsageStatCardModel({ ...composed, style: 'daybreak' });
+        const rows = [{ id: 'agentMix-0', agentId: 'codex', label: 'Codex', share: 0.75 }, { id: 'agentMix-1', agentId: 'opencode', label: 'OpenCode', share: 0.25 }];
+        const screen = await renderScreen(<><Probe /><UsageStatCard model={{ ...model, mixGroups: [{ kind: 'agentMix', rows, totalTokens: 45 }] }}
+            tone="light" testID="card" /></>);
+        const segments = screen.findAllByType(CompositionStrip)[0]!.props.segments as readonly { id: string; color: string }[];
+        expect(segments.map(segment => segment.color)).toEqual([owner!('codex'), owner!('opencode')]);
+        standardCleanup();
+    });
     it.each(FORMATS)('draws the Agent and Model mixes each with its own caption and denominator in %s', async format => {
         const model = buildUsageStatCardModel({ ...composed, format });
         const agentRows = [{ id: 'agentMix-0', label: 'Claude', share: 0.75 }, { id: 'agentMix-1', label: 'Codex', share: 0.25 }];

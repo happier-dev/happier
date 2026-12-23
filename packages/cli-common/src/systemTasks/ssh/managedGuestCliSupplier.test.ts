@@ -32,6 +32,20 @@ describe('managed guest CLI source supplier', () => {
         .toThrow(expect.objectContaining({ code: 'guest_payload_missing' }));
     }
   });
+  it('resolves a Home archive route under the mounted Home and preserves an admitted absolute URL', () => {
+    const homeUrl = 'https://home.example:8443/homes/team/';
+    const target = { os: 'linux', arch: 'x64' } as const;
+    const route = '/v1/runtime/guest-cli/payloads/linux/x64';
+    for (const [url, expected] of [
+      [route, `https://home.example:8443/homes/team${route}`],
+      ['https://home.example:8443/artifacts/cli.tar.gz', 'https://home.example:8443/artifacts/cli.tar.gz'],
+    ]) {
+      const guestCli = GuestCliIdentityV1Schema.parse({ source: 'home-payload', line: '0.3', channel: 'stable', payloads: [
+        { target, sha256: 'a'.repeat(64), url },
+      ] });
+      expect(selectManagedGuestCliPayload({ guestCli, homeUrl, target }).url).toBe(expected);
+    }
+  });
   it.each([{ matching: false, transport: 'native', noDownloader: true }, { matching: true, transport: 'native', noDownloader: true },
     { matching: true, transport: 'native', noDownloader: false },
     { matching: false, transport: 'ssh', noDownloader: false }, { matching: true, transport: 'ssh', noDownloader: false },
@@ -455,9 +469,13 @@ describe('managed guest CLI source supplier', () => {
   });
   it('selects the Home public channel and exact version, then refuses unsigned image input', async () => {
     const urls: string[] = [];
+    const homeFetchImpl: typeof fetch = async input => {
+      expect(String(input)).toBe('https://home.example/v1/features');
+      return Response.json({ capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'preview' } } });
+    };
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input); urls.push(url);
-      if (url.endsWith('/v1/features')) return Response.json({ capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'preview' } } });
+      expect(new URL(url).origin).not.toBe('https://home.example');
       if (new URL(url).pathname.endsWith('/releases')) return Response.json(['0.3.9', '0.3.10-preview.1', '0.4.0-preview.1'].map(version => ({ tag_name: `cli-v${version}`, draft: false, prerelease: true })));
       if (url.includes('/releases/tags/')) return Response.json({ assets: [
         { name: 'checksums-happier-v0.3.10-preview.1.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
@@ -467,10 +485,10 @@ describe('managed guest CLI source supplier', () => {
       expect(init?.credentials).toBe('omit');
       return new Response(url.endsWith('.minisig') ? 'invalid signature' : `${'a'.repeat(64)}  happier-v0.3.10-preview.1-linux-x64.tar.gz\n`);
     };
-    await expect(resolveManagedGuestCliBuildIdentity({ homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, fetchImpl,
+    await expect(resolveManagedGuestCliBuildIdentity({ homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, homeFetchImpl, fetchImpl,
       readLocalPayloadMetadata: async () => { throw new Error('Public identity must not read controller payload files'); },
     })).resolves.toEqual({ identity: 'public-release:0.3.10-preview.1', versionId: '0.3.10-preview.1', target: { os: 'linux', arch: 'x64' } });
-    await expect(prepareManagedGuestCliBuildInput({ homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, fetchImpl,
+    await expect(prepareManagedGuestCliBuildInput({ homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, homeFetchImpl, fetchImpl,
       prepareLocalPayload: async () => { throw new Error('Public release preparation must not read controller payload files'); },
     }))
       .rejects.toThrow(/signature verification failed/u);

@@ -2,16 +2,18 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { db } from '@/storage/db';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import * as storage from '@/storage/prisma';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, renameDiscussion, restoreDiscussion } from './mutations';
-import { getDiscussion, listDiscussions, readDiscussionMessages } from './queries';
-import { loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
+import { getDiscussion, listDiscussions, readDiscussionMessages, readDiscussionSummaries } from './queries';
+import { loadDiscussionAttentionForAccountsInTx, loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
 import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -19,22 +21,30 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContention.testkit';
 import { executeDocReadV1 } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createEnvPatcher } from '@/testkit/env';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionTitleV1Schema, DiscussionProducerV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
 import { DocEditProposalDispositionV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { encodeDiscussionListCursorV1 } from './pagination';
-import { listDiscussionParticipants } from './accessService';
+import { listDiscussionParticipants, removeDiscussionGrant, setDiscussionGrant } from './accessService';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { admitDiscussionStoredMessage, DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionKnownAccountActorFactsInTx, loadDiscussionViewerFactsInTx } from './projection';
 import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, resolveDiscussionQuoteSourcesInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionResult } from './serviceTypes';
 import { observeDiscussionAttentionSql } from './discussionAttentionReadProfile.testkit';
+import { setDiscussionReadCursor } from './readState';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const body = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Message' }] } };
@@ -126,6 +136,95 @@ export function discussionReadCostContracts() {
         await db.sessionMessage.deleteMany({ where: { session: { accountId: { in: ids } } } });
         await db.session.deleteMany({ where: { accountId: { in: ids } } });
         await db.account.deleteMany({ where: { id: { in: ids } } });
+    });
+
+    it.each([2, 20])('reuses ordered direct grants for a signed list and Attention over %i Discussions', async count => {
+        const owner = await account(), teamOnly = await account();
+        const team = await db.team.create({ data: { name: 'Summary roster fixture' } });
+        try {
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: teamOnly.id, role: 'member', status: 'active' } });
+            const ids = await seedDiscussions(owner.id, count);
+            const expected = new Map<string, string[]>();
+            for (const discussionId of ids) {
+                const recipients = [await account(), await account()].map(row => row.id).sort();
+                await db.discussionGrant.createMany({ data: [
+                    ...[...recipients].reverse().map(accountId => ({ principalKind: 'account' as const,
+                        discussionId, accountId, createdByAccountId: owner.id, accessLevel: 'view' as const })),
+                    { principalKind: 'team', discussionId, teamId: team.id, createdByAccountId: owner.id, accessLevel: 'view' },
+                ] });
+                expected.set(discussionId, [owner.id, ...recipients]);
+            }
+            await db.discussionMessage.createMany({ data: ids.map(discussionId => ({ discussionId, seq: 1,
+                localId: randomUUID(), authorAccountId: null, requestEqualityEvidenceV1: evidence,
+                content: body, createdAt: new Date(1_000) })) });
+            await db.discussionReadState.createMany({ data: ids.map(discussionId => ({ discussionId, accountId: owner.id, lastReadSeq: 0 })) });
+            const input = { actorAccountId: owner.id, authentication, limit: count };
+            const list = await sqlProfile.measure(() => measure(() => listDiscussions(input)));
+            const attention = await sqlProfile.measure(() => measure(() => readDiscussionAttention(input)));
+            const listResult = list.result.result, attentionResult = attention.result.result;
+            if (!listResult.ok) throw new Error(listResult.error);
+            if (!attentionResult.ok) throw new Error(attentionResult.error);
+            for (const summaries of [listResult.value.discussions, attentionResult.value.discussions.map(row => row.discussion)]) {
+                expect(new Map(summaries.map(row => [row.id, row.participantAccounts?.map(actor => actor.accountId)]))).toEqual(expected);
+                expect(summaries.every(row => row.latestMessage.authorAccountId === null && row.latestMessage.accountActor === null)).toBe(true);
+            }
+            const counts = [list, attention].map(({ result, statements }) => ({
+                directGrantReads: result.reads.filter(({ model }) => model === 'discussionGrant').length,
+                selects: statements.filter(({ sql }) => /^\s*(SELECT|WITH)\b/i.test(sql)).length,
+                writes: statements.filter(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)).length,
+            }));
+            console.info('DISCUSSION_SUMMARY_GRANTS', JSON.stringify({ count, list: counts[0], attention: counts[1] }));
+            expect(counts.map(({ directGrantReads, writes }) => ({ directGrantReads, writes })))
+                .toEqual([{ directGrantReads: 0, writes: 0 }, { directGrantReads: 0, writes: 0 }]);
+        } finally {
+            await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
+    it('loads missing Task grant facts alongside complete ordinary facts and keeps exact refusals private', async () => {
+        const owner = await account(), recipient = await account(), outsider = await account();
+        const actor = { actorAccountId: owner.id, authentication };
+        const request = () => ({ creationLocalId: randomUUID(), titleContent: { t: 'plain' as const, v: { v: 1, title: 'Mixed summaries' } },
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] } });
+        const ordinary = await createDiscussion({ ...actor, request: request() });
+        const taskId = randomUUID();
+        await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { id: taskId, title: 'Owned task' } })) } });
+        const task = await createDiscussion({ ...actor, request: { ...request(), anchor: { kind: 'task',
+            entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) },
+        } } });
+        const foreign = await createDiscussion({ ...actor, actorAccountId: outsider.id, request: request() });
+        if (!ordinary.ok || !task.ok || !foreign.ok) throw new Error('Discussion fixture creation failed');
+        const ordinaryId = ordinary.value.discussion.id, taskDiscussionId = task.value.discussion.id, foreignId = foreign.value.discussion.id;
+        const principal = { kind: 'account' as const, accountId: recipient.id };
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        const mutation = { ...actor, discussionId: ordinaryId };
+        expect(await setDiscussionGrant({ ...mutation, request: { principal, accessLevel: 'view' } })).toMatchObject({
+            ok: true, value: { changed: true, grants: [expect.objectContaining({ principal, accessLevel: 'view' })] },
+        });
+        const capture = await sqlProfile.measure(() => measure(async () => {
+            const mixed = await readDiscussionSummaries({ ...actor, discussionIds: [ordinaryId, foreignId, taskDiscussionId] });
+            const reverse = await readDiscussionSummaries({ ...actor, discussionIds: [taskDiscussionId, foreignId, ordinaryId] });
+            return [mixed, reverse];
+        }));
+        for (const result of capture.result.result) {
+            if (!result.ok) throw new Error(result.error);
+            expect(new Map(result.value.discussions.map(row => [row.id, row.participantAccounts?.map(item => item.accountId)])))
+                .toEqual(new Map([[ordinaryId, [owner.id, recipient.id]], [taskDiscussionId, [owner.id]]]));
+            expect(result.value.refusals).toBeUndefined();
+        }
+        expect(await getDiscussion({ ...actor, discussionId: foreignId })).toEqual({ ok: false, error: 'discussion_not_found' });
+        expect(await getDiscussion({ ...actor, discussionId: taskDiscussionId })).toMatchObject({
+            ok: true, value: { discussion: { id: taskDiscussionId, participantAccounts: [expect.objectContaining({ accountId: owner.id })] } },
+        });
+        expect(await removeDiscussionGrant({ ...mutation, request: { principal } })).toMatchObject({ ok: true, value: { changed: true, grants: [] } });
+        expect(await getDiscussion({ ...actor, discussionId: ordinaryId })).toMatchObject({
+            ok: true, value: { discussion: { participantAccounts: [expect.objectContaining({ accountId: owner.id })] } },
+        });
+        const directGrantRows = capture.result.reads.filter(({ model }) => model === 'discussionGrant').map(({ rows }) => rows);
+        const writes = capture.statements.filter(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)).length;
+        console.info('DISCUSSION_SUMMARY_MISSING_GRANTS', JSON.stringify({ directGrantRows, writes }));
+        expect({ directGrantRows, writes }).toEqual({ directGrantRows: [0, 0], writes: 0 });
     });
 
     it('R3-02 transfers and admits only historical requester candidates', async () => {
@@ -244,7 +343,7 @@ export function discussionReadCostContracts() {
             { discussionId, accountId: revoked.id, lastReadSeq: 0 },
         ] });
         const discussions = await db.discussion.findMany({ where: { id: discussionId },
-            select: { id: true, anchorSessionId: true, lastMessageAt: true } });
+            select: { id: true, anchorSessionId: true, lastMessageAt: true, messageSeq: true } });
         const read = (accountIds: readonly string[]) => sqlProfile.measure(() => inReadSnapshot(tx =>
             loadFirstClassDiscussionAttentionForAccountsInTx(tx, { accountIds, discussions, authentication })));
         const one = await read([owner.id]);
@@ -260,6 +359,78 @@ export function discussionReadCostContracts() {
         const aggregates = { one: aggregateCount(one), several: aggregateCount(several) };
         console.info('DISCUSSION_MULTI_ACCOUNT_UNREAD', JSON.stringify(aggregates));
         expect(aggregates).toEqual({ one: 1, several: 1 });
+    });
+
+    it('skips unread SQL on caught-up Session pages and Account batches until a new message arrives', async () => {
+        const owner = await account(), peer = await account();
+        await makeShareEligibleForTest(owner.id, [peer.id]);
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: JSON.stringify({ t: 'plain', v: {} }),
+        } });
+        await db.accountSessionReadState.create({ data: {
+            accountId: owner.id, sessionId: session.id, lastViewedSessionSeq: 0,
+        } });
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Session attention' } },
+            anchor: { kind: 'session', sessionId: session.id },
+            participants: [{ kind: 'account', accountId: peer.id }],
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const markRead = async (actorAccountId: string, lastReadSeq: number) => {
+            expect(await setDiscussionReadCursor({ actorAccountId, authentication, discussionId, lastReadSeq }))
+                .toMatchObject({ ok: true, value: { lastReadSeq } });
+        };
+        await markRead(owner.id, created.value.firstMessage.seq);
+        await markRead(peer.id, created.value.firstMessage.seq);
+
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const aggregateCount = (statements: readonly { sql: string }[]) => statements.filter(({ sql }) =>
+                /COUNT\(\*\) AS ["`]unreadCount["`]/i.test(sql)).length;
+            const readSession = async () => {
+                const profile = await sqlProfile.measure(() => app.inject({
+                    method: 'GET', url: '/v2/sessions?limit=1', headers: { 'x-test-user-id': owner.id },
+                }));
+                expect(profile.result.statusCode).toBe(200);
+                const page = V2SessionListResponseSchema.parse(profile.result.json());
+                expect(page.sessions.map(row => row.id)).toEqual([session.id]);
+                return { attention: page.sessions[0]?.viewer?.attention, aggregates: aggregateCount(profile.statements) };
+            };
+            const readBatch = async () => {
+                const profile = await sqlProfile.measure(() => inReadSnapshot(tx =>
+                    loadDiscussionAttentionForAccountsInTx(tx, { accountIds: [owner.id, peer.id], sessionIds: [session.id] })));
+                return { attention: profile.result, aggregates: aggregateCount(profile.statements) };
+            };
+            const caughtUpSession = await readSession();
+            const caughtUpBatch = await readBatch();
+            expect(caughtUpSession.attention).toMatchObject({ needsAttention: false, reasons: [] });
+            for (const actor of [owner, peer]) {
+                expect(caughtUpBatch.attention.get(actor.id)?.get(session.id)).toMatchObject({
+                    unreadConversationCount: 0, unreadMentionCount: 0,
+                });
+            }
+
+            const posted = await postDiscussionMessage({ actorAccountId: peer.id, authentication, discussionId, request: {
+                localId: randomUUID(), content: body, mentionedAccountIds: [owner.id],
+            } });
+            if (!posted.ok) throw new Error(posted.error);
+            await markRead(peer.id, posted.value.message.seq);
+            const behindSession = await readSession();
+            const mixedBatch = await readBatch();
+            expect(behindSession.attention).toMatchObject({ needsAttention: true, reasons: ['mentioned', 'unread_discussion'] });
+            expect(mixedBatch.attention.get(owner.id)?.get(session.id)).toMatchObject({
+                unreadConversationCount: 1, unreadMentionCount: 1,
+            });
+            expect(mixedBatch.attention.get(peer.id)?.get(session.id)).toMatchObject({
+                unreadConversationCount: 0, unreadMentionCount: 0,
+            });
+            const aggregates = { caughtUpSession: caughtUpSession.aggregates, caughtUpBatch: caughtUpBatch.aggregates,
+                behindSession: behindSession.aggregates, mixedBatch: mixedBatch.aggregates };
+            console.info('SESSION_DISCUSSION_ATTENTION_SQL', JSON.stringify(aggregates));
+            expect(aggregates).toEqual({ caughtUpSession: 0, caughtUpBatch: 0, behindSession: 1, mixedBatch: 1 });
+        });
     });
 
     it.each(['R3-08', 'R3-15'] as const)('%s posts with an exact audience and no message refetch', async finding => {
@@ -459,7 +630,7 @@ export function discussionReadCostContracts() {
         // Counts bracket the public read, after fixture writes and before response assertions.
         const schemas = { producer: DiscussionProducerV1StoredSchema,
             envelope: createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema),
-            reply: DiscussionReplyTargetV1Schema, addressing: DiscussionMessageAddressingV1Schema,
+            reply: DiscussionReplyTargetV1Schema, addressing: StoredDiscussionMessageAddressingSchema,
             disposition: DocEditProposalDispositionV1Schema };
         const observations = Object.entries(schemas).map(([field, schema]) => ({ field,
             parse: vi.spyOn(schema, 'parse'), safeParse: vi.spyOn(schema, 'safeParse') }));
@@ -1244,6 +1415,100 @@ export function discussionReadCostContracts() {
         expect(quoteAncestryWaveStats.maxInFlight).toBe(1);
     });
 
+    it.each(['anchor kind', 'Session ID'] as const)('reads archived presence without title content for %s', async selector => {
+        const owner = await account();
+        const viewer = await account();
+        const team = await db.team.create({ data: { name: 'Archived Discussion audience' } });
+        const featureEnv = createEnvPatcher([
+            'HAPPIER_FEATURE_SESSIONS__ENABLED', 'HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED', 'HAPPIER_FEATURE_TEAMS__ENABLED',
+        ]);
+        featureEnv.setMany({
+            HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        });
+        const app = createAuthenticatedTestApp();
+        try {
+            registerDiscussionRoutes(app);
+            await makeShareEligibleForTest(owner.id, viewer.id);
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: viewer.id, role: 'member' },
+            ] });
+            const newSession = () => db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            } });
+            const session = await newSession();
+            const matchingAnchor = { kind: 'session' as const, sessionId: session.id };
+            const actor = { actorAccountId: owner.id, authentication };
+            const titleContent = { t: 'plain' as const, v: { v: 1 as const, title: 'Archived discussion' } };
+            const directPrincipal = { kind: 'account', accountId: viewer.id } as const;
+            const create = async (principal: typeof directPrincipal | { kind: 'team'; teamId: string }, anchor?: DiscussionAnchorV1) => {
+                const result = await createDiscussion({ ...actor, request: {
+                    creationLocalId: randomUUID(), anchor, titleContent,
+                    firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+                } });
+                if (!result.ok) throw new Error(result.error);
+                const discussionId = result.value.discussion.id;
+                const grant = await setDiscussionGrant({ ...actor, discussionId, request: { principal, accessLevel: 'view' } });
+                expect(grant).toMatchObject({ ok: true, value: { changed: true } });
+                return discussionId;
+            };
+            const archive = async (discussionId: string) => {
+                const result = await archiveDiscussion({ ...actor, discussionId });
+                expect(result).toMatchObject({ ok: true, value: { discussion: { id: discussionId, archivedAt: expect.any(Number) } } });
+            };
+
+            const visible = await create(directPrincipal, matchingAnchor);
+            await archive(await create({ kind: 'team', teamId: team.id }, matchingAnchor));
+            await archive(await create(directPrincipal, selector === 'anchor kind' ? undefined : {
+                kind: 'session', sessionId: (await newSession()).id,
+            }));
+            // Without the required authentication evidence, the Team grant cannot establish archived presence.
+            const accepted = [{ kind: 'home_method', methodId: 'key_challenge' }];
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted } } });
+
+            const filter = selector === 'anchor kind' ? { anchorKinds: 'session' } : { anchorSessionId: session.id };
+            const read = async ({ presence, state }: { presence?: boolean; state?: 'archived' } = {}) => {
+                const { result, statements } = await sqlProfile.measure(() => app.inject({
+                    method: 'GET', url: DISCUSSION_HTTP_PATHS_V1.collection, query: { ...filter, ...(state ? { state } : {}) },
+                    headers: {
+                        'x-test-user-id': viewer.id,
+                        ...(presence ? { accept: DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 } : {}),
+                    },
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                const titleStatements = statements.filter(({ sql }) => /["`]titleContent["`]/.test(sql));
+                return {
+                    page: DiscussionListResponseV1Schema.parse(result.json()),
+                    statements: statements.length,
+                    titleReads: titleStatements.length,
+                    titleRows: titleStatements.reduce((count, { rows }) => count + rows, 0),
+                };
+            };
+            const active = await read();
+            const excluded = await read({ presence: true });
+            expect(active.page).toMatchObject({ discussions: [{ id: visible, titleContent }], nextCursor: null });
+            expect(excluded.page).toEqual({ ...active.page, hasArchived: false });
+
+            await archive(visible);
+            const present = await read({ presence: true });
+            expect(present.page).toEqual({ discussions: [], nextCursor: null, hasArchived: true });
+            const archived = await read({ state: 'archived' });
+            expect(archived.page).toMatchObject({ discussions: [{ id: visible, titleContent }], nextCursor: null });
+
+            const costs = ({ statements, titleReads, titleRows }: typeof active) => ({ statements, titleReads, titleRows });
+            console.info('DISCUSSION_ARCHIVED_PRESENCE_COST', JSON.stringify({ selector, active: costs(active),
+                excluded: costs(excluded), present: costs(present), archived: costs(archived) }));
+            expect(active).toMatchObject({ titleReads: 1, titleRows: 1 });
+            expect(archived.titleRows).toBeGreaterThanOrEqual(1);
+            expect(excluded).toMatchObject({ titleReads: active.titleReads, titleRows: active.titleRows });
+            expect(present).toMatchObject({ titleReads: 0, titleRows: 0 });
+        } finally {
+            featureEnv.restore();
+            await app.close();
+            await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
     it('keeps My work candidate windows and round trips bounded as non-My-work Discussions grow', async () => {
         const owner = await account();
         const viewer = await account();
@@ -1356,4 +1621,30 @@ export function discussionReadCostContracts() {
             await db.team.delete({ where: { id: team.id } });
         }
     }, 120_000);
+
+    it('skips unread aggregate SQL for caught-up discussions on listDiscussions', async () => {
+        const owner = await account();
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Caught up' } },
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await db.discussionReadState.upsert({
+            where: { discussionId_accountId: { discussionId, accountId: owner.id } },
+            create: { discussionId, accountId: owner.id, lastReadSeq: 1 },
+            update: { lastReadSeq: 1 },
+        });
+
+        const measured = await sqlProfile.measure(() => listDiscussions({
+            actorAccountId: owner.id, authentication, state: 'active', limit: 10,
+        }));
+        expect(measured.result.ok).toBe(true);
+        if (!measured.result.ok) return;
+        expect(measured.result.value.discussions).toHaveLength(1);
+        expect(measured.result.value.discussions[0]).toMatchObject({ id: discussionId, unreadCount: 0, unreadMentionCount: 0 });
+        const unreadAggregates = measured.statements.filter(({ sql }) =>
+            /COUNT\(/i.test(sql) && /["`]DiscussionMessage["`]/i.test(sql)).length;
+        expect(unreadAggregates).toBe(0);
+    });
 }

@@ -6,11 +6,8 @@ import {
     type Adapter, type Container, type Grant, type Inspection, type Media, type Transport,
 } from './contract.js';
 
-export const INSTAGRAM_GRAPH = 'https://graph.instagram.com';
-export const FACEBOOK_GRAPH = 'https://graph.facebook.com';
-export const FACEBOOK_VIDEO = 'https://graph-video.facebook.com';
-export const THREADS_GRAPH = 'https://graph.threads.net';
-export const META_GRAPH_VERSION = '/v24.0';
+import { FACEBOOK_GRAPH, FACEBOOK_VIDEO, INSTAGRAM_GRAPH, META_GRAPH_VERSION, THREADS_GRAPH } from './metaGraph.js';
+
 const containerLifetime = 24 * 60 * 60 * 1000;
 const MAX_CAROUSEL_CONCURRENCY = 6;
 

@@ -8,7 +8,6 @@ import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema, read
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { DEFAULT_BUILT_IN_BACKEND_PROFILES, getBuiltInBackendProfile } from '@happier-dev/protocol/profiles/builtInBackendProfiles';
 import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
-import { readSkillLibraryCatalog } from '@happier-dev/protocol/prompts/library/skills/readSkillLibraryCatalog';
 import type { readAccountPluginSkills } from '@/prompts/skills/library/readAccountPluginSkills';
 import { createProfileOperations, setBuiltinProfileEnabledPreferenceV1, setProfileFavoritePreferenceV1,
   type ProfileOperationResult, type ProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
@@ -214,16 +213,14 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         const addressed = await (await resolveStore()).readProfile(id);
         return addressed ?? (await resolveOperations()).read({ id });
       },
-      readSkillLibrary: async signal => {
+      createTeam: async (input, actionContext) => {
         assertCurrent();
-        const [{ readAccountPluginSkills }, { createCredentialedAccountArtifactStore }, { getActiveAccountSettingsSnapshot }] = await Promise.all([import("@/prompts/skills/library/readAccountPluginSkills"), import("@/api/artifacts/accountArtifactStore"), import("@/settings/accountSettings/activeAccountSettingsSnapshot")]);
-        const items = await readSkillLibraryCatalog({ ...createCredentialedAccountArtifactStore(params.credentials),
-          readPluginSkills: (readSignal, skillIds) => readAccountPluginSkills({ credentials: params.credentials,
-            serverHttpBaseUrl: params.serverHttpBaseUrl, signal: readSignal, skillIds, isCurrent, availableOnly: true,
-            settings: (params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.settings,
-          }) }, signal);
-        assertCurrent();
-        return items;
+        const [{ createCredentialedAccountArtifactStore }, { createTeamLaunchProfileV1 }] = await Promise.all([
+          import('@/api/artifacts/accountArtifactStore'), import('@happier-dev/protocol/launchProfiles/publishLaunchProfile')]);
+        return createTeamLaunchProfileV1(input, { context: actionContext, create: async artifact => {
+          assertCurrent();
+          return createCredentialedAccountArtifactStore(params.credentials).create(artifact);
+        } });
       },
       favorite: async ({ id, favorite }) => {
         assertCurrent();

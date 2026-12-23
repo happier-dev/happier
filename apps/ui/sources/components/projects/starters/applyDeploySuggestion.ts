@@ -34,6 +34,7 @@ export async function openStarterBuildSession(
     if (!origin || !lifetime.isCurrent()) return false;
     const focused = await openProject(workspace.workspaceId, {
         workspaceAddress: workspace, activeRootPath: handoff.directory,
+        accepted: { lifetime, isCurrent: lifetime.isCurrent },
     });
     if (!focused) return false;
     const name = sessionName.trim();

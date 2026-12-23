@@ -29,6 +29,155 @@ afterAll(restoreActionExecutorLoader);
 afterEach(async () => { vi.useRealTimers(); standardCleanup(); await account.reset(); rpc.reset(); });
 
 describe('Provider usage presentation demand', () => {
+    it('acquires shared Account usage and observes a fresh external catalog with no Machines', async () => {
+        const { prepareAuthenticationInventory } = await import('@/dev/testkit/fixtures/connectedAccountAuthentication');
+        const { installBundledPluginUiDeclarationsForTests, installBundledPluginUiArtifactsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const { reconcileProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableActivation');
+        const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
+        const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/deepseek/src/manifest');
+        const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+        const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const { useProviderConnectionUsageForSource } = await import('./useProviderConnectionUsageForSource');
+        const { useProviderConnectionModels } = await import('./useProviderConnectionModels');
+        const { mutateProviderConnection } = await import('@/providers/actions/client');
+        const { buildProviderConnectionEnableMutation } = await import('@/providers/connection/enableMutation');
+        const resourceId = 'deepseek-usage-fixture';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const contributionKey = 'happier.provider.deepseek/deepseek';
+        const value = 'synthetic-selected-deepseek-token';
+        const content = { v: 1, name: 'DeepSeek fixture', kind: 'apiKey', value } as const;
+        const entry = { ref, source: 'shared_resource', relationship: 'owner', name: content.name, kind: content.kind,
+            revision: 1, materialStatus: 'ready', encryptionMode: 'plain', capabilities: {
+                use: true, rename: true, rotate: true, manageAccess: true, delete: true,
+            } };
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: 'pc_deepseek', source: { kind: 'contribution', contributionKey }, role: 'named',
+                displayName: 'DeepSeek', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            secretBindingsByConnectionId: { pc_deepseek: { account: { apiKey: ref } } },
+        });
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const features = createRootLayoutFeaturesResponse({ features: {
+            providers: { enabled: true },
+            plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } },
+        } });
+        const materialSelections: string[] = [];
+        const { serverId } = await account.restore({ catalog, machines: [], features,
+            waivedActions: ['providers.connections.enabled.set', 'providers.usage.refresh',
+                'providers.models.list', 'providers.models.refresh'], httpAnswers: {
+            'GET /v1/account/saved-secrets/resources': { body: { resources: [entry] } },
+            'GET /v1/account/saved-secrets/resources/materials': { select: (_input, request) => {
+                const selected = new URL(request.url).searchParams.get('resourceId');
+                if (selected !== resourceId) throw new Error('Expected only the selected DeepSeek secret');
+                materialSelections.push(selected);
+                return { body: { resources: [{ resourceId, entry, encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }) }] } };
+            } },
+        } });
+        expect(await mutateProviderConnection({ serverId, request: buildProviderConnectionEnableMutation({
+            connectionId: 'pc_deepseek', enabled: true, access: 'account',
+        }) })).toMatchObject({ status: 'success' });
+        let balance = '2.25';
+        const authorizations: (string | null)[] = [];
+        const modelAuthorizations: (string | null)[] = [];
+        const discoveredModel = 'deepseek-fixture-model';
+        const removeFetchOverlay = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== 'https://api.deepseek.com') return next(input, init);
+            if (url.pathname === '/models') {
+                modelAuthorizations.push(new Headers(init?.headers).get('authorization'));
+                return Response.json({ object: 'list', data: [{ id: discoveredModel, object: 'model', context_window: 64000 }] });
+            }
+            expect(url.pathname).toBe('/user/balance');
+            authorizations.push(new Headers(init?.headers).get('authorization'));
+            return Response.json({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: balance }] });
+        });
+        const target = { artifactId: 'provider-parsers', exportName: 'activate' };
+        const packaged = {
+            artifacts: [] as Parameters<typeof installBundledPluginUiArtifactsForTests>[0][number][],
+            declarations: [] as Parameters<typeof installBundledPluginUiDeclarationsForTests>[0][number][],
+            files: new Map<number, Uint8Array>(), reads: 0,
+        };
+        await prepareAuthenticationInventory(packaged, { manifest: PLUGIN_MANIFEST, target,
+            packageName: '@happier-dev/plugins-deepseek', projectPath: 'packages/plugins/deepseek',
+            entryPath: 'packages/plugins/deepseek/src/accountProviderParsers.ts' });
+        const restoreDeclarations = installBundledPluginUiDeclarationsForTests(packaged.declarations);
+        const restoreArtifacts = installBundledPluginUiArtifactsForTests(packaged.artifacts);
+        // Only Expo's asset boundary is simulated. The App reads the real compiled file set.
+        const [{ Asset }, { File }] = await Promise.all([import('expo-asset'), import('expo-file-system')]);
+        const uriFor = (id: number) => `file:///provider-usage-deepseek-${id}.js`;
+        const files = [...packaged.files].map(([id, bytes]) => {
+            const file = new File(uriFor(id));
+            file.writeSync(bytes);
+            return file;
+        });
+        const fromModule = Asset.fromModule;
+        const assets = vi.spyOn(Asset, 'fromModule').mockImplementation(id => {
+            if (typeof id !== 'number' || !packaged.files.has(id)) return fromModule(id);
+            const uri = uriFor(id);
+            const asset = Asset.fromURI(uri);
+            asset.localUri = uri;
+            asset.downloaded = true;
+            return asset;
+        });
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Missing fixture Account lifetime');
+            replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope,
+                snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+            const reader = readPluginAccountAvailability(accountLifetime.scope);
+            expect(await reader.ensureCurrentAccountExecution(PLUGIN_MANIFEST.id)).toMatchObject({ kind: 'available' });
+            const projection = reader.readAccountUiProjection();
+            if (!projection?.accountProviderParsersById?.[contributionKey]) throw new Error('DeepSeek Account parser declaration was unavailable');
+            await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection },
+                reader, accountLifetime, platform: 'web', loaderBackend: createPluginUiCommonJsLoaderBackend() });
+            const input = { serverId, machineId: null, connectionId: 'pc_deepseek', active: true };
+            const hook = await renderHook(() => ({
+                detail: useProviderConnectionUsageForSource(input),
+                picker: useProviderConnectionUsageForSource(input),
+            }));
+            const amount = (consumer: ReturnType<typeof useProviderConnectionUsageForSource>) =>
+                consumer.view?.snapshotsBySourceId.balance?.meters.find(meter => meter.meterId === 'balance-USD')?.remaining;
+            await waitForHomeGovernance(() => expect(hook.getCurrent().detail.supported).toBe(true));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().detail.refresh).toEqual(expect.any(Function)));
+            await waitForHomeGovernance(() => {
+                const { detail, picker } = hook.getCurrent();
+                const result = detail.view?.result;
+                expect({ failed: detail.failed, result: result?.status, sources: result?.status === 'success'
+                    ? result.sources.map(source => source.status === 'error' ? source.error.code : source.status) : [],
+                    materialSelections, vendorReads: authorizations.length, amounts: [amount(detail), amount(picker)] }).toEqual({
+                    failed: false, result: 'success', sources: ['ok'], materialSelections: [resourceId],
+                    vendorReads: 1, amounts: [2.25, 2.25],
+                });
+            });
+            expect(authorizations).toEqual([`Bearer ${value}`]);
+            balance = '4.50';
+            await act(async () => { await hook.getCurrent().detail.refresh?.(); });
+            await waitForHomeGovernance(() => expect([amount(hook.getCurrent().detail), amount(hook.getCurrent().picker)]).toEqual([4.50, 4.50]));
+            expect(authorizations).toEqual([`Bearer ${value}`, `Bearer ${value}`]);
+            const models = await renderHook(() => useProviderConnectionModels({ ...input, enabled: true }));
+            await waitForHomeGovernance(() => expect(models.getCurrent().loading).toBe(false));
+            await act(async () => { await models.getCurrent().forceRefresh(); });
+            expect(models.getCurrent().models).toContainEqual(expect.objectContaining({
+                id: discoveredModel, descriptor: expect.objectContaining({ contextWindowTokens: 64000 }),
+            }));
+            expect(modelAuthorizations).toEqual([`Bearer ${value}`]);
+            expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH)).toEqual([]);
+            expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toEqual([]);
+        } finally {
+            removeFetchOverlay();
+            await getInstalledPluginUiClientExecutableComposition().invalidatePlugin(PLUGIN_MANIFEST.id);
+            assets.mockRestore();
+            for (const file of files) file.delete();
+            restoreArtifacts();
+            restoreDeclarations();
+        }
+    });
+
     it.each(['Pro', 'Enterprise'] as const)('shows each available Gateway credit meter once for the selected %s Account', async planLabel => {
         const { serverId } = await account.restore({ waivedActions: ['providers.usage.refresh'] });
         installProviderSettingsRpcBoundary(rpc);
@@ -106,7 +255,9 @@ describe('Provider usage presentation demand', () => {
         const contributionKey = 'happier.provider.vercel-ai-gateway/vercel-ai-gateway';
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway',
-                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
+                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+                endpointOverridesByMachineId: { 'machine-a': [{ endpointTemplateId: 'vercel-chat',
+                    publicHeaders: { 'x-fixture-machine': 'machine-a' } }] } }] });
         const { serverId } = await account.restore({ catalog, waivedActions: ['providers.usage.refresh'] });
         installProviderSettingsRpcBoundary(rpc);
         const { ProviderConnectionUsageSection } = await import('@/components/settings/providers/ProviderConnectionUsageSection');
@@ -131,7 +282,7 @@ describe('Provider usage presentation demand', () => {
         }
         const page = (active: boolean, expanded = false) => React.createElement(React.Fragment, null,
             React.createElement(ProviderConnectionUsageSection, { serverId, scope: { serverId, accountId: 'account-a' },
-                machineId: 'machine-a', connectionId: 'pc_a', ...providerConnectionUsageAuthority({
+                connectionId: 'pc_a', ...providerConnectionUsageAuthority({
                     sources: displayedDeclaration!.definition.usageSources!, declaration: displayedDeclaration,
                     connection: { ...catalog.connections[0]!, revision: connectionRevision }, machineId: 'machine-a' }),
                 providerName: 'Gateway', sources: declaration!.definition.usageSources!, active,
@@ -182,7 +333,9 @@ describe('Provider usage presentation demand', () => {
         const contributionKey = 'happier.provider.vercel-ai-gateway/vercel-ai-gateway';
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway',
-                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
+                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+                endpointOverridesByMachineId: { 'machine-a': [{ endpointTemplateId: 'vercel-chat',
+                    publicHeaders: { 'x-fixture-machine': 'machine-a' } }] } }] });
         const { serverId } = await account.restore({ catalog, waivedActions: ['providers.usage.refresh'] });
         installProviderSettingsRpcBoundary(rpc);
         const { useProviderConnectionUsage, providerConnectionUsageAuthority } = await import('./useProviderConnectionUsage');
@@ -211,7 +364,7 @@ describe('Provider usage presentation demand', () => {
         rpc.intercept(method, () => new Promise(resolve => { finishes.push(resolve); }));
         const hook = await renderHook((authority: IdentityInput) => {
             const client = useProviderActionClient(serverId);
-            return useProviderConnectionUsage({ scope, connectionId: 'pc_a', machineId: 'machine-a',
+            return useProviderConnectionUsage({ scope, connectionId: 'pc_a',
                 ...providerConnectionUsageAuthority(authority), active: client.ready,
                 invoke: (request, options) => {
                     signals.push(options.signal);
@@ -264,7 +417,9 @@ describe('Provider usage presentation demand', () => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: ['pc_a', 'pc_b'].map(id => ({ v: 1, id, source: { kind: 'contribution',
                 contributionKey: 'happier.provider.vercel-ai-gateway/vercel-ai-gateway' }, role: 'named', displayName: id,
-                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 })) });
+                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+                endpointOverridesByMachineId: { 'machine-a': [{ endpointTemplateId: 'vercel-chat',
+                    publicHeaders: { 'x-fixture-machine': 'machine-a' } }] } })) });
         const { serverId } = await account.restore({ catalog, waivedActions: ['providers.usage.refresh'] });
         installProviderSettingsRpcBoundary(rpc);
         const { useProviderConnectionUsageForSource } = await import('./useProviderConnectionUsageForSource');

@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -167,6 +167,66 @@ describe('scoped bundled publication', () => {
       if (!published.ok) throw new Error(JSON.stringify(published.diagnostics));
       expect(published.manifest.contributes.accountCollections).toMatchObject([collection]);
       await check();
+    } finally { fixture.cleanup(); }
+  });
+
+  it('distinguishes narrowing and optional fields at the collection version in a large approved publication baseline', async () => {
+    const fixture = await createScopedPublicationFixture();
+    try {
+      unlinkSync(fixture.uiPath);
+      const sourcePath = join(fixture.repoRoot, 'packages/plugins/inspector/src/manifest.ts');
+      const assetPath = join(fixture.happyCliDir, 'assets/bundled-plugin-manifests/inspector.json');
+      const source = readFileSync(sourcePath, 'utf8');
+      const options = parseGeneratorCliArgs(['--root', fixture.repoRoot, '--workspace', 'plugins-inspector', '--mode', 'write']);
+      const publish = (publishedManifestBaseline?: { repositoryDir: string; revision: string }) =>
+        withWorkspaceBundleLock(lease => publishBundledPluginEntries({ ...options, publishedManifestBaseline }, lease),
+          { lockPath: join(fixture.repoRoot, 'publication.lock') });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.repoRoot, encoding: 'utf8' }).trim();
+
+      async function generateVersionOne(maxLength: number, description: string, withGoal = false) {
+        const definition = defineAccountCollection({
+          id: 'marks', schemaVersion: 1, rowIdField: 'id', serverReadable: ['id'], indexes: [],
+          identityFields: [],
+          schema: {
+            type: 'object', required: ['id'], additionalProperties: false,
+            properties: {
+              id: { type: 'string', maxLength },
+              ...(withGoal ? { goal: { type: 'string', maxLength: 64 } } : {}),
+            },
+          },
+        });
+        const collection = projectPluginAccountCollectionDeclaration(definition.id, definition);
+        writeFileSync(sourcePath, source
+          .replace('"description":"inspector description"', () => `"description":${JSON.stringify(description)}`)
+          .replace('"contributes":{', `"contributes":{"accountCollections":[${JSON.stringify(collection)}],`));
+        await publish();
+        return [readFileSync(sourcePath), readFileSync(assetPath)] as const;
+      }
+
+      // Reproduce a declaration whose UTF-8 bytes exceed Git's default child-process output buffer.
+      const approved = await generateVersionOne(64, 'é'.repeat(550_000));
+      expect(approved[1].byteLength).toBeGreaterThan(1024 * 1024);
+      const narrower = await generateVersionOne(32, 'inspector description');
+      const wider = await generateVersionOne(64, 'inspector description', true);
+      git('init', '-q');
+      const commit = (sourceBytes: Buffer, manifestBytes: Buffer, message: string) => {
+        writeFileSync(sourcePath, sourceBytes);
+        writeFileSync(assetPath, manifestBytes);
+        git('add', '--', sourcePath, assetPath);
+        git('-c', 'user.name=Publication fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+        return git('rev-parse', 'HEAD');
+      };
+      const revision = commit(...approved, 'approved version one');
+      const baseline = { repositoryDir: fixture.repoRoot, revision };
+      commit(...narrower, 'narrowed version one');
+      await expect(publish(baseline))
+        .rejects.toThrow(/'marks' at its published schemaVersion 1.*Bump its schemaVersion/u);
+
+      commit(...wider, 'widened version one');
+      await expect(publish(baseline)).resolves.toMatchObject({
+        publishedPackageNames: ['@happier-dev/plugins-inspector'],
+        failures: [],
+      });
     } finally { fixture.cleanup(); }
   });
 

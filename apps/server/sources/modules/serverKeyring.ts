@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { parseBooleanEnv } from '@/config/env';
 
 export type ServerKey = Readonly<{ id: string; secret: string }>;
 export type ServerKeyring = Readonly<{ active: ServerKey; previous: readonly ServerKey[] }>;
@@ -58,12 +59,20 @@ export function readServerKeyrings(
     env: NodeJS.ProcessEnv,
     legacySecret = readLegacyServerMasterSecret(env) ?? '',
     storageOverride?: ServerKeyring,
-): Readonly<{ signing: ServerKeyring | undefined; storage: ServerKeyring | undefined }> {
+): Readonly<{
+    signing: ServerKeyring | undefined;
+    storage: ServerKeyring | undefined;
+    acceptLegacyAccountTokens: boolean;
+}> {
     const signing = readServerKeyring(env.HAPPIER_SERVER_AUTH_KEYRING);
     const storage = storageOverride === undefined
         ? readServerKeyring(env.HAPPIER_SERVER_STORAGE_KEYRING) : parseServerKeyring(storageOverride);
     assertIndependentServerKeyrings(signing, storage, legacySecret);
-    return { signing, storage };
+    const retireLegacyAccountTokens = parseBooleanEnv(env.HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS, false);
+    if (retireLegacyAccountTokens && !signing) {
+        throw new Error('HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS requires HAPPIER_SERVER_AUTH_KEYRING');
+    }
+    return { signing, storage, acceptLegacyAccountTokens: !retireLegacyAccountTokens };
 }
 
 /** Reuse the derived keys while a process's configured signing keyring is unchanged. */

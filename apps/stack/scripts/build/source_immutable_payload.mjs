@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
-import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rmdir, symlink, unlink } from 'node:fs/promises';
+import { constants, createReadStream, linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rmdir, symlink, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 async function statIfPresent(path) {
@@ -89,7 +89,12 @@ export async function cloneTree(from, to, roots = { base: from, clone: to }, don
         subdirs.push([source, target, donor && join(donor, entry.name)]);
       } else {
         if (donor && info.isFile() && linkMatchingRevisionFile(join(donor, entry.name), source, target)) return;
-        await link(source, target);
+        try {
+          await link(source, target);
+        } catch (error) {
+          if (error.code !== 'EMLINK' || !info.isFile()) throw error;
+          await copyFile(source, target, constants.COPYFILE_EXCL);
+        }
       }
     });
   }

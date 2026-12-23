@@ -635,7 +635,7 @@ describe('signed Project clean preparation', () => {
       attribution: { serverId: fixture.serverId, accountId: person, machineId: fixture.sourceRef.machineId,
         installationId: 'parent-installation' }, isCurrent: async () => sessionCustodyLive,
       // The bootstrap's own capture facet: the real requester Account admission over the root.
-      projectHandoffCaptureAccountContext: async (authorization: typeof admittedRoot) => await admitRequesterAccountActionContext({
+      projectRetainedActionAccountContext: async (authorization: typeof admittedRoot) => await admitRequesterAccountActionContext({
         authorization, credentials: requesterCredentials, serverId: fixture.serverId, serverIdentityId: fixture.serverId,
         serverHttpBaseUrl: 'https://bind-child-home.invalid', isCurrent: async () => sessionCustodyLive,
         isRetainedCustodyCurrent: async () => sessionCustodyLive }),

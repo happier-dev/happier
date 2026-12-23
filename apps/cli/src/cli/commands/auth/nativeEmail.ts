@@ -26,12 +26,13 @@ import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type S
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
+import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -45,9 +46,12 @@ import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/json
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
+import { isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
+import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
 
 class NativeEmailCommandError extends Error {
@@ -57,12 +61,15 @@ class NativeEmailCommandError extends Error {
   ) {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it and try again.',
+      [OLDER_HOME_CODE]: OLDER_HOME_MESSAGE,
+      home_not_selected: 'No Home is selected. Run happier server set --server-url <address> first.',
+      home_unreachable: 'Can\u2019t reach the selected Home. Check its address and your connection, then try again.',
       not_authenticated: 'Run happier auth login for the selected Home first.',
       present_user_required:
         'Use the selected Home\u2019s stored interactive login. API tokens cannot change email or passwords.',
       invalid_arguments: NATIVE_EMAIL_USAGE,
       authentication_failed: 'Sign-in failed. Check your sign-in details and the selected Home, then try again.',
-      'home-address-mismatch': 'The sign-in challenge names a different Home address. Select the canonical Home with --server-url and use --local-server-url for a local endpoint.',
+      'home-address-mismatch': 'This Home gives a different address as its own. If you reach it over https or on this computer (localhost), run happier auth login instead. Otherwise repeat this command with --server-url <the Home\u2019s own address> --local-server-url <the address you use> --persist.',
       'home-identity-mismatch': 'The sign-in challenge belongs to a different Home identity. Check the selected Home before trying again.',
       cancelled: 'The email operation was cancelled before any change began.',
       'account-disabled': 'This Account is disabled. Contact a Home administrator.',
@@ -110,7 +117,7 @@ function throwAccountSecurityResponseFailure(data: unknown, fallback = 'authenti
 }
 
 function projectNativeCommandFailure(error: unknown, fallback: string): Readonly<{ code: string; message: string }> {
-  if (error instanceof NativeEmailCommandError) return { code: error.code, message: error.message };
+  if (error instanceof NativeEmailCommandError || isMachineSignInRefusedError(error)) return { code: error.code, message: error.message };
   if (
     (error instanceof Error && error.name === 'AbortError')
     || (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ERR_CANCELED')
@@ -118,6 +125,27 @@ function projectNativeCommandFailure(error: unknown, fallback: string): Readonly
     return { code: 'cancelled', message: 'The operation was cancelled before a local result was accepted.' };
   }
   return { code: fallback, message: fallback === 'authentication_failed' ? 'Authentication failed.' : 'The operation failed.' };
+}
+
+type ProvisionFinishingPhase = 'machine_registration' | 'credential_persistence';
+
+/** The Home already holds the Account, so the person signs in instead of creating it again. */
+function projectFailureAfterProvision(error: unknown, phase: ProvisionFinishingPhase, mode: 'plain' | 'e2ee') {
+  const diagnostic = projectSafeAuthError(error);
+  const code = projectNativeCommandFailure(error, '').code || String(diagnostic.code ?? `${phase}_failed`);
+  const reason = [code, ...(diagnostic.serverCode ? [diagnostic.serverCode] : []), ...(diagnostic.status ? [`HTTP ${diagnostic.status}`] : [])].join(', ');
+  const step = phase === 'machine_registration' ? 'this computer could not be registered' : 'the sign-in could not be finished on this computer';
+  return {
+    code,
+    message: `The Account was created, but ${step} (${reason}). `
+      + 'Do not create it again. Sign in with the same email and password, and the same --server option if you used one: happier auth login --email <email>'
+      // The recovery secret left this process only inside the envelope that the password opens.
+      + (mode === 'e2ee' ? '. Keep that password: until you have signed in, nothing else opens this Account.' : ''),
+    phase,
+    accountCreated: true,
+    ...(diagnostic.status ? { status: diagnostic.status } : {}),
+    ...(diagnostic.serverCode ? { serverCode: diagnostic.serverCode } : {}),
+  };
 }
 
 type CapturedNativeAttempt = Readonly<{
@@ -167,6 +195,12 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
   }
 }
 
+/** Signing in here is the person's choice of Home for this address, including a reinstalled one. */
+async function saveSignedInHome(home: CapturedNativeAttempt): Promise<void> {
+  await saveHttpHomeIdentityId({ serverId: home.serverId, serverUrl: home.serverApiUrl,
+    homeServerIdentityId: home.serverIdentityId, replace: true });
+}
+
 async function captureNativeAttempt(args: readonly string[], email: string): Promise<CapturedNativeAttempt> {
   const normalized = normalizeVerifiedEmail(email);
   if (!normalized) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
@@ -176,7 +210,9 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
   const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverApiUrl });
   const serverIdentityId =
     snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '' : '';
-  if (!serverIdentityId) throw new NativeEmailCommandError('unsupported');
+  if (!serverIdentityId) throw new NativeEmailCommandError(readMissingHomeIdentityCause(serverUrl, snapshot));
+  if (isOlderHome(snapshot)) throw new NativeEmailCommandError(OLDER_HOME_CODE);
+  acceptSignInHome(serverApiUrl);
   const invitationToken = readFlagValue(args, '--invitation-token');
   return {
     serverId,
@@ -343,7 +379,7 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
     serverApiUrl: input.captured.serverApiUrl,
     ...(input.signal ? { signal: input.signal } : {}),
   });
-  if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
+  if (issued.status < 200 || issued.status >= 300) throwNativeResponseFailure(issued.data, 'challenge_unavailable', issued.status);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
   assertStillCaptured(input.captured);
   return challenge;
@@ -402,40 +438,59 @@ export async function handleAuthEmailNativeCommand(args: string[], signal?: Abor
     console.log(NATIVE_EMAIL_USAGE);
     return;
   }
+  const commandArgs = args.slice(1);
+  const readSignInArgs = () => expandAuthSecretsFromStdin(commandArgs);
   // Exhaustive dispatch by action ID. email_password never falls through to
   // mTLS or OAuth; unknown variants fail with a typed no-effect result.
   switch (subcommand) {
     case 'login':
-      await handleNativeLogin(args.slice(1), signal);
+      await handleNativeLogin(await readSignInArgs(), signal);
       return;
     case 'provision':
-      await handleNativeProvision(args.slice(1), signal);
+      await handleNativeProvision(await readSignInArgs(), signal);
       return;
     case 'connect':
-      await handleNativeConnect(args.slice(1), signal);
+      await handleNativeConnect(commandArgs, signal);
       return;
     case 'verify-request':
-      await handleVerifyRequest(args.slice(1), signal);
+      await handleVerifyRequest(await readSignInArgs(), signal);
       return;
     case 'reset-request':
-      await handleResetRequest(args.slice(1), signal);
+      await handleResetRequest(await readSignInArgs(), signal);
       return;
     case 'reset-submit':
-      await handleResetSubmit(args.slice(1), signal);
+      await handleResetSubmit(await readSignInArgs(), signal);
       return;
     case 'recovery-key':
-      await handleRecoveryKey(args.slice(1), signal);
+      await handleRecoveryKey(await readSignInArgs(), signal);
       return;
     case 'change-complete':
-      await handleEmailChangeComplete(args.slice(1), signal);
+      await handleEmailChangeComplete(commandArgs, signal);
       return;
     case 'change-request':
-      await (await import('./accountSecurity.js')).handleAuthEmailCommand(['change-request', ...args.slice(1)], signal);
+      await (await import('./accountSecurity.js')).handleAuthEmailCommand(args, signal);
       return;
     default:
       console.error(NATIVE_EMAIL_USAGE);
       process.exitCode = 1;
   }
+}
+
+/** Ends a new sign-in that nothing on this computer uses. False when the Home didn't confirm it. */
+async function signOutUnusedSignIn(serverApiUrl: string, token: string): Promise<boolean> {
+  return await runWithServerHttpBaseUrl(serverApiUrl, () =>
+    confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs))).catch(() => false);
+}
+
+/** Registers this computer with the new email sign-in. A sign-in refused for its Machine is ended again. */
+async function registerMachineForEmailSignIn(credentials: StoredCredentials, serverApiUrl: string): Promise<Readonly<{ machineId: string }>> {
+  const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+  return await registerMachineWithAuthenticatedHomeRuntime({ credentials, forceNew: true, runtimeOrigin: serverApiUrl }).catch(async (error: unknown) => {
+    if (isMachineSignInRefusedError(error) && !await signOutUnusedSignIn(serverApiUrl, credentials.token)) {
+      console.error('Could not confirm sign-out of the incomplete email sign-in.');
+    }
+    throw error;
+  });
 }
 
 async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<void> {
@@ -515,15 +570,11 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         });
         assertStillCaptured(captured);
         const credentials = { token, encryption: { type: 'legacy' as const, secret, recoveryLocator, legacyContentKey } };
-        const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
-        const registration = await registerMachineWithAuthenticatedHomeRuntime({
-          credentials,
-          forceNew: true,
-          runtimeOrigin: captured.serverApiUrl,
-        });
+        const registration = await registerMachineForEmailSignIn(credentials, captured.serverApiUrl);
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         await writeCredentialsLegacy({ token, secret, recoveryLocator, legacyContentKey });
+        await saveSignedInHome(captured);
         const data = {
           accountId: unlocked.expectedAccountId,
           serverId: captured.serverId,
@@ -562,15 +613,11 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     // Captured continuation: exact Home identity plus the optional bounded
     // invitation reference survive into the stored result. Invitation
     // consumption stays with the Lane 01 owner; login never mints membership.
-    const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
-    const registration = await registerMachineWithAuthenticatedHomeRuntime({
-      credentials: { encryption: null, token },
-      forceNew: true,
-      runtimeOrigin: captured.serverApiUrl,
-    });
+    const registration = await registerMachineForEmailSignIn({ encryption: null, token }, captured.serverApiUrl);
     signal?.throwIfAborted();
     assertStillCaptured(captured);
     await writeCredentialsTokenOnly({ token });
+    await saveSignedInHome(captured);
     await renewStoredCredentialsForActiveHome();
     const data = {
       accountId,
@@ -619,6 +666,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
   const kind = 'auth_email_provision';
   const jsonRequested = wantsJson(args);
   let recoverySecret: Uint8Array | undefined;
+  let provisioned: { phase: ProvisionFinishingPhase; mode: 'plain' | 'e2ee' } | undefined;
   try {
     args = await applyServerSelectionFromArgs(args);
     signal?.throwIfAborted();
@@ -764,6 +812,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (provision.status === 404 || provision.status === 501) throw new NativeEmailCommandError('unsupported');
     if (provision.status < 200 || provision.status >= 300) throwNativeResponseFailure(provision.data);
     const created = NativeEmailPasswordProvisionResponseV1Schema.parse(provision.data);
+    provisioned = { phase: 'machine_registration', mode };
     assertStillCaptured(captured);
     if (created.accountId.trim().length === 0 || created.token.trim().length === 0) {
       throw new NativeEmailCommandError('unsupported');
@@ -779,11 +828,13 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     });
     signal?.throwIfAborted();
     assertStillCaptured(captured);
+    provisioned.phase = 'credential_persistence';
     if (recoverySecret) await writeCredentialsLegacy({ token: created.token, secret: recoverySecret });
     else {
       await writeCredentialsTokenOnly({ token: created.token });
       await renewStoredCredentialsForActiveHome();
     }
+    await saveSignedInHome(captured);
     const data = {
       accountId: created.accountId,
       teamId: created.teamId,
@@ -798,10 +849,12 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       console.log(`  Home: ${captured.serverId}`);
     }
   } catch (error) {
-    const { code, message } = projectNativeCommandFailure(error, 'authentication_failed');
-    if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message } });
+    const failure = provisioned
+      ? projectFailureAfterProvision(error, provisioned.phase, provisioned.mode)
+      : projectNativeCommandFailure(error, 'authentication_failed');
+    if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: failure });
     else {
-      console.error(message);
+      console.error(failure.message);
       process.exitCode = 1;
     }
   } finally {
@@ -940,9 +993,10 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
   // with the authenticated caller and exact-Home binding only.
   const kind = 'auth_email_change_complete';
   const jsonRequested = wantsJson(args);
+  const { AccountSecurityCommandError, prepareAccountSecurityMutation } = await import('./accountSecurity.js');
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage: 'Usage: happier auth email change-complete --verification-token <token> [--json]',
       startIndex: 0,
@@ -950,11 +1004,6 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
       valueFlags: ['--verification-token'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new NativeEmailCommandError('not_authenticated', 'Run happier auth login for the selected Home first.');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new NativeEmailCommandError('present_user_required', 'Use the selected Home\u2019s stored interactive login to change the sign-in email.');
-    }
     const verificationToken = await readSecretFlagOrPrompt(
       args,
       '--verification-token',
@@ -981,6 +1030,7 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
     else await writeJsonStdout(data, { pretty: true });
   } catch (error) {
     const { code, message } = error instanceof NativeEmailCommandError || error instanceof CliReloginRequiredError
+      || error instanceof AccountSecurityCommandError
       ? error : { code: 'authentication_failed', message: 'Email change failed.' };
     if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message } });
     else {
@@ -1052,7 +1102,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           organizationPolicy: configuration.organizationPolicy,
           ...(signal ? { signal } : {}),
         });
-        if (!selected.ok) throw new NativeEmailCommandError(selected.code);
+        if (!selected.ok) {
+          throw new NativeEmailCommandError(selected.code, selected.code === 'home-identity-mismatch'
+            ? formatDifferentHomeRefusal(await getServerProfile(serverId)) : undefined);
+        }
         const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged } = selected;
         const captured: CapturedNativeAttempt = {
           serverId,
@@ -1063,6 +1116,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           normalizedEmail: '',
           invitationToken: null,
         };
+        acceptSignInHome(serverApiUrl);
         phase = 'machine_registration';
         const rePair = keepMachineId ? await (await import('@/ui/auth')).resolveMachineSignInRePairTarget() : undefined;
         phase = 'challenge_redemption';
@@ -1086,8 +1140,12 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const { token, proofSuite } = authenticated;
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
         // The fresh terminal belongs to this attempt until Machine registration takes it.
-        retireUnadmittedSignIn = () => runWithServerHttpBaseUrl(serverApiUrl, () =>
-          confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs)));
+        retireUnadmittedSignIn = () => signOutUnusedSignIn(serverApiUrl, token);
+        if (rePair) {
+          // Refuse another Account's key before anything is signed or stored for this Machine.
+          phase = 'machine_registration';
+          (await import('@/ui/auth')).assertMachineSignInRePairMatches(rePair, token);
+        }
         phase = 'home_features';
         const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
         const { observation } = await observeAuthenticatedHomeConnection({
@@ -1161,16 +1219,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const encryption = legacyContentKey && contentRoot ? { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
           publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey } : null;
         const credentials = { token, encryption };
-        phase = 'machine_registration';
-        const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
-        retireUnadmittedSignIn = undefined;
-        const registration = await registerMachineWithAuthenticatedHomeRuntime({
-          credentials,
-          ...(rePair ? { rePair } : { forceNew: true }),
-          runtimeOrigin: serverApiUrl,
-        });
-        signal?.throwIfAborted();
-        assertStillCaptured(captured);
+        // Save the Home first: a refusal here still signs out, and leaves no Machine this computer can't use.
         phase = 'credential_persistence';
         if (observation.kind === 'available') {
           const { adoptServerProfileHomeConnectionDescriptor, ServerProfileDescriptorRevisionError } = await import('@/server/serverProfiles');
@@ -1188,11 +1237,37 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           signal?.throwIfAborted();
           assertStillCaptured(captured);
         }
+        phase = 'machine_registration';
+        if (rePair && !plain && parsed.locator) {
+          const { signOwnInstallationBinding } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+          if (!await signOwnInstallationBinding({ installation: rePair.installation, machineId: rePair.machineId, token,
+            homeServerIdentityId: serverIdentityId, recoverySecret: parsed.bytes })) {
+            const { MachineSignInRePairUnavailableError } = await import('@/api/machine/machineRegistrationErrors');
+            throw new MachineSignInRePairUnavailableError('The Machine registration on this computer changed during sign-in.');
+          }
+        }
+        const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+        const signOut = retireUnadmittedSignIn;
+        retireUnadmittedSignIn = undefined;
+        const registration = await registerMachineWithAuthenticatedHomeRuntime({
+          credentials,
+          ...(rePair ? { rePair } : { forceNew: true }),
+          runtimeOrigin: serverApiUrl,
+        }).catch(error => {
+          // The Home refused this sign-in for its Machine, so nothing uses it.
+          if (isMachineSignInRefusedError(error)) retireUnadmittedSignIn = signOut;
+          throw error;
+        });
+        // A re-paired Machine answers only this sign-in now, so a cancel waits until it is saved.
+        if (!rePair) signal?.throwIfAborted();
+        assertStillCaptured(captured);
+        phase = 'credential_persistence';
         if (encryption) {
           await writeCredentialsDataKey({ token, ...encryption });
         } else {
           await writeCredentialsTokenOnly({ token });
         }
+        await saveSignedInHome(captured);
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
         if (encryption) {
           phase = 'machine_content_root_acknowledgment';
@@ -1228,7 +1303,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         contentRoot?.fill(0);
         legacyContentKey?.fill(0);
         parsed.bytes.fill(0);
-        if (retireUnadmittedSignIn && !await retireUnadmittedSignIn().catch(() => false)) {
+        if (retireUnadmittedSignIn && !await retireUnadmittedSignIn()) {
           console.error('Could not confirm sign-out of the incomplete recovery-key login.');
         }
       }
@@ -1240,7 +1315,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
-      || error instanceof CliAccountModeDowngradeUnverifiedError
+      || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
+      || isMachineSignInRefusedError(error)
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand

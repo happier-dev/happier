@@ -164,6 +164,46 @@ describe('explicit endpoint authentication foundations', () => {
         }
     });
 
+    it.each([
+        { flow: 'upgrades a known Account enrolled between the two proofs', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'Invalid signature', null], suites: ['ml-dsa-65', 'ed25519', 'ml-dsa-65'] },
+        { flow: 'stops a known Account after the third refused proof', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'Invalid signature', 'Invalid signature'], suites: ['ml-dsa-65', 'ed25519', 'ml-dsa-65'] },
+        { flow: 'stops a known Account at another refusal', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'Invalid token'], suites: ['ml-dsa-65', 'ed25519'] },
+        { flow: 'stops a wrong typed key after two proofs', expectedAccountId: undefined,
+            refusals: ['Invalid signature', 'Invalid signature'], suites: ['ml-dsa-65', 'ed25519'] },
+    ])('$flow', async ({ expectedAccountId, refusals, suites }) => {
+        const { authGetTokenAtEndpoint } = await import('./getToken');
+        const proofs: string[] = [];
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return jsonResponse(
+                createRootLayoutFeaturesResponse({ capabilities: keyChallengeV2Capabilities('srv_race') }),
+            );
+            if (path === '/v1/auth/challenge') return jsonResponse({
+                challengeId: `race-challenge-${proofs.length}`, nonce: 'nonce',
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: 'https://race.example.test', serverIdentityId: 'srv_race' },
+            });
+            if (path === '/v1/auth') {
+                const { proofSuite } = JSON.parse(String(init?.body)) as { proofSuite: string };
+                const refusal = refusals[proofs.push(proofSuite) - 1];
+                if (refusal === undefined) throw new Error(`Unexpected proof ${proofs.length}`);
+                return refusal === null ? jsonResponse({ token: 'upgraded-token' }) : jsonResponse({ error: refusal }, 401);
+            }
+            throw new Error(`Unexpected test request: ${path}`);
+        });
+        const result = authGetTokenAtEndpoint({
+            endpointUrl: 'https://race.example.test', serverIdentityId: 'srv_race',
+            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true, requireExistingAccount: true, proofSuite: 'discover',
+            ...(expectedAccountId ? { expectedAccountId, replacesBearer: 'released-token' } : {}),
+        });
+        if (refusals.at(-1) === null) await expect(result).resolves.toEqual({ token: 'upgraded-token' });
+        else await expect(result).rejects.toMatchObject({ kind: 'auth', status: 401 });
+        expect(proofs).toEqual(suites);
+    });
+
     it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         const authorizations = new Map<string, string | null>();
@@ -237,6 +277,76 @@ describe('explicit endpoint authentication foundations', () => {
         ]);
         expect(result).toMatchObject({ mode: 'e2ee' });
         expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    describe('missing 0.2 content key met by a request captured for one Home', () => {
+        const capturedUrl = 'https://captured.example.test';
+        const accountToken = (accountId: string) => `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+
+        /** An upgraded Home that isn't the selected one, and the start-up read captured for it. */
+        async function readThroughCapturedHome(options: Readonly<{
+            issuedAccountId?: string; beforeProof?: () => Promise<unknown>; keepsOtherKey?: true;
+        }> = {}) {
+            const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+            const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            const home = await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor: {
+                v: 1, homeServerIdentityId: 'srv_captured', canonicalServerUrl: capturedUrl, revision: 1, endpoints: [{ kind: 'https', url: capturedUrl }] } });
+            const credentials = { token: accountToken('account-1'), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+            await TokenStorage.setCredentialsForServerUrl(capturedUrl, { serverId: home.id }, credentials);
+            let repaired = false;
+            const requests: string[] = [];
+            runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+                const url = new URL(String(input));
+                requests.push(`${url.origin}${url.pathname}`);
+                if (url.origin !== capturedUrl) return jsonResponse({}, 404);
+                if (url.pathname === '/v1/account/encryption/currentness') return repaired
+                    ? jsonResponse({ mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
+                        recipientEnvelopeReadiness: { status: 'available' } })
+                    : jsonResponse({ error: 'migration-required', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }, 400);
+                if (url.pathname === '/v1/features') return jsonResponse({ features: {}, capabilities: keyChallengeV2Capabilities('srv_captured') });
+                if (url.pathname === '/v1/auth/challenge') {
+                    await options.beforeProof?.();
+                    return jsonResponse({ challengeId: 'challenge-captured', nonce: 'nonce-captured', issuedAt: new Date().toISOString(),
+                        expiresAt: new Date(Date.now() + 60_000).toISOString(), audience: { origin: capturedUrl, serverIdentityId: 'srv_captured' } });
+                }
+                if (url.pathname === '/v1/auth') {
+                    // The Home keeps a key it already has and refuses another one.
+                    if (options.keepsOtherKey) return jsonResponse({ error: 'content_public_key_mismatch' }, 409);
+                    repaired = true;
+                    return jsonResponse({ token: accountToken(options.issuedAccountId ?? 'account-1') });
+                }
+                throw new Error(`Unexpected test request: ${url}`);
+            });
+            const result = await fetchAccountEncryptionCurrentness(credentials, { request: createServerFetchAtEndpoint({
+                endpointUrl: capturedUrl, serverId: home.id, credentials,
+            }) }).catch((error: unknown) => error);
+            return { result, requests, home, credentials, stored: () => TokenStorage.getCredentialsForServerUrl(capturedUrl, { serverId: home.id }) };
+        }
+        const refusedReadiness = { recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } };
+
+        it('repairs that Home and leaves the selected one alone, even when the selection changes meanwhile', async () => {
+            const selectedCredentials = { token: accountToken('account-selected'), secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') };
+            await TokenStorage.setCredentialsForServerUrl(focusedSnapshot.serverUrl, { serverId: focusedSnapshot.serverId }, selectedCredentials);
+            const read = await readThroughCapturedHome({
+                beforeProof: () => upsertAndActivateServer({ serverUrl: 'https://later-selected.example.test', scope: 'device' }),
+            });
+            expect(read.result).toMatchObject({ mode: 'e2ee' });
+            expect(getActiveServerSnapshot().serverUrl).toBe('https://later-selected.example.test');
+            expect(read.requests).toEqual(['/v1/account/encryption/currentness', '/v1/features', '/v1/auth/challenge', '/v1/auth',
+                '/v1/account/encryption/currentness'].map(path => capturedUrl + path));
+            expect(await read.stored()).toMatchObject(read.credentials);
+            expect(await TokenStorage.getCredentialsForServerUrl(focusedSnapshot.serverUrl, { serverId: focusedSnapshot.serverId })).toMatchObject(selectedCredentials);
+        });
+
+        it.each([
+            ['the Home answers with another Account', { issuedAccountId: 'account-2' }],
+            ['the Home already keeps a different key', { keepsOtherKey: true }],
+        ] as const)('keeps the typed refusal when %s', async (_case, options) => {
+            const read = await readThroughCapturedHome(options);
+            expect(read.result).toMatchObject(refusedReadiness);
+            expect(read.requests.filter(url => url.endsWith('/v1/auth'))).toHaveLength(1);
+            expect(await read.stored()).toMatchObject(read.credentials);
+        });
     });
 
     it('does not redeem when the captured authentication flow retires during challenge issuance', async () => {
@@ -660,8 +770,18 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
 
     it('fails fast when the Home disables key-challenge login', async () => {
         serve({ '/v1/features': () => jsonResponse({ features: { auth: { login: { keyChallenge: { enabled: false } } } }, capabilities: {} }) });
-        await expect(authenticate()).rejects.toThrow(/key-challenge login is disabled/i);
+        await expect(authenticate()).rejects.toMatchObject({ kind: 'config', code: 'key-sign-in-unavailable' });
         expect(requestedPaths()).toEqual(['/v1/features']);
+    });
+
+    it.each([
+        { name: 'has no address to sign for', serverIdentityId: 'srv_named_home', code: 'key-sign-in-unavailable' },
+        { name: 'is still starting and has not named itself', serverIdentityId: null, code: undefined },
+    ])('tells a setting from an outage when a Home $name', async ({ serverIdentityId, code }) => {
+        serve({ '/v1/features': () => jsonResponse({ features: accountBoundFeatures, capabilities: { serverIdentity: { serverIdentityId } } }) });
+        const failure = await authenticate({ expectedAccountId: 'account-expected', requireKeyChallengeV2: true }).then(() => null, (error: unknown) => error);
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as { code?: string }).code).toBe(code);
     });
 
     it.each([

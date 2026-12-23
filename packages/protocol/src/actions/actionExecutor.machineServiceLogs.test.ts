@@ -55,9 +55,9 @@ describe('Machine service log Action', () => {
           return { artifactId: `approval-${actionId}` };
         },
         approvalsGet: async () => stored ?? null,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing stored approval request');
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           return { ok: true };
@@ -115,9 +115,9 @@ describe('Machine service log Action', () => {
         return { artifactId: 'approval-service-control' };
       },
       approvalsGet: async () => stored ?? null,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing stored approval request');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -221,7 +221,7 @@ describe('Machine service log Action', () => {
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(effects).toBe(1);
   });
-  it('dispatches direct person control under actual owner scope while agent Ask and changed scope remain enforced', async () => {
+  it('dispatches direct person control under actual owner scope while agent Ask follows the scope of each request', async () => {
     const actionId = 'machines.services.control';
     const input = { serverId: 'home', machineId: 'machine', serviceId: 'instance/db', expectedGeneration: 'native-1', operation: 'restart' };
     let scope: ActionApprovalScopeV1 = { kind: 'environment', environmentId: 'production' };
@@ -248,11 +248,14 @@ describe('Machine service log Action', () => {
     const prepared = await executor.prepare(actionId, input, { ...agent, actionsSettings: settings });
     expect(prepared.kind).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error('Exact Staging waiver must admit the control');
+    // Admission resolves the scope once. A new request reads Production, where nothing is waived.
     scope = { kind: 'environment', environmentId: 'production' };
-    expect(await prepared.invocation.run()).toMatchObject({ ok: false, errorCode: 'approval_stale' });
-    expect(requests).toHaveLength(1);
+    expect(await prepared.invocation.run()).toMatchObject({ ok: true });
+    expect(requests).toHaveLength(2);
+    expect(await executor.prepare(actionId, input, { ...agent, actionsSettings: settings }))
+      .toMatchObject({ kind: 'settled', result: { ok: false } });
     expect(await executor.execute(actionId, { ...input, scope }, person)).toMatchObject({ ok: false });
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(2);
   });
   it('preserves exact native accounting from an explicit service Detail without converting unknown values to zero', async () => {
     const service = { serviceId: 'watched-service', name: 'Worker', authority: 'machine' as const,
@@ -268,19 +271,21 @@ describe('Machine service log Action', () => {
       { surface: 'agent', serverId: 'home' })).toEqual({ ok: true, result });
   });
 
-  it('allows safe watch intent by default and honors the exact Machine approval preference', async () => {
+  it.each([false, true])('allows safe watch intent and honors the exact Machine approval preference (selection: %s)', async selection => {
     const requests: unknown[] = [];
     const executor = createActionExecutor(Object.assign({}, {
       // The daemon transport is the boundary; spec parsing and approval stay real.
       machineServiceAction: async (request: { input: unknown }) => {
         requests.push(request.input);
-        return { kind: 'applied', revision: 'watch-revision-1' };
+        return selection ? { kind: 'selection', outcomes: [{ candidateId: 'candidate', result: { kind: 'applied', revision: 'watch-revision-1' } }] }
+          : { kind: 'applied', revision: 'watch-revision-1' };
       },
     }));
     const actionId = 'machines.services.watch' as never;
-    const input = { serverId: 'home', machineId: 'machine', candidateId: 'candidate', expectedRevision: 'native-1', lifecyclePurpose: 'deployment' };
+    const choice = { candidateId: 'candidate', expectedRevision: 'native-1' };
+    const input = { serverId: 'home', machineId: 'machine', ...(selection ? { selection: [choice] } : choice), lifecyclePurpose: 'deployment' };
     const context = { surface: 'agent' as const, serverId: 'home' };
-    expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: true, result: { kind: 'applied' } });
+    expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: true, result: { kind: selection ? 'selection' : 'applied' } });
     const settings = setScopedActionApprovalPreference({ actionId, scope: { kind: 'machine', machineId: 'machine' },
       surface: 'agent', mode: 'required', settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }) });
     expect(await executor.prepare(actionId, input, { ...context, actionsSettings: settings }))
@@ -332,7 +337,7 @@ describe('Machine service log Action', () => {
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toHaveLength(1);
   });
-  it('uses the host-proved Environment scope and invalidates prepared admission when that scope changes', async () => {
+  it('uses the host-proved Environment scope of each request, never the waiver of another scope', async () => {
     const actionId = 'machines.services.logs.read';
     const input = { serverId: 'home', machineId: 'machine', serviceId: 'instance/db' };
     let scope: ActionApprovalScopeV1 = { kind: 'environment', environmentId: 'environment' };
@@ -347,8 +352,12 @@ describe('Machine service log Action', () => {
     const prepared = await executor.prepare(actionId, input, { surface: 'cli', serverId: 'home', actionsSettings: settings });
     expect(prepared.kind).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error('Scoped waiver must admit this read');
+    // Admission resolves the scope once; the next request resolves it again and has no waiver there.
     scope = { kind: 'environment', environmentId: 'another-environment' };
-    expect(await prepared.invocation.run()).toMatchObject({ ok: false, errorCode: 'approval_stale' });
-    expect(reads).toBe(0);
+    expect(await prepared.invocation.run()).toMatchObject({ ok: true });
+    expect(reads).toBe(1);
+    expect(await executor.execute(actionId, input, { surface: 'cli', serverId: 'home', actionsSettings: settings }))
+      .toMatchObject({ ok: false });
+    expect(reads).toBe(1);
   });
 });

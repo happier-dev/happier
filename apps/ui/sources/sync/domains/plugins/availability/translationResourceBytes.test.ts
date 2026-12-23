@@ -6,8 +6,12 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import type { PluginSurfaceResourceReadTransport } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '../ui/projection';
 import { createPluginUiTranslationResourceByteReader } from './translationResourceBytes';
-import { createPluginUiTranslationRuntime } from '../ui/i18n';
-import { createPluginAccountAvailabilityReaderStore } from './reader';
+import { createPluginLocalizedTextResolver, createPluginUiTranslationRuntime } from '../ui/i18n';
+import { createInstalledPluginUiProjectionPublication } from '../ui/projectionUnion';
+import { createPluginAccountAvailabilityReader, createPluginAccountAvailabilityReaderStore } from './reader';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { resolvePluginPages, selectPluginPagePlacements } from '@/components/plugins/pages/pluginPages';
 
 const expo = vi.hoisted(() => ({ fromModule: vi.fn() }));
 vi.mock('expo-asset', () => ({ Asset: { fromModule: expo.fromModule } }));
@@ -202,6 +206,51 @@ describe('translation packaged Resource byte sources', () => {
         store.retire([pluginId]);
         await expect(readBytes(current, pluginId, 'locale-en')).resolves.toBeNull();
         expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders a localized page title from the Account asset published through the AppShell union', async () => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id: 'happier.fixture', version: '1.2.3', displayName: 'Fixture',
+            runtime: { apiVersion: 1 },
+            contributes: {
+                resources: [{ id: 'locale-de', kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' }],
+                ui: {
+                    renderers: [{ id: 'page', kind: 'declarative', root: { kind: 'text', text: 'Fixture' } }],
+                    views: [{ id: 'review', container: 'appPage', target: { kind: 'app' },
+                        title: { key: 'review.title', fallback: 'Deployment review' }, renderer: 'page' }],
+                    translations: [{ locale: 'de', resourceId: 'locale-de' }],
+                },
+            },
+        });
+        const reader = createPluginAccountAvailabilityReader({ scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] },
+            hostBundledUi: [{ pluginId: manifest.id, pluginVersion: manifest.version, displayName: manifest.displayName,
+                packageName: '@happier-dev/plugins-fixture', normalizedManifest: manifest, artifactGraphs: [],
+                entriesById: projectPluginPortableUiDeclarationsV1(manifest) }],
+        });
+        const installed = reader.readAccountUiProjection();
+        if (!installed) throw new Error('Expected the Account declaration projection');
+        const union = createInstalledPluginUiProjectionPublication().publish([installed], EMPTY_PLUGIN_UI_PROJECTION);
+        if (!union) throw new Error('Expected the AppShell declaration union');
+        const localizedBytes = new TextEncoder().encode('{"review.title":"Deployment-Prüfung"}');
+        const asset = { pluginId: manifest.id, releaseVersion: manifest.version, resourceId: 'locale-de',
+            digest: computePluginUiArtifactSha256DigestV1(localizedBytes), asset: 7 };
+        expo.fromModule.mockReturnValue({ downloadAsync: async () => undefined, uri: 'https://assets.example/de.bundle' });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(localizedBytes)));
+        const runtime = createPluginUiTranslationRuntime({ projection: union,
+            readResourceBytes: createPluginUiTranslationResourceByteReader({ ...lifetime(),
+                readCurrentProjection: () => union, bundledResources: [asset] }),
+        });
+        try {
+            await runtime.demand(manifest.id, 'de');
+            const localize = createPluginLocalizedTextResolver({ projection: union, runtime, locale: 'de' });
+            const pages = resolvePluginPages({ target: { kind: 'app' }, localize, placements: selectPluginPagePlacements(union,
+                { container: 'appPage', targetKind: 'app' }) });
+            expect(pages.map(page => page.label)).toEqual(['Deployment-Prüfung']);
+        } finally {
+            runtime.dispose();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('verifies bundled plugin/version/resource/digest identity and bytes through Expo without evaluating JSON', async () => {

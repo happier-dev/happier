@@ -70,6 +70,7 @@ export const AgentDetailExternalSessionsSection = React.memo(function AgentDetai
         serverId,
         projectionGeneration: `${props.refreshKey ?? ''}:${props.daemonStateVersion ?? 0}`,
         agent: controllerAgent,
+        includeAutoLinkSources: props.accountSettingsAvailable,
         enabled: enabled && agent !== null && machineId !== null,
     });
 
@@ -100,6 +101,8 @@ export const AgentDetailExternalSessionsSection = React.memo(function AgentDetai
     const autoLinkSources = useExternalSessionsAutoLinkSources({
         rawSettings: rawExternalSessionsSettings,
         knownAgents: autoLinkKnownAgents,
+        inventory: controller.autoLinkSources,
+        inventoryDiagnostic: controller.inventoryState.autoLinkSourceDiagnostic,
         enabled: props.accountSettingsAvailable && selectedMachineId !== null && agent !== null,
         ...(selectedMachineId && agent ? { scope: { machineId: selectedMachineId, agent } } : {}),
     });

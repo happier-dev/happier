@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import { resolveNativePermissionImmediateDecision } from './nativePermissionChoice';
+import { resolveNativePermissionChoice, resolveNativePermissionImmediateDecision } from './nativePermissionChoice';
 
 const mcpTool: ResolvedMcpToolIdentityV1 = { server: 'a', tool: 'echo', serverTitle: 'A',
     item: { serverId: 'a' }, decision: { approval: 'allow', exposed: true, source: 'tool', effectClass: 'unknown' } };
@@ -17,6 +17,14 @@ describe('automatic native permission decisions', () => {
         expect(resolveNativePermissionImmediateDecision(null, offered)).toBeNull();
         expect(resolveNativePermissionImmediateDecision({ decision: 'denied' }, offered)).toEqual({ decision: 'denied',
             nativeChoice: { requirementId: offered.requirementId, choiceId: 'denied' } });
+    });
+    it('applies nothing for an id two answers share, and still applies one that has its own', () => {
+        const offered = createMcpPermissionChoices('contract', null);
+        const grant = offered.choices.find(choice => choice.id === 'approved_for_session')!;
+        const shared = { ...offered, choices: [{ ...grant, id: 'denied' }, ...offered.choices] };
+        const press = (choiceId: string) => resolveNativePermissionChoice(shared, { requirementId: offered.requirementId, choiceId })?.result.decision;
+        expect(press('denied')).toBeUndefined();
+        expect(press('abort')).toBe('abort');
     });
     it('does not choose between ambiguous native approvals or invent an unavailable scope', () => {
         const offered = createMcpPermissionChoices('contract', null);

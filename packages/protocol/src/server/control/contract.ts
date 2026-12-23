@@ -37,7 +37,7 @@ export type ServerUseResult = z.infer<typeof ServerUseResultSchema>;
 
 export const ServerRemoveResultSchema = z.looseObject({
   removed: ServerProfileSummarySchema,
-  active: ServerProfileSummarySchema,
+  active: z.nullable(ServerProfileSummarySchema),
 });
 export type ServerRemoveResult = z.infer<typeof ServerRemoveResultSchema>;
 

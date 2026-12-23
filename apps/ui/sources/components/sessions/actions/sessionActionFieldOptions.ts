@@ -9,6 +9,11 @@ import { usageDimensionLabel } from '@/sync/domains/usage/usageLabels';
 import { localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
 import { UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
+import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
+import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
+import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 export type InputFieldOptionsContext = Readonly<Pick<PublicActionInputById['action.options.resolve'], 'query' | 'cursor'> & {
     actionId?: string; consumer?: InputOptionsConsumerV1; draftInput?: Readonly<Record<string, unknown>>;
@@ -26,8 +31,20 @@ export type SessionActionFieldOptionLists = Readonly<Record<string, readonly Act
 const EMPTY_OPTIONS: readonly ActionFieldOption[] = Object.freeze([]);
 
 /** A pure paint projection; all source decisions and reads belong to Action discovery. */
-export function buildSessionActionFieldOptionsResolver(lists: SessionActionFieldOptionLists): ResolveSessionActionFieldOptions {
+export function buildSessionActionFieldOptionsResolver(lists: SessionActionFieldOptionLists,
+    details?: Readonly<Pick<PublicActionResultById['action.options.resolve'], 'executionRunDetails'>>): ResolveSessionActionFieldOptions {
     const projected = Object.fromEntries(Object.entries(lists).map(([source, options]) => {
+        // A Run reads by what it is (the Run title owner), its state in the roster's words and when it started.
+        if (source === EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID && details?.executionRunDetails) {
+            const runs = new Map(details.executionRunDetails.map(run => [run.runId, run]));
+            return [source, options.map(option => {
+                const run = typeof option.value === 'string' ? runs.get(option.value) : undefined;
+                if (!run) return option;
+                const status = resolveAgentActivityStatusPresentation(readExecutionRunAgentActivityStatus(run.status)).label;
+                return { ...option, label: resolveExecutionRunTitle({ intent: run.intent, display: run.title ? { title: run.title } : null }),
+                    description: [status, formatRelativeTime(run.startedAtMs), run.machineLabel].filter(Boolean).join(' · ') };
+            })];
+        }
         if (source === 'usage.query.breakdown') return [source, options.map(option => ({ ...option, label: localizeBuiltinInputLabel(option.label) }))];
         // The Period's choices read as the Usage page names them; a custom range reads as its dates.
         if (source === 'usage.query.period') return [source, options.map(option => {

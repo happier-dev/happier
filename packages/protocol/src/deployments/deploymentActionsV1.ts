@@ -9,8 +9,9 @@ import {
   DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
+  DEPLOYMENT_CANCEL_ACTION_ID_V1,
   DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1,
-  DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1,
+  DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
   isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1,
   isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentNativeReadActionIdV1,
@@ -80,6 +81,7 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
+import { MachineCustodianV1Schema } from '../machines/machineAccessV1.js';
 import { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 } from './deploymentFailureFactsV1.js';
 export { DeploymentMachinePlacementDiagnosticV1Schema, type DeploymentMachinePlacementDiagnosticV1 };
 import { PluginIdSchema } from '../plugins/pluginId.js';
@@ -109,9 +111,12 @@ import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestI
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 
 
-import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetFindPreviewPullRequestRefV1Schema, DeploymentTargetFindPreviewResultV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { SignedPrivateBrokerEffectV1Schema } from './deploymentBrokerEffectV1.js';
+import { DeploymentBrokerGrantCloseV1Schema } from './deploymentBrokerGrantV1.js';
 
 export { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from './deploymentBindingPatchV1.js';
@@ -121,14 +126,18 @@ export * from './deploymentDomainV1.js';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddInputV1Schema, DeploymentDomainRemoveInputV1Schema,
   DeploymentDomainVerifyInputV1Schema, DeploymentDomainDnsPreviewResultV1Schema, DeploymentDomainGetInputV1Schema,
   DeploymentDomainListInputV1Schema, DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema,
-  DeploymentDomainDnsComparisonV1Schema } from './deploymentDomainV1.js';
+  DeploymentDomainDnsComparisonV1Schema, DeploymentDomainCertificateRenewalObservationV1Schema } from './deploymentDomainV1.js';
 import { DeploymentPendingAdmissionV1Schema } from './deploymentPendingAdmissionV1.js';
 export { DeploymentPendingAdmissionV1Schema, type DeploymentPendingAdmissionV1 } from './deploymentPendingAdmissionV1.js';
 export { DeploymentAcceptedExecutionV1Schema, type DeploymentAcceptedExecutionV1 } from './deploymentAcceptedExecutionV1.js';
+import { deploymentHostTargetSourceV1Schema, deploymentPluginTargetSourceV1Schema, DeploymentTargetSourceV1Schema,
+  DeploymentTargetLinkHeaderV1Schema } from './deploymentTargetLinkHeaderV1.js';
+export { DeploymentTargetSourceV1Schema, DeploymentTargetLinkMemberV1Schema, DeploymentTargetLinkMetadataV1Schema,
+  DeploymentTargetLinkHeaderV1Schema, type DeploymentTargetLinkHeaderV1 } from './deploymentTargetLinkHeaderV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentTargetMachinesV1Schema, DeploymentTargetLinkMachineV1Schema } from './deploymentEnvironmentCreateV1.js';
 export { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
   DeploymentTargetLinkMachineV1Schema, DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
-export type { DeploymentEnvironmentCreateInputV1, DeploymentEnvironmentCreateStorageInputV1 } from './deploymentEnvironmentCreateV1.js';
+export type { DeploymentEnvironmentCreateInputV1, DeploymentEnvironmentCreateStorageInputV1, DeploymentHostedEnvironmentCreateInputV1 } from './deploymentEnvironmentCreateV1.js';
 import { DatabaseAgentAccessV1Schema, DatabaseAgentLevelV1Schema, DeploymentEnvironmentDataEditorModeV1Schema, DeploymentEnvironmentPeopleModeV1Schema,
   DeploymentEnvironmentPrincipalsV1Schema } from './deploymentEnvironmentDeployerV1.js';
 export { DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipalsV1Schema, deploymentEnvironmentPrincipalKeyV1,
@@ -136,11 +145,19 @@ export { DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipal
   type DeploymentEnvironmentPeopleModeV1, type DeploymentEnvironmentDataEditorModeV1, type DatabaseAgentAccessV1,
   type DatabaseAgentLevelV1 } from './deploymentEnvironmentDeployerV1.js';
 import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
-import { DeploymentStoredDefinitionInputV1Schema, DeploymentNewProjectV1Schema } from './storedAppInputV1.js';
+import { DeploymentStoredDefinitionInputV1Schema, DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, type DeploymentNewProjectV1 } from './storedAppInputV1.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentEnvironmentContentPatchV1Schema } from './deploymentEnvironmentContentPatchV1.js';
-export { DeploymentEnvironmentContentPatchV1Schema, hasDeploymentEnvironmentContentPatchV1,
-    deploymentEnvironmentPrivateContentPatchFieldsV1, omitDeploymentEnvironmentPrivateContentPatchV1 } from './deploymentEnvironmentContentPatchV1.js';
+export {
+    DeploymentEnvironmentContentPatchV1Schema, hasDeploymentEnvironmentContentPatchV1,
+    deploymentEnvironmentPrivateContentPatchFieldsV1, omitDeploymentEnvironmentPrivateContentPatchV1,
+    DeploymentPostgresSharedPreloadLibrariesEditV1Schema, DeploymentComposeServiceMergeEditV1Schema,
+    DeploymentServiceDefinitionEditV1Schema, DeploymentEnvironmentProposedServiceEditV1Schema,
+    DeploymentEnvironmentOpenProposedServiceEditV1Schema, applyDeploymentServiceDefinitionEditV1,
+    type DeploymentPostgresSharedPreloadLibrariesEditV1, type DeploymentComposeServiceMergeEditV1,
+    type DeploymentServiceDefinitionEditV1, type DeploymentEnvironmentProposedServiceEditV1,
+    type DeploymentEnvironmentOpenProposedServiceEditV1, type DeploymentServiceDefinitionEditResultV1,
+} from './deploymentEnvironmentContentPatchV1.js';
 export { DeploymentPreviewTemplateV1Schema, DeploymentPreviewDataSelectionV1Schema,
   type DeploymentPreviewTemplateV1, type DeploymentPreviewDataSelectionV1 } from './deploymentPreviewTemplateV1.js';
 export { DeploymentIngressV1Schema, type DeploymentIngressV1 } from './storedAppInputV1.js';
@@ -193,7 +210,7 @@ export const DeploymentEnvironmentCreateActionInputV1Schema: z.ZodMiniUnion<read
   DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
 ]));
 /** One owning patch shape serves authored inputs and the prepared storage projection. */
-export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentEnvironmentUpdatePatchV1BaseSchema = lazyZodSchema(() => z.strictObject({
     buildMachineId: z.optional(DeploymentIdentifierV1Schema),
     ...DeploymentEnvironmentContentPatchV1Schema.shape,
     protection: z.optional(DeploymentEnvironmentHeaderV1Schema.shape.protection),
@@ -203,6 +220,11 @@ export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => z.st
     dataEditors: z.optional(DeploymentEnvironmentPrincipalsV1Schema),
     dataAgentAccess: z.optional(DatabaseAgentLevelV1Schema),
 }));
+export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => DeploymentEnvironmentUpdatePatchV1BaseSchema.check(
+    z.refine(patch => patch.definition === undefined || patch.serviceEdit === undefined, {
+        message: 'Choose either a full Compose definition or a single-service edit.',
+    }),
+));
 /** Content CAS and reviewed build/ingress placement share one manager-owned update. */
 export const DeploymentEnvironmentUpdateInputV1BaseSchema = lazyZodSchema(() => z.strictObject({
   ...DeploymentEnvironmentContentCasV1Schema.shape,
@@ -241,45 +263,6 @@ export const DeploymentEnvironmentDeleteInputV1Schema = lazyZodSchema(() => z.st
 }).check(z.refine(input => input.detachKeepRunning !== true || input.teardownDeploymentIds === undefined,
   { message: 'Choose teardown receipts or explicit detach.' })));
 export type DeploymentEnvironmentDeleteInputV1 = z.infer<typeof DeploymentEnvironmentDeleteInputV1Schema>;
-const deploymentHostTargetSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('host'), id: DeploymentIdentifierV1Schema,
-}));
-const deploymentPluginTargetSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('plugin'), contribution: z.strictObject({
-    pluginId: DeploymentIdentifierV1Schema, localId: DeploymentIdentifierV1Schema,
-  }),
-}));
-export const DeploymentTargetSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  deploymentHostTargetSourceV1Schema,
-  deploymentPluginTargetSourceV1Schema,
-]));
-export const DeploymentTargetLinkMemberV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLinkMachineV1Schema, {
-  state: z.enum(['joining', 'active']),
-}));
-export const DeploymentTargetLinkMetadataV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1), id: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
-  revision: DeploymentRevisionV1Schema, role: z.enum(['runtime', 'data']), source: DeploymentTargetSourceV1Schema,
-  targetKind: DeploymentIdentifierV1Schema, state: z.enum(['none', 'configured', 'provisioned', 'deployed', 'detached']),
-  machines: z.array(DeploymentIdentifierV1Schema),
-  members: z.array(DeploymentTargetLinkMemberV1Schema),
-  machineId: z.optional(DeploymentIdentifierV1Schema), installationId: z.optional(DeploymentIdentifierV1Schema),
-  activeDeploymentId: z.optional(DeploymentIdentifierV1Schema), predecessorTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
-  createdByAccountId: DeploymentIdentifierV1Schema,
-  createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
-  deletedAtMs: z.optional(DeploymentTimestampV1Schema), detachedAtMs: z.optional(DeploymentTimestampV1Schema),
-}).check(z.refine(link => new Set(link.machines).size === link.machines.length
-  && link.machines.length === link.members.length
-  && link.members.every((member, index) => member.machineId === link.machines[index]),
-  { message: 'Runtime membership must project one ordered unique relation.' }),
-  z.refine(link => link.source.kind === 'host'
-    ? link.role === 'runtime' && link.targetKind === 'ownServer' && link.machines.length > 0
-      && link.machineId === undefined && link.installationId === undefined
-    : link.machines.length === 0 && link.members.length === 0
-      && (link.machineId === undefined) === (link.installationId === undefined),
-  { message: 'Own-server membership and plugin scalar placement are distinct target arms.' })));
-export const DeploymentTargetLinkHeaderV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLinkMetadataV1Schema,
-  DeploymentArtifactContentReferenceV1Schema.shape));
-export type DeploymentTargetLinkHeaderV1 = z.infer<typeof DeploymentTargetLinkHeaderV1Schema>;
 export const DeploymentTargetLinkIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...environment, ...intent,
   /** The same reviewed target-enable choice as first-target Create. */
@@ -511,12 +494,24 @@ export const DeploymentEnvironmentMaintenanceSetResultV1Schema = lazyZodSchema((
 }));
 const domainMutationSuccess = () => ({ ...result, domain: DeploymentDomainHeaderV1Schema,
   tunnel: z.optional(DeploymentDomainTunnelDispositionV1Schema) });
+export const DeploymentDomainHealthCoverageV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('enrolled') }),
+  z.strictObject({ status: z.literal('choose_controller') }),
+  z.strictObject({ status: z.literal('unavailable'), errorCode: z.string().check(z.minLength(1)),
+    failureCause: z.optional(ActionFailureCauseV1Schema) }),
+]));
+export type DeploymentDomainHealthCoverageV1 = z.infer<typeof DeploymentDomainHealthCoverageV1Schema>;
+const DeploymentDomainAddResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...domainMutationSuccess(), healthCoverage: z.optional(DeploymentDomainHealthCoverageV1Schema) }),
+  DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
+]));
 export const DeploymentDomainMutationResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject(domainMutationSuccess()),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentDomainAttachedVerifyResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...domainMutationSuccess(), dnsComparison: z.optional(DeploymentDomainDnsComparisonV1Schema) }),
+  z.strictObject({ ...domainMutationSuccess(), dnsComparison: z.optional(DeploymentDomainDnsComparisonV1Schema),
+    certificateRenewal: z.optional(DeploymentDomainCertificateRenewalObservationV1Schema) }),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentDomainListResultV1Schema = lazyZodSchema(() => z.union([
@@ -524,12 +519,16 @@ export const DeploymentDomainListResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentDomainMutationResultV1 = z.infer<typeof DeploymentDomainMutationResultV1Schema>;
+// Broker grant closes Home could not get acknowledged; the requesting client retries them through the credential route.
+const pendingBrokerGrantCloses = () => ({
+  pendingBrokerGrantCloses: z.optional(z.array(DeploymentBrokerGrantCloseV1Schema).check(z.minLength(1))),
+});
 export const DeploymentTargetUnlinkResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, targetLinkId: DeploymentIdentifierV1Schema,
-    targetLinkRevision: DeploymentRevisionV1Schema, detached: z.boolean() }), DeploymentActionFailureV1Schema,
+    targetLinkRevision: DeploymentRevisionV1Schema, detached: z.boolean(), ...pendingBrokerGrantCloses() }), DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentEnvironmentDeleteResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...result, detached: z.boolean() }), DeploymentActionFailureV1Schema,
+  z.strictObject({ ...result, detached: z.boolean(), ...pendingBrokerGrantCloses() }), DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentTargetUnlinkResultV1 = z.infer<typeof DeploymentTargetUnlinkResultV1Schema>;
 export type DeploymentEnvironmentDeleteResultV1 = z.infer<typeof DeploymentEnvironmentDeleteResultV1Schema>;
@@ -559,6 +558,11 @@ export const DeploymentPreviewEnrollmentV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('unavailable'), errorCode: z.string(), failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type DeploymentPreviewEnrollmentV1 = z.infer<typeof DeploymentPreviewEnrollmentV1Schema>;
+/** One computer an Environment's secrets were sealed to. `null`: a computer the caller can't see. */
+export const DeploymentSecretRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: DeploymentIdentifierV1Schema, owner: z.nullable(z.union([z.literal('you'), MachineCustodianV1Schema])),
+}));
+export type DeploymentSecretRecipientV1 = z.infer<typeof DeploymentSecretRecipientV1Schema>;
 /** Enrollment follows the persisted edit; a source refusal cannot undo that edit. */
 export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, projectSourceId: z.optional(DeploymentIdentifierV1Schema),
@@ -571,11 +575,15 @@ export const DeploymentEnvironmentUpdateResultV1Schema = lazyZodSchema(() => z.u
       service: asProtocolZod(PluginContributionIdentityV1Schema),
       options: z.array(z.strictObject({ value: ConnectedAccountActionFormSelectionV1Schema, label: z.string() })),
     })),
-    previewEnrollment: z.optional(DeploymentPreviewEnrollmentV1Schema) }), DeploymentActionFailureV1Schema,
+    previewEnrollment: z.optional(DeploymentPreviewEnrollmentV1Schema),
+    /** The computers this edit sealed values to; see `deployments.bindings.set`. */
+    secretRecipients: z.optional(z.array(DeploymentSecretRecipientV1Schema)) }), DeploymentActionFailureV1Schema,
 ]));
 /** The preparing host returns its exact candidate for the Team Move sharing consumer. */
 export const DeploymentBindingsSetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, preparedArtifact: z.optional(DeploymentArtifactContentReferenceV1Schema),
+    /** The computers this save sealed values to. Absent when it sealed none, and for a Plain Account. */
+    secretRecipients: z.optional(z.array(DeploymentSecretRecipientV1Schema)),
     providerVariables: z.optional(z.strictObject({ v: z.literal(1),
         variables: DeploymentTargetVariablesReadResultV1Schema.shape.variables,
         failures: DeploymentTargetVariablesSyncResultV1Schema.shape.failures,
@@ -654,9 +662,17 @@ const DeploymentBrokerCredentialActionInputV1Schema = lazyZodSchema(() => z.stri
 export const DeploymentBrokerCredentialSetInputV1Schema = lazyZodSchema(() =>
     DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
         request.projectSourceId === projectSourceId && (request.operation === 'enroll' || request.operation === 'rotate'))));
-export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() =>
+/** Withdraws a Broker grant by its reference: any signed-in device of the grant's Account, no local enrollment key. */
+const DeploymentBrokerGrantWithdrawInputV1Schema = lazyZodSchema(() => z.strictObject({
+    serverId: DeploymentIdentifierV1Schema,
+    projectSourceId: DeploymentIdentifierV1Schema,
+    grantClose: DeploymentBrokerGrantCloseV1Schema,
+}).check(z.refine(({ grantClose, projectSourceId }) => grantClose.projectSourceId === projectSourceId)));
+export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() => z.union([
     DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
-        request.projectSourceId === projectSourceId && request.operation === 'withdraw')));
+        request.projectSourceId === projectSourceId && request.operation === 'withdraw')),
+    DeploymentBrokerGrantWithdrawInputV1Schema,
+]));
 export const DeploymentBrokerCredentialSetResultV1Schema = lazyZodSchema(() => z.strictObject({
     status: z.literal('enrolled'), resourceRevision: DeploymentRevisionV1Schema,
 }));
@@ -664,7 +680,8 @@ export const DeploymentBrokerCredentialWithdrawResultV1Schema = lazyZodSchema(()
     status: z.literal('withdrawn'), resourceRevision: DeploymentRevisionV1Schema,
     localEnrollment: z.enum(['removed', 'unchanged', 'failed']),
 }));
-export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>;
+export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>
+    | z.infer<typeof DeploymentBrokerGrantWithdrawInputV1Schema>;
 export type DeploymentBrokerCredentialActionResultV1 = z.infer<typeof DeploymentBrokerCredentialSetResultV1Schema>
     | z.infer<typeof DeploymentBrokerCredentialWithdrawResultV1Schema>;
 export type DeploymentBrokerInspectionInputV1 = z.infer<typeof DeploymentBrokerInspectionInputV1Schema>;
@@ -681,16 +698,34 @@ const machineDeploymentTargetCheck = lazyZodSchema(() => z.extend(deploymentTarg
   controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
   credentialRef: ConnectedAccountActionFormSelectionV1Schema,
 }));
-export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() => z.extend(deploymentTargetCheckFields, {
+const deploymentTargetHostedCheckBaseFields = lazyZodSchema(() => z.strictObject({
+  serverId: DeploymentIdentifierV1Schema,
+  projectSourceId: z.optional(DeploymentIdentifierV1Schema),
+  newProject: z.optional(DeploymentNewProjectV1Schema),
+  environmentId: z.optional(DeploymentIdentifierV1Schema),
+  target: asProtocolZod(PluginContributionIdentityV1Schema),
+  fields: withStrictJsonInput(z.record(z.string(), z.json())),
   controllerMachineId: z.null(),
   hostedCredential: DeploymentHostedCredentialPinV1Schema,
 }));
+function isValidHostedTargetProjectSelection(input: Readonly<{
+  projectSourceId?: string;
+  newProject?: DeploymentNewProjectV1;
+  environmentId?: string;
+}>): boolean {
+  if (!hasOneDeploymentProjectV1(input.projectSourceId, input.newProject)) return false;
+  return input.newProject === undefined || (input.environmentId === undefined && input.newProject.repository !== undefined);
+}
+export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() =>
+  deploymentTargetHostedCheckBaseFields.check(z.refine(isValidHostedTargetProjectSelection,
+    { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' })));
 export type DeploymentTargetHostedCheckInputV1 = z.infer<typeof DeploymentTargetHostedCheckInputV1Schema>;
-export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetHostedCheckInputV1Schema, {
+export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
   fieldPath: DeploymentIdentifierV1Schema,
   query: z.optional(z.string()),
   cursor: z.optional(z.string()),
-}));
+}).check(z.refine(isValidHostedTargetProjectSelection,
+  { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' })));
 export type DeploymentTargetHostedOptionsInputV1 = z.infer<typeof DeploymentTargetHostedOptionsInputV1Schema>;
 export const DeploymentTargetHostedOptionsResultV1Schema = lazyZodSchema(() => z.strictObject({
   options: z.readonly(z.array(InputOptionSchema)),
@@ -762,7 +797,7 @@ export const DeploymentCancelResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentTeardownResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentTeardownPreviewV1Schema,
-  z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true) }),
+  z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true), ...pendingBrokerGrantCloses() }),
   DeploymentReceiptResultV1Schema, DeploymentTargetUnlinkResultV1Schema,
 ]));
 const deploymentEnvironmentReadAddress = {
@@ -777,11 +812,14 @@ export const DeploymentEnvironmentGetInputV1Schema = lazyZodSchema(() => z.stric
 }));
 /** Host-private authority projection; no content availability or native-effect authority is implied. */
 export const DeploymentEnvironmentAccessInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...home, environmentIds: z.array(DeploymentIdentifierV1Schema),
+  ...home, environmentIds: z.array(DeploymentIdentifierV1Schema), includeTelemetryRoute: z.optional(z.literal(true)),
 }));
 export const DeploymentEnvironmentAccessResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.strictObject({
     environmentId: DeploymentIdentifierV1Schema, read: z.literal(true), deploy: z.boolean(),
+    telemetryRoute: z.optional(z.strictObject({
+      projectSourceId: DeploymentIdentifierV1Schema, collectorMachineId: DeploymentIdentifierV1Schema,
+    })),
   })) }),
   DeploymentActionFailureV1Schema,
 ]));
@@ -840,6 +878,17 @@ export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.unio
 ]));
 export const DeploymentEnvironmentGetResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(DeploymentEnvironmentGetResultV1Schema));
 export type DeploymentEnvironmentGetResultV1 = z.infer<typeof DeploymentEnvironmentGetResultV1Schema>;
+/** Person-class Home Environment read transport. Agent Actions continue to use the metadata contract. */
+export const DeploymentEnvironmentGetWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentEnvironmentGetInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
+));
+/** The opted-in Account Environment read returns only this Environment's authorized Artifact bytes. */
+export const DeploymentEnvironmentGetWithArtifactsResultV1Schema = lazyZodSchema(() => z.union([
+  z.safeExtend(DeploymentEnvironmentGetResultV1Schema.def.options[0], {
+    artifacts: z.optional(z.array(ArtifactHttpReadV1Schema)),
+  }),
+  DeploymentActionFailureV1Schema,
+]));
 export const DeploymentPreviewHeadV1Schema = lazyZodSchema(() => z.strictObject({
   templateEnvironmentId: DeploymentIdentifierV1Schema,
   repository: ScmHostingRepositoryIdentityV1Schema,
@@ -875,14 +924,41 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
     /** Admitted read-time presentation fact. Absent on older readers, never inferred by clients. */
     cancellable: z.optional(z.boolean()) }), DeploymentActionFailureV1Schema,
 ]));
+export const DeploymentNativePreviewLookupInputV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Optional Environment scope (e.g. Environment detail view targeting one specific standard Environment). */
+  environmentId: z.optional(DeploymentIdentifierV1Schema),
+  pullRequestNumber: z.optional(z.number().check(z.int(), z.positive())),
+  headBranch: z.optional(ScmBranchSourceRefSchema),
+  headSha: z.optional(ScmCommitOidSchema),
+  pullRequests: z.optional(z.array(DeploymentTargetFindPreviewPullRequestRefV1Schema).check(z.minLength(1))),
+}).check(z.refine(
+  input => input.pullRequests !== undefined || (input.headBranch !== undefined && input.headSha !== undefined),
+  { message: 'Native preview lookup requires pullRequests or headBranch and headSha.' },
+)));
+export type DeploymentNativePreviewLookupInputV1 = z.infer<typeof DeploymentNativePreviewLookupInputV1Schema>;
+export const DeploymentNativePreviewLinkResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    result: DeploymentTargetFindPreviewResultV1Schema,
+  }),
+  z.strictObject({
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    failure: ActionExecuteFailureSchema,
+  }),
+]));
+export type DeploymentNativePreviewLinkResultV1 = z.infer<typeof DeploymentNativePreviewLinkResultV1Schema>;
 export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, projectSourceId: z.optional(DeploymentIdentifierV1Schema), machineId: z.optional(DeploymentIdentifierV1Schema),
   // Services, Source moves, and exact preview reads can request retained Environments.
   includeDeleted: z.optional(z.literal(true)),
   /** Explicit full-selection header census; ordinary pages do not request it. */
   includeTotal: z.optional(z.literal(true)),
-  /** Metadata-only Account/Source summary ('activity'), or serving preview heads opened on the Account host ('previewHead'). */
-  projection: z.optional(z.enum(['activity', 'previewHead'])),
+  /** Explicit opt-in for native preview availability; legacy PR-list callers omit it. */
+  includeNativePreviewAvailability: z.optional(z.literal(true)),
+  /** Account/Source activity, serving preview heads, native preview lookup, or Hosted Insights for the visible inventory page. */
+  projection: z.optional(z.enum(['activity', 'previewHead', 'insights', 'findPreview'])),
   /** Move destination choice: the page's live data links this requester may read, admitted like the exact reader. */
   dataTargetLinks: z.optional(z.literal(true)),
   // Exact visible owner headers, not an inventory crawl. All inventory omits
@@ -893,6 +969,8 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   previewPullRequestIds: z.optional(z.array(deploymentPreviewPullRequestIdV1Schema).check(z.minLength(1))),
   previewTemplateEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
+  /** Exact PR head coordinates for read-only native provider preview lookup (projection: 'findPreview'). */
+  findPreview: z.optional(DeploymentNativePreviewLookupInputV1Schema),
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }).check(z.refine(input => input.includeDeleted !== true || input.projectSourceId !== undefined
     || input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
@@ -904,17 +982,22 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
     { message: 'Preview reads select one repository relation or identity and exact pull request ids together.' }),
   z.refine(input => input.projection !== 'activity' || (input.machineId === undefined && input.environmentIds === undefined
     && input.previewRepositoryId === undefined && input.previewRepository === undefined && input.previewTemplateEnvironmentId === undefined
-    && input.previewCompanionOfEnvironmentId === undefined
+    && input.previewCompanionOfEnvironmentId === undefined && input.findPreview === undefined
     && input.cursor === undefined && input.limit === undefined && input.includeDeleted === undefined && input.includeTotal === undefined
+    && input.includeNativePreviewAvailability === undefined
     && input.dataTargetLinks === undefined),
     { message: 'Activity selects one Home or Source, without an inventory page or Machine filter.' }),
   z.refine(input => input.projection !== 'previewHead' || (input.previewTemplateEnvironmentId !== undefined
     && input.environmentIds === undefined && input.includeDeleted === undefined),
-    { message: 'Preview head projection selects one preview template inventory page.' })));
+    { message: 'Preview head projection selects one preview template inventory page.' }),
+  z.refine(input => (input.projection === 'findPreview') === (input.findPreview !== undefined)
+    && (input.projection !== 'findPreview' || (input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
+      && input.environmentIds === undefined)),
+    { message: 'Native preview lookup requires projection: findPreview with exact previewRepository, previewPullRequestIds, and findPreview head coordinates.' })));
 /** Person-class Home inventory transport. Agent Actions continue to use the metadata contract. */
 export const DeploymentEnvironmentListWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DeploymentEnvironmentListInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
-).check(z.refine(input => input.includeArtifacts !== true || input.projection === undefined)));
+).check(z.refine(input => input.includeArtifacts !== true || input.projection === undefined || input.projection === 'findPreview')));
 export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress,
   teardownRequestKey: z.optional(DeploymentReceiptMetadataV1Schema.shape.requestKey),
@@ -929,11 +1012,23 @@ export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictOb
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }));
 const deploymentProjectSourcePresentationV1Schema = lazyZodSchema(() => z.pick(ProjectSourceV1Schema, { id: true, name: true }));
+const deploymentInsightsUnavailableV1Schema = z.strictObject({ status: z.literal('unavailable') });
+export const DeploymentEnvironmentInsightsV1Schema = z.strictObject({
+    product: z.union([z.strictObject({
+        status: z.literal('available'),
+        events: z.number().check(z.int(), z.nonnegative()),
+        pageviews: z.number().check(z.int(), z.nonnegative()),
+    }), deploymentInsightsUnavailableV1Schema]),
+    errors: deploymentInsightsUnavailableV1Schema,
+    regression: z.null(),
+});
+export type DeploymentEnvironmentInsightsV1 = z.infer<typeof DeploymentEnvironmentInsightsV1Schema>;
 export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         ok: z.ZodMiniLiteral<true>;
         items: z.ZodMiniArray<ReturnType<typeof z.extend<typeof DeploymentEnvironmentHeaderV1Schema, {
             name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+            insights: z.ZodMiniOptional<typeof DeploymentEnvironmentInsightsV1Schema>;
         }>>>;
         projectSources: z.ZodMiniOptional<z.ZodMiniArray<typeof deploymentProjectSourcePresentationV1Schema>>;
         totalCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
@@ -952,12 +1047,15 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
             environmentCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
         }, z.core.$strict>>;
         coverage: z.ZodMiniOptional<z.ZodMiniEnum<{ "complete": "complete"; "partial": "partial" }>>;
+        nativePreviewAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+        nativePreviews: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentNativePreviewLinkResultV1Schema>>;
     }, z.core.$strict>,
     typeof DeploymentActionFailureV1Schema,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.extend(DeploymentEnvironmentHeaderV1Schema, {
     /** Private display title opened by the Action host; never plaintext Home metadata. */
     name: z.optional(z.string()),
+    insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
   })),
     /** Exact admitted Source presentation; its existing metadata contract owns name disclosure. */
     projectSources: z.optional(z.array(deploymentProjectSourcePresentationV1Schema)),
@@ -979,7 +1077,11 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
       /** Number of readable Environments with at least one deploy attempt (the rail's "has deployments" fact). */
       environmentCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     })),
-    coverage: z.optional(z.enum(['complete', 'partial'])) }),
+    coverage: z.optional(z.enum(['complete', 'partial'])),
+    /** True when the admitted requester can read at least one standard Environment runtime link supporting findPreview for the exact previewRepository. */
+    nativePreviewAvailable: z.optional(z.literal(true)),
+    /** Per-link typed findPreview results when projection: 'findPreview' is requested. */
+    nativePreviews: z.optional(z.array(DeploymentNativePreviewLinkResultV1Schema)) }),
   DeploymentActionFailureV1Schema,
 ]));
 /** The opted-in Account inventory returns only the selected page's authorized Artifact bytes. */
@@ -1224,7 +1326,7 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.domains.dns.create': DeploymentDomainDnsResultV1Schema,
   'deployments.domains.dns.verify': DeploymentDomainDnsResultV1Schema,
   [DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1]: DeploymentEnvironmentMaintenanceSetResultV1Schema,
-  'deployments.domains.add': DeploymentDomainMutationResultV1Schema,
+  'deployments.domains.add': DeploymentDomainAddResultV1Schema,
   'deployments.domains.remove': DeploymentDomainMutationResultV1Schema,
   'deployments.domains.verify': lazyZodSchema(() => z.union([
     DeploymentDomainAttachedVerifyResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema,
@@ -1275,6 +1377,21 @@ export type DeploymentReceiptResultV1 = z.infer<typeof DeploymentReceiptResultV1
 export type DeploymentEnvironmentGetInputV1 = z.infer<typeof DeploymentEnvironmentGetInputV1Schema>;
 export type DeploymentReceiptGetInputV1 = z.infer<typeof DeploymentReceiptGetInputV1Schema>;
 export type DeploymentEnvironmentListInputV1 = z.infer<typeof DeploymentEnvironmentListInputV1Schema>;
+
+/** Read once through the Home inventory's existing page and result contract. */
+export async function* readDeploymentEnvironmentInventoryPagesV1(
+  input: Omit<DeploymentEnvironmentListInputV1, 'cursor'>,
+  read: (input: DeploymentEnvironmentListInputV1) => Promise<unknown>,
+): AsyncGenerator<z.infer<typeof DeploymentEnvironmentListResultV1Schema> | z.infer<typeof ActionExecuteFailureSchema>> {
+  let cursor: string | null = null;
+  do {
+    const value = await read({ ...input, ...(cursor ? { cursor } : {}) });
+    const failure = ActionExecuteFailureSchema.safeParse(value);
+    const page = failure.success ? failure.data : DeploymentEnvironmentListResultV1Schema.parse(value);
+    yield page;
+    cursor = page.ok ? page.nextCursor : null;
+  } while (cursor);
+}
 /** Metadata selects the existing preview controller before original Action mint.
  * Admission still owns provenance, eligibility and authority on that controller. */
 export async function resolveDeploymentPreviewExecutionMachineIdV1(
@@ -1372,17 +1489,21 @@ export function readDeploymentExecutionMachineOperandV1(actionId: string, input:
   return undefined;
 }
 
-/** Places a validated Action operand. Home still authorizes the selected receiver. */
-export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
-  actionId: string,
-  input: unknown,
-  options: Readonly<{
+type DeploymentEnvironmentPlacementOptionsV1 = Readonly<{
     readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>):
       Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
     explicitMachineId?: string;
     knownControllerMachineId?: string;
-  }>,
-): Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure> {
+}>;
+
+export type DeploymentEnvironmentHomeStopPlacementV1 = Readonly<{ ok: true; machineId: null; environmentId: string }>;
+
+/** Places a validated Action operand. Home still authorizes the selected receiver. */
+export async function resolveDeploymentEnvironmentExecutionPlacementV1(
+  actionId: string,
+  input: unknown,
+  options: DeploymentEnvironmentPlacementOptionsV1,
+): Promise<Readonly<{ ok: true; machineId: string }> | DeploymentEnvironmentHomeStopPlacementV1 | ActionExecuteFailure> {
   if (options.explicitMachineId) return { ok: true, machineId: options.explicitMachineId };
   if (!input || typeof input !== 'object') return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   if (options.knownControllerMachineId) return { ok: true, machineId: options.knownControllerMachineId };
@@ -1398,9 +1519,25 @@ export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
   if (!controller.ok) return controller;
   // An admitted native read addresses an installed member or its captured builder.
   if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
+  // Without a controller, Home settles a cancel and a saved Check runs where it was asked.
+  if (controller.machineId === null && (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)) {
+    return { ok: true, machineId: null, environmentId: input.environmentId };
+  }
   if (controller.machineId === null) return actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
     ? deploymentControllerMissingFailureV1() : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   return { ok: true, machineId: authoredMachineId ?? controller.machineId };
+}
+
+/** For native admission and dispatch receivers that require a Machine. */
+export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
+  actionId: string,
+  input: unknown,
+  options: DeploymentEnvironmentPlacementOptionsV1,
+): Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure> {
+  const placement = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, options);
+  if (!placement.ok) return placement;
+  if (placement.machineId === null) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+  return placement;
 }
 
 export type DeploymentReceiptListInputV1 = z.infer<typeof DeploymentReceiptListInputV1Schema>;

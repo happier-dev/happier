@@ -45,6 +45,8 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
+import { mcpServerDisplayName } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import {
   UsageBodyInsufficient,
   UsageBodyReadFailed,
@@ -65,7 +67,7 @@ import {
   type UsageCoachController,
   type UsageCoachSnapshot,
 } from './usageCoachController';
-import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
+import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES, readUsageCoachDigestFailureOptions } from './usageCoachPresentation';
 import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
 export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -358,11 +360,14 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     : null;
   const coachState = readUsageCoachState(props.slice);
   const reading = coachState === 'reading';
+  // Every sentence in the card takes the row's own subtitle size, as the digest beside them does.
+  const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
+  const prose = { fontSize, lineHeight };
   const failed = coachState === 'failed';
   // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.
   // Preferences are rare: a quiet disclosure after the findings, never a bar above them (lab d2coach).
   const configuration = <UsagePlanDisclosure title={t('usage.board.coach.configure')} testID={`${props.testID}.configure`}>
-    <Text style={styles.quiet}>{t('usage.board.coach.checksDescription')}</Text>
+    <Text style={[styles.quiet, prose]}>{t('usage.board.coach.checksDescription')}</Text>
     <UsageCoachSettingsGroup serverId={props.serverId} testID={`${props.testID}.preferences`} />
   </UsagePlanDisclosure>;
   const nowMs = Date.now();
@@ -441,6 +446,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
       controller={controller}
       snapshot={snapshot}
       query={props.slice.requestedQuery}
+      serverId={props.serverId}
       testID={`${props.testID}.finding.${finding.detectorId}`}
     />
   );
@@ -478,7 +484,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           </React.Fragment>) : shown.map(row)}
           {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
         </View> : null}
-        {glance && visible.length > shown.length ? <Text style={styles.quiet}>
+        {glance && visible.length > shown.length ? <Text style={[styles.quiet, prose]}>
           {t('usage.board.coach.moreFindings', { count: visible.length - shown.length })}</Text> : null}
         {!glance && suppressed.length ? <UsagePlanDisclosure testID={`${props.testID}.hidden`}
           title={t('usage.board.coach.hiddenFindings', { count: suppressed.length })}>
@@ -488,7 +494,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
               <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
               <View style={styles.hiddenText}>
                 <Text style={styles.checkName} numberOfLines={2}>{coachFindingTitle(finding)}</Text>
-                <Text style={styles.quiet}>{snoozedUntilMs !== null
+                <Text style={[styles.quiet, prose]}>{snoozedUntilMs !== null
                   ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(snoozedUntilMs) })
                   : t('usage.board.coach.hiddenDismissed')}</Text>
                 {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error"
@@ -508,6 +514,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           <UsageCoachChecks
             insufficient={insufficient}
             clear={clear}
+            reading={reading}
             facts={[
               ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${formatWithCachedNumberFormatter(sessionsChecked, getPreferredLanguage())}${period ? ` · ${period}` : ''}`] : []),
               ...(!reading && insufficient.length ? [`${t('usage.board.coach.summaryNeedEvidence')} ${insufficient.length}`] : []),
@@ -618,7 +625,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
             const result = await controller.createDigest(suggestion, project, write.trigger, context);
             if (!result.ok) {
               if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
-                alertActionExecutionFailure(result, { fallbackMessage: t('usage.board.coach.actionFailed') });
+                alertActionExecutionFailure(result, readUsageCoachDigestFailureOptions(result));
               }
               return false;
             }
@@ -655,6 +662,14 @@ function UsageCoachNextStep(props: Readonly<{ testID: string }>) {
     onPress={() => { void commands.invoke('open'); }} />;
 }
 
+/** The MCP server a finding's remedy acts on, by the name its settings page shows; null while it can't be read. */
+function UsageCoachMcpServerName(props: Readonly<{ homeServerId: string; mcpServerId: string;
+  children: (name: string | null) => React.ReactNode }>) {
+  const catalog = useMcpServerCatalogForServer(props.homeServerId);
+  const server = catalog.value?.servers.find(entry => entry.id === props.mcpServerId);
+  return props.children(server ? mcpServerDisplayName(server) : null);
+}
+
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   props: Readonly<{
     finding: UsageCoachFinding;
@@ -666,6 +681,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     controller: UsageCoachController | null;
     snapshot: UsageCoachSnapshot;
     query: UsageBodyProps['query'];
+    serverId: string;
     testID: string;
   }>,
 ) {
@@ -707,12 +723,18 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const lineMeasurements = finding.measurements
     .filter(measurement => measurement.unit !== 'currency' || measurement.value !== 0)
     .slice(0, COACH_LINE_MEASUREMENTS);
-  const evidence = [
-    ...lineMeasurements.map(measurement => formatMeasurement(measurement)),
+  // A remedy for one MCP server names it, in place of a count of one that only repeats the title (lab ucoach-C: the
+  // body names where).
+  const mcpServerId = finding.remedy?.kind === 'mcp_binding' ? finding.remedy.serverId : null;
+  const evidenceLine = (mcpServerName: string | null) => [
+    ...(mcpServerName === null ? [] : [mcpServerName]),
+    ...lineMeasurements.filter(measurement => mcpServerName === null || measurement.metric !== 'unused_mcp_bindings' || measurement.value !== 1)
+      .map(measurement => formatMeasurement(measurement)),
     ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
       ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
   ].join(' · ');
+  const evidence = evidenceLine(null);
   const method = [
     t('usage.board.coach.evidenceLine', {
       count: finding.evidence.length,
@@ -751,7 +773,11 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     fontSize: metrics[size].fontSize,
     lineHeight: metrics[size].lineHeight,
   });
-  const evidenceInk = <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{evidence}</Text>;
+  const evidenceText = (line: string) => <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{line}</Text>;
+  const evidenceInk = mcpServerId === null ? evidenceText(evidence)
+    : <UsageCoachMcpServerName homeServerId={props.serverId} mcpServerId={mcpServerId}>
+      {name => evidenceText(evidenceLine(name))}
+    </UsageCoachMcpServerName>;
   const action =
     canApply && controller ? (
       <RoundButton
@@ -945,6 +971,8 @@ function UsageCoachChecks(
     clear: readonly UsageCoachConceptEvaluation[];
     /** Sessions read and checks waiting for evidence: the method behind the list, one line at its head. */
     facts?: string;
+    /** Those facts are still being read: their line keeps its room, so the list below never moves when they land. */
+    reading: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -956,7 +984,8 @@ function UsageCoachChecks(
   return (
     <UsagePlanDisclosure title={t('usage.board.coach.showChecks')} testID={props.testID}>
         <View style={styles.checksList} testID={`${props.testID}.list`}>
-          {props.facts ? <Text style={[styles.quiet, size]} testID={`${props.testID}.facts`}>{props.facts}</Text> : null}
+          {props.facts || props.reading
+            ? <Text style={[styles.quiet, size]} testID={`${props.testID}.facts`}>{props.facts || '\u00A0'}</Text> : null}
           {props.insufficient.map((row) => (
             <View key={row.detectorId} style={styles.checkRow}>
               <Icon

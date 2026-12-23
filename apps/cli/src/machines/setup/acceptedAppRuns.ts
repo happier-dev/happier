@@ -31,7 +31,10 @@ import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionC
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readMachineSetupAcceptedRunId, readMachineSetupWorkflowRetry } from './composeMachineSetup';
 
-type App = Readonly<{ intent: StoredAppPresetInputV1; authoredKey?: string; reference?: MachineSetupAcceptedAppRunV1 }>;
+type RetainedPreset = Pick<Extract<MachineSetupSourceEntryV1, { kind: 'accountPreset' }>,
+  'presetId' | 'presetRevision' | 'contentEncryptionMode'>;
+type App = Readonly<{ intent: StoredAppPresetInputV1; authoredKey?: string; reference?: MachineSetupAcceptedAppRunV1;
+  retainedPreset?: RetainedPreset }>;
 type Outcome = Readonly<{ kind: 'completed' | 'not_completed' | 'failed' | 'unknown' }>;
 export type MachineSetupAcceptedAppRunObservation = App & Readonly<{
   outcome: Outcome; environmentId?: string; retry?: MachineSetupRetryV1;
@@ -107,6 +110,17 @@ function setupSourceReader(localSources?: MachineSetupSourceV1) {
   };
 }
 
+/** The old opaque body is no longer available after Update. Match the retained intent to the actual accepted P45 operand. */
+function matchesRetainedCatalogApp(intent: StoredAppPresetInputV1, child: ReturnType<typeof plannedAppChildren>[number]): boolean {
+  if (intent.definition.from !== 'catalogApp' || child.actionId !== 'deployments.templates.instantiate') return false;
+  const { input } = child;
+  return input.environment.kind === 'create' && input.environment.name === intent.name
+    && (intent.project.kind === 'existing' ? input.projectSourceId === intent.project.projectSourceId : input.newProject !== undefined)
+    && sameStrictJsonValue(input.templateRef, intent.definition.templateRef)
+    && sameStrictJsonValue(input.bindings, intent.bindings)
+    && sameStrictJsonValue(input.domainBindings ?? [], intent.domainBindings ?? []);
+}
+
 /** Associations are accepted bytes, never reconstructed app-{sourceIndex}-{itemIndex} addresses. */
 function acceptedBinding(run: WorkflowRunGetResultV1, targets: readonly MachineSetupApplyTargetV1[], homeId: string,
   app: App, readSource: ReturnType<typeof setupSourceReader>): AcceptedBinding | undefined {
@@ -116,12 +130,23 @@ function acceptedBinding(run: WorkflowRunGetResultV1, targets: readonly MachineS
   const candidates: AcceptedBinding[] = [];
   for (const target of targets) {
     for (const child of plannedAppChildren(target)) {
-      const item = readSource(target.sources[child.sourceIndex])?.setup.items?.[child.itemIndex];
-      if (item?.kind !== 'app' || readMachineSetupAppIdentityV1(item) !== identity) continue;
+      const source = target.sources[child.sourceIndex];
+      const opened = readSource(source);
+      const item = opened?.setup.items?.[child.itemIndex];
+      const saved = app.reference;
+      // Only a published fact for this same newer preset may supply the historical body.
+      const retained = !opened && source?.kind === 'accountPresetOpaque' && saved
+        && app.retainedPreset?.presetId === source.presetId
+        && app.retainedPreset.presetRevision > source.presetRevision
+        && app.retainedPreset.contentEncryptionMode === source.contentEncryptionMode
+        && matchesRetainedCatalogApp(saved.intent, child);
+      const authored = item?.kind === 'app' && readMachineSetupAppIdentityV1(item) === identity ? item
+        : retained && saved ? { definition: saved.intent, authoredKey: saved.authoredKey } : undefined;
+      if (!authored) continue;
       const leaf = acceptedAppLeaf(run.acceptedContext.materializedLeaves, child);
       if (!leaf) return undefined;
-      const reference = { intent: item.definition, ...(item.authoredKey === undefined ? {} : { authoredKey: item.authoredKey }),
-        homeId, runId: run.run.id,
+      const reference = { intent: authored.definition,
+        ...(authored.authoredKey === undefined ? {} : { authoredKey: authored.authoredKey }), homeId, runId: run.run.id,
         sourceKey: leaf.sourceKey, blockId: leaf.blockId, actionId: child.actionId };
       const environmentId = child.actionId === 'deployments.deploy' ? child.input.environmentId
         : child.input.environment.kind === 'existing' ? child.input.environment.environmentId : undefined;

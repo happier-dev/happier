@@ -7,7 +7,7 @@ import { SOCKET_RPC_EVENTS, SessionTransferRoutingV1Schema, SocketRpcSessionActi
 import type { SessionTransferRoutingV1, SocketRpcRequestPayload, WorkspaceSyncSourceRoutingV1, WorkspaceSyncTargetRoutingV1, WorkspaceSyncSourceWriterTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec, type SocketRpcContent } from './socketRpcCodec.js';
 import { markRpcRequestDisposition, readRpcRequestDisposition } from './rpcDisposition.js';
-import { createSocketRpcAbortError, createSocketRpcRequestId, issueSocketRpcCallWithCancellation, raceSocketIoAckTimeout } from './socketRpcCancellation.js';
+import { createSocketRpcAbortError, createSocketRpcRequestId, isSocketIoAckTimeoutError, issueSocketRpcCallWithCancellation, raceSocketIoAckTimeout } from './socketRpcCancellation.js';
 import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
@@ -205,6 +205,21 @@ export async function emitWithAckCancellable<T, Event extends string = string>(p
       },
     });
   } catch (error) {
+    if (
+      issued
+      && params.requestId
+      && params.cancelIssuedRequest !== false
+      && !params.signal?.aborted
+      && isSocketIoAckTimeoutError(error)
+    ) {
+      // Caller gave up waiting on the RPC deadline: tell the relay and target
+      // to stop in-flight work rather than leaving orphaned child processes running.
+      try {
+        params.socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: params.requestId });
+      } catch {
+        /* Failed cancellation delivery retains the existing local timeout error. */
+      }
+    }
     // Socket.IO 4.8 clears issued ACKs with this untyped error on disconnect.
     // Preserve uncertainty in the public code as well as the local disposition:
     // callers that serialize the failure must not lose the recovery contract.

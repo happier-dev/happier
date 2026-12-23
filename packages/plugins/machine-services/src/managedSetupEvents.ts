@@ -34,7 +34,7 @@ export const managedSetupEventActions = { [`${eventId}/setup`]: {
 } };
 export const managedSetupEvents = { [eventId]: { declaration: {
     kind: 'event' as const, title: { key: 'machineServices.events.managedSetupFailed.title', fallback: 'Managed Machine setup failed' },
-    description: { key: 'machineServices.events.managedSetupFailed.description', fallback: 'A managed Machine setup operation settled as failed.' },
+    description: { key: 'machineServices.events.managedSetupFailed.description', fallback: 'A managed Machine could not finish setting up.' },
     payloadSchema: payload.jsonSchema, automation: { v: 1 as const, eligible: true as const, source: {
         sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull' as const], sourceConfigSchema: source.jsonSchema,
         setupActionRef: { pluginId: 'happier.machine.services', localId: `${eventId}/setup` },

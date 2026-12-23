@@ -6,12 +6,15 @@ import { SessionCapabilitySelectionV1Schema, setSessionCapabilitySelectionItemV1
 
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
-import { SessionAuthoringChipDescriptorTrigger } from './SessionAuthoringFieldSelectTrigger';
+import { SessionAuthoringChipDescriptorTrigger, type SessionAuthoringChipHostTrigger } from './SessionAuthoringFieldSelectTrigger';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
 import { getCapabilitiesActionChipPlacement } from '@/components/sessions/capabilities/createCapabilitiesActionChip';
 import type { CapabilityPreviewContext } from '@/sync/domains/capabilities/session/useNewSessionCapabilities';
 
 import type { SessionAuthoringMcpContext } from './sessionAuthoringFieldControls';
+
+/** A setup that names no Machine still chooses its tools, from what any Machine can offer. */
+type SessionAuthoringCapabilitiesContext = Omit<SessionAuthoringMcpContext, 'machineId'> & Readonly<{ machineId: string | null }>;
 
 /**
  * The controlled "This session gets" selection for an authoring value (workflow default, step override,
@@ -31,7 +34,9 @@ const AUTOMATIC_SELECTION: SessionCapabilitySelectionV1 = SessionCapabilitySelec
  */
 export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
     agentId: string;
-    context: SessionAuthoringMcpContext;
+    context: SessionAuthoringCapabilitiesContext;
+    /** The setup can start on any Machine, so it offers only what the Account carries everywhere. */
+    portableOnly?: boolean;
 }> & (
     | Readonly<{ value: SessionCapabilitySelectionV1 | null | undefined; onChange: (value: SessionCapabilitySelectionV1) => void; itemEditing?: never }>
     | Readonly<{ value?: never; onChange?: never; itemEditing: Readonly<{
@@ -68,6 +73,7 @@ export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
             machineId: props.context.machineId,
             directory: props.context.directory,
             agentId: props.agentId,
+            portableOnly: props.portableOnly,
             targetServerId: props.context.serverId,
             policyContexts: itemEditing?.policyContexts,
             selection,
@@ -82,12 +88,16 @@ export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
 
 export function SessionAuthoringCapabilitiesField(props: Readonly<{
     agentId: string;
-    context: SessionAuthoringMcpContext;
+    context: SessionAuthoringCapabilitiesContext;
+    /** The setup can start on any Machine, so it offers only what the Account carries everywhere. */
+    portableOnly?: boolean;
     value: SessionCapabilitySelectionV1 | null | undefined;
     onChange: (value: SessionCapabilitySelectionV1) => void;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
     /** `select`: the bordered field select of the `selects` presentation; the composer chip otherwise. */
-    trigger?: 'chip' | 'select';
+    trigger?: SessionAuthoringChipHostTrigger;
+    /** What the select says while nothing is chosen here. */
+    unsetLabel?: string;
     testID: string;
 }>): React.ReactElement {
     const chip = useSessionAuthoringCapabilitiesChip(props);
@@ -102,8 +112,9 @@ export function SessionAuthoringCapabilitiesField(props: Readonly<{
 
     const popover = chip.collapsedContentPopover;
     return (
-        <View testID={props.testID} style={{ alignSelf: 'flex-start' }}>
+        <View testID={props.testID} style={{ alignSelf: props.trigger === 'field' ? 'stretch' : 'flex-start' }}>
             <SessionAuthoringChipDescriptorTrigger chip={chip} renderContext={renderContext} trigger={props.trigger}
+                {...(props.value == null && props.unsetLabel !== undefined ? { unsetLabel: props.unsetLabel } : {})}
                 anchorRef={anchorRef} open={open} onToggle={() => setOpen((current) => !current)} testID={props.testID} />
             {popover === undefined ? null : (
                 <AgentInputContentPopover

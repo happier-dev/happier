@@ -1,5 +1,5 @@
 import { assertOrganizationPolicyEndpointAllowed, OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { initializeMobileOrganizationPolicy, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import {
     normalizeAccountDirectoryEndpoint,
     isTokenOnlyAuthCredentials,
@@ -7,6 +7,7 @@ import {
     isDataKeyAuthCredentials,
     deriveRecoveryContentKey,
     readAccountE2eeCustody,
+    readAccountSignInCustody,
     TokenStorage,
     parseAccountContinuationIntent,
     type AccountDirectoryCredentialRetention,
@@ -28,8 +29,9 @@ import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
 import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
@@ -49,9 +51,10 @@ import {
     projectAuthenticationMethodCapabilities,
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { prepareHomeClientCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { acquireHomeAuthenticationTransport, type HomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     selectAccountServiceAuthenticationMethod,
     type AccountServiceRequestedAuthenticationMethod,
@@ -196,10 +199,7 @@ export type VerifiedAccountServiceAuthority = Pick<
     'endpointUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'capability' | 'snapshot'
 >;
 
-export type AccountDirectoryAuthTransport = Readonly<{
-    runtimeOrigin?: string | null;
-    homeCarrier?: HomeCarrier;
-}>;
+export type AccountDirectoryAuthTransport = HomeAuthenticationTransport;
 
 export function createVerifiedAccountServiceAuthority(
     discovery: AccountDirectoryAuthMethodDiscovery,
@@ -355,7 +355,8 @@ function buildSupportedDiscoveryFromAuthEntry(
 }
 
 /** Every Account-service contact admits its explicit endpoint through the machine policy owner. */
-function resolveAccountServiceContactEndpoint(rawEndpoint: string): string | null {
+async function resolveAccountServiceContactEndpoint(rawEndpoint: string): Promise<string | null> {
+    await initializeMobileOrganizationPolicy();
     const endpoint = normalizeAccountDirectoryEndpoint(rawEndpoint);
     assertOrganizationPolicyEndpointAllowed(readOrganizationPolicy(), 'accountService', endpoint ?? '');
     return endpoint;
@@ -368,7 +369,7 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
 }> & AccountDirectoryAuthTransport): Promise<AccountDirectoryEndpointVerificationResult> {
     let endpointUrl: string;
     try {
-        endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl) ?? '';
+        endpointUrl = await resolveAccountServiceContactEndpoint(input.endpointUrl) ?? '';
     } catch (error) {
         if (error instanceof OrganizationPolicyActionError && error.code !== 'organization_policy_off') {
             return { kind: error.code };
@@ -379,14 +380,25 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
         return { kind: 'endpoint_unavailable', endpointUrl, reason: 'invalid_endpoint' };
     }
     const expectedServerIdentityId = String(input.expectedServerIdentityId ?? '').trim();
-    const snapshot = await probeServerFeaturesAtUrl({
-        endpointUrl,
-        ...(expectedServerIdentityId ? { serverId: expectedServerIdentityId } : {}),
-        ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
-        ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        force: true,
-    });
+    let snapshot: ServerFeaturesSnapshot;
+    try {
+        snapshot = await withAccountServiceContactTransport(endpointUrl, input, transport => probeServerFeaturesAtUrl({
+            endpointUrl,
+            ...(expectedServerIdentityId ? { serverId: expectedServerIdentityId } : {}),
+            ...transport,
+            ...(input.signal ? { signal: input.signal } : {}),
+            force: true,
+        }));
+    } catch (error) {
+        if (input.signal?.aborted) {
+            // An abort during transport preparation is the same cancelled observation as an abort in the probe.
+            snapshot = { status: 'error', reason: 'network' };
+        } else {
+            const certificateFailure = readHomeClientCertificateFailure(error);
+            if (!certificateFailure) throw error;
+            snapshot = { status: 'error', reason: 'network', certificateFailure };
+        }
+    }
     if (snapshot.status !== 'ready') {
         return { kind: 'endpoint_unavailable', endpointUrl, reason: 'probe_failed', snapshot };
     }
@@ -430,23 +442,37 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
  * consult or mutate the focused Home runtime; callers decide when/where a discovered Home is
  * adopted.
  */
-export async function acquireAccountServiceAuthTransport(target: Readonly<{ serverIdentityId: string; canonicalServerUrl: string }>, transport?: AccountDirectoryAuthTransport) {
-    if (transport?.runtimeOrigin || transport?.homeCarrier) return { transport, close: async () => {} };
-    const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
-    const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
-    if (!descriptor || normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) !== normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)) {
-        const runtimeOrigin = getSavedHomeConnectionAddress(target);
-        return { transport: runtimeOrigin !== target.canonicalServerUrl ? { runtimeOrigin } : {}, close: async () => {} };
+export async function acquireAccountServiceAuthTransport(
+    target: Readonly<{
+        serverIdentityId: string;
+        canonicalServerUrl: string;
+        signal?: AbortSignal;
+        certificateScope?: 'home' | 'accountService';
+    }>,
+    transport?: AccountDirectoryAuthTransport,
+): Promise<Readonly<{ transport: AccountDirectoryAuthTransport; close: () => Promise<void> }>> {
+    return acquireHomeAuthenticationTransport({ ...target, certificateScope: target.certificateScope ?? 'accountService' }, transport);
+}
+
+async function withAccountServiceContactTransport<T>(
+    endpointUrl: string,
+    input: AccountDirectoryAuthTransport & Readonly<{ signal?: AbortSignal }>,
+    run: (transport: Omit<AccountDirectoryAuthTransport, 'runtimeOrigin'> & { runtimeOrigin?: string }) => Promise<T>,
+): Promise<T> {
+    // A Home can be its own sign-in service: then it is asked at the address the person kept for it.
+    const runtimeOrigin = input.runtimeOrigin || (input.homeCarrier ? undefined : resolveSavedHomeRuntimeOrigin(endpointUrl) ?? undefined);
+    const endpoint = input.certificateEndpoint || input.homeCarrier
+        ? null
+        : await prepareHomeClientCertificateEndpoint(runtimeOrigin ?? endpointUrl, null, input.signal, 'accountService');
+    try {
+        return await run({
+            ...(runtimeOrigin || endpoint ? { runtimeOrigin: runtimeOrigin ?? endpointUrl } : {}),
+            ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(endpoint || input.certificateEndpoint ? { certificateEndpoint: endpoint ?? input.certificateEndpoint } : {}),
+        });
+    } finally {
+        await endpoint?.endpoint.release();
     }
-    const resolved = await resolveHomeEnrollmentTransport(descriptor);
-    if (!resolved.ok) throw new HappyError('Account Service transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
-        kind: resolved.reason === 'iroh_transport_unavailable' ? 'network' : 'config',
-        code: resolved.reason,
-    });
-    return { transport: {
-        ...(resolved.transport.runtimeOrigin ? { runtimeOrigin: resolved.transport.runtimeOrigin } : {}),
-        ...(resolved.transport.homeCarrier ? { homeCarrier: resolved.transport.homeCarrier } : {}),
-    }, close: resolved.transport.close };
 }
 
 async function commitAccountDirectoryCredentials(
@@ -524,13 +550,15 @@ export const accountDirectoryAuthClient = {
         if (capability?.homeDirectory !== true) {
             return { kind: 'not_account_service', endpointUrl, serverIdentityId, snapshot };
         }
-        const authEntry = await fetchHomeAuthEntry({
+        const authEntry = await withAccountServiceContactTransport(endpointUrl, input, transport => fetchHomeAuthEntry({
             purpose: 'account_service',
             endpointUrl,
             serverId: serverIdentityId,
-            ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
-            ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...transport,
             ...(input.signal ? { signal: input.signal } : {}),
+        })).catch((error: unknown) => {
+            if (!readHomeClientCertificateFailure(error)) throw error;
+            return { kind: 'unavailable' } as const;
         });
         if (authEntry.kind === 'incompatible' || authEntry.kind === 'unavailable') {
             return {
@@ -585,7 +613,7 @@ export const accountDirectoryAuthClient = {
 
     async loginWithKey(input: AccountDirectoryKeyLoginInput): Promise<TokenOnlyAuthCredentials> {
         input.signal?.throwIfAborted();
-        const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
+        const endpointUrl = await resolveAccountServiceContactEndpoint(input.endpointUrl);
         const endpointServerIdentityId = input.endpointServerIdentityId.trim();
         const canonicalServerUrl = normalizeAccountDirectoryEndpoint(input.canonicalServerUrl);
         if (!endpointUrl || !endpointServerIdentityId || !canonicalServerUrl) {
@@ -595,62 +623,75 @@ export const accountDirectoryAuthClient = {
             throw new Error('Account Service key login requires a 32-byte secret');
         }
 
-        const target = {
-            endpointUrl,
-            canonicalServerUrl,
-            serverId: endpointServerIdentityId,
-            serverIdentityId: endpointServerIdentityId,
-            ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
-            ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
-        };
-        const keyProof = {
-            ...target,
-            secret: input.secret,
-            ...(input.locator ? { locator: input.locator } : {}),
-            requireKeyChallengeV2: true,
-            verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
-            signal: input.signal,
-        };
-        const credentials = await authGetTokenAtEndpoint({
-            ...keyProof,
-            proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
-            credentialTarget: 'account_directory',
-        }).catch((error: unknown) => {
-            if (error instanceof HappyError && error.status !== undefined) {
-                const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
-                if (parsed.success) throw new AccountDirectoryRequestError(error.status, parsed.data.error);
-            }
-            throw error;
-        });
-        if (!isTokenOnlyAuthCredentials(credentials)) {
-            throw new Error('Account Service returned non-Directory credentials');
-        }
-        input.signal?.throwIfAborted();
-        let rotatedMaterial: Readonly<{ recoveryLocator: string; legacyContentKey: string }> | undefined;
-        if (input.locator) {
-            // History uses a Home credential for the Account this same key just proved.
-            const accountId = parseToken(credentials.token);
-            const homeCredentials = await authGetTokenAtEndpoint({ ...keyProof, expectedAccountId: accountId });
-            rotatedMaterial = {
-                recoveryLocator: encodeBase64(input.locator, 'base64url'),
-                legacyContentKey: await readOriginalRecoveryContentKey({
-                    request: createServerFetchAtEndpoint({ ...target, credentials: homeCredentials, signal: input.signal }),
-                    homeId: endpointServerIdentityId, accountId, locator: input.locator, secret: input.secret,
-                    assertCurrent: () => input.signal?.throwIfAborted(),
-                }),
+        return await withAccountServiceContactTransport(endpointUrl, input, async transport => {
+            const target = {
+                endpointUrl,
+                canonicalServerUrl,
+                serverId: endpointServerIdentityId,
+                serverIdentityId: endpointServerIdentityId,
+                ...transport,
             };
-        }
-        const retention = deriveAccountDirectoryCredentialRetention({
-            token: credentials.token,
-            secret: encodeBase64(input.secret, 'base64url'),
-            ...rotatedMaterial,
+            const keyProof = {
+                ...target,
+                secret: input.secret,
+                ...(input.locator ? { locator: input.locator } : {}),
+                requireKeyChallengeV2: true,
+                verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
+                signal: input.signal,
+            };
+            const credentials = await authGetTokenAtEndpoint({
+                ...keyProof,
+                proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
+                credentialTarget: 'account_directory',
+            }).catch((error: unknown) => {
+                if (error instanceof HappyError && error.status !== undefined) {
+                    const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
+                    if (parsed.success) throw new AccountDirectoryRequestError(error.status, parsed.data.error);
+                }
+                throw error;
+            });
+            if (!isTokenOnlyAuthCredentials(credentials)) {
+                throw new Error('Account Service returned non-Directory credentials');
+            }
+            input.signal?.throwIfAborted();
+            const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint({
+                ...target, credentials, signal: input.signal,
+            }), input.signal);
+            if (account.encryptionMode === 'plain') {
+                // A recovery proof can authenticate a Plain Account. Keep its signer separate from content custody.
+                const custody = await readAccountSignInCustody({ ...target, credentialTarget: 'account_directory' });
+                admitReportedAccountMode({ reported: account.encryptionMode, custody });
+                input.signal?.throwIfAborted();
+                return await commitAccountDirectoryCredentials(
+                    { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId }, credentials,
+                );
+            }
+            let rotatedMaterial: Readonly<{ recoveryLocator: string; legacyContentKey: string }> | undefined;
+            if (input.locator) {
+                // History uses a Home credential for the Account this same key just proved.
+                const accountId = parseToken(credentials.token);
+                const homeCredentials = await authGetTokenAtEndpoint({ ...keyProof, expectedAccountId: accountId });
+                rotatedMaterial = {
+                    recoveryLocator: encodeBase64(input.locator, 'base64url'),
+                    legacyContentKey: await readOriginalRecoveryContentKey({
+                        request: createServerFetchAtEndpoint({ ...target, credentials: homeCredentials, signal: input.signal }),
+                        homeId: endpointServerIdentityId, accountId, locator: input.locator, secret: input.secret,
+                        assertCurrent: () => input.signal?.throwIfAborted(),
+                    }),
+                };
+            }
+            const retention = deriveAccountDirectoryCredentialRetention({
+                token: credentials.token,
+                secret: encodeBase64(input.secret, 'base64url'),
+                ...rotatedMaterial,
+            });
+            input.signal?.throwIfAborted();
+            return await commitAccountDirectoryCredentials(
+                { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId },
+                credentials,
+                retention,
+            );
         });
-        input.signal?.throwIfAborted();
-        return await commitAccountDirectoryCredentials(
-            { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId },
-            credentials,
-            retention,
-        );
     },
 
     /**
@@ -675,54 +716,55 @@ export const accountDirectoryAuthClient = {
         keyAuthLocator?: Uint8Array;
     }>> {
         input.signal?.throwIfAborted();
-        const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
+        const endpointUrl = await resolveAccountServiceContactEndpoint(input.endpointUrl);
         const serverIdentityId = input.endpointServerIdentityId.trim();
         const canonicalServerUrl = normalizeAccountDirectoryEndpoint(input.canonicalServerUrl);
         if (!endpointUrl || !serverIdentityId || !canonicalServerUrl) {
             throw new Error('Account Service password sign-in requires a known endpoint identity and canonical audience');
         }
-        const credentials = await loginEmailPassword({
-            target: {
-                endpointUrl,
-                canonicalServerUrl,
-                addressAnchorUrl: endpointUrl,
-                serverId: serverIdentityId,
-                serverIdentityId,
-                ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
-                ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
-            },
-            email: input.email,
-            password: input.password,
-            credentialTarget: 'account_directory',
-            verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
-            ...(input.signal ? { signal: input.signal } : {}),
-        }).catch((error: unknown) => {
-            if (error instanceof HappyError && error.status !== undefined) {
-                const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
-                if (parsed.success) throw new AccountDirectoryRequestError(error.status, parsed.data.error);
+        return await withAccountServiceContactTransport(endpointUrl, input, async transport => {
+            const credentials = await loginEmailPassword({
+                target: {
+                    endpointUrl,
+                    canonicalServerUrl,
+                    addressAnchorUrl: endpointUrl,
+                    serverId: serverIdentityId,
+                    serverIdentityId,
+                    ...transport,
+                },
+                email: input.email,
+                password: input.password,
+                credentialTarget: 'account_directory',
+                verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
+                ...(input.signal ? { signal: input.signal } : {}),
+            }).catch((error: unknown) => {
+                if (error instanceof HappyError && error.status !== undefined) {
+                    const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
+                    if (parsed.success) throw new AccountDirectoryRequestError(error.status, parsed.data.error);
+                }
+                throw error;
+            });
+            const keyAuthSecret = isLegacyAuthCredentials(credentials) ? decodeBase64(credentials.secret, 'base64url') : null;
+            try {
+                // Fail closed on a mode/material mismatch: a key is only ever 32 bytes.
+                if (keyAuthSecret && keyAuthSecret.length !== 32) {
+                    throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
+                }
+                const retention = deriveAccountDirectoryCredentialRetention(credentials);
+                input.signal?.throwIfAborted();
+                const committed = await commitAccountDirectoryCredentials(
+                    { endpoint: endpointUrl, serverIdentityId },
+                    { token: credentials.token },
+                    retention,
+                );
+                return { credentials: committed, keyAuthSecret,
+                    ...(isLegacyAuthCredentials(credentials) && credentials.recoveryLocator
+                        ? { keyAuthLocator: decodeBase64(credentials.recoveryLocator, 'base64url') } : {}) };
+            } catch (error) {
+                keyAuthSecret?.fill(0);
+                throw error;
             }
-            throw error;
         });
-        const keyAuthSecret = isLegacyAuthCredentials(credentials) ? decodeBase64(credentials.secret, 'base64url') : null;
-        try {
-            // Fail closed on a mode/material mismatch: a key is only ever 32 bytes.
-            if (keyAuthSecret && keyAuthSecret.length !== 32) {
-                throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
-            }
-            const retention = deriveAccountDirectoryCredentialRetention(credentials);
-            input.signal?.throwIfAborted();
-            const committed = await commitAccountDirectoryCredentials(
-                { endpoint: endpointUrl, serverIdentityId },
-                { token: credentials.token },
-                retention,
-            );
-            return { credentials: committed, keyAuthSecret,
-                ...(isLegacyAuthCredentials(credentials) && credentials.recoveryLocator
-                    ? { keyAuthLocator: decodeBase64(credentials.recoveryLocator, 'base64url') } : {}) };
-        } catch (error) {
-            keyAuthSecret?.fill(0);
-            throw error;
-        }
     },
 
     async exchangeOAuth(input: AccountDirectoryOAuthExchangeInput): Promise<AccountDirectoryOAuthExchangeResult> {
@@ -768,7 +810,7 @@ export const accountDirectoryAuthClient = {
         let committed = false;
         let closeTransport = async () => {};
         try {
-            const acquired = await acquireAccountServiceAuthTransport(pending, input.transport);
+            const acquired = await acquireAccountServiceAuthTransport({ ...pending, signal: input.signal }, input.transport);
             closeTransport = acquired.close;
             const transport = acquired.transport;
             const verified = await accountDirectoryAuthClient.verifyEndpoint({
@@ -790,6 +832,7 @@ export const accountDirectoryAuthClient = {
                 endpointUrl: endpoint, serverId: pending.serverIdentityId, credentials: null, signal: input.signal,
                 ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
             });
             let response: Response;
             if (pending.mode === 'keyless') {
@@ -882,7 +925,7 @@ export const accountDirectoryAuthClient = {
         const accountEntryReturnTo = normalizeInternalReturnPath(input.accountEntryReturnTo);
         if (input.accountEntryReturnTo !== undefined && !accountEntryReturnTo) throw new Error('Invalid Account entry return destination');
         if (!intent || !returnTo) throw new Error('Account Service OAuth requires a recorded intent and invoking surface');
-        const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
+        const endpointUrl = await resolveAccountServiceContactEndpoint(input.endpointUrl);
         const endpointServerIdentityId = input.endpointServerIdentityId.trim();
         const canonicalServerUrl = normalizeAccountDirectoryEndpoint(input.canonicalServerUrl);
         if (!endpointUrl || !endpointServerIdentityId || !canonicalServerUrl) {
@@ -909,7 +952,7 @@ export const accountDirectoryAuthClient = {
             : null;
         let closeTransport = async () => {};
         try {
-        const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId: endpointServerIdentityId, canonicalServerUrl }, input.transport);
+        const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId: endpointServerIdentityId, canonicalServerUrl, signal: input.signal }, input.transport);
         closeTransport = acquired.close;
         input.signal?.throwIfAborted();
         const request = createServerFetchAtEndpoint({
@@ -918,6 +961,7 @@ export const accountDirectoryAuthClient = {
             credentials: null,
             ...(acquired.transport.runtimeOrigin ? { runtimeOrigin: acquired.transport.runtimeOrigin } : {}),
             ...(acquired.transport.homeCarrier ? { homeCarrier: acquired.transport.homeCarrier } : {}),
+            ...(acquired.transport.certificateEndpoint ? { certificateEndpoint: acquired.transport.certificateEndpoint } : {}),
             signal: input.signal,
         });
         const start = await provider.getExternalAuthUrl(

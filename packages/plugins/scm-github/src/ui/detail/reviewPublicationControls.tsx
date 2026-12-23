@@ -1,7 +1,7 @@
 import * as React from 'react';
 import {
   Banner, Button, Form, ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationFindingTitle, reviewPublicationPublish, Stack, Status,
-  useHappierReviewPublicationEvidence, usePluginTranslation, useReviewPublicationSelection, type ReviewCommentProposalReadV1,
+  useHappierReviewPublicationPreview, usePluginTranslation, useReviewPublicationSelection, type ReviewCommentProposalReadV1,
   type ReviewPublicationBlockedCause,
 } from '@happier-dev/plugin-ui';
 import {
@@ -201,17 +201,19 @@ export function PullRequestReviewPublicationWrite({
   onOpenChange: (open: boolean) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const [verdict, setVerdict] = React.useState<GithubPullRequestReviewVerdictV1>('comment');
+  const [requestedVerdict, setVerdict] = React.useState<GithubPullRequestReviewVerdictV1>('comment');
   const { proposals, status: proposalRead } = publicationProposals;
   const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
   const [verdictBody, setVerdictBody] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const revision = input.observation.snapshot.reviewRevision;
-  const { quality, range, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, findings, blockedReason, supportedVerdicts } = useHappierReviewPublicationPreview(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
     revision?.headSha,
+    input.observation.locator.webUrl, selectedIds,
   );
+  const verdict = supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'comment';
   const draftFindings = React.useMemo(
     () => proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
     [proposals],
@@ -224,14 +226,14 @@ export function PullRequestReviewPublicationWrite({
     () => walkthrough?.length ? { included: includeWalkthrough, setIncluded: setIncludeWalkthrough } : null,
     [includeWalkthrough, walkthrough?.length],
   );
-  const verdictOptions = React.useMemo(() => GITHUB_REVIEW_VERDICTS_V1.map((value) => ({
+  const verdictOptions = React.useMemo(() => GITHUB_REVIEW_VERDICTS_V1.filter(value => supportedVerdicts.includes(value)).map((value) => ({
     value,
     label: value === 'requestChanges'
       ? text('plugins.github.ui.mutations.review.verdict.requestChanges', 'Request changes')
       : value === 'approve'
         ? text('plugins.github.ui.mutations.review.verdict.approve', 'Approve')
         : text('plugins.github.ui.mutations.review.verdict.comment', 'Comment'),
-  })), [text]);
+  })), [supportedVerdicts, text]);
   const draft = useTriageReviewPublicationDraftV1({
     open, continuation: { title: text('plugins.github.ui.loadMoreComments', 'Load more comments'),
       pending: proposalRead === 'loading', loadMore: publicationProposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary: setVerdictBody,
@@ -248,8 +250,9 @@ export function PullRequestReviewPublicationWrite({
     [open, proposalRead, selected],
   );
   const selectedFindings = React.useMemo(
-    () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
-    [open, selected],
+    () => input.admittedReview ? findings ?? [] : selected.flatMap(proposal =>
+      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [findings, input.admittedReview, selected],
   );
   const summaryPreview = React.useMemo(() => {
     if (!open || blockedReason || proposalRead !== 'ready' || revision === undefined || authoredBody === '') return null;

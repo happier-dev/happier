@@ -5,7 +5,7 @@ import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmLogListResponseSchema, type ScmLogListRequest, type ScmLogListResponse } from '../../../scm/index.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
-import { resolveSessionIdFromInput } from '../sessionScope.js';
+import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '../sessionScope.js';
 import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import type { ReviewRoundComparisonCaptureV1 } from '../../../reviews/reviewArtifactV1.js';
@@ -33,14 +33,15 @@ export async function readReviewSessionStatusV1(ctx: ActionExecutorContext, sess
 export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx: ActionExecutorContext,
   sessionId: string | undefined, serverId: string | undefined, cwd: string | undefined,
   executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<string | undefined> {
+  // A scoped Review carries its own data key, not custody of the requester's Project rows.
+  if (ctx.externalActionExecutionAuthorization?.binding.restrictedReviewStartCodec) return undefined;
   let source: ProjectContextSourceResolutionV1 | undefined;
   if (sessionId && deps.sessionStatusGet) {
     const status = sessionStatus ?? await readReviewSessionStatusV1(ctx, sessionId, executeHostChild, true);
     source = status.projectContextSource;
   } else if (!sessionId && deps.projectWorkspaceRefs) {
     const project = ctx.workflowStartProject ?? (ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project : undefined);
-    const machineId = project?.machineId ?? (ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.machineId : undefined)
-      ?? ctx.executionRunTargetMachineId ?? ctx.agentStartContext?.baseline.machineId;
+    const machineId = project?.machineId ?? resolveDetachedRunTargetMachineId(ctx) ?? ctx.agentStartContext?.baseline.machineId;
     const rows = await deps.projectWorkspaceRefs({ serverId, includeUsageProjects: true }, ctx);
     if ('ok' in rows && rows.ok === false) throw createActionExecuteFailureError(rows);
     if (!('workspaceRefs' in rows)) throw new RpcError('invalid_action_output', 'invalid_action_output');
@@ -181,8 +182,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const detached = 'target' in input;
       const sessionId = detached ? null : resolveSessionIdFromInput(input, inv.ctx);
       if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-      const context = detached ? { ...inv.ctx, executionRunTargetMachineId: inv.ctx.externalActionTarget?.kind === 'machine'
-        ? inv.ctx.externalActionTarget.machineId : inv.ctx.executionRunTargetMachineId } : inv.ctx;
+      const context = detached ? { ...inv.ctx, executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx) } : inv.ctx;
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
           ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),

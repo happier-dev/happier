@@ -16,7 +16,7 @@ import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolve
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { defaultNameFromUrl, defaultWebappUrlFromServerUrl } from '@/cli/commands/server/commandUtilities';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
-import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, runDaemonServiceCommands } from './apply';
+import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, runDaemonServiceCommands, runDaemonServiceStopCommands } from './apply';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildServiceCommandEnv,
@@ -72,6 +72,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
@@ -109,9 +110,9 @@ import { resolveDarwinServiceStartMode } from './darwinStartMode';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
 
-async function evaluateCurrentDaemonOwner(): Promise<DaemonOwnerEvaluation> {
+async function evaluateCurrentDaemonOwner(expectedReleaseRing?: PublicReleaseRingId): Promise<DaemonOwnerEvaluation> {
   const ownership = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
-  return ownership.evaluateCurrentDaemonOwner();
+  return ownership.evaluateCurrentDaemonOwner(expectedReleaseRing);
 }
 
 export { resolveDaemonServicePaths } from './paths';
@@ -480,18 +481,38 @@ async function stopCurrentWindowsServiceOwnerIfNeeded(params: Readonly<{
   ownership: DaemonOwnerEvaluation;
   expectedServiceLabel: string;
   action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart';
+  deadlineMs?: number;
 }>): Promise<void> {
   if (!shouldStopCurrentWindowsServiceOwnerBeforeLifecycleAction(params)) {
     return;
   }
 
+  const control = await import('@/daemon/controlClient');
   try {
-    await (await import('@/daemon/controlClient')).stopDaemon();
+    if (params.action === 'uninstall' && params.ownership.kind !== 'none') {
+      const deadline = new AbortController();
+      const cancelDeadline = params.deadlineMs === undefined ? undefined : armDeadlineTimer(
+        params.deadlineMs, () => deadline.abort(new Error('Timed out waiting for the background service and its Sessions to stop')),
+        { unref: true },
+      );
+      try {
+        await control.stopPublishedDaemonWithSessions(params.ownership.owner.state, deadline.signal);
+      } finally {
+        cancelDeadline?.();
+      }
+    } else {
+      await control.stopDaemon();
+    }
   } catch (error) {
+    if (params.action === 'uninstall' && control.isDaemonStopIncompleteError(error)
+      && error.reason === 'session_cleanup_incomplete') {
+      throw new Error('The background service’s tracked Sessions did not stop. Stop the blocking Sessions, then retry uninstall.', { cause: error });
+    }
     const actionText = describeDaemonServiceLifecycleAction(params.action);
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
       `Failed to stop the current background service owner before ${actionText}ing the background service.\n${detail}`,
+      { cause: error },
     );
   }
 }
@@ -653,15 +674,18 @@ function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics
   }));
 }
 
+type ServiceStartupObservation = Omit<Parameters<typeof readBackgroundServiceStartupFailure>[0], 'platform' | 'deadlineMs'>;
+
 async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
   platform: SupportedPlatform;
   expectedServiceLabel: string;
+  expectedServiceRing: PublicReleaseRingId;
   timeoutMs: number;
   pollMs: number;
   stableMs: number;
   /** A containing operation's finite deadline, rather than a startup checkpoint. */
   deadlineMs?: number;
-  startupObservation?: Readonly<{ uid: number | null; mode: DaemonServiceMode; startedAtMs: number; priorLaunchdRuns?: number | null }>;
+  startupObservation?: ServiceStartupObservation;
   expectedInstalledServiceContents?: string | null;
   installedServicePath?: string | null;
   healthCommand?: Readonly<{ cmd: string; args: readonly string[] }> | null;
@@ -688,14 +712,14 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
     isStillStarting: async () => Boolean(params.deadlineMs === undefined && params.platform === 'linux'
       && params.healthCommand
       && runCommandCaptureBestEffort(params.healthCommand).ok
-      && (await evaluateCurrentDaemonOwner()).kind === 'none'),
+      && (await evaluateCurrentDaemonOwner(params.expectedServiceRing)).kind === 'none'),
     isRunning: async () => {
       if (params.deadlineMs !== undefined) {
         if (Date.now() >= params.deadlineMs) return false;
         // A stopped/crashed service or a different owner is terminal evidence,
         // whereas an active service without a published owner is still starting.
         const startupFailure = params.startupObservation && readBackgroundServiceStartupFailure({
-          platform: params.platform, label: params.expectedServiceLabel, ...params.startupObservation, deadlineMs: params.deadlineMs,
+          platform: params.platform, ...params.startupObservation, deadlineMs: params.deadlineMs,
         });
         if (startupFailure) {
           terminalFailure = true;
@@ -703,7 +727,7 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
           return false;
         }
       }
-      const ownership = await evaluateCurrentDaemonOwner();
+      const ownership = await evaluateCurrentDaemonOwner(params.expectedServiceRing);
       if (ownership.kind === 'none') {
         const waitingForInitialAuth = await isExpectedDaemonServiceWaitingForInitialAuth({
           platform: params.platform,
@@ -806,8 +830,9 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
   platform: SupportedPlatform;
   commandPath: string;
   expectedServiceLabel: string;
+  expectedServiceRing: PublicReleaseRingId;
   deadlineMs?: number;
-  startupObservation?: Readonly<{ uid: number | null; mode: DaemonServiceMode; startedAtMs: number; priorLaunchdRuns?: number | null }>;
+  startupObservation?: ServiceStartupObservation;
   expectedInstalledServiceContents?: string | null;
   installedServicePath?: string | null;
   healthCommand?: Readonly<{ cmd: string; args: readonly string[] }> | null;
@@ -843,6 +868,7 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
   const expectedOwnerObserved = timeoutMs > 0 ? await waitForExpectedDaemonServiceOwnership({
     platform: params.platform,
     expectedServiceLabel: params.expectedServiceLabel,
+    expectedServiceRing: params.expectedServiceRing,
     timeoutMs,
     deadlineMs: params.deadlineMs,
     startupObservation: params.startupObservation,
@@ -865,6 +891,7 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
     const expectedOwnerObservedDuringGrace = await waitForExpectedDaemonServiceOwnership({
       platform: params.platform,
       expectedServiceLabel: params.expectedServiceLabel,
+      expectedServiceRing: params.expectedServiceRing,
       timeoutMs: activeGraceTimeoutMs,
       pollMs,
       stableMs,
@@ -1118,7 +1145,7 @@ export function resolveDaemonServiceInstallationSnapshotFromEnv(options: Readonl
     installed,
     autostart: installed ? readBackgroundServiceAutostartMode({
       platform: runtime.platform, uid: runtime.uid, mode: options.mode,
-      label: runtime.platform === 'linux' ? paths.unitName : runtime.platform === 'win32' ? paths.taskName : paths.label,
+      label: paths.serviceManagerName,
       installedMode: readInstalledDaemonServiceAutostartMode({ platform: runtime.platform, path: installedPath }),
     }) : null,
     installedPath: paths.installedPath,
@@ -1697,7 +1724,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       nodePath: installRuntimeTarget.nodePath,
       entryPath: installRuntimeTarget.entryPath,
     };
-    const ownership = await evaluateCurrentDaemonOwner();
+    const ownership = await evaluateCurrentDaemonOwner(installRuntime.channel);
     // RV3-C1: a default-following service whose selected Home has its own running pinned service
     // stands by (its daemon yields at startup), so that Home's lock owner is no conflict and its
     // daemon never becomes this service's; the lifecycle reports the stand-by instead.
@@ -1916,10 +1943,11 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           await assertExpectedDaemonServiceOwnership({
             action: 'install',
             deadlineMs: ownershipDeadlineMs,
-            startupObservation: { uid: installRuntime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
+            startupObservation: { label: paths.serviceManagerName, uid: installRuntime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
             platform: installRuntime.platform,
             commandPath,
             expectedServiceLabel: paths.label,
+            expectedServiceRing: installRuntime.channel,
             expectedInstalledServiceContents: plan.files[0]?.content ?? null,
             installedServicePath: paths.installedPath,
             healthCommand: resolveDaemonServiceOwnershipHealthCommand({
@@ -1928,11 +1956,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             }),
             windowsLaunchDiagnostics: installRuntime.platform === 'win32'
               ? {
-                  taskName: resolveWindowsDaemonTaskName({
-                    instanceId: installRuntime.instanceId,
-                    channel: installRuntime.channel,
-                    targetMode: installRuntime.targetMode,
-                  }),
+                  taskName: paths.taskName,
                   ...resolveWindowsDaemonServiceLogPaths({
                     happierHomeDir: installRuntime.happierHomeDir,
                     instanceId: installRuntime.instanceId,
@@ -2089,6 +2113,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             ownership: await evaluateCurrentDaemonOwner(),
             expectedServiceLabel: entry.label,
             action: 'uninstall',
+            deadlineMs: ownershipDeadlineMs,
           });
           await (await import('./installer')).uninstallDaemonService({
             deadlineMs: ownershipDeadlineMs,
@@ -2146,6 +2171,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       ownership: await evaluateCurrentDaemonOwner(),
       expectedServiceLabel: paths.label,
       action: 'uninstall',
+      deadlineMs: ownershipDeadlineMs,
     });
     await (await import('./installer')).uninstallDaemonService({
       deadlineMs: ownershipDeadlineMs,
@@ -2189,7 +2215,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       return;
     }
 
-    const ownership = await evaluateCurrentDaemonOwner();
+    const ownership = await evaluateCurrentDaemonOwner(runtime.channel);
     const stopOwnershipNote = action === 'stop'
       ? renderDaemonServiceStopOwnershipNote({
         ownership,
@@ -2404,18 +2430,15 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           await assertExpectedDaemonServiceOwnership({
             action,
             deadlineMs: ownershipDeadlineMs,
-            startupObservation: { uid: runtime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
+            startupObservation: { label: paths.serviceManagerName, uid: runtime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
             platform: runtime.platform,
             commandPath,
             expectedServiceLabel: paths.label,
+            expectedServiceRing: runtime.channel,
             healthCommand: ownershipHealthCommand,
             windowsLaunchDiagnostics: runtime.platform === 'win32'
               ? {
-                  taskName: resolveWindowsDaemonTaskName({
-                    instanceId: runtime.instanceId,
-                    channel: runtime.channel,
-                    targetMode: runtime.targetMode,
-                  }),
+                  taskName: paths.taskName,
                   ...resolveWindowsDaemonServiceLogPaths({
                     happierHomeDir: runtime.happierHomeDir,
                     instanceId: runtime.instanceId,
@@ -2491,7 +2514,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       expectedServiceLabel: paths.label,
       action: 'stop',
     });
-    runDaemonServiceCommands(plan.commands, { failureMode: 'strict', deadlineMs: ownershipDeadlineMs });
+    await runDaemonServiceStopCommands(plan.commands, ownershipDeadlineMs);
 
     if (flags.json) {
       await printJson({
@@ -2503,9 +2526,6 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       });
       return;
     }
-    // `stop` runs bootout (which deregisters the service synchronously at
-    // launchctl-api level even though the process teardown is async). Past
-    // tense reflects what the user can observe via `launchctl list`.
     const pastTense = action === 'stop' ? 'stopped' : action === 'start' ? 'started' : action === 'restart' ? 'restarted' : `${action}ed`;
     process.stdout.write(`✓ Background service ${pastTense}.\n`);
     if (stopOwnershipNote) {

@@ -348,35 +348,41 @@ export function ActivityView(props: Readonly<{
     // Who the session holds up, then what it runs: the list row's second line, and the rest of the table row's
     // title line, where a table draws no second line (a blocker never reads as a bare "Idle in a transaction").
     // The hold leads so a truncated statement never hides it.
-    const line = (view: SessionView): string | null =>
-      [
-        view.blocking === 1
-          ? translate('plugins.database.activity.blockingOne', 'Blocking 1 other')
-          : view.blocking > 1
-            ? translate(
-                'plugins.database.activity.blocking',
-                'Blocking {n} others',
-                { n: String(view.blocking) },
-              )
-            : null,
-        (view.session.shape === undefined ? undefined : displayDatabaseStatementShape(view.session.shape))
-          ?? view.session.omittedTextReason ?? null,
-      ]
-        .filter(Boolean)
-        .join(' · ') || null;
+    const holds = (view: SessionView): string | null =>
+      view.blocking === 1
+        ? translate('plugins.database.activity.blockingOne', 'Blocking 1 other')
+        : view.blocking > 1
+          ? translate(
+              'plugins.database.activity.blocking',
+              'Blocking {n} others',
+              { n: String(view.blocking) },
+            )
+          : null;
+    const statement = (view: SessionView) =>
+      view.session.shape === undefined ? undefined : displayDatabaseStatementShape(view.session.shape);
+    // The statement is code; what the session holds or waits on is words.
+    const line = (view: SessionView, words: string | null) => {
+      const shape = statement(view);
+      const lead = [words, shape === undefined ? view.session.omittedTextReason : null].filter(Boolean).join(' · ');
+      if (shape === undefined) return lead || null;
+      return <Text variant="meta" tone="secondary" numberOfLines={1}>
+        {lead ? `${lead} · ` : null}<Text variant="code" tone="secondary">{shape}</Text>
+      </Text>;
+    };
     // The compact Collection row has no Waiting on column. Lead its byline
     // with the same wait reason before the statement can be truncated.
-    const byline = (view: SessionView) =>
-      [view.waiting ? waitText(view, translate) : null, line(view)].filter(Boolean).join(' · ') || null;
+    const waits = (view: SessionView) =>
+      [view.waiting ? waitText(view, translate) : null, holds(view)].filter(Boolean).join(' · ') || null;
     return {
       glyph: () => null,
       loadingGlyph: false,
       title: (view) => stateWord(view, translate),
-      titleSuffix: line,
-      byline,
+      titleSuffix: (view) => line(view, holds(view)),
+      byline: (view) => line(view, waits(view)),
       listFact: runningFor,
       fields,
-      accessibilityLabel: (view) => [stateWord(view, translate), byline(view)].filter(Boolean).join(', '),
+      accessibilityLabel: (view) => [stateWord(view, translate),
+        [waits(view), statement(view) ?? view.session.omittedTextReason].filter(Boolean).join(' · ')].filter(Boolean).join(', '),
       columnTitles: {
         title: translate('plugins.database.activity.session', 'Session'),
       },

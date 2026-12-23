@@ -78,6 +78,9 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/sources/components/workflows/run/workflowPermissionRequests';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
+import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
@@ -553,6 +556,7 @@ function workflowDaemonProcess(input: Readonly<{
   originAgentTarget?: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>;
   originRuntimeSnapshot?: Parameters<typeof projectWorkflowConversationRoleSelection>[0]['runtimeSnapshot'];
   readActualConversation?: boolean;
+  materializeWithHomeSources?: boolean;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   sessionStartup?: WorkflowSessionStartup;
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
@@ -571,6 +575,11 @@ function workflowDaemonProcess(input: Readonly<{
     ...(input.action ? { action: input.action } : {}),
     ...(input.sessionStartup ? { sessionStartup: input.sessionStartup } : {}),
   });
+  const resolveHomeMaterializer = input.materializeWithHomeSources ? createCredentialedWorkflowMaterializationHostV1({
+    credentials, accountId: input.accountId ?? accountId, serverId: 'server-1',
+    callMachineAction: async () => { throw new Error('Existing Session must not inspect Agent launch inventory'); },
+    readWorkflowDefinition: async () => { throw new Error('Frozen predecessor template must not read saved Workflows'); },
+  }) : undefined;
   return createProductionWorkflowRunCoordinator({
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
     token: 'token',
@@ -585,13 +594,17 @@ function workflowDaemonProcess(input: Readonly<{
         sessionId: originSessionId, machineId: workflowMachineId, directory, agentTarget: input.originAgentTarget,
         runtimeSnapshot: input.originRuntimeSnapshot,
       }, workflowMachineId) } : {}),
-      effects: { resolveTargetAvailability: async () => true,
-        readActionContract: async actionId => {
-          const parsed = ActionIdSchema.safeParse(actionId);
-          if (!parsed.success) return null;
-          const spec = getActionSpec(parsed.data);
-          return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
-        } },
+      ...(resolveHomeMaterializer ? await resolveHomeMaterializer({ machineId: workflowMachineId, directory }) : {
+        effects: {
+          resolveTargetAvailability: async () => true,
+          readActionContract: async actionId => {
+            const parsed = ActionIdSchema.safeParse(actionId);
+            if (!parsed.success) return null;
+            const spec = getActionSpec(parsed.data);
+            return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
+          },
+        },
+      }),
       admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         { kind: 'workflow_run_leaf', leaf }, {
           caller: { kind: 'originless', runId, runDepth: workDepth,
@@ -3827,7 +3840,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
         requesterHomeServerIdentityId: homeServerIdentityId,
         requesterWorkAttributionV1: { ...attribution, accountId: custodianAccountId },
         coordinateWorkflowRun: async (input, requester) => {
-          expect(requester?.attribution.accountId).toBe(accountId);
+          expect(requester.kind === 'requester' && requester.attribution.accountId).toBe(accountId);
           expect(input.machineAdmission).toEqual(machineAdmission);
           outcome = await coordinate(input);
           return outcome;
@@ -3902,23 +3915,18 @@ describe('composed Automation workflow claim and optional receipt', () => {
     const directory = await projectDirectory();
     const runId = '29292929-2929-4929-8929-292929292929';
     const retainedSessionId = 'session-old';
-    const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-    }) : undefined;
-    const encryption: AdmittedAutomationAccountEncryptionV1 = material
-      ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material }
-      : { kind: 'available', witness: currentness };
-    const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null
-      : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
+    const retainedProfileId = mode === 'e2ee' && causeKind === 'schedule' ? 'profile-from-session-birth' : undefined;
+    const { encryption, admissionCensus, accountSecret } = await createDirectRunKeyFixture(mode, null);
+    const credentials: StoredCredentials = mode === 'e2ee' ? { token: 'token', encryption: { type: 'legacy', secret: accountSecret } }
+      : { token: 'token', encryption: null };
     // The authenticated Session has moved since the pinned template's /repo
     // and Claude selection. Exercise the production Session reader and codec.
     const actualAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const metadata = { machineId, path: directory, codexSessionId: 'retained-native-session',
-      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} } };
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} }, ...(retainedProfileId ? { profileId: retainedProfileId } : {}) };
     freshSessionRecords.set(retainedSessionId, createSessionRecordFixture({ id: retainedSessionId, active: true,
       encryptionMode: mode, machineId, metadata: mode === 'plain' ? JSON.stringify(metadata)
-        : encodeBase64(encryptLegacy(metadata, new Uint8Array(32).fill(7))) }));
+        : encodeBase64(encryptLegacy(metadata, accountSecret)) }));
     const templateCiphertext = mode === 'plain' ? AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED;
     const row = { id: 'automation-old', name: 'Legacy', enabled: true, targetType: 'existing_session', templateVersion: 1,
       templateCiphertext, workflowDefinitionId: null, scopeSessionId: null };
@@ -3936,19 +3944,32 @@ describe('composed Automation workflow claim and optional receipt', () => {
       origin: { ...(causeKind === 'manual' ? { kind: 'manual', invokedAt: 1 } : { kind: 'scheduled', scheduledFor: 1 }),
         ...(extraStoredFields ? { retiredOriginField: true } : {}) } });
     const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed', origin: { kind: 'automation', automationId: row.id },
-      keyCensus: { runId, ownerAccountId: accountId, access: 'owner', visibleTeamId: null, encryptionMode: mode,
-        ownerAccountCurrentness: encryption.witness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } });
+      keyCensus: admissionCensus(runId) });
     const sessionInput = sessionInputBoundary({}, { sessionId: retainedSessionId });
     const coordinate = workflowDaemonProcess({ storage: kit, sessionInput, directory, encryption, credentials,
-      conversationSessionId: retainedSessionId, readActualConversation: true });
+      conversationSessionId: retainedSessionId, readActualConversation: true, materializeWithHomeSources: retainedProfileId !== undefined });
     const claimResponse = AutomationV3WorkerClaimResponseSchema.parse({ accountCurrentness: encryption.witness,
       automation: { id: row.id, name: row.name, enabled: row.enabled, workflowDefinitionId: 'builtin:must-not-read', scopeSessionId: 'must-not-use' },
       run: { id: runId, automationId: row.id, attempt: 2, leaseExpiresAt: Date.now() + 120_000, revision: 0,
         recipeKind: 'legacy', triggerId: causeKind === 'manual' ? null : triggerId, triggerRetired: false, cause,
         causeWorkDepth: 0, executionInputEnvelope: frozen } });
     const definitionReads: unknown[] = [];
+    let profileRequests = 0;
     let claimed = false;
+    const settingsCiphertext = retainedProfileId && credentials.encryption ? sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
+      material: credentials.encryption, payload: {}, randomBytes: length => new Uint8Array(length).fill(9),
+    }) : undefined;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (settingsCiphertext && url.endsWith('/v2/account/settings')) {
+        return { status: 200, data: { version: 1, content: { t: 'encrypted', c: settingsCiphertext } } };
+      }
+      // Session metadata and Account Settings are reachable. Only the optional
+      // birth Profile catalog is unavailable at the real Home transport port.
+      if (retainedProfileId && (url.endsWith(PROFILE_ROWS_ROUTE_V1) || url.endsWith(PROFILE_TRANSFER_ROUTE_V1))) {
+        profileRequests += 1;
+        return { status: 503, data: { error: 'unavailable' } };
+      }
       if (url.endsWith('/v3/automations/worker/assignments')) return { data: { assignments: [
         { machineId, automationId: row.id, nextClaimAt: Date.now() + 120_000, executionRecipeVersion: null },
       ], settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } } };
@@ -3982,9 +4003,12 @@ describe('composed Automation workflow claim and optional receipt', () => {
         t: 'automation-run-updated', runId, automationId: row.id, state: 'queued', scheduledAt: 1,
         startedAt: null, finishedAt: null, updatedAt: 1, machineId: null, targetMachineId: machineId,
       } });
-      await expect(outcome).resolves.toMatchObject({ state: 'succeeded' });
+      const observed = await outcome;
+      expect(observed.state, `Worker outcome ${JSON.stringify(observed)}, Profile requests ${profileRequests}`).toBe('succeeded');
+      expect(profileRequests).toBe(0);
     } finally { worker.stop(); }
     expect(kit.run()).toMatchObject({ state: 'succeeded' });
+    expect(sessionInput.enqueue).toHaveBeenCalledTimes(1);
     expect(sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: retainedSessionId, text: expect.stringContaining('Review the release') }));
     // Resolution returns the Run's committed key projection and initialization
     // opens the root running: no read-back, census or running transition between.
@@ -4003,6 +4027,8 @@ describe('composed Automation workflow claim and optional receipt', () => {
       authoredDefinition: { defaults: { agentTarget: actualAgentTarget,
         conversation: { kind: 'existing_session', sessionId: retainedSessionId, machineId } },
         blocks: [{ document: { text: 'Review the release' } }] },
+      ...(retainedProfileId ? { materializedLeaves: [{ selection: { profileId: retainedProfileId,
+        conversation: { kind: 'existing_session', sessionId: retainedSessionId, machineId } } }] } : {}),
     } });
     expect(row).toEqual(originalRow);
     expect(definitionReads.every(input => input && typeof input === 'object' && 'managedTargetUnindexed' in input
@@ -4441,7 +4467,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
   });
 });
 
-async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee') {
+async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWriteV2At: number | null = 1) {
   const accountSecret = new Uint8Array(32).fill(7);
   const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: accountSecret,
@@ -4450,20 +4476,25 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee') {
   const encryption: AdmittedAutomationAccountEncryptionV1 = material
     ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), material }
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), material }
     : { kind: 'available', witness: currentness };
   const enrolled = material ? await createArtifactOwnerRecipientFixture({
     homeId: 'srv_0123456789abcdefghijklmnopqrstuv', accountId, accountSecret,
   }) : undefined;
   const ownerRecipient = enrolled && projectVerifiedOtherResourceRecipientV1(enrolled.signedXWingRecipient.binding);
 
+  const admissionCensus = (runId: string) => ({
+    ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
+    encryptionMode: mode, ownerAccountCurrentness: encryption.witness,
+    ...(ownerRecipient ? { ownerWriteRecipient: { kind: 'other' as const,
+      publicKey: encodeBase64(ownerRecipient.publicKey), bindingFingerprint: ownerRecipient.bindingFingerprint } } : {}),
+  });
   return {
     encryption,
+    admissionCensus,
+    accountSecret,
     async prepare(runId: string, keyByte: number) {
-      const census = { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
-        encryptionMode: mode, ownerAccountCurrentness: encryption.witness,
-        ...(ownerRecipient ? { ownerWriteRecipient: { kind: 'other' as const,
-          publicKey: encodeBase64(ownerRecipient.publicKey), bindingFingerprint: ownerRecipient.bindingFingerprint } } : {}) };
+      const census = admissionCensus(runId);
       const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census,
         randomBytes: length => new Uint8Array(length).fill(keyByte) });
       const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
@@ -4521,6 +4552,14 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
       expect(result).toMatchObject({ result: 'sealed source result', finalOutputSource: { runId: sourceRunId,
         recordId: rowFor(source.storage, 'first', source.runCrypto)!.id } });
       expect(result).not.toHaveProperty('finalOutputInvocationId');
+      expect(result).toMatchObject({ replay: { sourceRunId,
+        reused: [{ blockId: 'first', scope: [] }, { blockId: 'second', scope: [] }] } });
+      const history = await actions({ actionId: 'workflow.run.invocations.list',
+        input: { runId: destinationRunId, includeContent: true },
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } });
+      for (const detail of history.invocationDetails ?? []) expect(detail.progress).not.toHaveProperty('replay');
+      const sourceRoot = source.storage.rows().find(({ index }) => index.parentRecordId === null)!;
+      expect(openRowProgress(source.storage, sourceRoot.index, source.runCrypto)).not.toHaveProperty('replay');
     }
   });
 });

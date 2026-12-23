@@ -10,11 +10,29 @@ export type PolarVoicePackOrder = Readonly<{
     purchasedAt?: Date;
 }>;
 
+export async function readKnownVoicePackOrderIdsByAccount(
+    accountIds: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+    const uniqueAccountIds = [...new Set(accountIds)];
+    const byAccount = new Map<string, string[]>();
+    if (uniqueAccountIds.length === 0) return byAccount;
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const orders = await db.voicePackCreditEntry.groupBy({
+            by: ["accountId", "polarOrderId"],
+            where: { accountId: { in: [...chunk] }, polarOrderId: { not: null } },
+        });
+        for (const { accountId, polarOrderId } of orders) {
+            if (polarOrderId === null) continue;
+            const list = byAccount.get(accountId);
+            if (list) list.push(polarOrderId);
+            else byAccount.set(accountId, [polarOrderId]);
+        }
+    }
+    return byAccount;
+}
+
 export async function readKnownVoicePackOrderIds(accountId: string): Promise<readonly string[]> {
-    const orders = await db.voicePackCreditEntry.groupBy({
-        by: ["polarOrderId"], where: { accountId, polarOrderId: { not: null } },
-    });
-    return orders.flatMap(({ polarOrderId }) => polarOrderId === null ? [] : [polarOrderId]);
+    return (await readKnownVoicePackOrderIdsByAccount([accountId])).get(accountId) ?? [];
 }
 
 export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: Date = new Date(),

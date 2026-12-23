@@ -74,8 +74,9 @@ async function createAppPresenterPlugin(repoRoot) {
         import(pathToFileURL(actionSpecs).href), import(pathToFileURL(builtinWorkflows).href),
     ]);
     const names = new Map([
-        ['@happier-dev/protocol/actions/actionSpecs', `const specs = ${JSON.stringify(listActionSpecs().map(({ id, title }) => ({ id, title })))};
-export const listActionSpecs = () => specs;`],
+        ['@happier-dev/protocol/actions/actionSpecs', `const specs = ${JSON.stringify(listActionSpecs().map(({ id, title, titleKey }) => ({ id, title, titleKey })))};
+export const listActionSpecs = () => specs;
+export const findActionSpec = id => specs.find(spec => spec.id === id);`],
         ['@happier-dev/protocol/workflows', `const catalog = ${JSON.stringify(getBuiltinWorkflowCatalogV1().map(({ id, titleKey }) => ({ id, titleKey })))};
 export const getBuiltinWorkflowCatalogV1 = () => catalog;`],
     ]);

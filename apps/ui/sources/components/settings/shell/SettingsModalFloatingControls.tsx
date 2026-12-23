@@ -37,7 +37,7 @@ function useSettingsBackControl(collectionRootPathname: string | undefined) {
     // sidebar is already beside it. Once the section is pushed (stacked), its page keeps the back.
     const besideCollection = collectionRootPathname !== undefined
         && pathname.replace(/\/+$/, '') === collectionRootPathname;
-    const visible = shouldShowSettingsParentBackButton({ pathname, hideOnTopLevel: !hosted || railVisible })
+    const visible = shouldShowSettingsParentBackButton({ parentPathname, hideOnTopLevel: !hosted || railVisible })
         && parentPathname !== null
         && parentPathname !== collectionRootPathname
         && !besideCollection;

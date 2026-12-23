@@ -4,7 +4,7 @@ import {
     machineContributionRegistryProjectionDescribe,
     type MachineContributionRegistryProjectionFailureReason,
     type DeferredDaemonProjection,
-    type DaemonProjectionHydrationRejection,
+    type DaemonProjectionHydrationDiagnostic,
 } from '@/sync/ops/machineContributionRegistryProjection';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -294,6 +294,12 @@ export function readReusableDaemonMergedProjectionCacheEntry(params: Readonly<{
         ? cached : null;
 }
 
+/** A reader demands presentation sections or the daemon's dedicated admission answer. */
+type DaemonMergedProjectionDemand = Readonly<
+    | { sections: DaemonProjectionSectionDemand; selection?: undefined }
+    | { selection: 'connectedAccountAdmission'; sections?: never }
+>;
+
 export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     machineId: string;
     serverId?: string | null;
@@ -305,15 +311,11 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
      * Omit for an explicit one-shot read with ordinary fresh/rejection semantics. */
     shareRetryCadence?: boolean;
     signal?: AbortSignal;
-    /** Required: the sections this reader's fields read, or `'complete'`. */
-    sections: DaemonProjectionSectionDemand;
-    /** Existing purpose admission query; never authoritative for full presentation coverage. */
-    selection?: 'connectedAccountAdmission';
     /** Mounted surfaces share this exact question, never the full-catalogue answer. */
     mountedActions?: MountedActionsSelection;
-}>): Promise<ProjectionCacheEntry | null> {
+}> & DaemonMergedProjectionDemand): Promise<ProjectionCacheEntry | null> {
     if (params.signal?.aborted) return null;
-    const sections = daemonProjectionSectionList(params.sections);
+    const sections = params.selection === undefined ? daemonProjectionSectionList(params.sections) : undefined;
     const accountLifetime = params.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     if (accountLifetime && !accountLifetime.isCurrent()) return null;
     const locale = getPreferredLanguage();
@@ -561,12 +563,13 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     let revealManifest!: (manifest: DaemonProjectionDeferredSectionsResponse) => void;
     const manifestSeen = new Promise<DaemonProjectionDeferredSectionsResponse>(resolve => { revealManifest = resolve; });
     const publishFailure = (reason: MachineContributionRegistryProjectionFailureReason,
-        deferredHydrationRejection?: DaemonProjectionHydrationRejection) => {
+        { deferredHydrationRejection, deferredProjectionIssuePaths }: DaemonProjectionHydrationDiagnostic = {}) => {
         const previous = currentProjectionCacheEntry(cacheKey);
         const retryAttempt = params.shareRetryCadence && previous?.kind === 'error' && matchesRequest(previous)
             ? previous.retryAttempt + 1 : 0;
         return publish({ kind: 'error', projectionRevision: requestRevision, reason, retryAttempt,
             ...(deferredHydrationRejection ? { deferredHydrationRejection } : {}),
+            ...(deferredProjectionIssuePaths ? { deferredProjectionIssuePaths } : {}),
             // An answered malformed/mismatched body or a second build replacement
             // is not a transport blip.
             // Keep its typed failure; real invalidation or explicit fresh
@@ -671,7 +674,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             return res.reason === 'not-supported'
                 ? publish({ kind: 'unsupported', projectionRevision: requestRevision,
                     ...(res.deferredHydrationRejection ? { deferredHydrationRejection: res.deferredHydrationRejection } : {}) })
-                : publishFailure(res.reason, res.deferredHydrationRejection);
+                : publishFailure(res.reason, res);
         }
 
         // A hydrated machine-wide projection can still need JSON adoption and
@@ -822,9 +825,7 @@ export async function loadDaemonMergedProjectionInputs(params: Readonly<{
     /** Exact routed Account lifetime; background Home descriptors never borrow focus. */
     accountLifetime?: ActiveServerAccountScopeLifetime | null;
     signal?: AbortSignal;
-    /** Required: the sections this reader's fields read, or `'complete'`. */
-    sections: DaemonProjectionSectionDemand;
-}>): Promise<DaemonMergedProjectionInputs | null> {
+}> & DaemonMergedProjectionDemand): Promise<DaemonMergedProjectionInputs | null> {
     if (params.signal?.aborted) return null;
     const machineId = normalizeKeyPart(params.machineId);
     if (!machineId) {
@@ -840,22 +841,21 @@ export async function loadDaemonMergedProjectionInputs(params: Readonly<{
         serverId: serverId || null,
         accountLifetime: params.accountLifetime,
         staleMs,
-        sections: daemonProjectionSectionList(params.sections),
+        sections: params.selection === undefined ? daemonProjectionSectionList(params.sections) : undefined,
+        selection: params.selection,
     });
     if (cached?.kind === 'ready') {
         return cached.inputs;
     }
 
     const entry = await loadDaemonMergedProjectionCacheEntry({
+        ...params,
         machineId,
-        signal: params.signal,
-        sections: params.sections,
+        serverId: serverId || null,
         reuseFreshReady: staleMs === undefined
             ? true
             : readReusableDaemonMergedProjectionCacheEntry({ machineId, serverId: serverId || null,
-                accountLifetime: params.accountLifetime, staleMs, sections: [] }) !== null,
-        ...(serverId ? { serverId } : {}),
-        ...(params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
+                accountLifetime: params.accountLifetime, staleMs, sections: [], selection: params.selection }) !== null,
     });
     return entry?.kind === 'ready' ? entry.inputs : null;
 }

@@ -3,7 +3,7 @@ import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishS
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
+import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -23,7 +23,7 @@ import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/
 import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 import { createRegisteredSessionStateFieldMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
-import type { RegisterProviderAcceptedEffect } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { RegisterProviderAcceptedEffect } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { acceptHeldSessionTerminalTurn, hasExitingHeldSessionTranscript } from '@/subprocess/supervision/sessionHolder';
 import { HOLDER_REPLAY_METADATA_KEY, type CommittedHolderReplayRow } from '@/api/session/streamedTranscriptWriter/holderReplayCoverage';
@@ -125,7 +125,7 @@ import type {
   RuntimeTurnCancelReason,
   RuntimeTurnDisposeReason,
   RuntimeTurnOperations,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { RemoteOnlyTerminalDisplayProps } from './display/types';
 import { resolveStartingMode } from './resolveStartingMode';
 import { runTerminalRemoteSessionModeLoop, type TerminalRemoteSessionMode } from './runTerminalRemoteSessionModeLoop';
@@ -676,6 +676,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const inputId = runtimeForPromptLoop.readTurnStartingInputId?.(turnId);
       return inputId ? { turnId, inputId } : null;
     },
+    readCurrentTurnInput: () => runtimeForPromptLoop.readCurrentTurnAuthorityInput?.() ?? null,
     onTurnProgressChanged: ({ progress, observedAt }) => {
       void params.session.enqueueRegisteredSessionStateFieldMutation(createRegisteredSessionStateFieldMutation({
         sessionId: params.session.sessionId,
@@ -732,7 +733,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.warn('[connected-services] Failed-turn recovery report was not accepted by the daemon');
         }
         const projection = projectConnectedServiceRuntimeAuthRecoveryReport({ report, classification });
-        if (projection.requiresFallback && report.statusMessage) {
+        const transcriptEvent = report.projection?.transcriptEvent;
+        if (transcriptEvent && isRecord(report.result) && report.result.status === 'scoped_access_ended') {
+          await params.session.enqueueSessionEventCommitted(transcriptEvent);
+        } else if (projection.requiresFallback && report.statusMessage) {
           await params.session.enqueueSessionEventCommitted({ type: 'message', message: report.statusMessage });
         }
       } catch {
@@ -860,9 +864,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       && message.role === 'user' && message.turnId) {
       readTurnTranscriptState(message.turnId).userLocalIds.add(message.messageId);
     }
-    const parsedProjectionTurnId = 'turnId' in message
-      ? message.turnId
-      : null;
+    const parsedProjectionTurnId = message.kind === 'input-accepted'
+      ? message.delivery.turnId
+      : 'turnId' in message ? message.turnId : null;
     const projectionTurnId = isSessionScopedRuntimeTranscriptEvent(message)
       ? null
       : typeof parsedProjectionTurnId === 'string'
@@ -1889,6 +1893,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       onBeforeReset: params.config.lifecycleHooks?.onBeforeReset
         ? (loopParams) => params.config.lifecycleHooks?.onBeforeReset?.({ ...loopParams, session: params.session, runtime: hookRuntimeForCallbacks })
         : undefined,
+      onStartupSettled: params.config.onStartupSettled,
       onAfterStart: params.config.onAfterStart ? () => params.config.onAfterStart?.({ session: params.session, runtime: hookRuntimeForCallbacks }) : undefined,
       onAfterReset:
         params.config.lifecycleHooks?.onAfterReset || params.config.onAfterReset

@@ -25,9 +25,9 @@ import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
-import { resolveRotatedSessionBirthCredentials, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
+import { createSessionContentRootUpgradePendingError, resolveSessionBirthEncryption, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
 import { buildSessionMetadataEnvelopeCreateFields, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
+import { addSessionInitialAccessShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -110,7 +110,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
       if (rejection) throw rejection;
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
-      throw createHttpStatusError(status, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+      throw createSessionContentRootUpgradePendingError();
     }
     // Home names this refusal in `code`; its `error` is a sentence.
     if (status === 409 && typeof data === 'object' && data !== null
@@ -178,6 +178,8 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   externalSourceDates?: ExternalSessionSourceDatesV1;
   organizationPlacement?: SessionOrganizationPlacementV1;
   shouldCommit?: () => boolean;
+  /** The caller already proved this Session's tag and is restoring the retained row. */
+  retainedSessionId?: string;
   initialAccess?: SessionInitialAccessDraftV1;
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
   preparedFinalSessionId?: string;
@@ -222,21 +224,19 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   } = encryptionModeResolution;
 
   const initialAccessFields = buildSessionInitialAccessCreateFields(params, serverFeaturesSnapshot);
-  const creationMetadata = addSessionInitialAccessTeamShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
+  const creationMetadata = addSessionInitialAccessShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
   const birthServerId = configuration.activeServerId;
-  const rotatedCredentials = desiredSessionEncryptionMode === 'e2ee'
-    ? await resolveRotatedSessionBirthCredentials({
-        credentials: params.credentials, currentness: accountEncryptionCurrentness, serverId: birthServerId, signal: params.signal,
-      })
-    : null;
-  const credentials = rotatedCredentials ?? params.credentials;
-  const rotatedLaunch = rotatedCredentials ? await resolveSessionLaunchInstallation({
+  const { format, credentials } = await resolveSessionBirthEncryption({
+    credentials: params.credentials, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
+    serverId: birthServerId, homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
+    custody: 'local-root', predecessorRejoinCandidate: params.retainedSessionId !== undefined, signal: params.signal,
+  });
+  const selfLaunch = format === 'self' ? await resolveSessionLaunchInstallation({
     credentials, serverId: birthServerId, launchMachineId: params.launchMachineId, signal: params.signal,
   }) : undefined;
-  const sessionEncryptionContext =
-    desiredSessionEncryptionMode === 'e2ee'
-      ? await resolveSessionEncryptionContext(credentials, rotatedCredentials ? 'session' : undefined)
-      : null;
+  const sessionEncryptionContext = format === 'self' || format === 'legacy'
+    ? await resolveSessionEncryptionContext(credentials, { suite: format })
+    : null;
   const metadataEnvelopeFields =
     desiredSessionEncryptionMode === 'plain'
       ? buildSessionMetadataEnvelopeCreateFields({
@@ -307,7 +307,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     ...('sharedMetadata' in body ? {
       launchMachineId: params.launchMachineId,
       launchProfileId: params.launchProfileId,
-      ...rotatedLaunch,
+      ...selfLaunch,
     } : {}),
     ...(params.creationAuthorizationToken ? { creationAuthorizationToken: params.creationAuthorizationToken } : {}),
     ...(params.prepareCreationAuthorizationProof ? { prepareCreationAuthorizationProof: params.prepareCreationAuthorizationProof } : {}),
@@ -353,6 +353,9 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const parsed = admission.data;
   if (!parsed || !parsed.session || typeof parsed.session !== 'object') {
     throw new Error('Unexpected /v1/sessions response shape');
+  }
+  if (params.retainedSessionId !== undefined && parsed.session.id !== params.retainedSessionId) {
+    throw new SessionCreationCorrespondenceConflictError();
   }
   const returnedMode = resolveSessionStoredContentEncryptionMode(parsed.session);
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(returnedMode);

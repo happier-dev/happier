@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "檢查 Superserve 存取權",
+  "plugins.machine.superserve.actions.options": "選擇 Superserve 範本",
+  "plugins.machine.superserve.actions.acquire": "建立 Superserve 沙盒",
+  "plugins.machine.superserve.actions.reconcile": "復原 Superserve 沙盒",
+  "plugins.machine.superserve.actions.bootstrap": "準備 Superserve 客體系統",
+  "plugins.machine.superserve.actions.inspect": "檢查 Superserve 沙盒",
+  "plugins.machine.superserve.actions.power": "變更 Superserve 電源狀態",
+  "plugins.machine.superserve.actions.destroy": "刪除 Superserve 沙盒",
+  "plugins.machine.superserve.actions.prepare-build": "建置 Superserve 預備快照",
+  "plugins.machine.superserve.actions.prepare-inspect": "檢查 Superserve 預備快照",
+  "plugins.machine.superserve.actions.prepare-destroy": "刪除 Superserve 預備快照",
+  "plugins.machine.superserve.actions.exec": "在 Superserve 客體系統中執行",
+  "plugins.machine.superserve.actions.put-file": "寫入 Superserve 客體系統檔案"
+}

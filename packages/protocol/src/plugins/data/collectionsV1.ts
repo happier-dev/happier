@@ -43,7 +43,7 @@ import {
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   createAccountScopedBlobHistoryReader,
-  type ReadAccountScopedPredecessorHistory,
+  type AccountScopedPredecessorHistorySource,
   sealAccountScopedBlobCiphertext,
   sealCollectionResourceKeyCiphertext,
   type AccountScopedContentCryptoMaterial,
@@ -385,7 +385,7 @@ export function openPluginCollectionPrivatePayloadV1(params: Readonly<{
 }
 
 /** One Account-private read can open several retained rows with the same admitted history. */
-export function createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory: ReadAccountScopedPredecessorHistory) {
+export function createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory: AccountScopedPredecessorHistorySource) {
   const reader = createAccountScopedBlobHistoryReader(readPredecessorHistory);
   return {
     async open(params: Parameters<typeof openPluginCollectionPrivatePayloadV1>[0]) {

@@ -1,16 +1,45 @@
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import {
+    AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
+    HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import { HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import {
+    admitAccountWritePolicy, AutomationStoredWorkflowDefinitionV2Schema, DeploymentEnvironmentCreateResultV1Schema,
+    DeploymentEnvironmentCreateStorageInputV1Schema, deriveAccountMachineKeyFromRecoverySecret,
+    sealAccountScopedBlobCiphertext, sealEncryptedDataKeyEnvelopeV1,
+} from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { createEncryptedArtifactViaApi, type ArtifactRecord } from '../../src/testkit/artifactApi';
+import { createMachineInstallationIdentityFixture, registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import tweetnacl from 'tweetnacl';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { createTestAuth } from '../../src/testkit/auth';
+import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
+import { captureAuthBootstrapStorageSnapshot, installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema } from '@happier-dev/protocol/widgets';
 import { expect, test, type Page, type Request, type Response, type WebSocket } from '@playwright/test';
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createHomeQrReverseInviteV2, encodeHomeQrInviteV2Payload, parseHomeQrInviteV2Payload, parseHomeQrPairingStatusV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -19,7 +48,7 @@ import { parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { ensureQaUiUrlHasHmrDisabled, resolveQaUiUrl } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { firstOpenAppUrl, requireFirstOpenFixtureHome, prepareFirstOpenExternalFixture, resolveFirstOpenFixtureTarget } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
@@ -27,6 +56,8 @@ import { resolveTestDbProvider, startServerLight, type StartedServer } from '../
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startCliAuthLoginForTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
+import { approveTerminalConnect } from '../../src/testkit/uiE2e/approveTerminalConnect';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { assertSameHomeComposerRestingBox, measureHomeComposerRestingBox } from '../../src/testkit/uiE2e/homeComposerRestingBox';
 import { gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
@@ -42,30 +73,26 @@ test.use({
     ...secretBearingBrowserCapturePolicy,
     storageState: { cookies: [], origins: [] },
     viewport: { width: 1440, height: 900 },
-    // The fake camera is a browser boundary: it gives the account scanner a live stream; codes come from the detector stub.
-    launchOptions: { args: ['--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
+    launchOptions: async ({ browserName }, use) => {
+        // Chromium supplies the scanner's fake camera stream. The detector stub supplies the codes.
+        await use(browserName === 'chromium'
+            ? { args: ['--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }
+            : {});
+    },
 });
 test.describe.configure({ timeout: 120_000 });
 
 let server: StartedServer | undefined;
 let ui: StartedUiWeb | undefined;
 let uiBaseUrl: string;
-const liveStack = Boolean(process.env.HAPPIER_QA_STACK_RUNTIME_JSON_PATH);
+const target = resolveFirstOpenFixtureTarget(process.env);
+const liveStack = target.kind === 'external';
 
 test.beforeAll(async () => {
-    if (liveStack) {
-        uiBaseUrl = ensureQaUiUrlHasHmrDisabled(resolveQaUiUrl());
-        const serverUrl = new URL(uiBaseUrl).searchParams.get('server');
-        if (!serverUrl) throw new Error('First-open QA requires a running Expo web and Home server');
-        const response = await fetch(new URL('/v1/features', serverUrl));
-        const features = await response.json();
-        const advertised = features.capabilities?.server;
-        if (advertised?.canonicalServerUrl) {
-            const url = new URL(uiBaseUrl);
-            url.searchParams.set('server', advertised.canonicalServerUrl);
-            uiBaseUrl = url.href;
-        }
-        console.log('First-open Home', response.status, advertised?.webappUrl);
+    if (target.kind === 'external') {
+        const { appUrl, homeUrl } = await prepareFirstOpenExternalFixture(target);
+        uiBaseUrl = appUrl;
+        console.log('First Open worker Home ready', homeUrl);
         return;
     }
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv));
@@ -82,6 +109,11 @@ test.beforeAll(async () => {
             HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '0',
         },
     });
+    await requireFirstOpenFixtureHome(server.baseUrl);
+    if (target.kind === 'shared-expo') {
+        uiBaseUrl = firstOpenAppUrl(target.uiUrl, '/', server.baseUrl);
+        return;
+    }
     ui = await startUiWeb({
         testDir,
         env: { ...uiEnv, EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl },
@@ -98,18 +130,16 @@ test.afterAll(async () => {
 });
 
 async function openApp(page: Page, path = '/') {
-    const url = new URL(path, uiBaseUrl);
-    if (liveStack) {
-        for (const [key, value] of new URL(uiBaseUrl).searchParams) {
-            if (!url.searchParams.has(key)) url.searchParams.set(key, value);
-        }
+    if (target.kind !== 'local') {
         page.on('response', response => {
             if (new URL(response.url()).pathname.endsWith('/index.ts.bundle')) {
                 console.log('First-open bundle', response.status(), response.url());
             }
         });
     }
-    await gotoCommittedWithRetries(page, url.href);
+    await gotoCommittedWithRetries(page, firstOpenAppUrl(
+        uiBaseUrl, path, target.kind === 'shared-expo' ? server?.baseUrl : undefined,
+    ));
 }
 
 async function expectHome(page: Page) {
@@ -205,11 +235,10 @@ function observeConnectResponses(page: Page) {
     };
 }
 
+const openingSeenStorageKey = 'mmkv.default\\ui-state:onboarding-history-v1:openingSeenAt';
+
 function readOpeningMarker(page: Page) {
-    return page.evaluate(() => {
-        const key = 'mmkv.default\\ui-state:onboarding-history-v1:openingSeenAt';
-        return Number(localStorage.getItem(key));
-    });
+    return page.evaluate(key => Number(localStorage.getItem(key)), openingSeenStorageKey);
 }
 
 async function observeOpeningScene(page: Page) {
@@ -252,6 +281,121 @@ test('firstOpen.02.F2 and firstOpen.02.F3 remember a first open across a second 
     }
 });
 
+type OpeningInput = 'escape' | 'covered' | 'revealed';
+type OpeningInputReceipt = {
+    trusted: boolean;
+    scene: boolean;
+    building: boolean;
+    hitLogin: boolean;
+    opacity: number | null;
+    prevented: boolean;
+};
+
+async function openWithTrustedOpeningInput(page: Page, input: OpeningInput): Promise<OpeningInputReceipt> {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.bringToFront();
+    await page.exposeFunction('pressDuringOpening', (position: { x: number; y: number } | null) =>
+        position ? page.mouse.click(position.x, position.y) : page.keyboard.press('Escape'));
+    await page.addInitScript(({ input, openingSeenStorageKey }) => {
+        const browser = window as typeof window & {
+            pressDuringOpening: (position: { x: number; y: number } | null) => Promise<void>;
+            readOpeningInput?: () => OpeningInputReceipt | 'retired';
+        };
+        // This interaction fixture needs Play. Hold the first real Welcome layout until the
+        // real renderer paints. The cold and reduced-motion cases exercise normal admission.
+        const layoutHold = document.createElement('style');
+        layoutHold.textContent = '[data-testid="unauth-shell-step-transition"] { display: none !important; }';
+        let playingFrames = 0;
+        let sawScene = false;
+        const probe = {
+            isReveal(animation: Animation) {
+                return animation.playState === 'running' && animation.effect instanceof KeyframeEffect
+                    && animation.effect.getKeyframes().some(frame => 'visibility' in frame);
+            },
+            loginOpacity(login: HTMLElement, panel: Element | null) {
+                for (let node: HTMLElement | null = login; node && node !== panel; node = node.parentElement) {
+                    if (node.getAnimations().some(probe.isReveal)) return Number(getComputedStyle(node).opacity);
+                }
+                return null;
+            },
+            sample() {
+                const scene = document.querySelector('[data-testid="first-open.scene"]');
+                const login = document.querySelector<HTMLElement>('[data-testid="welcome-scan-existing-home"]');
+                const panel = login?.closest('[data-testid="welcome-decision-panel"]') ?? null;
+                const opacity = login ? probe.loginOpacity(login, panel) : null;
+                return { scene, login, opacity, building: Boolean(panel?.getAnimations({ subtree: true }).some(probe.isReveal)) };
+            },
+            capture(event: KeyboardEvent | PointerEvent) {
+                if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+                const { scene, login, opacity, building } = probe.sample();
+                const atDispatch = {
+                    trusted: event.isTrusted, scene: scene !== null, building, opacity,
+                    hitLogin: event.target instanceof Node && Boolean(login?.contains(event.target)),
+                };
+                // Sample paint before the stage handles the event and consumption after it.
+                browser.readOpeningInput = () => ({ ...atDispatch, prevented: event.defaultPrevented });
+            },
+            onFrame() {
+                const { scene, login, opacity, building } = probe.sample();
+                if (layoutHold.isConnected && scene?.querySelector('[data-glyph-linked][data-glyph-first-draw-ms]')) {
+                    layoutHold.remove();
+                }
+                if (sawScene && !scene) {
+                    browser.readOpeningInput = () => 'retired';
+                    return;
+                }
+                sawScene ||= Boolean(scene);
+                if (scene && document.visibilityState === 'visible') {
+                    if (input === 'escape') {
+                        // Let the first paint pass before pressing into the scene's keyboard effect.
+                        playingFrames = building && scene.querySelector('[data-glyph-first-draw-ms]') ? playingFrames + 1 : 0;
+                        if (playingFrames >= 2) {
+                            void browser.pressDuringOpening(null);
+                            return;
+                        }
+                    } else if (login && opacity !== null && (input === 'covered' ? opacity === 0 : opacity >= 0.05)) {
+                        const bounds = login.getBoundingClientRect();
+                        const x = Math.round(bounds.x + bounds.width / 2);
+                        const y = Math.round(bounds.y + bounds.height / 2);
+                        const hit = document.elementFromPoint(x, y);
+                        if (hit && login.contains(hit) === (input === 'revealed')) {
+                            void browser.pressDuringOpening({ x, y });
+                            return;
+                        }
+                    }
+                }
+                requestAnimationFrame(probe.onFrame);
+            },
+            holdFirstLayout() {
+                const root = document.documentElement;
+                if (!root) return;
+                documentReady.disconnect();
+                if (Number(localStorage.getItem(openingSeenStorageKey)) > 0) return;
+                root.append(layoutHold);
+                if (input === 'escape') window.addEventListener('keydown', probe.capture, true);
+                else window.addEventListener('pointerdown', probe.capture, true);
+                requestAnimationFrame(probe.onFrame);
+            },
+        };
+        const documentReady = new MutationObserver(probe.holdFirstLayout);
+        documentReady.observe(document, { childList: true });
+        probe.holdFirstLayout();
+    }, { input, openingSeenStorageKey });
+    await openApp(page);
+    const receipt = await page.waitForFunction(() => (window as Window & {
+        readOpeningInput?: () => OpeningInputReceipt | 'retired';
+    }).readOpeningInput?.() ?? false, undefined, { timeout: 60_000 });
+    const observed = await receipt.jsonValue();
+    if (observed === 'retired') throw new Error('Opening retired before the browser could dispatch trusted input');
+    if (!observed) throw new Error('Opening input was not observed');
+    return observed;
+}
+
+function welcomeSignInDestination(page: Page) {
+    return page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-pairing-link-input'))
+        .filter({ visible: true }).first();
+}
+
 test('firstOpen.02.F5 opens a usable welcome in the Still form with system reduced motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const sceneMounted = await observeOpeningScene(page);
@@ -260,77 +404,39 @@ test('firstOpen.02.F5 opens a usable welcome in the Still form with system reduc
     await expect(page.getByTestId('welcome-primary-start')).toBeEnabled({ timeout: 60_000 });
     await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
     await page.getByTestId('welcome-scan-existing-home').click();
-    await expect(page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-sign-in-ways')).first()).toBeVisible();
+    await expect(welcomeSignInDestination(page)).toBeVisible();
     expect(await sceneMounted()).toBe(false);
 });
 
 test('firstOpen.02.F4 skips a playing opening with Escape and lands focus in welcome', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openApp(page);
+    const sceneMounted = await observeOpeningScene(page);
+    const input = await openWithTrustedOpeningInput(page, 'escape');
+    expect(input).toMatchObject({ trusted: true, scene: true, building: true, prevented: true });
     const welcome = page.getByTestId('welcome-decision-panel');
-    await expect(welcome).toBeAttached({ timeout: 60_000 });
-
     const scene = page.getByTestId('first-open.scene');
-    await expect(scene.locator('[data-glyph-first-draw-ms]')).toBeAttached();
-    await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
-    await page.keyboard.press('Escape');
     await expect(scene).not.toBeAttached();
     await expect(welcome.getByTestId('welcome-primary-start')).toBeVisible();
     await expect(welcome.getByRole('heading').first()).toBeFocused();
-    await expect.poll(() => page.evaluate(() => performance.getEntriesByName('first_open:destination-handoff').length)).toBe(1);
+    expect(await page.evaluate(() => performance.getEntriesByName('first_open:destination-handoff').length)).toBe(1);
+
+    const openedAt = await readOpeningMarker(page);
+    expect(openedAt).toBeGreaterThan(0);
+    await page.reload({ waitUntil: 'commit' });
+    await expect(welcome).toBeVisible({ timeout: 60_000 });
+    expect(await readOpeningMarker(page)).toBe(openedAt);
+    expect(await sceneMounted()).toBe(false);
 });
 
 for (const phase of ['covered', 'revealed'] as const) {
     test(`firstOpen.04.F6 handles a trusted ${phase} Welcome press on first boot`, async ({ page }) => {
-        await page.emulateMedia({ reducedMotion: 'no-preference' });
-        await page.bringToFront();
-        await page.addInitScript(() => {
-            const openingPressProbe = {
-                readControlOpacity(control: Element) {
-                    const welcome = control.closest('[data-testid="welcome-decision-panel"]');
-                    for (let node: Element | null = control; node && node !== welcome; node = node.parentElement) {
-                        if (node.getAnimations().some(animation => animation.effect instanceof KeyframeEffect
-                            && animation.effect.getKeyframes().some(frame => 'opacity' in frame))) {
-                            return Number(getComputedStyle(node).opacity);
-                        }
-                    }
-                    return null;
-                },
-            };
-            Object.assign(window, { openingPressProbe });
-            document.addEventListener('pointerdown', event => {
-                const target = event.target instanceof Element
-                    ? event.target.closest('[data-testid="welcome-scan-existing-home"]')
-                    : null;
-                if (!target) return;
-                document.documentElement.dataset.openingPress = JSON.stringify({
-                    trusted: event.isTrusted,
-                    scene: document.querySelector('[data-testid="first-open.scene"]') !== null,
-                    opacity: openingPressProbe.readControlOpacity(target),
-                });
-            }, true);
-        });
-        await openApp(page);
+        const press = await openWithTrustedOpeningInput(page, phase);
         const login = page.getByTestId('welcome-scan-existing-home');
         const scene = page.getByTestId('first-open.scene');
-        const restore = page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-sign-in-ways')).first();
-        const target = await page.waitForFunction(phase => {
-            const login = document.querySelector('[data-testid="welcome-scan-existing-home"]');
-            const opening = document.querySelector('[data-testid="first-open.scene"]');
-            if (!(login instanceof HTMLElement) || !opening) return false;
-            const opacity = (window as Window & { openingPressProbe: { readControlOpacity: (control: Element) => number | null } })
-                .openingPressProbe.readControlOpacity(login);
-            if (opacity === null || (phase === 'covered' ? opacity !== 0 : opacity < 0.05)) return false;
-            const { x, y, width, height } = login.getBoundingClientRect();
-            const center = { x: x + width / 2, y: y + height / 2 };
-            return login.contains(document.elementFromPoint(center.x, center.y)) && center;
-        }, phase, { timeout: 60_000 });
-        const { x, y } = await target.jsonValue();
-        await page.mouse.click(x, y);
-        const press = await page.evaluate(() => JSON.parse(document.documentElement.dataset.openingPress ?? 'null'));
-        expect(press).toMatchObject({ trusted: true, scene: true });
+        const restore = welcomeSignInDestination(page);
+        expect(press).toMatchObject({ trusted: true, scene: true, hitLogin: phase === 'revealed' });
         if (phase === 'covered') {
-            expect(press.opacity).toBe(0);
+            expect(press).toMatchObject({ opacity: 0, prevented: true });
             await expect(scene).not.toBeAttached();
             await expect(restore).toBeHidden();
             await expect(login).toBeVisible();
@@ -338,8 +444,9 @@ for (const phase of ['covered', 'revealed'] as const) {
             await login.click();
         } else {
             expect(press.opacity).toBeGreaterThan(0);
+            expect(press.prevented).toBe(false);
         }
-        await expect(restore).toBeVisible();
+        await expect(restore).toBeVisible({ timeout: 60_000 });
     });
 }
 
@@ -555,8 +662,9 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
                     page: phonePage, baseUrl: uiBaseUrl, featureId: 'sessions.direct', enabled: true, reloadUrl: phonePage.url(),
                 });
                 const more = phonePage.getByTestId('phone-launcher-button').filter({ visible: true });
+                const sessions = phonePage.getByTestId('compact-app-destination:sessionsLibrary').filter({ visible: true });
                 await more.tap();
-                await phonePage.getByTestId('compact-app-destination:sessionsLibrary').tap();
+                await sessions.tap();
                 await expect(phonePage).toHaveURL(url => url.pathname === '/sessions');
                 const library = phonePage.getByTestId('sessions-library');
                 const back = phonePage.getByTestId('sessions-library-back');
@@ -594,10 +702,16 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
                 await expect(phonePage).toHaveURL(url => url.pathname === `/session/${lead.sessionId}`);
                 await phonePage.goBack();
                 await expect(library).toBeVisible();
-                await back.tap();
-                await expect(phonePage).toHaveURL(url => url.pathname === '/');
-
-                await more.tap();
+                const listQueries = countRequests(phonePage, '/v2/sessions/query', 'POST');
+                try {
+                    await back.tap();
+                    await expect(phonePage).toHaveURL(url => url.pathname === '/');
+                    if (!(await sessions.isVisible())) await more.tap();
+                    await expect(sessions.getByTestId('sessions-library:more-count')).toHaveText(/^2(?: last loaded)?$/u);
+                    expect(listQueries.value()).toBe(0);
+                } finally {
+                    listQueries.stop();
+                }
                 await phonePage.getByTestId('external-sessions-browse-button').filter({ visible: true }).tap();
                 await expect(phonePage).toHaveURL(url => url.pathname === '/external/browse');
                 await expect(phonePage.getByTestId('direct-session-candidates-search-input')).toBeVisible();
@@ -682,6 +796,68 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
             reads.stop();
         }
     });
+});
+
+test('firstOpen.waveC.legacy | an older Account code opens the current recovery for each sign-in state', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const oldLink = '/account?accountConnectKey=retired-test-code';
+    const recovery = page.getByTestId('legacy-account-create-new-qr');
+
+    await test.step('the signed-out recovery opens the current Restore flow', async () => {
+        await openApp(page, oldLink);
+        await expect(recovery).toBeVisible({ timeout: 60_000 });
+        await recovery.click();
+        await expect(page.getByTestId('restore-route-content')).toBeVisible({ timeout: 60_000 });
+    });
+
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    await page.getByTestId('welcome-primary-start').click();
+    await expectHome(page);
+    await test.step('the signed-in recovery opens Add Phone', async () => {
+        await openApp(page, oldLink);
+        await expect(recovery).toBeVisible({ timeout: 60_000 });
+        await recovery.click();
+        await expect(page.getByTestId('add-phone-panel')).toBeVisible({ timeout: 60_000 });
+        await expect(page).toHaveURL(url => url.pathname === '/settings/add-phone');
+    });
+});
+
+test('firstOpen.waveC.credentialReturn | cold stored credentials reopen Add Phone and the exact Session sharing destination', async ({ browser }) => {
+    if (!server) throw new Error('Credential return requires an isolated fixture Home');
+    const baseUrl = server.baseUrl;
+    const fixture = await createTestAuth(baseUrl);
+    const { sessionId } = await createSessionWithCiphertexts({
+        baseUrl,
+        token: fixture.token,
+        metadataCiphertextBase64: encryptLegacyBase64({
+            name: 'Cold return witness', path: '/work/cold-return', homeDir: '/work', flavor: 'claude',
+        }, fixture.accountSigningSeed),
+    });
+    const snapshot = buildAuthBootstrapStorageSnapshot({
+        serverUrl: baseUrl, auth: fixture, mode: 'legacy',
+        storageScope: uiEnv.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE,
+        serverIdentityId: await resolveCanonicalServerIdForUi(baseUrl),
+    });
+    for (const destination of [
+        { path: '/settings/add-phone', testId: 'add-phone-panel', finalPath: '/settings/add-phone' },
+        { path: `/session/${sessionId}/sharing`, testId: 'session-collaboration-surface', finalPath: `/session/${sessionId}` },
+    ]) {
+        await test.step(`opening ${destination.testId} in a cold browser`, async () => {
+            const context = await browser.newContext({ reducedMotion: 'reduce' });
+            try {
+                const restored = await context.newPage();
+                await installAuthBootstrapStorageSnapshot(restored, snapshot);
+                await openApp(restored, destination.path);
+                await expect(restored.getByTestId(destination.testId)).toBeVisible({ timeout: 60_000 });
+                await expect(restored).toHaveURL(url => url.pathname === destination.finalPath
+                    || url.pathname.startsWith(`${destination.finalPath}/`));
+                await expect(restored.getByTestId('welcome-decision-panel')).toBeHidden();
+            } finally {
+                await context.close();
+            }
+        });
+    }
 });
 
 test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and phone to the same Home', async ({ page, browser }, testInfo) => {
@@ -835,6 +1011,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                         && response.request().method() === 'POST'),
                     accept.click(),
                 ]);
+                expect(new URL(approved.url()).origin === new URL(serverUrl).origin, 'approval reached the selected Home').toBe(true);
                 expect(currentness.value(), 'additional currentness reads after Accept').toBe(0);
                 expect(publicFeatures.value() + accountFeatures.value(), 'additional features reads after Accept').toBe(0);
                 expect(homeSocketOpens, 'additional Home WebSocket opens after Accept').toBe(0);
@@ -895,12 +1072,27 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
         await openLink(cli.connectUrl);
         const approve = page.getByTestId('terminal-connect-approve');
         await expectTerminal(approve).toBeEnabled();
-        expect(envelope?.machineName).toBeTruthy();
+        if (!envelope?.machineName) throw new Error('The descriptor did not name the fixture Machine');
         await expectTerminal(page.getByText('The terminal name comes from this link.')).toBeVisible();
         expect(observe()).toEqual({ reads: 1, approvals: 0 });
+        if (process.env.HAPPIER_FIRST_OPEN_CAPTURE_DIR) {
+            for (const { look, viewport, colorScheme } of [connectLooks[0], connectLooks[3]]) {
+                await page.setViewportSize(viewport);
+                await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+                await captureConnectFrame(page, 'terminal-consent', look);
+                await page.getByTestId('terminal-connect-details').click();
+                await captureConnectFrame(page, 'terminal-details', look);
+                await page.getByTestId('terminal-connect-how-back').click();
+            }
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+        }
         const approved = await acceptWithoutRepeatingDetails(page);
         expect(approved.status()).toBe(200);
-        expect(await approved.json()).toMatchObject({ installationBinding: 'stored', machineId: expect.any(String) });
+        const binding = await approved.json();
+        if (binding.installationBinding !== 'stored' || typeof binding.machineId !== 'string' || !binding.machineId) {
+            throw new Error('The selected Home did not return a stored Machine binding');
+        }
         await expectTerminalHome(page);
         await expect(page.getByTestId('terminal-connect-continue')).toHaveCount(0);
         await cli.waitForSuccess();
@@ -908,21 +1100,39 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
 
         await test.step('firstOpen.06.F1 | the Machine control settles after the CLI registers', async () => {
             const machine = page.getByTestId('agent-input-machine-chip');
-            await expectTerminal(machine).toHaveAccessibleName('Joining');
+            const selectedMachineName = envelope.machineName;
+            const registeredMachineUrl = new URL(`/v1/machines/${encodeURIComponent(binding.machineId)}`, serverUrl);
+            const readApprovedMachine = () => fetch(registeredMachineUrl, {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            await expectTerminal(machine).toHaveAccessibleName(selectedMachineName);
             await expect(machine).toBeEnabled();
+            const beforeDaemon = await readApprovedMachine();
+            expect([200, 404]).toContain(beforeDaemon.status);
+            if (beforeDaemon.ok) {
+                const { machine: pendingMachine } = await beforeDaemon.json();
+                expect(pendingMachine?.id === binding.machineId && pendingMachine.active === false,
+                    'any existing record for the admitted Machine is offline before the daemon starts').toBe(true);
+            }
             const draft = page.getByTestId('hub-composer.intent').getByTestId('new-session-composer-input');
             const restingComposer = page.getByTestId('hub-composer.open');
             if (await restingComposer.isVisible()) await restingComposer.click();
             await draft.fill('A draft while the Machine joins');
-            await expectTerminal(machine).toHaveAccessibleName('Joining');
+            await expectTerminal(machine).toHaveAccessibleName(selectedMachineName);
             daemon = await startTestDaemon({
                 testDir: testInfo.outputPath('terminal-daemon'),
                 happyHomeDir: testInfo.outputPath(join('terminal', 'cli-home')),
                 env: { ...cliEnv, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: uiBaseUrl, HAPPIER_DISABLE_CAFFEINATE: '1' },
                 requireMachineControlReady: true,
             });
-            await expectTerminal(machine).toBeVisible();
-            await expectTerminal(machine).not.toHaveAccessibleName('Joining');
+            await expect.poll(async () => {
+                const registration = await readApprovedMachine();
+                if (!registration.ok) return false;
+                const { machine: registeredMachine } = await registration.json();
+                return registeredMachine?.id === binding.machineId && registeredMachine.active === true;
+            }, { message: 'the selected Home registered the admitted Machine as online', timeout: 60_000 }).toBe(true);
+            await expectTerminal(machine).toHaveAccessibleName(selectedMachineName);
+            await expect(draft).toHaveText('A draft while the Machine joins');
             expect(observe()).toEqual({ reads: 1, approvals: 1 });
         });
 
@@ -940,6 +1150,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                 await expectTerminal(page).toHaveURL(url => url.pathname === '/scan/terminal');
             });
             await test.step('waiting for the scanner sheet and choosing paste', async () => {
+                await page.bringToFront();
                 await expectTerminal(page.getByTestId('scan-terminal-wizard')).toBeVisible();
                 const enterUrl = page.getByTestId('scan-terminal-enter-url');
                 await expectTerminal(enterUrl).toBeVisible();
@@ -989,6 +1200,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     const readsBefore = status.value();
                     stage = 'admitting the terminal link';
                     await openLink(href, signedOut);
+                    await signedOut.evaluate(() => { document.documentElement.dataset.firstOpenDocument = 'terminal'; });
                     const signIn = signedOut.getByTestId('terminal-connect-sign-in');
                     await expectTerminal(signIn).toBeEnabled();
                     const linkNameHint = signedOut.getByText('The terminal name comes from this link.');
@@ -1009,9 +1221,12 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     stage = 'approving the admitted request';
                     expect((await acceptWithoutRepeatingDetails(signedOut)).status()).toBe(200);
                     await expectTerminalHome(signedOut);
+                    expect(await signedOut.evaluate(() => document.documentElement.dataset.firstOpenDocument === 'terminal'),
+                        'sign-in and approval returned to Home in the same document').toBe(true);
                     await nextCli.waitForSuccess();
                     expect(status.value()).toBe(readsBefore + 1);
                     expect(consent.value()).toBe(1);
+                    console.log(`Terminal ${form} sign-in returned to the same document with one status read and one approval`);
                 } catch {
                     throw new Error(`The ${form} sign-in journey failed while ${stage}`);
                 } finally {
@@ -1050,20 +1265,20 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     for (const { look, viewport, colorScheme } of looks) {
                         await page.setViewportSize(viewport);
                         await page.emulateMedia({ colorScheme });
-                        const [head, title, code, qr, status, copy, cancel] = await Promise.all([
+                        // The page header names the step, so the panel on the page draws no title of its own.
+                        await expect(panel.getByTestId('add-phone-title')).toHaveCount(0);
+                        const [head, code, qr, status, copy, cancel] = await Promise.all([
                             panel.getByTestId('connect-family-head').boundingBox(),
-                            panel.getByTestId('add-phone-title').boundingBox(),
                             card.boundingBox(),
                             card.getByTestId('add-phone-qr').boundingBox(),
                             card.getByTestId('add-phone-status').boundingBox(),
                             scan.getByTestId('add-phone-copy-link').boundingBox(),
                             scan.getByTestId('add-phone-cancel').boundingBox(),
                         ]);
-                        if (!head || !title || !code || !qr || !status || !copy || !cancel) {
+                        if (!head || !code || !qr || !status || !copy || !cancel) {
                             throw new Error('The phone heading, code card and actions must be measurable');
                         }
-                        expect(head.y + head.height).toBeLessThan(title.y);
-                        expect(title.y + title.height).toBeLessThan(code.y);
+                        expect(head.y + head.height).toBeLessThan(code.y);
                         expect(qr.y + qr.height).toBeLessThan(status.y);
                         expect(status.y + status.height).toBeLessThan(code.y + code.height);
                         expect(copy.y).toBeGreaterThan(code.y + code.height);
@@ -1096,22 +1311,55 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
             let restrictedCli: Awaited<ReturnType<typeof startCli>> | undefined;
             let stage = 'pairing through the Home-displayed code';
             try {
+                console.log('Terminal journey reached fresh phone authorization');
                 const joining = await phone.newPage();
                 await joining.bringToFront();
                 await test.step('authorizing the phone from the link form', async () => {
-                    await gotoCommittedWithRetries(joining, homeAppUrl('/restore?view=link').href);
+                    stage = 'opening the phone’s Home enrollment link form';
+                    await gotoCommittedWithRetries(joining, homeAppUrl('/').href);
+                    await joining.getByTestId('welcome-scan-existing-home').click();
+                    const openPaste = joining.getByTestId('restore-enter-pairing-link');
+                    await expectTerminal(openPaste).toBeEnabled();
+                    await openPaste.click();
+                    await expectTerminal(joining.getByTestId('pairing-link-entry-form')).toBeVisible();
+                    const targetOrigin = new URL(serverUrl).origin;
+                    const observedPost = (response: Response, path: string) => {
+                        const url = new URL(response.url());
+                        return url.origin === targetOrigin && url.pathname === path && response.request().method() === 'POST';
+                    };
+                    const registered = joining.waitForResponse(response => observedPost(response, '/v1/auth/pairing/request'), { timeout: 60_000 });
                     const authorization = joining.waitForResponse(async response => {
-                        if (new URL(response.url()).pathname !== '/v2/auth/account/request' || !response.ok()) return false;
+                        if (!observedPost(response, '/v2/auth/account/request') || !response.ok()) return false;
                         const result: { state?: unknown } = await response.json();
                         return result.state === 'authorized';
                     }, { timeout: 60_000 });
-                    authorization.catch(() => {});
+                    void registered.catch(() => {});
+                    void authorization.catch(() => {});
                     const input = joining.getByTestId('restore-pairing-link-input');
+                    stage = 'registering the phone on the selected Home';
+                    // Enter one character first so this exercises the form's submitted path.
+                    await input.pressSequentially(phoneLink.slice(0, 1));
                     await input.fill(phoneLink);
+                    await joining.getByTestId('restore-pairing-link-submit').click();
+                    const registration = await registered;
+                    if (registration.status() !== 200) {
+                        stage = `registering the phone on the selected Home (HTTP ${registration.status()})`;
+                        throw new Error('The selected Home rejected the enrollment request');
+                    }
+                    const request = registration.request().postDataJSON();
+                    expect(request.homeServerIdentityId === descriptor.data.homeServerIdentityId,
+                        'phone enrollment was bound to the selected Home identity').toBe(true);
+                    stage = 'settling the registered phone on the trusted Home';
+                    // The running app pauses trusted polling while its tab is hidden.
+                    await page.bringToFront();
+                    await expectTerminal(page.getByTestId('add-phone-complete')).toBeVisible();
+                    await joining.bringToFront();
                     await authorization;
+                    stage = 'returning from phone enrollment to the root shell';
                     await expect.poll(() => new URL(joining.url()).pathname, { timeout: 60_000 }).toBe('/');
                 });
                 stage = 'opening Home from the enrolled phone';
+                console.log('Terminal journey reached enrolled phone Home');
                 await test.step(stage, async () => {
                     await joining.getByTestId('phone-launcher-button').filter({ visible: true }).click();
                     await joining.getByTestId('phone-launcher-home').click();
@@ -1124,6 +1372,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     return accountId;
                 });
                 if (!original || original !== paired) throw new Error('The phone opened a different Account');
+                console.log('Terminal journey reopened the same signed Account on phone');
                 stage = 'recovering to Home from a malformed terminal link on the enrolled phone';
                 await test.step(stage, () => recoverToPhoneHome(joining, malformed.href));
                 await test.step('firstOpen.06.F1 | a paired credential returns to Home with the Team restriction notice', async () => {
@@ -1309,104 +1558,671 @@ async function openAccountScannerFromSettings(page: Page) {
     await expect(page.getByTestId('scan-account-wizard')).toBeVisible();
 }
 
-test('firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before approving it and lands it on the same Account', async ({ page, browser }) => {
+async function saveFirstOpenCheckAndEnvironment(page: Page, baseUrl: string, token: string): Promise<string> {
+    async function request(path: string, data?: unknown): Promise<unknown> {
+        const url = new URL(path, baseUrl).href;
+        const headers = { Authorization: `Bearer ${token}` };
+        const response = data === undefined ? await page.request.get(url, { headers })
+            : await page.request.post(url, { headers, data });
+        if (!response.ok()) throw new Error(`Home fixture ${path} returned HTTP ${response.status()}`);
+        return await response.json();
+    }
+    const serverId = await resolveCanonicalServerIdForUi(baseUrl);
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1));
+    const recovery = currentness.mode === 'e2ee' ? parseRecoveryKey(await revealRecoveryKey(page)) : null;
+    if (recovery?.ok === false) throw new Error('Invalid recovery key for the encrypted Home fixture');
+    const material = recovery?.ok ? { type: 'dataKey' as const,
+        machineKey: deriveAccountMachineKeyFromRecoverySecret(recovery.bytes), contentRoot: deriveAccountContentRootV2(recovery.bytes) } : null;
+    const metadata = { host: 'release-site', displayName: 'Release site', platform: 'linux',
+        homeDir: '/home/qa', happyHomeDir: '/home/qa/.happier', happyCliVersion: '0.0.0-qa' };
+    const publicKey = material ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey : null;
+    const dataKey = randomBytes(32);
+    const machine = await registerMachineIdentity({
+        baseUrl, token, installation: createMachineInstallationIdentityFixture(),
+        metadata: publicKey ? encryptDataKeyBase64(metadata, dataKey) : encodePlainMachineStoredContent(metadata),
+        dataEncryptionKey: publicKey ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+            dataKey, recipientPublicKey: publicKey, randomBytes })).toString('base64') : MACHINE_PLAIN_DATA_KEY_MARKER,
+    });
+    if (machine.status !== 200 || !machine.machine) throw new Error(`Home fixture Machine registration returned HTTP ${machine.status}`);
+    const source = ProjectSourcesCreateOutputV1Schema.parse(await request('/v1/projects/sources', ProjectSourcesCreateInputV1Schema.parse({
+        serverId, requestKey: randomUUID(), name: 'Release site',
+    })));
+    if (!source.ok) throw new Error(`Home fixture Source refused (${source.error})`);
+    const kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1;
+    const artifactId = randomUUID();
+    const header = { kind, title: 'Production' };
+    const body = { body: JSON.stringify(DeploymentEnvironmentContentV1Schema.parse({
+        name: 'Production', retainPreviousDeployments: 1, bindings: [],
+        definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } },
+    })) };
+    const kindTag = encodeArtifactKindV1({ kind: 'other', kindHint: kind });
+    const artifact = material && publicKey ? await createEncryptedArtifactViaApi({
+        baseUrl, token, artifactId, kind: kindTag, headerJson: header, bodyJson: body,
+        cliAccessKey: { token, encryption: { publicKey: Buffer.from(publicKey).toString('base64'),
+            machineKey: Buffer.from(material.machineKey).toString('base64'), contentRoot: Buffer.from(material.contentRoot).toString('base64') } },
+        ...(currentness.mode === 'e2ee' && currentness.signedXWingRecipient ? { homeId: serverId } : {}),
+    }) : await request('/v1/artifacts', {
+        id: artifactId, kind: kindTag, header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    }) as ArtifactRecord;
+    const environment = DeploymentEnvironmentCreateResultV1Schema.parse(await request('/v1/deployments/environments',
+        DeploymentEnvironmentCreateStorageInputV1Schema.parse({
+            serverId, projectSourceId: source.source.id, requestKey: randomUUID(), protection: 'nonProduction',
+            purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.machineId,
+            contentArtifactId: artifact.id, contentHeaderVersion: artifact.headerVersion, contentBodyVersion: artifact.bodyVersion,
+        })));
+    if (!environment.ok) throw new Error(`Home fixture Environment refused (${environment.error})`);
+    // The collector is registered and deliberately offline. The saved assignment qualifies the Environment
+    // for the Telemetry picker and lets the mounted widget report the unavailable collector.
+    const telemetry = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(
+        await request(`/v1/deployments/environments/${environment.environmentId}/bindings`, DeploymentBindingsSetStorageInputV1Schema.parse({
+            serverId, environmentId: environment.environmentId, expectedRevision: environment.revision,
+            contentArtifactId: artifact.id, contentHeaderVersion: artifact.headerVersion, contentBodyVersion: artifact.bodyVersion,
+            referencedSavedSecretRevisions: [], grants: [], telemetryMachineId: machine.machineId,
+        })),
+    );
+    if (!telemetry.ok) throw new Error(`Home fixture Telemetry assignment refused (${telemetry.error})`);
+
+    const automationId = randomUUID();
+    const workflow = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/home/qa' },
+        executionTarget: { kind: 'session' }, inlineDefinition: { version: 1, inputs: [], defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }, blocks: [{ kind: 'step', id: 'release', document: { text: 'Review the release.', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } }] } });
+    // The disabled definition keeps the saved Check out of the worker without seeding a result.
+    await request('/v3/automations', AutomationDefinitionCreateRequestSchema.parse({
+        automationId, name: 'Release site', enabled: false, triggers: [], assignments: [], executionRecipe: {
+            v: 2, templateVersion: 1, triggerEvidence: null, workflow: material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'automation_template_payload', payload: workflow, material, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
+            }) } : { t: 'plain', v: workflow },
+        },
+    }));
+    HomeMonitorPlacementSetResultV1Schema.parse(await request(homeDomainActionTransportV1(HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1).path,
+        HomeMonitorPlacementSetInputV1Schema.parse({
+            placement: 'server', automationId, triggerId: randomUUID(), expectedRevision: null,
+            definition: { kind: 'http', target: { endpoint: 'https://release.example/health', expectStatus: 200 },
+                intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 },
+        })));
+    const saved = AutomationDefinitionDetailSchema.parse(await request(`/v3/automations/${automationId}`));
+    expect(saved).toMatchObject({ enabled: false, lastRunAt: null, triggers: [expect.objectContaining({ kind: 'pluginEvent' })] });
+    return environment.environmentId;
+}
+
+async function publishCompletedHomeTurns(page: Page, baseUrl: string, token: string, dayStart: number, count: number) {
+    const headers = { authorization: `Bearer ${token}` };
+    const modeResponse = await page.request.get(new URL('/v1/account/encryption', baseUrl).href, { headers });
+    expect(modeResponse.ok()).toBe(true);
+    const { mode } = AccountEncryptionModeResponseSchema.parse(await modeResponse.json());
+    const recovery = mode === 'e2ee' ? parseRecoveryKey(await revealRecoveryKey(page)) : null;
+    if (recovery?.ok === false) throw new Error('Invalid recovery key for the encrypted Home Usage fixture');
+
+    for (let index = 0; index < count; index += 1) {
+        const name = `Home Usage run ${index + 1}`;
+        const metadata = { name, path: '/work/home', homeDir: '/work', flavor: 'claude' };
+        let sessionId: string;
+        if (recovery?.ok) {
+            ({ sessionId } = await createSessionWithCiphertexts({ baseUrl, token,
+                metadataCiphertextBase64: encryptLegacyBase64(metadata, recovery.bytes),
+            }));
+        } else {
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('The plain Home Usage fixture did not produce owner metadata');
+            const session = await page.request.post(new URL('/v1/sessions', baseUrl).href, { headers, data: {
+                tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+                agentState: null, dataEncryptionKey: null,
+            } });
+            expect(session.status()).toBe(200);
+            sessionId = (await session.json()).session.id;
+        }
+        const turnId = randomUUID();
+        const start = dayStart + (8 * 60 + index * 6) * 60_000;
+        const finish = start + 3 * 60_000;
+        for (const [action, observedAt] of [['begin', start], ['complete', finish]] as const) {
+            const written = await page.request.post(new URL(`/v1/sessions/${sessionId}/turns/mutations`, baseUrl).href, {
+                headers,
+                data: SessionTurnMutationV1Schema.parse({ v: 1, sessionId, agentId: 'claude', turnId, action,
+                    observedAt, mutationId: randomUUID() }),
+            });
+            expect(written.status()).toBe(200);
+            expect(await written.json()).toMatchObject({ applied: true });
+        }
+        await writeUsageEvent({ baseUrl, token, request: {
+            sessionId, turnId, observedAt: finish, agentId: 'claude', source: 'claude_sdk', scope: 'turn_delta',
+            externalKey: turnId, isCumulative: false,
+            tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' },
+        } });
+    }
+}
+
+let homeJourneyAccount: { baseUrl: string; token: string } | undefined;
+test.afterEach(async ({ request }) => {
+    const account = homeJourneyAccount;
+    if (!account) return;
+    homeJourneyAccount = undefined;
+    const headers = { authorization: `Bearer ${account.token}` };
+    const deleted = await request.post(new URL('/v1/auth/account/delete', account.baseUrl).href, {
+        headers, data: { confirmation: 'DELETE' },
+    });
+    expect(deleted.status(), 'Disposable Home Account deletion').toBe(200);
+    const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers });
+    expect(profile.status(), 'Deleted Home Account bearer').toBe(401);
+    console.log('FO_QA1_ACCOUNT_ERASURE', { erase: deleted.status(), readback: profile.status() });
+});
+
+function measureTriageTraffic(page: Page, home: string) {
+    const origin = new URL(home).origin;
+    let sent = 0;
+    let received = 0;
+    const methods = new Map<string, number>();
+    page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.origin !== origin || !/^\/v[123]\//.test(url.pathname)) return;
+        const path = /^\/v1\/artifacts\/[0-9a-f-]{36}$/.test(url.pathname)
+            ? '/v1/artifacts/:id' : url.pathname;
+        const key = `${request.method()} ${path}`;
+        methods.set(key, (methods.get(key) ?? 0) + 1);
+    });
+    page.on('websocket', socket => {
+        if (new URL(socket.url()).host !== new URL(home).host) return;
+        socket.on('framesent', () => sent++);
+        socket.on('framereceived', () => received++);
+    });
+    return () => ({ http: Object.fromEntries([...methods].sort()), socketFrames: { sent, received } });
+}
+
+test('firstOpen.07.F3 edits Triage inputs in the signed second client and reopens them', async ({ page, browser }) => {
+    test.setTimeout(300_000);
+    const baseUrl = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
+    if (!baseUrl) throw new Error('First Open F3 requires a fixture Home');
+    const home = new URL(baseUrl);
+    const workerTraffic = measureTriageTraffic(page, baseUrl);
+    try {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await openApp(page);
+        await waitForWelcomeMethods(page);
+        const [signup] = await Promise.all([
+            page.waitForResponse(response => {
+                const url = new URL(response.url());
+                return url.origin === home.origin && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
+                    && response.request().method() === 'POST' && response.ok();
+            }),
+            page.getByTestId('welcome-primary-start').click(),
+        ]);
+        const auth: unknown = await signup.json();
+        if (!auth || typeof auth !== 'object' || !('token' in auth) || typeof auth.token !== 'string') {
+            throw new Error('Welcome did not return the disposable F3 Account bearer');
+        }
+        homeJourneyAccount = { baseUrl, token: auth.token };
+        await expectHome(page);
+        const recoveryKey = await revealRecoveryKey(page);
+        const accountId = await readOriginalAccountId(baseUrl, auth.token);
+        const layoutUrl = new URL(`/v1/artifacts/${buildHomeHubArtifactIdV1(accountId)}`, home);
+        const isLayoutWrite = (request: Request) => request.method() === 'POST' && request.url() === layoutUrl.href;
+        await openApp(page);
+        await expectHome(page);
+
+        const section = 'default:happier.triage/latest';
+        const headerId = `home-hub.section.${section}.headerInput`;
+        const header = page.getByTestId(headerId);
+        await expect(header).toContainText('Needs you');
+        await page.getByTestId('home-hub.customize').click();
+        await page.getByTestId('home-hub.customizing.add').click();
+        await page.getByTestId('home-hub.add.search').fill('PRs & Issues');
+        await page.getByTestId('home-hub.add.entry.plugin-happier.triage/latest').click();
+        await page.getByTestId('home-hub.add.detail.field.view.option.1').click();
+        await page.getByTestId('home-hub.add.detail.submit').click();
+        await page.keyboard.press('Escape');
+        await page.getByTestId('home-hub.customizing.done').click();
+        const sibling = page.getByTestId(/^home-hub\.section\..*\.headerInput$/).filter({ hasText: 'By repository' });
+        await expect(sibling).toHaveCount(1);
+        const siblingId = await sibling.getAttribute('data-testid');
+        if (!siblingId || siblingId === headerId) throw new Error('The second Triage placement must have its own identity');
+        await expect(header).toContainText('Needs you');
+
+        await header.press('Enter');
+        const needsYou = page.getByRole('menuitemradio', { name: 'Needs you' });
+        const byRepository = page.getByRole('menuitemradio', { name: 'By repository' });
+        await expect(needsYou).toHaveAttribute('aria-checked', 'true');
+        await expect(byRepository).toHaveAttribute('aria-checked', 'false');
+        await Promise.all([
+            page.waitForResponse(response => response.ok() && isLayoutWrite(response.request())),
+            byRepository.press('Enter'),
+        ]);
+        await expect(header).toContainText('By repository');
+
+        const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+        try {
+            const second = await context.newPage();
+            const receiverTraffic = measureTriageTraffic(second, baseUrl);
+            try {
+                await openApp(second);
+                await openRecoveryKeyWay(second);
+                await enterRecoveryKey(second, recoveryKey).catch(() => {
+                    throw new Error('F3 Recovery Key sign-in did not open Home on the second client');
+                });
+                const secondHeader = second.getByTestId(headerId);
+                const secondSibling = second.getByTestId(siblingId);
+                await expect(secondHeader).toContainText('By repository');
+                await expect(secondSibling).toContainText('By repository');
+
+                await second.bringToFront();
+                await second.getByTestId(`home-hub.section.${section}.frame`).hover();
+                const triggerId = `home-hub.${section}.menuTrigger`;
+                const trigger = second.getByTestId(triggerId);
+                const editInputs = second.getByTestId('editInputs').and(second.getByRole('button', { name: /Edit inputs/ }));
+                await trigger.click();
+                try {
+                    await expect(editInputs).toBeVisible();
+                } catch (error) {
+                    const state = await second.evaluate((id) => ({
+                        focused: document.hasFocus(),
+                        visibility: document.visibilityState,
+                        expanded: document.querySelector(`[data-testid="${id}"]`)?.getAttribute('aria-expanded'),
+                        visibleActionRows: [...document.querySelectorAll('[role="button"][data-testid]')]
+                            .filter(item => item.getClientRects().length > 0 && !item.closest('[aria-hidden="true"]'))
+                            .map(item => item.getAttribute('data-testid')),
+                    }), triggerId).catch(() => null);
+                    await test.info().attach('second-client-triage-overflow-state', { body: JSON.stringify(state), contentType: 'application/json' });
+                    throw error;
+                }
+                await second.keyboard.press('Escape');
+                await expect(editInputs).toBeHidden();
+                await expect(trigger).toBeFocused();
+                await trigger.click();
+                await editInputs.click();
+
+                const wizard = `home-hub.section.${section}.editInputs`;
+                const view = `${wizard}.field.view`;
+                const submit = second.getByTestId(`${wizard}.submit`);
+                await expect(second.getByTestId(`${view}.option.1`)).toHaveAttribute('aria-checked', 'true');
+                let unchangedWrites = 0;
+                const countUnchanged = (request: Request) => { if (isLayoutWrite(request)) unchangedWrites++; };
+                second.on('request', countUnchanged);
+                try {
+                    await submit.click();
+                    await expect(submit).toBeHidden();
+                    expect(unchangedWrites, 'The second client keeps the existing layout on unchanged submit').toBe(0);
+                } finally {
+                    second.off('request', countUnchanged);
+                }
+
+                await trigger.click();
+                await editInputs.click();
+                await second.getByTestId(`${view}.option.0`).click();
+                await Promise.all([
+                    second.waitForResponse(response => response.ok() && isLayoutWrite(response.request())),
+                    submit.click(),
+                ]);
+                await expect(secondHeader).toContainText('Needs you');
+                await expect(secondSibling).toContainText('By repository');
+                await second.reload({ waitUntil: 'commit' });
+                await expectHome(second);
+                await expect(secondHeader).toContainText('Needs you');
+                await expect(secondSibling).toContainText('By repository');
+
+                await page.reload({ waitUntil: 'commit' });
+                await expectHome(page);
+                await expect(header).toContainText('Needs you');
+                await expect(page.getByTestId(siblingId)).toContainText('By repository');
+                console.log('FO_QA1_TRIAGE_SECOND_CLIENT_PASSED');
+            } finally {
+                console.log('FO_QA1_SECOND_CLIENT_TOTAL', JSON.stringify(receiverTraffic()));
+            }
+        } finally {
+            await context.close();
+        }
+    } finally {
+        console.log('FO_QA1_PRIMARY_CLIENT_TOTAL', JSON.stringify(workerTraffic()));
+    }
+});
+
+test('firstOpen.07 ship journey | default Home, Usage, saved inputs and compact reachability', async ({ page, browser }) => {
+    test.skip(liveStack, 'Uses the lane-owned disposable Home fixture');
+    if (!server) throw new Error('Missing first-open Home fixture');
+    const baseUrl = server.baseUrl;
+    const queries = countRequests(page, '/v3/automations', 'GET');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openApp(page);
     await waitForWelcomeMethods(page);
-    await page.getByTestId('welcome-primary-start').click();
+    const [signup] = await Promise.all([
+        page.waitForResponse(response => response.url() === new URL('/v1/auth', baseUrl).href
+            && response.request().method() === 'POST' && response.ok()),
+        page.getByTestId('welcome-primary-start').click(),
+    ]);
+    const { token } = await signup.json();
+    if (typeof token !== 'string') throw new Error('First-open fixture did not receive an Account token');
+    homeJourneyAccount = { baseUrl, token };
     await expectHome(page);
 
-    const network = observeConnectResponses(page);
-    const requesterContext = await browser.newContext();
-    let stage = 'opening the pairing link form before creating the requester';
-    let requester: Page | undefined;
-    let requesterNetwork: ReturnType<typeof observeConnectResponses> | undefined;
-    let sawAdded = false;
-    let sawApproved = false;
+    const widget = (id: string) => page.getByTestId(`home-hub.section.default:builtin:${id}.frame`);
+    const catalogueEntry = (id: string) => page.getByTestId(`home-hub.add.entry.${id}`);
+    const submitWidget = page.getByTestId(/^home-hub\.add\..*\.submit$/).filter({ visible: true });
+    const addWidget = async (id: string, configure?: () => Promise<void>) => {
+        await catalogueEntry(id).click();
+        await configure?.();
+        await submitWidget.click();
+        await expect(page.getByTestId(`home-hub.add.entry.${id}.added`)).toBeVisible();
+    };
+    const machines = 'plugin-builtin:machine_fleet';
+    await test.step('firstOpen.07.F1 | the real Home opens without a saved layout', async () => {
+        await expect(widget('usage_parallel')).toBeVisible();
+        await expect(widget('usage_capacity')).toBeVisible();
+        await expect(widget('your_home')).toBeVisible();
+        await expect(widget('local_services_app')).toBeVisible();
+        await expect(widget('usage_daily')).toBeVisible();
+        await expect(widget('machine_fleet')).toHaveCount(0);
+        await expect(widget('usage_resets')).toHaveCount(0);
+        await expect(page.getByTestId('home-hub.section.default:happier.triage/latest.frame')).toBeVisible();
+    });
+    await test.step('firstOpen.07.F2 | Today recovers folded Sessions and matches the Usage timeline', async () => {
+        // Keep all writes and both browser reads on the same UTC day, away from midnight.
+        const today = new Date();
+        const dayStart = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - 1);
+        const runCount = 16;
+        await publishCompletedHomeTurns(page, baseUrl, token, dayStart, runCount);
+        const auth = await captureAuthBootstrapStorageSnapshot(page);
+        const context = await browser.newContext({ timezoneId: 'UTC', viewport: { width: 1440, height: 900 } });
+        try {
+            const usage = await context.newPage();
+            await installAuthBootstrapStorageSnapshot(usage, auth);
+            await usage.clock.setFixedTime(new Date(dayStart + 12 * 60 * 60_000));
+            await openApp(usage);
+            await expectHome(usage);
+            const todayCard = usage.getByTestId('home-hub.section.default:builtin:usage_parallel.frame');
+            const summary = todayCard.getByTestId(/\.summary$/);
+            await expect(summary).toContainText('48 min');
+            const lanes = todayCard.getByTestId(/\.lanes-lane-label-\d+$/);
+            const overflow = todayCard.getByTestId(/(?<!\.laterToday)\.overflow\.toggle$/);
+            await expect(overflow).toHaveAttribute('aria-expanded', 'false');
+            const foldedCount = await lanes.count();
+            expect(foldedCount).toBeGreaterThan(0);
+            expect(foldedCount).toBeLessThan(runCount);
+            await expect(lanes.filter({ hasText: /^Home Usage run 1$/ })).toHaveCount(0);
+            await overflow.press('Enter');
+            await expect(overflow).toHaveAttribute('aria-expanded', 'true');
+            await expect(lanes).toHaveCount(runCount);
+            await expect(lanes.filter({ hasText: /^Home Usage run 1$/ })).toBeVisible();
+            await overflow.press('Enter');
+            await expect(overflow).toHaveAttribute('aria-expanded', 'false');
+            await expect(lanes).toHaveCount(foldedCount);
+
+            await todayCard.hover();
+            await usage.getByTestId('home-hub.default:builtin:usage_parallel.menuTrigger').click();
+            await expect(usage.getByRole('menuitem', { name: /Edit inputs/ })).toBeVisible();
+            await usage.keyboard.press('Escape');
+            await expect(usage.getByRole('menuitem', { name: /Edit inputs/ })).toBeHidden();
+
+            const preset = WidgetAreaPresetV1Schema.parse(createUsageWidgetPresets().find(view => view.id === 'how-you-work'));
+            const placement = flattenWidgetLayoutWidgetsV1(preset.items).find(({ instance }) =>
+                instance.definition.kind === 'builtin' && instance.definition.id === 'usage_parallel');
+            if (!placement) throw new Error('How you work does not include the Usage timeline');
+            await openApp(usage, '/settings/usage?layoutId=how-you-work');
+            const timeline = `usage-area.widget.${placement.instance.id}`;
+            await usage.getByTestId(`${timeline}.frame`).hover();
+            await usage.getByTestId(`${timeline}.menuTrigger`).click();
+            await usage.getByRole('menuitem', { name: /Edit inputs/ }).click();
+            const style = `${timeline}.editInputs.field.style`;
+            await usage.getByTestId(`${style}.control.trigger`).click();
+            await usage.getByText('Machine timeline', { exact: true }).click();
+            await usage.getByTestId(`${timeline}.editInputs.submit`).click();
+            await expect(usage.getByTestId(`${timeline}.body.summary`)).toContainText('48 min');
+        } finally {
+            await context.close();
+        }
+    });
+    await openApp(page);
+    await expectHome(page);
+
     try {
-        await openApp(page, '/restore?view=link');
-        const input = page.getByTestId('restore-pairing-link-input');
-        await expect(input).toBeVisible({ timeout: 60_000 });
-        stage = 'showing the requester QR';
-        const requesterPage = await requesterContext.newPage();
-        requester = requesterPage;
-        requesterNetwork = observeConnectResponses(requesterPage);
-        await openApp(requesterPage);
-        await requesterPage.bringToFront();
-        await waitForWelcomeMethods(requesterPage);
-        await requesterPage.getByTestId('welcome-scan-existing-home').click();
-        const qr = requesterPage.getByTestId('restore-requester-qr');
-        await expect(qr).toBeVisible();
+        const customize = page.getByTestId('home-hub.customize');
+        await customize.click();
+        const editing = page.getByTestId('home-hub.customizing');
+        await expect(editing).toBeVisible({ timeout: 60_000 });
+        await expect(customize).toHaveCount(0);
+        await editing.getByTestId('home-hub.customizing.add').click();
+        const search = page.getByTestId('home-hub.add.search');
+        await test.step('firstOpen.07.F5 | the empty saved-Check catalogue holds back Status', async () => {
+            await search.fill('Status');
+            await expect.poll(queries.value).toBeGreaterThan(0);
+            await expect(page.getByTestId('home-hub.add.entry.plugin-builtin:deployment_status')).toHaveCount(0);
+        });
+        await test.step('firstOpen.07.F4 | Checks can be added without a selected Check', async () => {
+            await search.fill('Check');
+            await page.getByTestId('home-hub.add.entry.plugin-builtin:service_check').click();
+            await expect(page.getByTestId(/^home-hub\.add\.setupPreview\.builtin:service_check\.empty$/)).toBeVisible();
+            const add = page.getByTestId(/^home-hub\.add\..*\.submit$/).filter({ visible: true });
+            await expect(add).toBeEnabled();
+            await add.click();
+            await expect(page.getByTestId('home-hub.add.entry.plugin-builtin:service_check.added')).toBeVisible();
+        });
+        await test.step('firstOpen.07.F5 | place both Machines sizes and Messages', async () => {
+            await search.clear();
+            for (const size of ['small', 'wide'] as const) {
+                await addWidget(machines, () => page.getByTestId(`home-hub.add.detail.size.${size}`).click());
+            }
+            await addWidget('plugin-happier.channels/conversations-widget');
+        });
+    } finally {
+        queries.stop();
+    }
+    await page.keyboard.press('Escape');
+    await page.getByTestId('home-hub.customizing.done').click();
+    await test.step('firstOpen.07.F4/F5 | a never-run Check reveals Status and Home renders an Environment row', async () => {
+        const environmentId = await saveFirstOpenCheckAndEnvironment(page, baseUrl, token);
+        await openApp(page);
+        await expectHome(page);
+        await page.getByTestId('home-hub.customize').click();
+        await page.getByTestId('home-hub.customizing.add').click();
+        const chooseInput = async (input: 'check' | 'environment') => {
+            const field = `home-hub.add.detail.field.${input}`;
+            await page.getByTestId(`${field}.control.trigger`).click();
+            await page.getByTestId(`${field}.option.0`).click();
+        };
+        await addWidget('plugin-builtin:service_check', () => chooseInput('check'));
+        await addWidget('plugin-happier.telemetry/app-vitals', async () => {
+            await expect(submitWidget).toBeDisabled();
+            await chooseInput('environment');
+            await expect(submitWidget).toBeEnabled();
+        });
+        await addWidget('plugin-happier.telemetry/slowest-routes', () => chooseInput('environment'));
+        await addWidget('plugin-builtin:deployment_status');
+        await page.keyboard.press('Escape');
+        await page.getByTestId('home-hub.customizing.done').click();
+
+        const frame = page.getByTestId(/^home-hub\.section\..*\.frame$/)
+            .filter({ has: page.getByText('Status', { exact: true }) });
+        await frame.scrollIntoViewIfNeeded();
+        const environmentRow = frame.getByTestId(new RegExp(`\\.environment\\.${environmentId}$`));
+        await expect(environmentRow).toBeVisible();
+        await expect(environmentRow).toContainText('Production');
+        const appVitals = page.getByTestId(/^home-hub\.section\..*\.frame$/)
+            .filter({ has: page.getByText('App vitals', { exact: true }) });
+        await appVitals.scrollIntoViewIfNeeded();
+        await expect(appVitals.getByTestId('telemetry.app-vitals.unavailable')).toBeVisible();
+    });
+    await test.step('firstOpen.07.F6 | the saved cards are reachable on the phone', async () => {
+        const frames = page.getByTestId(/^home-hub\.section\..*\.frame$/);
+        const savedIds = await frames.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-testid')!));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.reload({ waitUntil: 'commit' });
+        await expectHome(page);
+        for (const id of savedIds) await expect(page.getByTestId(id)).toBeVisible();
+        await widget('local_services_app').scrollIntoViewIfNeeded();
+        await expect(widget('local_services_app')).toBeInViewport();
+        await page.getByTestId('home-hub.customize').click();
+        await page.getByTestId('home-hub.customizing.add').click();
+        await expect(page.getByTestId('home-hub.add.search')).toBeVisible();
+    });
+});
+
+test('J2 pairing | firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before approving it and lands it on the same Account', async ({ page, browser, request }, testInfo) => {
+    // Includes Home's real pairing expiry and the signed CLI readback.
+    test.setTimeout(420_000);
+    const home = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
+    if (!home) throw new Error('Device approval needs a fixture Home');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+
+    const requesterContext = await browser.newContext({ reducedMotion: 'reduce' });
+    const requester = await requesterContext.newPage();
+    const requesterStatuses = new Set<number>();
+    requester.on('response', response => {
+        if (new URL(response.url()).pathname === '/v2/auth/account/request') requesterStatuses.add(response.status());
+    });
+    let stage = 'creating the disposable approver Account';
+    let token: string | undefined;
+    const acknowledgments = { requesterApproved: false, approverAdded: false };
+    try {
+        await page.bringToFront();
+        const provision = page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === new URL(home).origin && response.ok() && response.request().method() === 'POST'
+                && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create');
+        }, { timeout: 60_000 });
+        void provision.catch(() => {});
+        await page.getByTestId('welcome-primary-start').press('Enter');
+        const signup = await (await provision).json();
+        if (typeof signup.token !== 'string') throw new Error('The approver Account did not return a fixture bearer');
+        token = signup.token;
+        await expectHome(page);
+        stage = 'navigating the requester to Welcome';
+        await requester.bringToFront();
+        await openApp(requester);
+        stage = 'waiting for the requester’s Welcome methods';
+        await waitForWelcomeMethods(requester);
+        stage = 'opening pairing from Welcome on the requester';
+        await requester.getByTestId('welcome-scan-existing-home').click();
+        stage = 'showing the registered requester QR';
+        await expect(requester.getByTestId('restore-requester-qr')).toBeVisible({ timeout: 60_000 });
 
         stage = 'disclosing the requester link';
-        await requesterPage.getByTestId('restore-requester-link-details').click();
-        const link = (await requesterPage.getByTestId('restore-requester-link-value').inputValue()).trim();
-        if (!link) throw new Error('Pairing link is empty');
+        await requester.getByTestId('restore-requester-link-details').click();
+        const linkField = requester.getByTestId('restore-requester-link-value');
+        const originalLink = (await linkField.inputValue()).trim();
+        if (!originalLink) throw new Error('Pairing link is empty');
+        stage = 'waiting for the real requester expiry and replacement';
+        await expect(requester.getByTestId('restore-requester-countdown')).toBeVisible();
+        await requester.waitForFunction(previous => {
+            const field = document.querySelector('[data-testid="restore-requester-link-value"]');
+            return field instanceof HTMLInputElement && field.value !== '' && field.value !== previous;
+        }, originalLink, { timeout: 150_000 });
+        const link = (await linkField.inputValue()).trim();
+        if (!link || link === originalLink) throw new Error('The expired pairing link was not replaced');
 
         const rendezvous = countRequests(page, '/v1/auth/pairing/start', 'POST');
         const approval = countRequests(page, '/v1/auth/account/response', 'POST');
         try {
-            stage = 'entering the requester link on the mounted form';
-            await page.bringToFront();
-            // Type the first character so this exercises Continue independently of the embedded paste shortcut.
-            await input.pressSequentially(link.slice(0, 1));
-            await input.fill(link);
-            stage = 'submitting the pairing link';
-            const submit = page.getByTestId('restore-pairing-link-submit');
-            await expect(submit).toBeEnabled();
-            await submit.click();
             stage = 'landing on the signed-in device confirmation';
-            const confirm = page.getByTestId('restore-requester-approval-title').filter({ hasText: /^Add .+\?$/ });
+            await openApp(page, '/restore?view=link');
+            await page.bringToFront();
+            await page.getByTestId('restore-pairing-link-input').fill(link);
             const approve = page.getByTestId('restore-enrollment-approve');
-            await expect(confirm).toBeVisible();
+            await expect(approve).toBeVisible();
             await expect(approve).toBeEnabled();
             stage = 'checking that confirmation preceded the writes';
             expect(rendezvous.value()).toBe(0);
             expect(approval.value()).toBe(0);
 
-            stage = 'pressing Add and observing both acknowledgments';
+            stage = 'showing Approved on the requester and one Added notice on the approver';
             const added = page.getByTestId('current-session-presentation-notice')
                 .filter({ hasText: /was added\. It is in Devices\.$/ });
+            // Both acknowledgments can leave before the other browser finishes landing.
             await Promise.all([
-                expect(added).toHaveCount(1, { timeout: 45_000 }).then(() => { sawAdded = true; }),
-                expect(requesterPage.getByTestId('restore-requester-approved'))
-                    .toHaveText('Approved', { timeout: 45_000 }).then(() => { sawApproved = true; }),
-                approve.click().then(() => requesterPage.bringToFront()),
+                expect(requester.getByTestId('restore-requester-approved')).toBeVisible({ timeout: 45_000 })
+                    .then(() => { acknowledgments.requesterApproved = true; }),
+                expect(added).toHaveCount(1, { timeout: 60_000 }).then(() => { acknowledgments.approverAdded = true; }),
+                approve.click().then(() => requester.bringToFront()),
             ]);
-            stage = 'returning the approver to Home';
-            await expectHome(page);
             stage = 'checking the approver write counts';
             expect(rendezvous.value()).toBe(1);
             expect(approval.value()).toBe(1);
             stage = 'reaching Home after approval';
-            await expectHome(requesterPage);
+            await Promise.all([expectHome(page), expectHome(requester)]);
+            await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+            await expect.poll(() => new URL(requester.url()).pathname).toBe('/');
         } finally {
             rendezvous.stop();
             approval.stop();
         }
-        const readAccountId = async (device: Page) => {
-            await openAccountSettingsFromHome(device);
-            return device.getByTestId('settings-account-id').innerText({ timeout: 60_000 });
-        };
-        stage = 'reading the approver Account in Settings';
-        const original = await readAccountId(page);
-        stage = 'reading the requester Account in Settings';
-        const paired = await readAccountId(requesterPage);
+        stage = 'opening and dismissing the tour from the new Home';
+        const tour = requester.getByTestId('onboarding-showcase-story');
+        const takeTour = requester.getByTestId('home-hub.status.tour');
+        await expect(tour).toBeHidden();
+        await takeTour.click();
+        await expect(requester.getByTestId('onboarding-showcase-story-deck')).toBeVisible();
+        await requester.getByTestId('onboarding-showcase-story-skip').click();
+        await expect(tour).toBeHidden();
+        await expect(takeTour).toBeHidden();
+
         stage = 'checking both devices opened the same Account';
-        if (!original || paired !== original) throw new Error('Pairing opened a different Account');
-    } catch {
-        // Never attach the QR bearer or the Playwright call log for credential-bearing input.
-        network.report();
-        requesterNetwork?.report();
-        await Promise.allSettled([
-            captureConnectFrame(page, 'failed-f2-approver', 'desktop'),
-            requester && captureConnectFrame(requester, 'failed-f2-requester', 'desktop'),
+        await Promise.all([openApp(page, '/settings/account'), openApp(requester, '/settings/account')]);
+        const [original, paired] = await Promise.all([
+            page.getByTestId('settings-account-id').innerText({ timeout: 60_000 }),
+            requester.getByTestId('settings-account-id').innerText({ timeout: 60_000 }),
         ]);
-        throw new Error(`Pairing stopped while ${stage} (Added seen: ${sawAdded}, Approved seen: ${sawApproved})`);
+        if (!original || paired !== original) throw new Error('Pairing opened a different Account');
+
+        stage = 'checking the approved Account with the signed CLI';
+        const cli = {
+            testDir: testInfo.outputPath('approval-cli'),
+            cliHomeDir: testInfo.outputPath('approval-cli-home'),
+            serverUrl: home,
+            webappUrl: new URL(uiBaseUrl).origin,
+            env: { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_VARIANT: 'dev' },
+        };
+        const cliLogin = await startCliAuthLoginForTerminalConnect({ ...cli, waitForConnectUrlReady: false });
+        try {
+            const terminalLink = new URL('/terminal/connect', uiBaseUrl);
+            terminalLink.search = new URL(uiBaseUrl).search;
+            terminalLink.searchParams.set('server', home);
+            terminalLink.hash = new URL(cliLogin.connectUrl).hash;
+            await requester.goto(terminalLink.href, { waitUntil: 'commit' }).catch(() => {
+                throw new Error('Could not open the terminal link');
+            });
+            await expect(requester.getByTestId('terminal-connect-approve')).toBeEnabled({ timeout: 60_000 });
+            const authenticated = cliLogin.waitForSuccess();
+            void authenticated.catch(() => {});
+            await approveTerminalConnect({ page: requester, cliAuthentication: authenticated });
+            await authenticated;
+            const status = await runCliJson({ ...cli, label: 'approved-account-status', args: ['auth', 'status', '--json'] });
+            const profile = await request.get(new URL('/v1/account/profile', home).href, {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(profile.status()).toBe(200);
+            const { id } = AccountProfileSchema.parse(await profile.json());
+            expect(status).toMatchObject({ ok: true, kind: 'auth_status', data: { authenticated: true, accountId: id } });
+        } finally {
+            const stopped = await cliLogin.stop().then(() => true, () => false);
+            expect.soft(stopped, 'Closing the disposable CLI sign-in').toBe(true);
+        }
+    } catch {
+        const readiness = await requester.evaluate(() => ({
+            welcome: Boolean(document.querySelector('[data-testid="welcome-decision-panel"]')),
+            welcomeLoading: Boolean(document.querySelector('[data-testid="welcome-auth-loading"]')),
+            registeredQr: Boolean(document.querySelector('[data-testid="restore-requester-qr"]')),
+            pendingQr: Boolean(document.querySelector('[data-testid="restore-requester-qr-pending"]')),
+            recoveryKeyWay: Boolean(document.querySelector('[data-testid="restore-open-manual"]')),
+        })).catch(() => null);
+        // Never attach the QR bearer or the Playwright call log for credential-bearing input.
+        throw new Error(`Pairing stopped while ${stage}. Requester: ${JSON.stringify({ readiness, acknowledgments, statuses: [...requesterStatuses] })}`);
     } finally {
-        network.stop();
-        requesterNetwork?.stop();
-        await requesterContext.close();
+        const closed = await requesterContext.close().then(() => true, () => false);
+        expect.soft(closed, 'Closing the requester context').toBe(true);
+        if (token) {
+            const headers = { authorization: `Bearer ${token}` };
+            const deletion = await request.post(new URL('/v1/auth/account/delete', home).href, {
+                headers, data: { confirmation: 'DELETE' },
+            }).then(response => response.status(), () => null);
+            const readback = await request.get(new URL('/v1/account/profile', home).href, { headers })
+                .then(response => response.status(), () => null);
+            expect.soft(deletion, 'Erasing the disposable approver Account').toBe(200);
+            expect.soft(readback, 'Reading the erased Account with its old bearer').toBe(401);
+        }
     }
 });
 
@@ -1640,7 +2456,7 @@ for (const { look, viewport, colorScheme } of connectLooks) {
                     : route.fallback());
                 try {
                     await approve.click();
-                    await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('Marta’s phone wasn’t added.');
+                    await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('Marta’s phone wasn’t added');
                     await expect(page.getByTestId('restore-enrollment-go-home')).toBeVisible();
                     await expect(page.getByTestId('restore-enrollment-retry')).toHaveCount(0);
                     expect(rendezvous.value()).toBe(startsBeforeRefusal + 1);
@@ -1893,10 +2709,11 @@ test('firstOpen.F14.returning | firstOpen.03.F14 reopens the recovery-key way af
 
 test('firstOpen.02.F6 | firstOpen.03.F12 | firstOpen.F12.inviteOutcomes remembers first open on the invitation route and preserves its invalid outcome', async ({ page }) => {
     await openApp(page, '/join/invalid');
-    await expect(page.getByTestId('team-join-invalid')).toBeVisible({ timeout: 60_000 });
+    const invalid = page.getByTestId('team-join-invalid');
+    await expect(invalid).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => readOpeningMarker(page)).toBeGreaterThan(0);
     await expect(page.getByTestId('home-hub')).toBeHidden();
-    await page.getByTestId('unauth-shell-back-chevron').click();
+    await invalid.getByTestId('unauth-shell-leave').click();
     await expect(page.getByTestId('welcome-decision-panel')).toBeVisible();
 });
 
@@ -2082,18 +2899,44 @@ test('firstOpen.04.F1 and firstOpen.04.F2 keep a double-click on the Approve ste
     }
 });
 
-test('firstOpen.04.F7 keeps Back usable and returns focus under the system reduced-motion preference', async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await openApp(page);
-    await waitForWelcomeMethods(page);
-    const login = page.getByTestId('welcome-scan-existing-home');
-    const checkContinuity = await sampleWelcomeMove(page);
-    await login.press('Enter');
-    const qr = page.getByTestId('restore-requester-qr');
-    await expect(qr.or(page.getByTestId('restore-sign-in-ways')).first()).toBeVisible();
-    await checkContinuity();
-    await page.getByTestId('unauth-shell-back-chevron').click();
-    await expect(login).toBeVisible();
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    test(`firstOpen.04.F7 keeps Back usable and returns focus under the system reduced-motion preference at ${width}×${height}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.goto('data:text/html,<title>Previous page</title>');
+        await openApp(page);
+        await waitForWelcomeMethods(page);
+        const login = page.getByTestId('welcome-scan-existing-home');
+        const restore = page.getByTestId('unauth-shell-route-restore');
+        const welcomeUrl = page.url();
+        const welcomeDocument = await page.evaluateHandle(() => document);
+        try {
+            const checkContinuity = await sampleWelcomeMove(page);
+            await login.press('Enter');
+            await expect(welcomeSignInDestination(page)).toBeVisible();
+            await checkContinuity();
+            await page.getByTestId('unauth-shell-back-chevron').click();
+            await expect(login).toBeFocused();
+            await expect(restore).toBeHidden();
 
-    await expect(login).toBeFocused();
-});
+            await login.press('Enter');
+            await expect(welcomeSignInDestination(page)).toBeVisible();
+            await page.goBack({ waitUntil: 'commit' });
+            await expect(page).toHaveURL(welcomeUrl);
+            expect(await page.evaluate(previous => document === previous, welcomeDocument)).toBe(true);
+            await expect(login).toBeFocused();
+            await expect(restore).toBeHidden();
+            const welcomeEntry: unknown = await page.evaluate(() => history.state);
+
+            await page.goForward({ waitUntil: 'commit' });
+            await expect.poll(() => page.evaluate(() => history.state)).toEqual(welcomeEntry);
+            await expect(restore).toBeHidden();
+            await expect(login).toBeFocused();
+
+            await page.goBack({ waitUntil: 'commit' });
+            await expect(page).toHaveTitle('Previous page');
+        } finally {
+            await welcomeDocument.dispose();
+        }
+    });
+}

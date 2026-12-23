@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
@@ -40,7 +41,7 @@ import {
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
     readManagedAdmissionState, projectManagedPresetAdmissionForOpaqueStorage,
 } from "./managedRows";
-import { readTeamResourcePublicationAudienceInTx } from '@/app/teams/resourcePublicationAudience';
+import { readTeamResourcePublicationAudienceInTx, readTeamResourcePublicationAudiencesInTx } from '@/app/teams/resourcePublicationAudience';
 import { readManagedPresetPoolCandidatesInTx } from './machinePresetPool';
 import {
     authorizeMachinePresetCreationSaveInTx,
@@ -62,6 +63,7 @@ import {
     readResourceRecipientEnvelopeBinding,
     readTeamResourceRecipientAccountsInTx,
     readRequiredResourceRecipientEnvelopeRejectionV1,
+    validateTeamResourceRecipientEnvelopeCoverageV1,
     readSavedSecretAudienceRecipientEnvelopeCensusInTx,
     readTargetOwnerRecipientEnvelopeRejectionV1,
     type ResourceRecipientAccountRow,
@@ -111,6 +113,12 @@ function readPresetRecipientEnvelopeRows(recipients: ManagedMachinePresetV1['rec
         return null;
     }
 }
+
+const PRESET_MUTATION_LOCK_DISCOVERY_SELECT = {
+    custodianAccountId: true,
+    teamId: true,
+    controllerMachineId: true,
+} as const satisfies Prisma.ManagedMachinePresetSelect;
 
 function ownerOf(row: Pick<StoredPreset, 'teamId' | 'custodianAccountId'>): ManagedMachinePresetV1["owner"] {
     return row.teamId ? { kind: "team", teamId: row.teamId } : { kind: "account", accountId: row.custodianAccountId ?? "" };
@@ -244,32 +252,40 @@ async function readPresetRecipientAudienceCensusInTx(tx: Tx, context: PresetCont
     if (custodianAccountId !== null && !census.recipientAccountIds.includes(custodianAccountId)) {
         throw new ManagedMachineError('credential_unavailable');
     }
-    return census;
+    return { ...census, custodianAccountId };
 }
 
 /** Every content or recipients CAS rechecks the live Team/custodian audience. */
 async function validatePresetRecipientsInTx(tx: Tx, context: PresetContext,
     preset: Pick<ManagedMachinePresetV1, 'homeId' | 'owner' | 'controller' | 'controllerPoolId' | 'content' | 'contentEncryptionMode' | 'recipients'>,
-    authorAccountId: string | null): Promise<void> {
+    authorAccountId: string | null): Promise<Readonly<{ skippedRecipientAccountIds?: string[] }>> {
     const mode = await requirePresetContentModeInTx(tx, authorAccountId, preset);
-    if (mode === 'plain') return;
+    if (mode === 'plain') return {};
     const envelopes = readPresetRecipientEnvelopeRows(preset.recipients);
     if (envelopes === null) throw new ManagedMachineError('credential_unavailable');
     const census = await readPresetRecipientAudienceCensusInTx(tx, context, preset, envelopes);
-    validatePresetRecipientEnvelopeCensus(census, envelopes);
+    const skippedRecipientAccountIds = validatePresetRecipientEnvelopeCensus(census, envelopes, [
+        authorAccountId !== null && census.accountsById.has(authorAccountId) ? authorAccountId : null,
+        census.custodianAccountId,
+        preset.owner.kind === 'account' ? preset.owner.accountId : null,
+    ]);
+    return skippedRecipientAccountIds.length ? { skippedRecipientAccountIds } : {};
 }
 
-/** Source saves and retained reports consume the same complete-audience envelope validator. */
+/** Source saves and retained reports consume the same current-audience envelope validator. */
 function validatePresetRecipientEnvelopeCensus(
     census: Awaited<ReturnType<typeof readSavedSecretAudienceRecipientEnvelopeCensusInTx>>,
     envelopes: readonly ResourceRecipientEnvelopeRow[],
-): void {
-    const rejection = readRequiredResourceRecipientEnvelopeRejectionV1({
+    required: readonly (string | null)[],
+): string[] {
+    const coverage = validateTeamResourceRecipientEnvelopeCoverageV1({
         expectedRecipientAccountIds: census.recipientAccountIds,
         envelopes,
         recipientsById: census.accountsById,
+        requiredAccountIds: required.flatMap(id => id === null ? [] : [id]),
     });
-    if (rejection !== null) throw new ManagedMachineError('credential_unavailable');
+    if (coverage.kind === 'rejected') throw new ManagedMachineError('credential_unavailable');
+    return coverage.skippedRecipientAccountIds;
 }
 
 /**
@@ -283,7 +299,10 @@ export async function rewriteMachinePresetContentInTx(tx: Tx, input: Readonly<{
     expectedRevision: number;
     replacement: Pick<ManagedMachinePresetV1, 'content' | 'recipients'>;
 }>): Promise<Readonly<{ kind: 'saved'; revision: number }> | Readonly<{ kind: 'conflict'; currentRevision: number }> | Readonly<{ kind: 'not_found' }>> {
-    const discovered = await tx.managedMachinePreset.findUnique({ where: { id: input.presetId } });
+    const discovered = await tx.managedMachinePreset.findUnique({
+        where: { id: input.presetId },
+        select: PRESET_MUTATION_LOCK_DISCOVERY_SELECT,
+    });
     if (!discovered) return { kind: 'not_found' };
     await acquirePresetMutationAccountsInTx(tx, {
         actorAccountId: input.context.accountId,
@@ -332,8 +351,7 @@ export async function invalidatePresetsInTx(tx: Tx, rows: readonly Pick<StoredPr
         else accounts.add(owner.accountId);
     }
     if (teamIds.size > 0) {
-        const teamAudiences = await Promise.all([...teamIds].map(teamId => readTeamResourcePublicationAudienceInTx(tx, teamId)));
-        for (const ids of teamAudiences) for (const id of ids) accounts.add(id);
+        for (const id of await readTeamResourcePublicationAudiencesInTx(tx, [...teamIds])) accounts.add(id);
     }
     if (accounts.size === 0) return;
     await markAccountsChanged(tx, { accountIds: [...accounts], entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
@@ -464,7 +482,7 @@ export async function createMachinePreset(params: PresetContext & Readonly<{ inp
                 : { kind: "conflict", currentRevision: current.revision } as const;
         }
         await authorizeMachinePresetCreationSaveInTx(tx, params, input);
-        await validatePresetRecipientsInTx(tx, params, input, params.accountId);
+        const coverage = await validatePresetRecipientsInTx(tx, params, input, params.accountId);
         const row = await tx.managedMachinePreset.create({ data: {
             id: input.id, homeId: input.homeId, name: '', configurationRevision: input.configurationRevision,
             setupRevision: input.setupRevision,
@@ -479,7 +497,7 @@ export async function createMachinePreset(params: PresetContext & Readonly<{ inp
             simultaneousMaximum: input.simultaneousLimit?.maximum,
         } });
         await invalidatePresetInTx(tx, row);
-        return { kind: "saved", preset: projectPreset(row) } as const;
+        return { kind: "saved", preset: projectPreset(row), ...coverage } as const;
     });
     try { return await execute(); }
     catch (error) { if (isPrismaUniqueConstraintError(error)) return await execute(); return refusal(error); }
@@ -609,6 +627,8 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             }
         }
         const resolveCustodian = await readOwedPresetCustodyInTx(tx, candidates);
+        const supporterEnabled = [...accountsById.values()].some((account) => account.supporterRing === true)
+            && await isServerFeatureEnabledForHome('supporter', { tx });
         const items: ManagedMachinePresetOwedRecipientCensusesV1['items'] = [];
         for (const candidate of candidates) {
             const { teamId, memberIds, admittedRecipients } = candidate;
@@ -619,7 +639,7 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
                 const account = accountsById.get(accountId);
                 if (!account) return [];
                 return [projectStoredResourceRecipientEnvelopeCensusV1(
-                    account, envelopes.get(accountId)?.recipientContentPublicKeyFingerprint ?? null,
+                    account, envelopes.get(accountId)?.recipientContentPublicKeyFingerprint ?? null, supporterEnabled,
                 )];
             });
             if (!recipients.some(recipient => recipient.envelopeStatus !== 'prepared'
@@ -661,7 +681,7 @@ export async function validateManagedPresetSnapshotRecipientsInTx(tx: Tx, row: S
     const envelopes = readPresetRecipientEnvelopeRows(recipients);
     if (envelopes === null) throw new ManagedMachineError('credential_unavailable');
     const census = await readManagedPresetSnapshotRecipientCensusInTx(tx, row, recipients);
-    validatePresetRecipientEnvelopeCensus(census, envelopes);
+    validatePresetRecipientEnvelopeCensus(census, envelopes, [row.custodianAccountId]);
 }
 
 type AccountManagedMachinePresetEncryptionMigrationResult = Readonly<{
@@ -828,7 +848,9 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         return { status: 'migration_incomplete' };
     }
 
-    const currentRecipients = await readExplicitResourceRecipientAccountsInTx(tx, [input.accountId]);
+    const currentRecipients = input.fromMode === 'e2ee'
+        ? await readExplicitResourceRecipientAccountsInTx(tx, [input.accountId])
+        : [];
     const currentRecipientsById = new Map(
         currentRecipients.map((recipient) => [recipient.id, recipient]),
     );
@@ -1083,7 +1105,10 @@ export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetCo
     };
 }
 
-export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
+export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{
+    input: ManagedMachinePresetGetInputV1;
+    includeLastUsedAt?: boolean;
+}>): Promise<ManagedMachinePresetGetResultV1> {
     if (!params.presetPreparationAdmission) await requireHomeInTx(tx, params.input.homeId);
     const row = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
     const owner = row ? ownerOf(row) : null;
@@ -1094,7 +1119,7 @@ export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationCont
     const access = row ? params.presetPreparationAdmission ? { teamArchivedAt: null }
         : owner?.kind === 'team' ? teamAccess : await resolvePresetAccessInTx(tx, params, owner!, 'read') : null;
     if (!row || !access) return { kind: "refused", code: "preset_not_found" };
-    const lastUsedAt = params.presetPreparationAdmission ? undefined
+    const lastUsedAt = params.presetPreparationAdmission || params.includeLastUsedAt === false ? undefined
         : (await readPresetLastUsedTimesInTx(tx, row.homeId, [row.id])).get(row.id);
     return { kind: "found", preset: projectPreset(inheritPresetOwnerArchive(row, access.teamArchivedAt), lastUsedAt) };
 }
@@ -1137,8 +1162,19 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
         // Revision demand never reads the private content or recipient envelopes.
         const revisionSelect = { id: true, homeId: true, revision: true, setupRevision: true,
             archivedAt: true, teamId: true } as const;
-        const readRows = (scope: Prisma.ManagedMachinePresetWhereInput) => {
+        const readRows = async (scope: Prisma.ManagedMachinePresetWhereInput) => {
             const where = input.cursor ? { AND: [scope, { id: { gt: input.cursor } }] } : scope;
+            if (input.projection === 'revisions' && input.ids !== undefined) {
+                const teamBindings = scope.teamId && typeof scope.teamId === 'object' && Array.isArray(scope.teamId.in)
+                    ? scope.teamId.in.length : 1;
+                const rows: Array<Prisma.ManagedMachinePresetGetPayload<{ select: typeof revisionSelect }>> = [];
+                for (const ids of portableQueryChunks({ values: [...new Set(input.ids)], bindingsPerValue: 1,
+                    fixedBindings: 6 + teamBindings })) {
+                    rows.push(...await tx.managedMachinePreset.findMany({ where: { AND: [where, { id: { in: [...ids] } }] },
+                        select: revisionSelect, orderBy: { id: 'asc' } }));
+                }
+                return rows.sort((a, b) => a.id.localeCompare(b.id));
+            }
             return input.projection === 'revisions'
                 ? tx.managedMachinePreset.findMany({ where, select: revisionSelect, orderBy: { id: 'asc' } })
                 : tx.managedMachinePreset.findMany({ where, orderBy: { id: 'asc' },
@@ -1202,7 +1238,7 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
         }
         if (teamIds.length > 0) {
             // Home, archive/cursor and Prisma pagination are fixed; Team membership contributes one bind per selected id.
-            const teamChunks = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 6 });
+            const teamChunks = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 6 + (input.ids === undefined ? 0 : 1) });
             for (const ids of teamChunks) {
                 scopes.push({ ...baseWhere, teamId: ids.length === 1 ? ids[0]! : { in: [...ids] } });
             }
@@ -1253,7 +1289,10 @@ async function updatePreparedPresetContentInTx(tx: Tx, row: StoredPreset, curren
 export async function updateMachinePreset(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetUpdateInputV1 }>): Promise<PresetMutationResultV1> {
     const input = ManagedMachinePresetUpdateInputV1Schema.parse(params.input);
     try { return await inTx(async tx => {
-        const discovered = await tx.managedMachinePreset.findFirst({ where: { id: input.id, homeId: input.homeId } });
+        const discovered = await tx.managedMachinePreset.findFirst({
+            where: { id: input.id, homeId: input.homeId },
+            select: PRESET_MUTATION_LOCK_DISCOVERY_SELECT,
+        });
         if (discovered) await acquirePresetMutationAccountsInTx(tx, { actorAccountId: params.accountId, owner: ownerOf(discovered),
             controllerMachineIds: [...(discovered.controllerMachineId ? [discovered.controllerMachineId] : []), ...(input.patch.controller ? [input.patch.controller.machineId] : [])] });
         const row = discovered ? await tx.managedMachinePreset.findFirst({ where: { id: input.id, homeId: input.homeId } }) : null;
@@ -1306,9 +1345,9 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         if (validateStructure) await authorizeMachinePresetCreationSaveInTx(tx, params, nextCreation);
         else if (requiresDelegationManager && nextCreation?.controllerPoolId) await authorizeMachinePresetCreationSaveInTx(tx, params, nextCreation);
         else if (delegatedControllerMachineId) await requireManagedLaunchManagerInTx(tx, params, delegatedControllerMachineId);
-        await validatePresetRecipientsInTx(tx, params, next,
+        const coverage = await validatePresetRecipientsInTx(tx, params, next,
             input.patch.content !== undefined || input.patch.contentEncryptionMode !== undefined ? params.accountId : null);
-        if (sameManagedInput(next, current)) return { kind: "saved", preset: projectPreset(row) } as const;
+        if (sameManagedInput(next, current)) return { kind: "saved", preset: projectPreset(row), ...coverage } as const;
         const result = await tx.managedMachinePreset.updateMany({ where: { id: row.id, revision: input.expectedRevision }, data: {
             // `name` is a legacy storage key only; private content remains in
             // the opaque envelope and is never projected or searched here.
@@ -1324,14 +1363,17 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         const stored = await tx.managedMachinePreset.findUniqueOrThrow({ where: { id: row.id } });
         if (!result.count) return { kind: "conflict", currentRevision: stored.revision } as const;
         await invalidatePresetInTx(tx, stored);
-        return { kind: "saved", preset: projectPreset(stored) } as const;
+        return { kind: "saved", preset: projectPreset(stored), ...coverage } as const;
     }); } catch (error) { return refusal(error); }
 }
 
 /** Archive follows admitted image cleanup; acquired rows and capacity are untouched. */
 async function setArchived(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetRevisionInputV1 }>, archived: boolean): Promise<PresetMutationResultV1> {
     try { return await inTx(async tx => {
-        const discovered = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
+        const discovered = await tx.managedMachinePreset.findFirst({
+            where: { id: params.input.id, homeId: params.input.homeId },
+            select: PRESET_MUTATION_LOCK_DISCOVERY_SELECT,
+        });
         if (discovered) await acquirePresetMutationAccountsInTx(tx, { actorAccountId: params.accountId, owner: ownerOf(discovered),
             controllerMachineIds: discovered.controllerMachineId ? [discovered.controllerMachineId] : [] });
         const row = discovered ? await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } }) : null;

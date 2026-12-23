@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type { Socket } from 'socket.io-client';
 import { logger } from '@/ui/logger';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';

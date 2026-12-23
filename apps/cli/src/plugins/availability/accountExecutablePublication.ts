@@ -25,16 +25,20 @@ export async function publishInstalledAccountExecutables(
     if (sources.length === 0) return;
     const reads = await readNamedAccountPluginIntentReads({ ...binding, pluginIds: sources.map(source => source.release.ref.pluginId) });
     const prepareEnvelope = createCredentialedAccountArtifactStore(binding.credentials).prepareStoredEnvelope;
-    for (const source of sources) {
+    const pendingArtifacts = sources.flatMap((source) => {
         const { ref, archiveDigestSha256 } = source.release;
         const read = reads.get(ref.pluginId);
         if (!read?.hostingCapability.enabled || !read.intent?.enabled || read.intent.offlineUiHosting !== 'enabled'
-            || read.release?.ref.version !== ref.version || read.release.archiveDigestSha256 !== archiveDigestSha256) continue;
-
-        for (const { graph, slots } of source.artifacts) {
+            || read.release?.ref.version !== ref.version || read.release.archiveDigestSha256 !== archiveDigestSha256) return [];
+        return source.artifacts.flatMap(({ graph, slots }) => {
             const missing = slots.filter(slot => !read.uiArtifacts.some(link => link.release.version === ref.version
                 && isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, link)));
-            if (missing.length === 0) continue;
+            return missing.length === 0 ? [] : [{ source, ref, graph, missing }];
+        });
+    });
+    if (pendingArtifacts.length === 0) return;
+    await runWithServerHttpBaseUrl(binding.serverUrl, async () => {
+        await Promise.all(pendingArtifacts.map(async ({ source, ref, graph, missing }) => {
             try {
                 binding.signal?.throwIfAborted();
                 const files = await Promise.all(graph.files.map(async file => {
@@ -48,25 +52,23 @@ export async function publishInstalledAccountExecutables(
                 const archive = createPluginUiArtifactArchiveV1({ pluginId: ref.pluginId, artifactGraph: graph, files });
                 if (!archive) throw new Error('Installed Account executable failed digest verification');
                 const archiveBody = encodePluginUiArtifactArchiveBodyV1(archive.body);
-                await runWithServerHttpBaseUrl(binding.serverUrl, async () => {
-                    await Promise.all(missing.map(async (slot) => {
-                        // Each classified link owns a separate generic Artifact and content key.
-                        const artifact = await prepareEnvelope({ header: archive.header, body: archiveBody, signal: binding.signal });
-                        try {
-                            const body = PluginAvailabilityUiArtifactPublishActionInputV1Schema.parse({
-                                release: ref, slot, accountArtifactId: randomUUID(), artifact,
-                            });
-                            PluginAvailabilityUiArtifactPublishActionOutputV1Schema.parse(await postAvailability(binding,
-                                PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.publish'], body));
-                        } catch (error) {
-                            binding.signal?.throwIfAborted();
-                            logger.debug('[PLUGIN AVAILABILITY] Account executable publication refused', {
-                                pluginId: ref.pluginId, artifactId: graph.artifactId, platform: slot.platform,
-                                code: readAxiosResponseErrorCode(error),
-                            });
-                        }
-                    }));
-                });
+                await Promise.all(missing.map(async (slot) => {
+                    // Each classified link owns a separate generic Artifact and content key.
+                    const artifact = await prepareEnvelope({ header: archive.header, body: archiveBody, signal: binding.signal });
+                    try {
+                        const body = PluginAvailabilityUiArtifactPublishActionInputV1Schema.parse({
+                            release: ref, slot, accountArtifactId: randomUUID(), artifact,
+                        });
+                        PluginAvailabilityUiArtifactPublishActionOutputV1Schema.parse(await postAvailability(binding,
+                            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.publish'], body));
+                    } catch (error) {
+                        binding.signal?.throwIfAborted();
+                        logger.debug('[PLUGIN AVAILABILITY] Account executable publication refused', {
+                            pluginId: ref.pluginId, artifactId: graph.artifactId, platform: slot.platform,
+                            code: readAxiosResponseErrorCode(error),
+                        });
+                    }
+                }));
             } catch (error) {
                 binding.signal?.throwIfAborted();
                 // Artifact preparation failures must not suppress other approved releases.
@@ -74,6 +76,6 @@ export async function publishInstalledAccountExecutables(
                     pluginId: ref.pluginId, artifactId: graph.artifactId, code: readAxiosResponseErrorCode(error),
                 });
             }
-        }
-    }
+        }));
+    });
 }

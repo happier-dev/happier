@@ -1,6 +1,6 @@
 import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
-import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
@@ -15,6 +15,7 @@ import { readProtectedSessionDataKeyScope } from '../client/openSessionDataEncry
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryFeatureGate';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { SessionTurnPublicationRejectedError } from './client/transport/mutations/deliverSessionTurnMutation';
 import { logger } from '@/ui/logger'
 import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
@@ -59,7 +60,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
-import { AsyncLock } from '@/utils/lock';
+import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type AppliedSessionOwnerTuple,
     type OpenedSessionStateSnapshot, type OpenedSessionStateVersions } from './snapshotSync';
@@ -162,6 +163,7 @@ import { redactTranscriptSecrets, registerSessionTranscriptSecret } from './clie
 import { createSessionClientUpdateRuntime } from './client/transport/createSessionClientUpdateRuntime';
 import {
     createRuntimeSessionClientDurableMutationOutbox,
+    type AcceptedPendingSettlementAttempt,
     type RuntimeSessionClientDurableMutationOutbox,
     type RuntimeSessionTurnMutationV1,
 } from './client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
@@ -183,7 +185,7 @@ import {
     type CommittedUserMessageSeqListener,
 } from './committedUserMessageSeqTracker';
 import { fetchCommittedTranscriptIdentitySnapshot, fetchCommittedTranscriptLocalIdBaseline, fetchEarliestCommittedUserMessageLocalId } from './transcriptQueries';
-import { getSessionCommittedTranscriptLocalIds } from './client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { readSidechainId } from './outbound/shared';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -234,7 +236,7 @@ import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/refe
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionActionConfirmationsV1Schema, SessionActionConfirmationResponseTargetV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
-import { SessionMessageAcceptedDeliveryFactsV1Schema, SessionMessageAcceptedDeliveryFactsV1StoredSchema, type SessionMessageAcceptedDeliveryContentV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { SessionMessageAcceptedDeliveryFactsV1StoredSchema, type SessionMessageAcceptedDeliveryContentV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SessionFollowObservePendingRequestV1Schema, SessionFollowObservePendingResponseV1Schema, SessionFollowAcknowledgeRequestV1Schema, SessionFollowAcknowledgeResponseV1Schema, type SessionFollowObservePendingRequestV1, type SessionFollowObservePendingResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, AccountVoiceFollowObservePendingRequestV1Schema, AccountVoiceFollowObservePendingResponseV1Schema, AccountVoiceFollowAcknowledgeRequestV1Schema, AccountVoiceFollowAcknowledgeResponseV1Schema } from '@happier-dev/protocol/sessions/follow/accountVoiceFollowTransportV1';
@@ -335,13 +337,15 @@ import {
 } from './pendingQueueV2Transport';
 import { isPreDispatchInputRejectionCodeV1, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
-import { delayUnrefAbortable } from '@/utils/time';
 import type { SessionProviderInputConsumerSession } from '@/agent/runtime/session/input/_types';
 import {
     isReversibleSessionProviderInputBlockReason,
+    projectSessionProviderInputRuntimeIssue,
     type DurableProviderInputAcceptanceV1,
     type SessionProviderInputOutcome,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+    readSessionProviderAcceptedDeliveryFacts,
+    resolveSessionProviderInputBlockReason,
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 import { updateMetadataBestEffort } from './sessionWritesBestEffort';
 import { readDurableProviderInputAcceptanceFailure } from './durableProviderInputAcceptanceFailure';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -356,7 +360,6 @@ const SESSION_CLIENT_TRANSCRIPT_OBSERVATION_LOCAL_ID_MAX_ENTRIES = 1_000;
 type PendingProviderInputSettlementOperationAuthority = Readonly<{
     sessionConnectionEpoch: number;
     socket: Socket<ServerToClientEvents, ClientToServerEvents>;
-    providerInputConsumer: ((message: UserMessage) => boolean | void) | null;
     abortSignal: AbortSignal;
     executionRun?: ExecutionRunPendingInputBinding;
 }>;
@@ -759,8 +762,7 @@ export class ApiSessionClient extends EventEmitter {
     private lastFinishedTurnId: string | null = null;
     private finishedTurnObservation: Readonly<{ turnId: string; onFinished: () => void }> | null = null;
     /** This runner's own Turn begins by Turn id: the readiness event an accepted settlement waits on. */
-    private readonly ownTurnBeginUpdates = new Map<string, Promise<void>>();
-    private readonly ownTurnBeginWaiters = new Map<string, Set<() => void>>();
+    private readonly ownTurnBegins = createSessionTurnBeginPublication();
     private readonly pendingTranscriptMessageUpdates = new Set<Promise<unknown>>();
     private readonly locallyAuthoredTranscriptObservationUserLocalIds = new Set<string>();
     private readonly pendingProviderInputSettlementWrites = new Set<Promise<void>>();
@@ -2144,7 +2146,13 @@ export class ApiSessionClient extends EventEmitter {
                 : null,
             getPendingWakeSeq: () => this.updateRuntime.getPendingWakeSeq() + this.pendingWakeSeq,
             getProviderInputBacklog: () => this.providerInputBacklog,
-            readPendingCustodyLocalIdsForClaim: () => this.readPendingProviderInputCustodyLocalIds(),
+            readPendingClaimCustody: () => {
+                const custodyLocalIds = this.readPendingProviderInputCustodyLocalIds();
+                return {
+                    custodyLocalIds,
+                    acceptedCustodyLocalIds: custodyLocalIds.filter(localId => this.hasLivePendingAcceptance(localId)),
+                };
+            },
             applyPendingCustodyDeliveryStatuses: (localIds, statuses) => this.applyPendingProviderInputCustodyStatuses(
                 localIds, new Map(statuses.map(entry => [entry.localId, entry.deliveryStatus]))),
             observePendingCustodyStatusesCurrentAt: (pendingVersion, localIds) => this.observePendingCustodyStatusesCurrentAt(pendingVersion, localIds),
@@ -2832,22 +2840,25 @@ export class ApiSessionClient extends EventEmitter {
         this.publishSessionRuntimeControlCapabilities({ hadGoalControls, hadCancellationControl, runtimeInstalled: controls !== null });
     }
 
-    /** End the asking turn without recording a person's explicit Stop. */
-    async yieldQuestionTurn(sourceTurnId: string): Promise<boolean> {
-        if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return true;
+    /** Admit the yield before question publication and dispatch after its acknowledgement. */
+    prepareQuestionTurnYield(sourceTurnId: string): (() => Promise<boolean>) | null {
+        if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return async () => true;
         const cancelActiveTurn = this.sessionRuntimeControls.cancelActiveTurn;
-        if (!cancelActiveTurn) return false;
-        // The host lifecycle reads this intent before a native synchronous
-        // completion/cancellation can otherwise publish a terminal outcome.
-        this.questionWaitTurnId = sourceTurnId;
-        try {
-            await cancelActiveTurn();
-        } catch (error) {
-            if (this.hostCurrentTurnFacts?.turnId === sourceTurnId
-                && this.questionWaitTurnId === sourceTurnId) this.questionWaitTurnId = null;
-            throw error;
-        }
-        return true;
+        if (!cancelActiveTurn) return null;
+        return async () => {
+            if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return true;
+            if (this.sessionRuntimeControls.cancelActiveTurn !== cancelActiveTurn) return false;
+            // The host lifecycle reads this intent before native cancellation can publish a terminal outcome.
+            this.questionWaitTurnId = sourceTurnId;
+            try {
+                await cancelActiveTurn();
+            } catch (error) {
+                if (this.hostCurrentTurnFacts?.turnId === sourceTurnId
+                    && this.questionWaitTurnId === sourceTurnId) this.questionWaitTurnId = null;
+                throw error;
+            }
+            return true;
+        };
     }
 
     readQuestionWaitTurnId(): string | null {
@@ -5122,17 +5133,14 @@ export class ApiSessionClient extends EventEmitter {
             });
         this.trackPendingUpdate(this.pendingSessionTurnMutationUpdates, update);
         if (mutation.action === 'begin') {
-            this.ownTurnBeginUpdates.set(mutation.turnId, publication!);
-            for (const wake of this.ownTurnBeginWaiters.get(mutation.turnId) ?? []) wake();
-            this.ownTurnBeginWaiters.delete(mutation.turnId);
+            this.ownTurnBegins.record(mutation.turnId, publication!);
         }
         return update;
     }
 
     /**
-     * Wait for this runner's accepted begin. Brokered effects require Home's applied
-     * acknowledgement; Pending settlement retains its best-effort flush. Acceptance can settle while lifecycle still holds
-     * that begin, so an absent begin is awaited as an event rather than polled.
+     * Wait for Home's exact acknowledgement of this runner's accepted begin. The
+     * lifecycle may admit the begin later, so absence is awaited as an event.
      */
     async awaitTurnPublication(turnId: string, signal: AbortSignal): Promise<void> {
         signal.throwIfAborted();
@@ -5141,41 +5149,19 @@ export class ApiSessionClient extends EventEmitter {
             onAbort = () => reject(signal.reason);
             signal.addEventListener('abort', onAbort, { once: true });
         });
-        try { await Promise.race([this.waitForOwnTurnBeginPublication(turnId, signal, true), aborted]); }
+        try { await Promise.race([this.waitForOwnTurnBeginPublication(turnId, signal), aborted]); }
         finally { signal.removeEventListener('abort', onAbort); }
         signal.throwIfAborted();
     }
 
-    private async waitForOwnTurnBeginPublication(turnId: string | undefined, signal: AbortSignal, requireDelivery = false): Promise<void> {
-        if (requireDelivery) signal.throwIfAborted();
-        if (signal.aborted) return;
-        if (turnId !== undefined && !this.ownTurnBeginUpdates.has(turnId)) {
-            await new Promise<void>((resolve) => {
-                const waiters = this.ownTurnBeginWaiters.get(turnId) ?? new Set<() => void>();
-                const done = () => {
-                    signal.removeEventListener('abort', done);
-                    waiters.delete(done);
-                    if (waiters.size === 0 && this.ownTurnBeginWaiters.get(turnId) === waiters) this.ownTurnBeginWaiters.delete(turnId);
-                    resolve();
-                };
-                waiters.add(done);
-                this.ownTurnBeginWaiters.set(turnId, waiters);
-                signal.addEventListener('abort', done, { once: true });
-            });
-            if (signal.aborted) return;
-        }
-        if (requireDelivery) signal.throwIfAborted();
-        const begin = turnId === undefined ? undefined : this.ownTurnBeginUpdates.get(turnId);
-        if (requireDelivery) {
-            if (!begin) throw new Error('Accepted Turn publication is unavailable');
-            await begin;
-            signal.throwIfAborted();
-            return;
-        }
-        await (begin?.catch(error => {
-            if (error instanceof SessionTurnPublicationRejectedError) throw error;
-        }) ?? Promise.all([...this.pendingSessionTurnMutationUpdates].map(update => update.catch(() => undefined))));
-        await this.durableMutationOutbox.flush('flush').catch(() => undefined);
+    private async waitForOwnTurnBeginPublication(turnId: string, signal: AbortSignal): Promise<void> {
+        signal.throwIfAborted();
+        await this.ownTurnBegins.waitUntilOffered(turnId, signal);
+        signal.throwIfAborted();
+        const begin = this.ownTurnBegins.read(turnId);
+        if (!begin) throw new Error('Accepted Turn publication is unavailable');
+        await begin;
+        signal.throwIfAborted();
     }
 
     enqueueRegisteredSessionStateFieldMutation(mutation: RegisteredSessionStateFieldMutationV1): Promise<void> {
@@ -6176,8 +6162,7 @@ export class ApiSessionClient extends EventEmitter {
         let localIds = this.readPendingProviderInputCustodyLocalIds();
         if (opts?.pushedPendingVersion !== undefined && !opts.beforeClaim
             && localIds.length > 0 && this.terminalPendingSettlementWrites.size === localIds.length
-            && localIds.every(localId => this.terminalPendingSettlementLocalIdsInFlight.has(localId)
-                && this.terminalPendingSettlementLocalIds.get(localId)?.kind === 'accepted')) {
+            && localIds.every(localId => this.hasLivePendingAcceptance(localId))) {
             // Home publishes the terminal version before returning its exact settlement ACK.
             // Let these held inputs settle through that owner before reading any residual custody.
             const connectionEpoch = this.sessionConnectionEpoch;
@@ -6186,7 +6171,8 @@ export class ApiSessionClient extends EventEmitter {
             localIds = this.readPendingProviderInputCustodyLocalIds();
         }
         if (localIds.length === 0) return true;
-        if (opts?.beforeClaim === true && !this.hasUnsettledPendingProviderInputCustody(opts.retainedFollowWakeLocalIds, 'claim')) return true;
+        const purpose = opts?.beforeClaim === true ? 'claim' : 'reconcile';
+        if (purpose === 'claim' && !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, purpose)) return true;
         // A live baseline and monotonic Pending pushes stay current during a tuple refresh.
         let observedPendingVersion = opts?.pushedPendingVersion;
         if (opts?.beforeClaim && this.isSnapshotCurrentOnThisConnection()) {
@@ -6198,7 +6184,7 @@ export class ApiSessionClient extends EventEmitter {
         const currentAt = this.pendingCustodyStatusesCurrentAt;
         if (observedPendingVersion !== undefined && currentAt !== null && observedPendingVersion <= currentAt.pendingVersion
             && localIds.every(localId => currentAt.localIds.has(localId))) {
-            return !this.hasUnsettledPendingProviderInputCustody(undefined, 'claim');
+            return !this.hasUnsettledPendingProviderInputCustody(undefined, purpose);
         }
 
         try {
@@ -6219,7 +6205,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
 
-        return !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, 'claim');
+        return !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, purpose);
     }
 
     /**
@@ -6296,7 +6282,7 @@ export class ApiSessionClient extends EventEmitter {
      */
     private hasUnsettledPendingProviderInputCustody(
         retainedFollowWakeLocalIds?: readonly string[],
-        purpose: 'claim' | 'live_work' = 'live_work',
+        purpose: 'claim' | 'reconcile' | 'live_work' = 'live_work',
     ): boolean {
         const retainedContextLocalIds = new Set([
             ...this.providerInputConsumer?.readRetainedContextLocalIds?.() ?? [], ...retainedFollowWakeLocalIds ?? [],
@@ -6306,8 +6292,14 @@ export class ApiSessionClient extends EventEmitter {
                 !this.executionRunPendingCustody.has(localId)
                 && !this.nonBlockingArchivedPendingDeliveryLocalIds.has(localId)
                 && !retainedContextLocalIds.has(localId)
-                && !(purpose === 'claim' && this.materializationRuntime.isPendingQueueMaterializedSteer(localId))
+                && !(purpose !== 'live_work' && this.materializationRuntime.isPendingQueueMaterializedSteer(localId))
+                && !(purpose === 'claim' && retainedContextLocalIds.size === 0 && this.hasLivePendingAcceptance(localId))
             ));
+    }
+
+    private hasLivePendingAcceptance(localId: string): boolean {
+        return this.terminalPendingSettlementLocalIdsInFlight.has(localId)
+            && this.terminalPendingSettlementLocalIds.get(localId)?.kind === 'accepted';
     }
 
     /**
@@ -6323,176 +6315,196 @@ export class ApiSessionClient extends EventEmitter {
             && authority.socket === this.socket
             && authority.socket.connected === true
             && authority.sessionConnectionEpoch === this.sessionConnectionEpoch
-            && (authority.executionRun
-                ? authority.executionRun.isCurrent() && this.executionRunPendingCustody.get(localId) === authority.executionRun
-                : authority.providerInputConsumer === this.providerInputConsumer)
+            && (!authority.executionRun || (
+                authority.executionRun.isCurrent() && this.executionRunPendingCustody.get(localId) === authority.executionRun
+            ))
             && this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId);
     }
 
     private async resolvePendingProviderInputSettlementOperation(
         localId: string,
-        authority: PendingProviderInputSettlementOperationAuthority,
+        initialAuthority: PendingProviderInputSettlementOperationAuthority,
     ): Promise<void> {
         if (this.terminalPendingSettlementLocalIdsInFlight.has(localId)) return;
+        const settlement = this.terminalPendingSettlementLocalIds.get(localId);
+        if (!settlement) return;
         this.terminalPendingSettlementLocalIdsInFlight.add(localId);
         try {
-            // Keep the terminal localId in one settlement operation until commit or authority ends.
-            // Retrying settlement never invokes provider input.
-            let awaitedOwnTurnPublication = false;
-            for (let attempt = 0; ; attempt += 1) {
-                if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) return;
-                try {
-                    const accepted = this.terminalPendingSettlementLocalIds.get(localId);
-                    if (accepted?.kind === 'rejected_before_effect') {
-                        // Native admission may refuse after dispatch was entered, before any Provider effect.
-                        // The typed pre-dispatch outcome owns that fact; dispatch entry is not acceptance.
-                        if (isPreDispatchInputRejectionCodeV1(accepted.outcome.reason) && !authority.executionRun) {
-                            if (await this.rejectPendingInputBeforeProviderDispatch(
-                                localId, accepted.outcome.reason, authority.socket, authority.abortSignal,
-                                this.pendingProviderInputRuntimeIssue(accepted.outcome),
-                            )) {
-                                this.terminalPendingSettlementLocalIds.delete(localId);
-                                this.wakePendingMaterialization();
-                            }
-                            return;
-                        }
-                        await this.blockPendingProviderInputDelivery(accepted.outcome, authority.executionRun, authority.abortSignal);
-                        return;
-                    }
-                    const result = authority.executionRun ? await resolveAcceptedPendingExecutionRunDelivery({
-                        socket: authority.socket, sessionId: this.sessionId, localId,
-                        signal: authority.abortSignal,
-                        recipient: authority.executionRun.recipient, sidechainId: authority.executionRun.sidechainId,
-                        ...(accepted?.acceptedDelivery === undefined ? {} : { acceptedDelivery: accepted.acceptedDelivery }),
-                        ...(accepted?.usageTimingV1 === undefined ? {} : { usageTimingV1: accepted.usageTimingV1 }),
-                        ...(accepted?.acceptedTurn === undefined ? {} : { acceptedTurn: accepted.acceptedTurn }),
-                    }) : await resolveAcceptedPendingQueueV2Delivery({
-                        socket: authority.socket,
-                        sessionId: this.sessionId,
-                        localId,
-                        signal: authority.abortSignal,
-                        ...(accepted?.acceptedDelivery === undefined ? {} : { acceptedDelivery: accepted.acceptedDelivery }),
-                        ...(accepted?.usageTimingV1 === undefined ? {} : { usageTimingV1: accepted.usageTimingV1 }),
-                        ...(accepted?.acceptedTurn === undefined ? {} : { acceptedTurn: accepted.acceptedTurn }),
-                    });
-                    if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) return;
-                    if (!authority.executionRun && result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
-                        this.emit('metadata-updated');
-                    }
-                    const hasExactCommittedMessage = result.message?.localId === localId
-                        && typeof result.message.seq === 'number'
-                        && Number.isSafeInteger(result.message.seq)
-                        && result.message.seq >= 0;
-                    const hasExactCommittedReplay = result.didResolve === false
-                        && hasExactCommittedMessage;
-                    if (result.didResolve !== true && !hasExactCommittedReplay) {
-                        logger.infoFile('[pendingQueue] accepted provider-input settlement remains unresolved', {
-                            sessionId: this.sessionId,
-                            localId,
-                            reason: 'settlement_noop_without_exact_commit',
-                        });
-                        return;
-                    }
-                    if (hasExactCommittedMessage) {
-                        this.recordCommittedUserMessageSeq(localId, result.message!.seq);
-                    }
-                    this.deletePendingProviderInputLocalState(localId);
-                    if (authority.executionRun) {
-                        this.executionRunPendingCustody.delete(localId);
-                    }
-                    this.terminalPendingSettlementLocalIds.delete(localId);
-                    return;
-                } catch (error) {
-                    const serializedError = serializeAcceptedPendingSettlementErrorForLog(error);
-                    logger.debug('[pendingQueue] provider-input settlement failed', {
-                        sessionId: this.sessionId,
-                        localId,
-                        outcomeKind: this.terminalPendingSettlementLocalIds.get(localId)?.kind,
-                        error: serializedError,
-                    });
-                    if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) return;
-                    const retryDirective = readAcceptedPendingQueueV2DeliveryRetryDirective(error);
-                    const isResponseLoss = isAcceptedPendingQueueV2DeliveryAckResponseLoss(error);
-                    const isRetryableSettlementFailure = error instanceof PendingQueueAcceptedSettlementError
-                        && (error.settlementError === 'internal' || error.settlementError === 'turn-publication-pending');
-                    if (!retryDirective && !isResponseLoss && !isRetryableSettlementFailure) {
-                        logger.infoFile('[pendingQueue] provider-input settlement remains unresolved', {
-                            sessionId: this.sessionId,
-                            localId,
-                            reason: 'settlement_error',
-                            attempt: attempt + 1,
-                            error: serializedError,
-                        });
-                        return;
-                    }
-                    if (error instanceof PendingQueueAcceptedSettlementError
-                        && error.settlementError === 'turn-publication-pending' && !awaitedOwnTurnPublication) {
-                        // The Home waits for this runner's own Turn begin. Retry when that exact
-                        // begin is offered (queued later by the accepted lifecycle, if need be)
-                        // instead of after a timer; a Turn still unpublished afterwards keeps the
-                        // bounded backoff below.
-                        awaitedOwnTurnPublication = true;
-                        // Only a new Turn's begin is still owed by this runner; a follow-up or
-                        // steer joins a Turn that may predate this process.
-                        const retained = this.terminalPendingSettlementLocalIds.get(localId);
-                        const acceptedTurn = retained?.kind === 'accepted' ? retained.acceptedTurn : undefined;
-                        try {
-                            const drained = this.waitForOwnTurnBeginPublication(
-                                acceptedTurn?.kind === 'newTurn' ? acceptedTurn.turnId : undefined, authority.abortSignal);
-                            await new Promise<void>((resolve, reject) => {
-                                const signal = authority.abortSignal;
-                                if (signal.aborted) { resolve(); return; }
-                                const onAbort = () => resolve();
-                                const done = (error?: unknown) => {
-                                    signal.removeEventListener('abort', onAbort);
-                                    if (error) reject(error); else resolve();
-                                };
-                                signal.addEventListener('abort', onAbort, { once: true });
-                                void drained.then(() => done(), done);
-                            });
-                        } catch (publicationError) {
-                            if (authority.abortSignal.aborted) return;
-                            if (!(publicationError instanceof SessionTurnPublicationRejectedError)) throw publicationError;
-                            // Refusal is final, but publication alone does not prove whether a
-                            // native/direct runtime already acted. Preserve that uncertainty in Pending.
-                            await this.blockPendingProviderInputDeliveryByReason(localId,
-                                publicationError.failureCause.providerErrorCode === 'access_removed'
-                                    ? 'team_access_removed' : 'delivery_outcome_uncertain',
-                                authority.executionRun, authority.abortSignal, {
-                                    v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
-                                    code: publicationError.failureCause.code, occurredAt: Date.now(),
-                                    failureCause: publicationError.failureCause,
-                                });
-                            if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) return;
-                            this.deletePendingProviderInputLocalState(localId);
-                            this.executionRunPendingCustody.delete(localId);
-                            this.terminalPendingSettlementLocalIds.delete(localId);
-                            // A queue update can wake the consumer while this input still holds local custody.
-                            if (!authority.executionRun) this.publishPendingMaterializationWake();
-                            return;
-                        }
-                        logger.infoFile('[pendingQueue] provider-input settlement retried after own Turn publication', {
-                            sessionId: this.sessionId,
-                            localId,
-                            attempt: attempt + 1,
-                        });
-                        continue;
-                    }
-                    const retryAfterMs = retryDirective?.retryAfterMs
-                        ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs;
-                    logger.infoFile('[pendingQueue] provider-input settlement retry scheduled', {
-                        sessionId: this.sessionId,
-                        localId,
-                        attempt: attempt + 1,
-                        retryAfterMs,
-                        error: serializedError,
-                    });
-                    await delayUnrefAbortable(retryAfterMs, authority.abortSignal);
-                }
+            if (settlement.kind === 'rejected_before_effect') {
+                if (!this.isPendingProviderInputSettlementOperationCurrent(initialAuthority, localId)) return;
+                await this.deliverRejectedPendingProviderInput(localId, initialAuthority, settlement.outcome);
+                return;
             }
+
+            // The held claim owns this acceptance even when the input consumer is replaced.
+            // Connection retries rejoin its original position in the Session publication queue.
+            let awaitingTurn: string | null = null;
+            let awaitedOwnTurnPublication = false;
+            let turnFailure: unknown;
+            let authority = initialAuthority;
+            await this.durableMutationOutbox.enqueueAcceptedPendingSettlement({
+                localId,
+                signal: initialAuthority.abortSignal,
+                readPrerequisite: (reconnecting = false) => {
+                    if (!this.socket.connected) return 'connection';
+                    if (reconnecting) {
+                        authority = {
+                            ...initialAuthority, socket: this.socket, sessionConnectionEpoch: this.sessionConnectionEpoch,
+                        };
+                    }
+                    if (authority.socket !== this.socket || authority.sessionConnectionEpoch !== this.sessionConnectionEpoch) {
+                        return 'connection';
+                    }
+                    return awaitingTurn === null ? null : { turnId: awaitingTurn };
+                },
+                deliver: async (attempt) => {
+                    if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) {
+                        return { status: 'finished' };
+                    }
+                    if (turnFailure instanceof SessionTurnPublicationRejectedError) {
+                        await this.retireInputsAfterRejectedTurnPublication(localId, authority, turnFailure);
+                        return { status: 'finished' };
+                    }
+                    try {
+                        return await this.deliverAcceptedPendingProviderInput(localId, authority, settlement);
+                    } catch (error) {
+                        if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) {
+                            return { status: 'retry', afterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
+                        }
+                        const directive = readAcceptedPendingQueueV2DeliveryRetryDirective(error);
+                        const turnPending = error instanceof PendingQueueAcceptedSettlementError
+                            && error.settlementError === 'turn-publication-pending';
+                        if (turnPending && !awaitedOwnTurnPublication && settlement.acceptedTurn?.kind === 'newTurn') {
+                            // A transient relay failure can precede the first response that identifies this dependency.
+                            awaitedOwnTurnPublication = true;
+                            const turnId = settlement.acceptedTurn.turnId;
+                            awaitingTurn = turnId;
+                            const resumeAfterPublication = (error?: unknown) => {
+                                turnFailure = error;
+                                awaitingTurn = null;
+                                if (authority.abortSignal.aborted) return;
+                                void this.durableMutationOutbox.flush('enqueue').catch(failure => {
+                                    logger.infoFile('[pendingQueue] failed to resume ordered settlement after Turn publication', {
+                                        sessionId: this.sessionId, localId, error: serializeAxiosErrorForLog(failure),
+                                    });
+                                });
+                            };
+                            void this.awaitTurnPublication(turnId, authority.abortSignal).then(
+                                () => resumeAfterPublication(), resumeAfterPublication,
+                            );
+                            return { status: 'await_turn' };
+                        }
+                        const retryable = turnPending || directive || isAcceptedPendingQueueV2DeliveryAckResponseLoss(error)
+                            || (error instanceof PendingQueueAcceptedSettlementError && error.settlementError === 'internal');
+                        const serializedError = serializeAcceptedPendingSettlementErrorForLog(error);
+                        if (!retryable) {
+                            logger.infoFile('[pendingQueue] provider-input settlement remains unresolved', {
+                                sessionId: this.sessionId, localId, reason: 'settlement_error', attempt, error: serializedError,
+                            });
+                            return { status: 'finished' };
+                        }
+                        const retryAfterMs = directive?.retryAfterMs ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs;
+                        logger.infoFile('[pendingQueue] provider-input settlement retry scheduled', {
+                            sessionId: this.sessionId, localId, attempt, retryAfterMs, error: serializedError,
+                        });
+                        return { status: 'retry', afterMs: retryAfterMs };
+                    }
+                },
+            });
         } finally {
             this.terminalPendingSettlementLocalIdsInFlight.delete(localId);
         }
+    }
+
+    private async deliverRejectedPendingProviderInput(
+        localId: string,
+        authority: PendingProviderInputSettlementOperationAuthority,
+        outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> & Readonly<{ retryable: false }>,
+    ): Promise<void> {
+        // A typed pre-dispatch rejection owns the effect decision even after native admission started.
+        if (isPreDispatchInputRejectionCodeV1(outcome.reason) && !authority.executionRun) {
+            if (await this.rejectPendingInputBeforeProviderDispatch(
+                localId, outcome.reason, authority.socket, authority.abortSignal, projectSessionProviderInputRuntimeIssue(outcome, Date.now()),
+            )) {
+                this.terminalPendingSettlementLocalIds.delete(localId);
+                this.wakePendingMaterialization();
+            }
+            return;
+        }
+        await this.blockPendingProviderInputDelivery(outcome, authority.executionRun, authority.abortSignal);
+    }
+
+    private async retireInputsAfterRejectedTurnPublication(
+        localId: string,
+        authority: PendingProviderInputSettlementOperationAuthority,
+        publicationError: SessionTurnPublicationRejectedError,
+    ): Promise<void> {
+        // Refusal is final. Native acceptance still needs an exact Pending disposition.
+        await this.blockPendingProviderInputDeliveryByReason(localId,
+            publicationError.failureCause.providerErrorCode === 'access_removed'
+                ? 'team_access_removed' : 'delivery_outcome_uncertain',
+            authority.executionRun, authority.abortSignal, {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
+                code: publicationError.failureCause.code, occurredAt: Date.now(),
+                failureCause: publicationError.failureCause,
+            });
+        if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) return;
+        this.deletePendingProviderInputLocalState(localId);
+        this.executionRunPendingCustody.delete(localId);
+        this.terminalPendingSettlementLocalIds.delete(localId);
+        if (!authority.executionRun) this.publishPendingMaterializationWake();
+    }
+
+    private async deliverAcceptedPendingProviderInput(
+        localId: string,
+        authority: PendingProviderInputSettlementOperationAuthority,
+        accepted: Extract<RetainedProviderInputSettlement, { kind: 'accepted' }>,
+    ): Promise<AcceptedPendingSettlementAttempt> {
+        const result = authority.executionRun ? await resolveAcceptedPendingExecutionRunDelivery({
+            socket: authority.socket, sessionId: this.sessionId, localId,
+            signal: authority.abortSignal,
+            recipient: authority.executionRun.recipient, sidechainId: authority.executionRun.sidechainId,
+            ...(accepted.acceptedDelivery === undefined ? {} : { acceptedDelivery: accepted.acceptedDelivery }),
+            ...(accepted.usageTimingV1 === undefined ? {} : { usageTimingV1: accepted.usageTimingV1 }),
+            ...(accepted.acceptedTurn === undefined ? {} : { acceptedTurn: accepted.acceptedTurn }),
+        }) : await resolveAcceptedPendingQueueV2Delivery({
+            socket: authority.socket,
+            sessionId: this.sessionId,
+            localId,
+            signal: authority.abortSignal,
+            ...(accepted.acceptedDelivery === undefined ? {} : { acceptedDelivery: accepted.acceptedDelivery }),
+            ...(accepted.usageTimingV1 === undefined ? {} : { usageTimingV1: accepted.usageTimingV1 }),
+            ...(accepted.acceptedTurn === undefined ? {} : { acceptedTurn: accepted.acceptedTurn }),
+        });
+        if (!this.isPendingProviderInputSettlementOperationCurrent(authority, localId)) {
+            return { status: 'retry', afterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
+        }
+        if (!authority.executionRun && result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
+            this.emit('metadata-updated');
+        }
+        const hasExactCommittedMessage = result.message?.localId === localId
+            && typeof result.message.seq === 'number'
+            && Number.isSafeInteger(result.message.seq)
+            && result.message.seq >= 0;
+        const hasExactCommittedReplay = result.didResolve === false
+            && hasExactCommittedMessage;
+        if (result.didResolve !== true && !hasExactCommittedReplay) {
+            logger.infoFile('[pendingQueue] accepted provider-input settlement remains unresolved', {
+                sessionId: this.sessionId,
+                localId,
+                reason: 'settlement_noop_without_exact_commit',
+            });
+            return { status: 'finished' };
+        }
+        if (hasExactCommittedMessage) {
+            this.recordCommittedUserMessageSeq(localId, result.message!.seq);
+        }
+        this.deletePendingProviderInputLocalState(localId);
+        if (authority.executionRun) {
+            this.executionRunPendingCustody.delete(localId);
+        }
+        this.terminalPendingSettlementLocalIds.delete(localId);
+        return { status: 'finished' };
     }
 
     private trackPendingProviderInputSettlement(
@@ -6519,9 +6531,7 @@ export class ApiSessionClient extends EventEmitter {
     private reofferAcceptedProviderInputSettlementsAfterConnection(): void {
         const sessionConnectionEpoch = this.sessionConnectionEpoch;
         const socket = this.socket;
-        const precedingSettlements = [...this.terminalPendingSettlementWrites];
         void (async () => {
-            await Promise.all(precedingSettlements.map((settlement) => settlement.catch(() => undefined)));
             if (
                 this.closed
                 || sessionConnectionEpoch !== this.sessionConnectionEpoch
@@ -6543,7 +6553,6 @@ export class ApiSessionClient extends EventEmitter {
         const authority: PendingProviderInputSettlementOperationAuthority = {
             sessionConnectionEpoch: this.sessionConnectionEpoch,
             socket: this.socket,
-            providerInputConsumer: this.providerInputConsumer,
             abortSignal: this.terminalPendingSettlementOperationAbortController.signal,
         };
         const settlements: Promise<void>[] = [];
@@ -6593,30 +6602,14 @@ export class ApiSessionClient extends EventEmitter {
         return didRequeueConditionalSteer;
     }
 
-    private pendingProviderInputRuntimeIssue(outcome: SessionProviderInputOutcome): SessionRuntimeIssueV1 | undefined {
-        const diagnostic = outcome.kind === 'rejected_before_effect' ? outcome.diagnostic : undefined;
-        const details = isRecord(diagnostic?.details) ? diagnostic.details : undefined;
-        const failureCause = details?.failureCause ?? (diagnostic && outcome.kind === 'rejected_before_effect'
-            && outcome.reason === 'attachment_unavailable' ? {
-                phase: 'turn_start', failureReason: 'unknown', providerErrorCode: diagnostic.code, retryable: outcome.retryable,
-            } : undefined);
-        const issue = diagnostic ? SessionRuntimeIssueV1Schema.safeParse({
-            v: 1, scope: 'primary_session', status: 'failed', occurredAt: Date.now(),
-            code: diagnostic.code, source: details?.source ?? 'agent_session_error',
-            ...(failureCause ? { failureCause } : {}),
-        }) : undefined;
-        return issue?.success ? projectSessionRuntimeIssueMetadataV1(issue.data) : undefined;
-    }
-
     private async blockPendingProviderInputDelivery(
         outcome: Exclude<SessionProviderInputOutcome, { kind: 'accepted' | 'custody_observed' }>,
         executionRun?: ExecutionRunPendingInputBinding,
         signal: AbortSignal = this.socketAckAbortController.signal,
     ): Promise<boolean> {
         const localId = outcome.localId;
-        const reason = outcome.kind !== 'rejected_before_effect' ? 'delivery_outcome_uncertain'
-            : isPreDispatchInputRejectionCodeV1(outcome.reason) ? 'provider_rejected_before_acceptance' : outcome.reason;
-        const runtimeIssueV1 = this.pendingProviderInputRuntimeIssue(outcome);
+        const reason = resolveSessionProviderInputBlockReason(outcome);
+        const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
         const didRequeueConditionalSteer = await this.blockPendingProviderInputDeliveryByReason(localId, reason, executionRun, signal,
             runtimeIssueV1);
         if (executionRun && !executionRun.isCurrent()) return false;
@@ -6654,30 +6647,25 @@ export class ApiSessionClient extends EventEmitter {
             const authority: PendingProviderInputSettlementOperationAuthority = {
                 sessionConnectionEpoch: this.sessionConnectionEpoch,
                 socket: this.socket,
-                providerInputConsumer: this.providerInputConsumer,
                 abortSignal: this.terminalPendingSettlementOperationAbortController.signal,
                 ...(executionRun ? { executionRun } : {}),
             };
             if (outcome.kind === 'accepted') {
                 if (!this.terminalPendingSettlementLocalIds.has(localId)) {
-                    const facts = SessionMessageAcceptedDeliveryFactsV1Schema.safeParse({
-                        v: 1,
-                        acceptedAtMs: outcome.acceptedAtMs,
-                        delivery: { kind: outcome.providerDeliveryKind, turnId: outcome.providerTurnId },
-                    });
+                    const facts = readSessionProviderAcceptedDeliveryFacts(outcome);
                     let acceptedDelivery: SessionMessageAcceptedDeliveryContentV1 | undefined;
-                    if (facts.success) {
-                        const payload = buildOutboundSessionMessagePayload(this.storedContentCrypto, facts.data);
+                    if (facts) {
+                        const payload = buildOutboundSessionMessagePayload(this.storedContentCrypto, facts);
                         acceptedDelivery = typeof payload === 'string'
                             ? { t: 'encrypted', c: payload }
-                            : { t: 'plain', v: facts.data };
+                            : { t: 'plain', v: facts };
                     }
                     this.terminalPendingSettlementLocalIds.set(localId, {
                         kind: 'accepted',
                         ...(acceptedDelivery === undefined ? {} : { acceptedDelivery }),
-                        ...(facts.success ? { acceptedTurn: facts.data.delivery } : {}),
-                        ...(facts.success ? { usageTimingV1: projectUsageSessionMessageTimingV1({ sessionId: this.sessionId,
-                            message: { id: localId, localId, acceptedDelivery: facts.data } }) } : {}),
+                        ...(facts ? { acceptedTurn: facts.delivery } : {}),
+                        ...(facts ? { usageTimingV1: projectUsageSessionMessageTimingV1({ sessionId: this.sessionId,
+                            message: { id: localId, localId, acceptedDelivery: facts } }) } : {}),
                     });
                 }
                 await this.trackPendingProviderInputSettlement(localId, authority);
@@ -6698,7 +6686,7 @@ export class ApiSessionClient extends EventEmitter {
         if (outcome.kind !== 'accepted') {
             this.pendingProviderInputSettlementWrites.add(settlement);
         }
-        return settlement
+        const observed = settlement
             .then(
                 () => didRetireExactPreProviderCustody,
                 (error: unknown) => {
@@ -6716,6 +6704,9 @@ export class ApiSessionClient extends EventEmitter {
                     this.pendingProviderInputSettlementWrites.delete(settlement);
                 }
             });
+        // Native acceptance still takes its place in the outbox while offline.
+        // The outcome promise keeps its existing disconnected return semantics.
+        return outcome.kind === 'accepted' && !this.socket.connected ? Promise.resolve(false) : observed;
     }
 
     private publishPendingMaterializationWake(): void {

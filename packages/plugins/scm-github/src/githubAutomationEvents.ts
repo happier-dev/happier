@@ -45,6 +45,7 @@ type ScmHostingPullRequestLifecycleV1 = ReturnType<typeof ScmHostingPullRequestL
 export type GithubPullRequestLifecycleV1 = ScmHostingPullRequestLifecycleV1 & Readonly<{
   headSha: string;
   headRef: string;
+  baseSha?: string;
 }>;
 
 const basePullRequestLifecycleJsonSchema = ScmHostingPullRequestLifecycleV1ProtocolSchema.jsonSchema as Readonly<{
@@ -60,6 +61,7 @@ const GITHUB_PULL_REQUEST_LIFECYCLE_JSON_SCHEMA: PluginJsonSchema = {
     id: { type: 'string', pattern: '^[1-9][0-9]*$' },
     headSha: { type: 'string', pattern: '^[a-fA-F0-9]{40}$' },
     headRef: { type: 'string', minLength: 1 },
+    baseSha: { type: 'string', pattern: '^[a-fA-F0-9]{40}$' },
   },
   required: Array.from(new Set([...(basePullRequestLifecycleJsonSchema.required ?? []), 'headSha', 'headRef'])),
 };
@@ -69,7 +71,9 @@ export const GithubPullRequestLifecycleActionV1Schema = ScmHostingPullRequestLif
 export const GithubPullRequestLifecycleV1Schema = Object.freeze({
   jsonSchema: GITHUB_PULL_REQUEST_LIFECYCLE_JSON_SCHEMA,
   parse(value: unknown): GithubPullRequestLifecycleV1 {
-    const parsed = ScmHostingPullRequestLifecycleV1ProtocolSchema.parse(value);
+    const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const { baseSha, ...lifecycle } = input as Record<string, unknown>;
+    const parsed = ScmHostingPullRequestLifecycleV1ProtocolSchema.parse(lifecycle);
     if (!GITHUB_DECIMAL_ID_PATTERN.test(parsed.id)) {
       throw new TypeError('GitHub pull request lifecycle id must be a positive decimal integer');
     }
@@ -79,7 +83,11 @@ export const GithubPullRequestLifecycleV1Schema = Object.freeze({
     if (typeof parsed.headRef !== 'string' || parsed.headRef.length === 0) {
       throw new TypeError('GitHub pull request lifecycle headRef must be a non-empty string');
     }
-    return { ...parsed, headSha: parsed.headSha, headRef: parsed.headRef };
+    if (baseSha !== undefined && (typeof baseSha !== 'string' || !GITHUB_COMMIT_SHA_PATTERN.test(baseSha))) {
+      throw new TypeError('GitHub pull request lifecycle baseSha must be a 40-hex commit SHA');
+    }
+    return { ...parsed, headSha: parsed.headSha, headRef: parsed.headRef,
+      ...(baseSha === undefined ? {} : { baseSha: baseSha.toLowerCase() }) };
   },
 });
 
@@ -321,15 +329,18 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
       const locator = repository === null ? null : buildGithubEntryLocator({ ...repository,
         entryNumber: String(input.pullRequest.number), webUrl: undefined });
       if (entry === null || locator === null) throw new TypeError('GitHub lifecycle occurrence has no representable Review target');
+      const { baseSha, ...pullRequest } = input.pullRequest;
       const reviewTarget = TriagePullRequestReviewTargetV1Schema.parse({
         entryRef: { source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, ...entry },
         lastKnownLocator: toTriageLocator(locator),
         comparisonSource: { kind: 'pullRequest', locator: { providerId: 'github',
-          repository: input.repository.nameWithOwner, number: input.pullRequest.number, headOid: input.pullRequest.headSha } },
+          repository: input.repository.nameWithOwner, number: pullRequest.number, headOid: pullRequest.headSha,
+          ...(baseSha === undefined ? {} : { baseOid: baseSha }) } },
+        ...(baseSha === undefined ? {} : { occurrenceNativeRevision: pullRequest.headSha }),
       });
       return Object.freeze({
         eventRef,
-        payload: Object.freeze({ repository: input.repository, pullRequest: input.pullRequest, reviewTarget }),
+        payload: Object.freeze({ repository: input.repository, pullRequest, reviewTarget }),
       });
     }
     case 'pullRequestMerged':

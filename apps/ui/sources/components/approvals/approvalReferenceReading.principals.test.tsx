@@ -6,18 +6,20 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import * as React from 'react';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ActionConfirmationReviewFacts } from './ActionConfirmationReview';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
+import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { t } from '@/text';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
+const { useApprovalReferenceLookup, useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 
 describe('approval principal names', () => {
@@ -42,6 +44,97 @@ describe('approval principal names', () => {
             body: JSON.stringify({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: title } }),
         }, accountId);
     }
+
+    it('names the approval Profile selected for a Session launch and discloses its id separately', async () => {
+        const accountId = 'viewer';
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://startup-profile.test', accountId });
+        harness.artifacts(home).replaceStoredRow(savedProfile(profileName, accountId));
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-startup-profile.test', accountId: 'other' });
+        const actionArgs = { executionTarget: { serverId: home, machineId: 'machine' },
+            directory: { kind: 'path', path: '/repo' }, approvalProfileId: profileId,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const screen = await renderScreen(<ApprovalReviewFacts actionId="session.spawn_new" actionArgs={actionArgs}
+            preview={null} status="open" serverId={home} testID="session-startup-review" />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(profileName));
+            expect(screen.getTextContent()).not.toContain(profileId);
+            await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+            expect(screen.getTextContent()).toContain(profileId);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { case: 'a saved profile', approvalProfileId: profileId, reads: profileName },
+        { case: 'detach', approvalProfileId: null, reads: 'approvalProfilePage.startAccount' },
+        // A built-in profile is not an Artifact: it reads by its own name, never as an unreadable one.
+        { case: 'a built-in profile', approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+            reads: t('settingsApiTokens.detail.readOnlyActions') },
+    ])('reads $case in a Session approval profile change by what it selects', async ({ approvalProfileId, reads }) => {
+        const accountId = 'viewer';
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://session-profile.test', accountId });
+        harness.artifacts(home).replaceStoredRow(savedProfile(profileName, accountId));
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-session-profile.test', accountId: 'other' });
+        const expected = approvalProfileId === null ? t(reads as 'approvalProfilePage.startAccount') : reads;
+        const screen = await renderScreen(<ApprovalReviewFacts actionId="session.approval_profile.set"
+            actionArgs={{ sessionId: 'session-1', serverId: home, expectedMetadataRevision: 3, approvalProfileId }}
+            preview={null} status="open" serverId={home} testID="session-profile-review" />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected));
+            const text = screen.getTextContent();
+            expect(text).not.toContain(profileId);
+            expect(text).not.toContain(t('teams.settings.memberDefaults.approvalProfileNone'));
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { case: 'a built-in profile', id: READ_ONLY_APPROVAL_PROFILE_ID,
+            reads: { text: t('settingsApiTokens.detail.readOnlyActions'), named: true } },
+        // Only the exact built-in ids carry a built-in name; any other builtin: id stays unreadable, and says so.
+        { case: 'an unknown builtin: id', id: 'builtin:read_only_v2',
+            reads: { text: t('approvalProfilePage.unreadableProfile'), named: false, explained: true } },
+    ])('reads $case the same in the approval card and its confirmation', async ({ id, reads }) => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://builtin-profile.test', accountId: 'viewer' });
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-builtin-profile.test', accountId: 'other' });
+        const reference = { kind: 'approvalProfile' as const, id };
+        const hook = await renderHook(() => useApprovalReferenceReading(reference, id, home), { flushOptions: { cycles: 25 } });
+        await flushHookEffects({ cycles: 25 });
+        expect(hook.getCurrent()).toMatchObject(reads);
+        const account = await captureLazyActionAccountContext(home);
+        try { expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject(reads); }
+        finally { account.dispose(); }
+        await hook.unmount();
+    });
+
+    it('looks nothing up when a request clears the profile, so Approve never waits for it', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://cleared-profile.test', accountId: 'viewer' });
+        const waits: boolean[] = [];
+        const reference = { kind: 'approvalProfile' as const, id: null, unset: 'accountSettings' as const };
+        const hook = await renderHook(() => { waits.push(useApprovalReferenceLookup(reference, home).resolving); }, { flushOptions: { cycles: 25 } });
+        expect(waits).not.toContain(true);
+        await hook.unmount();
+    });
+
+    it('says plainly that this device can\'t show a profile, folded, open and in the confirmation', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://unreadable-profile.test', accountId: 'viewer' });
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-unreadable-profile.test', accountId: 'other' });
+        const id = 'profile-removed-or-unshared';
+        const sentence = t('approvalProfilePage.unreadableProfile');
+        const presentation = describeApprovalActionFields({ actionId: 'session.approval_profile.set',
+            actionArgs: { sessionId: 'session-1', serverId: home, expectedMetadataRevision: 3, approvalProfileId: id } });
+        for (const collapsed of [true, false]) {
+            const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId={home} presentation={presentation} />);
+            try { await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence)); }
+            finally { await screen.unmount(); }
+        }
+        const reference = { kind: 'approvalProfile' as const, id };
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            const reading = await readApprovalReferenceForConfirmation(reference, account);
+            expect(reading).toMatchObject({ text: sentence, named: false, explained: true });
+            // Approve stays on: the reading never withholds the approval.
+            expect(reading).not.toHaveProperty('withholdsApproval', true);
+        } finally { account.dispose(); }
+    });
 
     it.each([
         { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: profileId }, groups: {} } }, names: [profileName] },
@@ -78,11 +171,11 @@ describe('approval principal names', () => {
     });
 
     it.each([
-        { operation: 'Group override', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: { approvalProfileId: null } } }, choice: true },
-        { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: null }, groups: {} } }, choice: true },
-        { operation: 'Group override without a profile field', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: {} } }, choice: false },
-        { operation: 'Team defaults clear', change: { managedDefaults: null }, choice: false },
-    ])('reads an explicit no-profile choice in a $operation approval', async ({ change, choice }) => {
+        { operation: 'Group override', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: { approvalProfileId: null } } }, reads: 'approvals.projectFields.profileEachAccount' as const },
+        { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: null }, groups: {} } }, reads: 'approvals.projectFields.profileEachAccount' as const },
+        { operation: 'Group override without a profile field', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: {} } }, reads: 'approvals.projectFields.profileNotSet' as const },
+        { operation: 'Team defaults clear', change: { managedDefaults: null }, reads: 'approvals.projectFields.profileNotSet' as const },
+    ])('reads what applies without a profile in a $operation approval, never a bare None (SEC-REVIEW F1, F2)', async ({ change, reads }) => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://builtin-policy-review.test', accountId: 'viewer' });
         harness.answer(home, 'POST /v1/session-access/principals/resolve', {
             select: input => ({ body: { v: 1, principals: (input as { subjects: { kind: string }[] }).subjects
@@ -93,15 +186,12 @@ describe('approval principal names', () => {
         try {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(team.name));
             const label = t('teams.settings.memberDefaults.approvalProfile');
-            const none = t('teams.settings.memberDefaults.approvalProfileNone');
-            const text = screen.getTextContent();
-            if (choice) expect(text).toContain(`${label} ${none}`);
-            else expect(text).not.toContain(label);
+            expect(screen.getTextContent()).toContain(`${label} ${t(reads)}`);
             expect(harness.requestsFor('/v1/artifacts/read')).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 
-    it('uses an em dash for Group and profile names the approver cannot read', async () => {
+    it('uses an em dash for a Group, and says so for a profile, the approver cannot read', async () => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://private-policy-review.test', accountId: 'viewer' });
         harness.answer(home, 'POST /v1/session-access/principals/resolve', {
             select: input => ({ body: { v: 1, principals: (input as { subjects: { kind: string }[] }).subjects
@@ -117,7 +207,9 @@ describe('approval principal names', () => {
             await vi.waitFor(() => {
                 const text = screen.getTextContent();
                 expect(text).toContain(team.name);
-                expect(text.split('—')).toHaveLength(3);
+                // The Group stays a dash; the unreadable profile says so, and neither id shows (J12).
+                expect(text.split('—')).toHaveLength(2);
+                expect(text).toContain(t('approvalProfilePage.unreadableProfile'));
                 for (const hidden of [groupId, profileId, 'Unshared profile', 'Other Home profile']) expect(text).not.toContain(hidden);
             });
         } finally { await screen.unmount(); }
@@ -151,8 +243,7 @@ describe('approval principal names', () => {
             actionArgs: { v: 1, teamId: member.teamId, membershipId: member.id } }).rows.find(row => row.path === 'membershipId');
         const reference = row?.kind === 'value' ? row.reference : undefined;
         const hook = await renderHook(() => useApprovalReferenceReading(reference, member.id, home), { flushOptions: { cycles: 25 } });
-        await flushHookEffects({ cycles: 25 });
-        expect(hook.getCurrent()).toMatchObject({ text: 'Ada', named: true });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ text: 'Ada', named: true }), { timeout: 5_000 });
         const reads = harness.requestsFor('/v1/teams/members/get').length;
         expect(reads).toBe(1);
         await hook.rerender();
@@ -166,6 +257,20 @@ describe('approval principal names', () => {
         await hook.unmount();
     });
 
+    it('names a Team member without a name by the whole Account ID', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://unnamed-member.test',
+            accountId: 'viewer', serverIdentityId: 'srv_unnamed_member' });
+        const accountId = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+        const fixture = teamMembershipFixture({ id: 'membership-unnamed', teamId: 'team-design', accountId });
+        harness.answer(home, '/v1/teams/members/get', { body: { ...fixture,
+            account: { ...fixture.account, name: null, firstName: null, lastName: null, username: null } } });
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            expect(await readApprovalReferenceForConfirmation({ kind: 'teamMembership', id: fixture.id, teamId: fixture.teamId }, account))
+                .toMatchObject({ text: accountId, named: true });
+        } finally { account.dispose(); }
+    });
+
     it.each([403, 404])('keeps an unreadable membership literal when its Home refuses the name (%s)', async status => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://unreadable-member.test',
             accountId: 'viewer', serverIdentityId: 'srv_unreadable_member' });
@@ -174,8 +279,7 @@ describe('approval principal names', () => {
             actionArgs: { v: 1, teamId: 'team-design', membershipId: 'membership-private' } }).rows.find(row => row.path === 'membershipId');
         const reference = row?.kind === 'value' ? row.reference : undefined;
         const hook = await renderHook(() => useApprovalReferenceReading(reference, 'membership-private', home), { flushOptions: { cycles: 25 } });
-        await flushHookEffects({ cycles: 25 });
-        expect(hook.getCurrent()).toMatchObject({ text: 'membership-private', named: false });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ text: 'membership-private', named: false }), { timeout: 5_000 });
         expect(hook.getCurrent().resolving).not.toBe(true);
         const account = await captureLazyActionAccountContext(home);
         try { expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject({ text: 'membership-private', named: false }); }

@@ -4,6 +4,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
@@ -14,7 +15,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { AutomationValidationError } from './automationValidation';
-import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
+import { incrementAutomationEventCatalogRevisionsTx } from './automationEnabledTransition';
 import { automationListItemSelect } from './automationPersistenceSelect';
 import { projectAutomationPullRequestWatches } from './automationPullRequestWatch';
 import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationsBatchInTx } from './automationSharedWorkflowSummaries';
@@ -35,15 +36,22 @@ export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: 
             OR: [{ accountId: input.accountId }, { deletedAt: { not: null } }] },
             data: { deploymentEnvironmentId: null, deploymentPreviewRole: null } });
     }
-    const erasedEnvironmentIds = new Set(input.environmentIds);
+    const erasedEnvironmentIds = [...new Set(input.environmentIds)];
+    const erasedEnvironmentIdSet = new Set(erasedEnvironmentIds);
     const { DbNull } = getActivePrismaRuntime();
-    const survivingHints = await tx.accountChange.findMany({
-        where: { kind: 'automation', accountId: { not: input.accountId }, hint: { not: DbNull } },
-        select: { accountId: true, entityId: true, hint: true },
-    });
+    const survivingHints: Array<{ accountId: string; entityId: string; hint: unknown }> = [];
+    for (const ids of portableQueryChunks({ values: erasedEnvironmentIds, bindingsPerValue: 2, fixedBindings: 3 })) {
+        const hintFilter = ids.length === 1
+            ? { hint: jsonPathEquals(['deploymentSavedCheckEnvironmentId'], ids[0]!) }
+            : { OR: ids.map(environmentId => ({ hint: jsonPathEquals(['deploymentSavedCheckEnvironmentId'], environmentId) })) };
+        survivingHints.push(...await tx.accountChange.findMany({
+            where: { kind: 'automation', accountId: { not: input.accountId }, ...hintFilter },
+            select: { accountId: true, entityId: true, hint: true },
+        }));
+    }
     const toScrub = survivingHints.filter(row => {
         const targets = readDeploymentSavedCheckChangeTargetsV1([{ kind: 'automation', entityId: row.entityId, hint: row.hint }]);
-        return targets !== undefined && targets.some(id => erasedEnvironmentIds.has(id));
+        return targets !== undefined && targets.some(id => erasedEnvironmentIdSet.has(id));
     });
     for (const chunk of portableQueryChunks({ values: toScrub, bindingsPerValue: 2, fixedBindings: 2 })) {
         await tx.accountChange.updateMany({
@@ -162,8 +170,8 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
     const eventCatalogAccountIds = [...new Set(enabledJobs
         .filter(job => job.raw.triggers.some(trigger => trigger.kind === 'pluginEvent'))
         .map(job => job.accountId))].sort();
-    for (const accountId of eventCatalogAccountIds) {
-        await ensureAutomationEventCatalogStateTx({ tx, accountId, projectionChanged: true });
+    if (eventCatalogAccountIds.length > 0) {
+        await incrementAutomationEventCatalogRevisionsTx(tx, eventCatalogAccountIds);
     }
 
     const sharedWorkflowAutomationIds = enabledJobs
@@ -232,7 +240,7 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
 
 /** The immutable Environment relationship is locked before the existing Automation publication locks. */
 export async function lockAutomationDeploymentEnvironmentInTx(tx: Tx,
-    input: Readonly<{ automationId?: string; deploymentEnvironment?: DeploymentEnvironmentRefV1 }>,
+    input: Readonly<{ automationId?: string; deploymentEnvironment?: Pick<DeploymentEnvironmentRefV1, 'environmentId'> }>,
 ): Promise<void> {
     const existing = input.automationId ? await tx.automation.findUnique({ where: { id: input.automationId },
         select: { deploymentEnvironmentId: true } }) : null;
@@ -301,6 +309,7 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     accountId: string;
     authentication?: DeploymentAuthentication;
     deploymentEnvironment?: DeploymentEnvironmentRefV1;
+    retainedPreviewEnvironment?: Omit<DeploymentEnvironmentRefV1, 'projectSourceId'>;
     existing?: Readonly<{ deploymentEnvironmentId?: string | null; deploymentPreviewRole?: string | null }>;
     /** Pure removal or pause uses the Automation owner's Account custody, without Source admission. */
     removal?: true;
@@ -310,7 +319,7 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     if (input.removal) return null;
     const existingId = input.existing?.deploymentEnvironmentId ?? null;
     const existingRole = input.existing?.deploymentPreviewRole ?? null;
-    const requested = input.deploymentEnvironment;
+    const requested = input.deploymentEnvironment ?? input.retainedPreviewEnvironment;
     if (input.existing && requested && requested.environmentId !== existingId) {
         throw new AutomationValidationError('An Automation Environment relationship cannot be changed');
     }
@@ -329,8 +338,8 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     }
     const loaded = await loadDeploymentEnvironmentInTx(tx, input.accountId, serverId, environmentId, input.authentication);
     if (!loaded.ok || loaded.row.deletedAt || !loaded.admission.canManage
-        || previewRole && loaded.row.purpose !== 'standard'
-        || requested && requested.projectSourceId !== loaded.row.projectSourceId) {
+        || (previewRole || input.retainedPreviewEnvironment) && loaded.row.purpose !== 'standard'
+        || input.deploymentEnvironment && input.deploymentEnvironment.projectSourceId !== loaded.row.projectSourceId) {
         throw new AutomationValidationError('Automation Environment management is unavailable');
     }
     return {
@@ -340,22 +349,65 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     };
 }
 
-/** Public mutations keep Account custody; authoring and manual runs also require Source authority. */
-export async function admitAutomationDeploymentMutationInTx(tx: Tx, input: Readonly<{
+type AutomationDeploymentMutation = Readonly<{
     accountId: string;
     automationId: string;
     authentication?: DeploymentAuthentication;
     removal?: true;
-}>): Promise<AdmittedEnvironmentController | null> {
-    const existing = await tx.automation.findFirst({ where: { id: input.automationId, accountId: input.accountId, deletedAt: null },
-        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true } });
-    if (!existing?.deploymentEnvironmentId) return null;
+}>;
+
+async function admitStoredAutomationDeploymentMutationInTx(tx: Tx, input: AutomationDeploymentMutation,
+    existing: Readonly<{ deploymentEnvironmentId: string | null; deploymentPreviewRole: string | null }>,
+): Promise<AdmittedEnvironmentController | null> {
+    if (!existing.deploymentEnvironmentId) return null;
     await lockDeploymentEnvironmentInTx(tx, existing.deploymentEnvironmentId);
     const admitted = await admitAutomationDeploymentEnvironmentInTx(tx, {
         accountId: input.accountId, authentication: input.authentication, existing,
         ...(input.removal ? { removal: true } : {}),
     });
     return admitted?.controller ?? null;
+}
+
+/** Public authoring and manual runs retain Account custody and Source authority. */
+export async function admitAutomationDeploymentMutationInTx(tx: Tx, input: AutomationDeploymentMutation): Promise<AdmittedEnvironmentController | null> {
+    const existing = await tx.automation.findFirst({ where: { id: input.automationId, accountId: input.accountId, deletedAt: null },
+        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true } });
+    return existing ? admitStoredAutomationDeploymentMutationInTx(tx, input, existing) : null;
+}
+
+/** Environment management may withdraw an exact attachment without opening its Account's definition. */
+export async function admitAutomationTriggerMutationInTx(tx: Tx, input: AutomationDeploymentMutation & Readonly<{
+    triggerId: string;
+    environmentWithdrawal?: 'pauseSchedule' | 'remove';
+}>): Promise<Readonly<{ automationAccountId: string; kind: 'owner' | 'environmentWithdrawal'; controller: AdmittedEnvironmentController | null }> | null> {
+    const existing = await tx.automation.findFirst({
+        where: {
+            id: input.automationId, deletedAt: null,
+            ...(input.environmentWithdrawal ? { OR: [
+                { accountId: input.accountId },
+                { deploymentEnvironmentId: { not: null }, triggers: { some: {
+                    id: input.triggerId, deletedAt: null,
+                    ...(input.environmentWithdrawal === 'pauseSchedule' ? { kind: 'schedule' as const } : {}),
+                } } },
+            ] } : { accountId: input.accountId }),
+        },
+        select: { accountId: true, deploymentEnvironmentId: true, deploymentPreviewRole: true },
+    });
+    if (!existing) return null;
+    if (existing.accountId === input.accountId) {
+        const controller = await admitStoredAutomationDeploymentMutationInTx(tx, input, existing);
+        return { automationAccountId: existing.accountId, kind: 'owner', controller };
+    }
+    try {
+        const controller = await admitStoredAutomationDeploymentMutationInTx(tx, {
+            accountId: input.accountId, automationId: input.automationId, authentication: input.authentication,
+        }, existing);
+        return controller ? { automationAccountId: existing.accountId, kind: 'environmentWithdrawal', controller: null } : null;
+    } catch (error) {
+        // Indistinguishable from an unrelated Automation for a requester without Environment management.
+        if (error instanceof AutomationValidationError) return null;
+        throw error;
+    }
 }
 
 /** Authorize placement from the saved trigger set, including triggers written in this transaction. */

@@ -96,24 +96,38 @@ describe('buildHostedHtmlDocument', () => {
         expect(document).not.toContain('default-src *');
     });
 
-    // WKWebView gives every frame the app's message handlers, including sandboxed srcdoc frames.
-    it('leaves authored code no way to message the native app', async () => {
-        const send = 'try { window.webkit.messageHandlers.ipc.postMessage("authored"); } catch {}';
+    it('hides the raw WebKit handler namespace before preview scripts run', async () => {
         const document = await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(
-            `<script>globalThis.authored = true; ${send} delete Object.getPrototypeOf(window.webkit).messageHandlers; ${send}</script>`,
+            '<main>Preview</main><script>document.body.dataset.nativeHandlers = typeof window.webkit.messageHandlers</script>',
         ));
-        const messages: unknown[] = [];
-        // As in WebKit: `window.webkit` is locked, and its prototype hands out the handlers.
+        // Model the locked global and the inherited accessor provided by WKWebView.
         class WebKitNamespace {
-            get messageHandlers() { return { ipc: { postMessage: (message: unknown) => messages.push(message) } }; }
+            get messageHandlers() { return Object.freeze({}); }
         }
+
+        const scriptErrors: string[] = [];
         const { window } = new JSDOM(document, {
             runScripts: 'dangerously',
-            beforeParse: (page: object) => Object.defineProperty(page, 'webkit', { value: new WebKitNamespace() }),
+            beforeParse: (page: Window) => {
+                page.addEventListener('error', event => {
+                    scriptErrors.push(event.message);
+                    event.preventDefault();
+                });
+                Object.defineProperty(page, 'webkit', { value: new WebKitNamespace() });
+                page.fetch = async () => { throw new Error('Unexpected request from preview fixture'); };
+            },
         });
-        expect(window).toHaveProperty('authored', true);
-        expect(messages).toEqual([]);
-        window.close();
+
+        try {
+            expect(scriptErrors).toEqual([]);
+            expect(window.document.body.dataset.nativeHandlers).toBe('undefined');
+            expect(Object.getOwnPropertyDescriptor(WebKitNamespace.prototype, 'messageHandlers')).toMatchObject({
+                configurable: false,
+                writable: false,
+            });
+        } finally {
+            window.close();
+        }
     });
 
     it('installs the host-owned external-link carrier before authored code', async () => {

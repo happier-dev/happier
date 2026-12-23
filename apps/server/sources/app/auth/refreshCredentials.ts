@@ -143,7 +143,7 @@ export async function issueRefreshCredentialInTx(tx: Tx, signInId: string, conte
 }
 
 export type RefreshCredentialResult = Readonly<
-    | { status: 'rotated' | 'grace'; accountId: string; signInId: string; credential: string; context: RefreshCredentialMintContext }
+    | { status: 'rotated' | 'grace'; accountId: string; signInId: string; credential: string; context: RefreshCredentialMintContext; rotatedSignIn?: Readonly<{ id: string; accountId: string; kind: string }> }
     | { status: 'revoked'; accountId: string; signInId: string }
     | { status: 'invalid' | 'expired' }
 >;
@@ -179,7 +179,7 @@ export async function renewRefreshCredentialInTx(tx: Tx, presented: string, now:
         const decision = decideRefreshCredential(state, parsed.digest, now).status;
         const graceExpired = row.refreshCredentialSwappedAt
             && now.getTime() - row.refreshCredentialSwappedAt.getTime() > 60_000;
-        if (graceExpired && row.refreshCredentialGraceSealed) {
+        if (decision !== 'rotate' && graceExpired && row.refreshCredentialGraceSealed) {
             await tx.accountSignIn.updateMany({
                 where: { id: row.id, refreshCredentialGeneration: row.refreshCredentialGeneration },
                 data: { refreshCredentialGraceSealed: null },
@@ -209,7 +209,8 @@ export async function renewRefreshCredentialInTx(tx: Tx, presented: string, now:
                 lastSeenAt: now,
             },
         });
-        if (updated.count === 1) return { status: 'rotated', accountId: row.accountId, signInId: row.id, credential, context };
+        if (updated.count === 1) return { status: 'rotated', accountId: row.accountId, signInId: row.id, credential, context,
+            rotatedSignIn: { id: row.id, accountId: row.accountId, kind: row.kind } };
         return null;
     };
     const first = await attemptRenew();

@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "评论",
   "plugins.triage.sourceWrite.comment.placeholder": "在 {source} 上回复…",
   "plugins.triage.sourceWrite.comment.publish": "发布到 {source}",
-  "plugins.triage.sourceWrite.comment.published": "评论已发布"
+  "plugins.triage.sourceWrite.comment.published": "评论已发布",
+  "plugins.jira.actions.issues.list-subjects": "列出 Jira 事项标题",
+  "plugins.jira.actions.issues.create": "创建 Jira 事项",
+  "plugins.jira.actions.issues.edit": "编辑 Jira 事项",
+  "plugins.jira.actions.issues.transition": "更改 Jira 事项状态",
+  "plugins.jira.actions.issues.comment": "评论 Jira 事项"
 }

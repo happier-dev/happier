@@ -60,6 +60,8 @@ export type MachineManagedServiceSupervisionInput = Readonly<{
     watch: MachineServiceWatchV1;
     /** Captured by the admitted projectNativeAdapters owner, including invocation context. */
     lifecycle: ManagedServiceNativeLifecycleV1;
+    /** The native observation that admitted this watch; consumed by establishment once. */
+    initialObservation?: ManagedServiceNativeObservationV1;
     signal?: AbortSignal;
     isCurrent(): boolean;
     releaseObservation(): Promise<void>;
@@ -194,11 +196,14 @@ export function createMachineManagedServices(input: Readonly<{
                 if ('kind' in result) throwNativeServiceControlFailure(result);
                 return retainObservation(result);
             };
+            let initialObservation = request.initialObservation;
             const lifecycle: ProjectBuiltinNativeLifecycle = {
                 async inspect(options) {
                     assertCurrent();
                     try {
-                        const result = await native.inspect(instance, options);
+                        const admitted = initialObservation;
+                        initialObservation = undefined;
+                        const result = admitted ?? await native.inspect(instance, options);
                         assertCurrent();
                         return retainObservation(result);
                     } catch (error) {

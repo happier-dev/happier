@@ -17,7 +17,7 @@ const machine = ManagedMachineV1Schema.parse({ id: 'allocation', homeId: 'home',
 
 function opaquePresetRead(row: typeof machine) {
     const { launch, resource, ...structural } = row;
-    if (!resource) throw new Error('opaque_fixture_requires_resource');
+    if (!resource || !launch) throw new Error('opaque_fixture_requires_resource');
     return {
         machine: { ...structural, preset: { id: 'preset-allocation', revision: 1, contentEncryptionMode: 'plain' as const } },
         presetContent: { content: { t: 'plain' as const, v: {

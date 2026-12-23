@@ -13,9 +13,14 @@ export type ExecutionRunBackendStartContext = Readonly<{
     onOpened(): void;
     prepareReplay(): Promise<void>;
   }>;
+  /** Occurrence-local child job transport for managed tool launches. */
+  prepareHeldChildJobEnvironment?: () => Promise<Readonly<Record<string, string>>>;
   /** Host-private selected-model fact, read once during runtime preparation. */
   readSelectedModelStructuredOutputSupport?: (signal: AbortSignal) => Promise<boolean>;
   structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
+  /** Existing Workflow input admission associated with this native input, never a public request field. */
+  recordWorkflowImageConsumption?: (localInputId: string, count: number) => void;
+  readWorkflowInputImages?: (localInputId: string) => import('@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation').ExecutionRunWorkflowObservationSink['openInputImages'];
   localInputId?: string;
   resultContract?: import('@happier-dev/protocol').ExecutionRunResultContractV1;
   retentionPolicy?: import('@happier-dev/protocol').ExecutionRunRetentionPolicy;
@@ -31,6 +36,11 @@ export type ExecutionRunBackendStartContext = Readonly<{
   profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1;
   acpSessionModeId?: string;
   runtimeDescriptorV1?: import('@happier-dev/protocol').PortableRuntimeDescriptorV1;
+  workflowUsageBound?: true;
+  /** Account-only delivery under the Run's admitted requester custody. */
+  finiteAccountUsage?: Readonly<{
+    publish?: ReturnType<typeof import('@/usage/createUsageObservationPublisher').createUsageObservationPublisher>['publishAccountRuntime'];
+  }>;
   /**
    * Host-private projection of an already-normalized provider usage event.
    * The Execution Run controller supplies exact input correlation and durable

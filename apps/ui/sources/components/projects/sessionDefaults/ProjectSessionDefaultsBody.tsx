@@ -19,6 +19,7 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { t } from '@/text';
 
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
+import { ProjectSessionStartDefaultsSection } from './ProjectSessionStartDefaultsSection';
 
 export type DefaultsScope = 'me' | 'project';
 
@@ -61,8 +62,10 @@ export const ProjectSessionDefaultsBody = React.memo(
         onRetry={read.refresh}
         defaults={editor.defaults}
         editable={editor.access.editable}
-        busy={editor.busy}
+        busy={editor.busy || read.status === 'refreshing'}
         save={editor.save}
+        accountScope={read.scope}
+        saveCrewAttachment={editor.saveCrewAttachment}
       />
     );
   },
@@ -89,6 +92,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
     editable: boolean;
     busy: boolean;
     save: SessionDefaultsEditor['save'];
+    accountScope?: SessionDefaultsRead['scope'];
+    saveCrewAttachment?: SessionDefaultsEditor['saveCrewAttachment'];
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -195,21 +200,38 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
           // The editor's own rows hold their places while it reads (lab L11-loading).
           <ProjectSessionDefaultsLoadingSection testID={`${testID}.loading`} shared={scope === 'project'} />
         ) : (
-          <TeamMemberDefaultsSection
-            testID={`${testID}.editor`}
-            serverId={props.serverId}
-            teamId={teamId}
-            addressKey={props.addressKey}
-            defaults={defaults}
-            scope={scope === 'me' ? 'personal-project' : 'project'}
-            context={props.data?.context}
-            source={props.data?.source}
-            teamName={props.data?.teamName}
-            projectName={projectName}
-            editable={props.editable}
-            busy={props.busy}
-            save={props.save}
-          />
+          <>
+            <ProjectSessionStartDefaultsSection
+              key={JSON.stringify([props.addressKey, scope])}
+              testID={testID}
+              accountScope={props.accountScope ?? null}
+              projectName={projectName}
+              sharedScopeLabel={sharedLabel}
+              data={props.data}
+              defaults={defaults}
+              scope={scope === 'me' ? 'personal-project' : 'project'}
+              editable={props.editable}
+              busy={props.busy}
+              save={props.save}
+              saveCrewAttachment={props.saveCrewAttachment}
+              refresh={props.onRetry}
+            />
+            <TeamMemberDefaultsSection
+              testID={`${testID}.editor`}
+              serverId={props.serverId}
+              teamId={teamId}
+              addressKey={props.addressKey}
+              defaults={defaults}
+              scope={scope === 'me' ? 'personal-project' : 'project'}
+              context={props.data?.context}
+              source={props.data?.source}
+              teamName={props.data?.teamName}
+              projectName={projectName}
+              editable={props.editable}
+              busy={props.busy}
+              save={props.save}
+            />
+          </>
         )}
       </ItemList>
     );

@@ -423,4 +423,4 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     expect(material.status).toBe(200);
     expect(SavedSecretResourceMaterialsResponseV1Schema.parse(await material.json()).resources).toEqual([]);
   }
-}, 0);
+});

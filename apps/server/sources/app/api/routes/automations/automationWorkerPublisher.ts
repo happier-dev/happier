@@ -161,7 +161,7 @@ async function resolvePublisherWithMachineAccount(params: Parameters<typeof reso
 /** The requester bearer owns content; the admitted installation supplies executor identity. */
 export async function resolveWorkflowAutomationWorkerPublisher(params: Parameters<typeof resolveExactAutomationWorkerPublisher>[0] & Readonly<{
     runId?: string;
-    purpose?: 'admission' | 'claim' | 'custody_refusal';
+    purpose?: 'admission' | 'claim' | 'custody_refusal' | 'first_start';
 }>): Promise<ExactAutomationWorkerPublisher | null> {
     const verified = await resolvePublisherWithMachineAccount(params);
     if (!verified) return null;
@@ -177,7 +177,9 @@ export async function resolveWorkflowAutomationWorkerPublisher(params: Parameter
             ...(!custodyRefusal && machineAccountId === params.accountId
                 ? [{ admittedMachineInstallationId: null }] : [])],
         run: { ...(custodyRefusal ? {} : { accountId: params.accountId }),
-            workflowCustodyState: { not: null } },
+            // The first-start transaction decides whether this assigned Run may adopt
+            // Workflow custody. Reading or settling effects still requires that custody.
+            ...(params.purpose === 'first_start' ? {} : { workflowCustodyState: { not: null } }) },
     }, select: { runId: true } });
     return assignment ? publisher : null;
 }

@@ -1,28 +1,231 @@
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import type { Socket } from 'node:net';
+import { join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import { HOME_HTTPS_LOCAL_ADMISSION_HEADER } from '@happier-dev/iroh-native/node';
+import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { describe, expect, it, vi } from 'vitest';
+import WebSocket, { WebSocketServer } from 'ws';
 
+import { configuration, reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createHomeCarrierOrigin } from './homeCarrierOrigin';
 
-async function listen(server: Server): Promise<string> {
+const native = vi.hoisted(() => ({
+  prepareManagedHomeHttps: vi.fn(),
+  stopManagedHomeHttps: vi.fn(),
+}));
+
+// The OS-held HTTPS forwarder is the boundary. The daemon bridge and its HTTP and WebSocket traffic are real.
+vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
+  ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
+  loadIrohNodeNative: () => ({ available: true, native }),
+}));
+
+async function listen(server: Server | ReturnType<typeof createHttpsServer>, protocol = 'http'): Promise<string> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       server.removeListener('error', reject);
       const address = server.address();
       if (!address || typeof address === 'string') return reject(new Error('Missing fixture address'));
-      resolve(`http://127.0.0.1:${address.port}`);
+      resolve(`${protocol}://127.0.0.1:${address.port}`);
     });
   });
 }
 
 describe('Home carrier client lifetime', () => {
+  it('uses the interactive managed identity after verified HTTPS replaces Iroh', async () => {
+    const initial = createServer((_request, response) => response.end('iroh'));
+    const admitted = (request: IncomingMessage) =>
+      request.headers[HOME_HTTPS_LOCAL_ADMISSION_HEADER] === 'fixture-admission';
+    const nativeListener = createServer((request, response) => {
+      response.writeHead(admitted(request) ? 200 : 403).end(request.url);
+    });
+    const websocket = new WebSocketServer({ noServer: true });
+    websocket.on('connection', (socket, request) => socket.send(request.url ?? ''));
+    nativeListener.on('upgrade', (request, socket, head) => {
+      if (admitted(request)) websocket.handleUpgrade(request, socket, head, client => websocket.emit('connection', client, request));
+      else socket.destroy();
+    });
+    const [initialOrigin, listenerOrigin] = await Promise.all([listen(initial), listen(nativeListener)]);
+    const carrier = await createHomeCarrierOrigin(initialOrigin);
+    const originalPolicy = configuration.organizationPolicy;
+    const env = createEnvKeyScope(['NO_PROXY', 'no_proxy', 'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_DAEMON_SERVICE_LABEL']);
+    const protectedHome = 'https://managed-home.invalid:8443/home';
+    try {
+      native.prepareManagedHomeHttps.mockResolvedValue({
+        handle: 'fixture', port: Number(new URL(listenerOrigin).port), capability: 'fixture-admission',
+      });
+      native.stopManagedHomeHttps.mockResolvedValue(undefined);
+      env.patch({
+        NO_PROXY: 'managed-home.invalid:8443,127.0.0.1', no_proxy: undefined,
+        HAPPIER_DAEMON_STARTUP_SOURCE: 'manual', HAPPIER_DAEMON_SERVICE_LABEL: undefined,
+      });
+      Object.defineProperty(configuration, 'organizationPolicy', { value: resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+        schemaVersion: 4, organization: 'Example',
+        home: { url: protectedHome, locked: true, clientCertificate: { reference: 'interactive-grant', locked: true } },
+      }) } }) });
+      const verified = await fetchWithRecheckedHomeTransport(`${protectedHome}/verify`);
+      expect(await verified.text()).toBe('/home/verify');
+      expect(await (await fetch(carrier.origin)).text()).toBe('iroh');
+
+      carrier.setVerifiedUpstream(protectedHome);
+      const client = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
+      const message = once(client, 'message').then(([data]) => String(data));
+      try {
+        const [response, frame] = await Promise.allSettled([
+          fetch(`${carrier.origin}/features`).then(result => result.text()),
+          message,
+        ]);
+        expect(response).toEqual({ status: 'fulfilled', value: '/home/features' });
+        expect(frame).toEqual({ status: 'fulfilled', value: '/home/socket' });
+      } finally {
+        client.terminate();
+      }
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+      env.restore();
+      await prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'home');
+      await Promise.all([
+        carrier.release(),
+        new Promise<void>(resolve => websocket.close(() => resolve())),
+        ...[initial, nativeListener].map(server => new Promise<void>(resolve => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        })),
+      ]);
+    }
+  });
+
+  it('uses the saved Home certificate for HTTP and WebSocket traffic after an HTTPS replacement', async () => {
+    await withTempDir('home-origin-mtls-', async homeDir => {
+      const [serverIdentity, clientIdentity] = await Promise.all([
+        createEphemeralTlsServerFixture(),
+        createEphemeralTlsServerFixture({ usage: 'client' }),
+      ]);
+      const [key, cert, ca, serverCa, leaf] = await Promise.all([
+        readFile(serverIdentity.privateKeyPath),
+        readFile(serverIdentity.leafCertificatePath),
+        readFile(clientIdentity.caCertificatePath),
+        readFile(serverIdentity.caCertificatePath, 'utf8'),
+        readFile(clientIdentity.leafCertificatePath),
+      ]);
+      const originalCAs = getCACertificates('default');
+      const env = createEnvKeyScope([
+        'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'NO_PROXY',
+      ]);
+      let receivedStall = false;
+      const observed: Array<{ transport: string; path: string | undefined; peer: string }> = [];
+      const record = (transport: string, path: string | undefined, socket: Socket) => {
+        if (socket instanceof TLSSocket && socket.authorized) {
+          observed.push({ transport, path, peer: socket.getPeerCertificate().fingerprint256 });
+        }
+      };
+      const protectedServer = createHttpsServer({ key, cert, ca, requestCert: true, rejectUnauthorized: true }, (request, response) => {
+        record('http', request.url, request.socket);
+        if (request.url === '/home/stall') {
+          receivedStall = true;
+          return;
+        }
+        response.end('protected');
+      });
+      const otherServer = createHttpsServer({ key, cert, ca, requestCert: true, rejectUnauthorized: false }, (request, response) => {
+        record('other-origin', request.url, request.socket);
+        response.end('other');
+      });
+      const sockets = new WebSocketServer({ server: protectedServer });
+      sockets.on('connection', (socket, request) => {
+        record('websocket', request.url, request.socket);
+        socket.send('protected');
+      });
+      const initial = createServer((_request, response) => response.end('initial'));
+      const [initialOrigin, protectedOrigin, otherOrigin] = await Promise.all([
+        listen(initial),
+        listen(protectedServer, 'https'),
+        listen(otherServer, 'https'),
+      ]);
+      const carrier = await createHomeCarrierOrigin(initialOrigin);
+      try {
+        setDefaultCACertificates([...originalCAs, serverCa]);
+        const profileId = 'home-proxy-fixture';
+        const protectedHome = `${protectedOrigin}/home`;
+        env.patch({
+          HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: profileId, HAPPIER_SERVER_URL: protectedHome,
+          HAPPIER_LOCAL_SERVER_URL: undefined, NO_PROXY: '127.0.0.1',
+        });
+        await writeFile(join(homeDir, 'settings.json'), JSON.stringify({
+          schemaVersion: 6, activeServerId: profileId, servers: {
+            [profileId]: { id: profileId, serverUrl: protectedHome, webappUrl: protectedHome, clientCertificate: {
+              origin: protectedOrigin, certificatePath: clientIdentity.leafCertificatePath, keyPath: clientIdentity.privateKeyPath,
+            } },
+          },
+        }));
+        reloadConfiguration();
+        const expectedPeer = new X509Certificate(leaf).fingerprint256;
+        const control = await fetchWithRecheckedHomeTransport(`${protectedHome}/control`);
+        expect(await control.text()).toBe('protected');
+        expect(observed).toEqual([{ transport: 'http', path: '/home/control', peer: expectedPeer }]);
+        expect(await (await fetch(carrier.origin)).text()).toBe('initial');
+
+        carrier.setVerifiedUpstream(protectedHome);
+        const socket = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
+        const readMessage = once(socket, 'message').then(([data]) => String(data));
+        try {
+          const results = await Promise.allSettled([
+            fetch(`${carrier.origin}/features`).then(response => response.text()),
+            readMessage,
+          ]);
+          expect(results).toEqual([
+            { status: 'fulfilled', value: 'protected' },
+            { status: 'fulfilled', value: 'protected' },
+          ]);
+          expect(observed.slice(1)).toEqual(expect.arrayContaining([
+            { transport: 'http', path: '/home/features', peer: expectedPeer },
+            { transport: 'websocket', path: '/home/socket', peer: expectedPeer },
+          ]));
+        } finally {
+          socket.terminate();
+        }
+        let abandonedStall = false;
+        void fetch(`${carrier.origin}/stall`).catch(() => { abandonedStall = true; });
+        await vi.waitFor(() => expect(receivedStall).toBe(true));
+        carrier.setVerifiedUpstream(otherOrigin);
+        await vi.waitFor(() => expect(abandonedStall).toBe(true));
+        expect(await (await fetch(carrier.origin)).text()).toBe('other');
+        expect(observed.some(({ transport }) => transport === 'other-origin')).toBe(false);
+      } finally {
+        setDefaultCACertificates(originalCAs);
+        env.restore();
+        reloadConfiguration();
+        try {
+          await carrier.release();
+        } finally {
+          sockets.close();
+          await Promise.all([initial, protectedServer, otherServer].map(server => new Promise<void>(resolve => {
+            server.close(() => resolve());
+            server.closeAllConnections();
+          })));
+          await Promise.all([serverIdentity.cleanup(), clientIdentity.cleanup()]);
+        }
+      }
+    });
+  }, 30_000);
+
   it.each(['upload', 'waiting-response', 'partial-response'] as const)(
     'closes the upstream TCP socket when the client aborts during %s',
     async phase => {
       const sockets = new Set<Socket>();
       let stalledSocket: Socket | undefined;
       let upstreamClosed = false;
+      let resetCode: string | undefined;
       let received!: () => void;
       const admitted = new Promise<void>(resolve => { received = resolve; });
       const upstream = createServer((request, response) => {
@@ -41,6 +244,7 @@ describe('Home carrier client lifetime', () => {
       });
       upstream.on('connection', socket => {
         sockets.add(socket);
+        socket.on('error', (error: NodeJS.ErrnoException) => { resetCode = error.code; });
         socket.once('close', () => sockets.delete(socket));
       });
       const target = await listen(upstream);
@@ -82,6 +286,7 @@ describe('Home carrier client lifetime', () => {
         // Observe the upstream before carrier.release(): lease teardown must
         // not be what makes this assertion pass.
         await vi.waitFor(() => expect(upstreamClosed).toBe(true));
+        expect(resetCode).toBe('ECONNRESET');
       } finally {
         client.destroy();
         await carrier.release();

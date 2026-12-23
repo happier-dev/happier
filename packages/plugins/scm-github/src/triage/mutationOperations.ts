@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from './invocation.js';
 import {
   createReviewCommentPublicationSettlementRequestV1,
   parseReviewCommentPublicationPlanV1,
@@ -118,7 +118,7 @@ function taskStateResult(result: Awaited<ReturnType<typeof closeGithubIssue>>): 
 }
 
 /** Native Actions and optional Tasks roles bind these same configured-source handlers. */
-export async function createGithubIssueAction(input: unknown, context: PluginInvocationContext): Promise<TriageTaskWriteResultV1> {
+export async function createGithubIssueAction(input: unknown, context: GithubTriageInvocationContext): Promise<TriageTaskWriteResultV1> {
   const parsed = TriageSourceCredentialInputsV1.create.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
@@ -137,7 +137,7 @@ export async function createGithubIssueAction(input: unknown, context: PluginInv
   return createGithubIssue({ route, fields: request.fields }, { client: opened.client, now: Date.now, signal: context.signal });
 }
 
-export async function editGithubIssueAction(input: unknown, context: PluginInvocationContext): Promise<TriageTaskWriteResultV1> {
+export async function editGithubIssueAction(input: unknown, context: GithubTriageInvocationContext): Promise<TriageTaskWriteResultV1> {
   const parsed = TriageSourceCredentialInputsV1.edit.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
@@ -149,7 +149,7 @@ export async function editGithubIssueAction(input: unknown, context: PluginInvoc
     { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-export async function transitionGithubIssueAction(input: unknown, context: PluginInvocationContext): Promise<TriageTaskWriteResultV1> {
+export async function transitionGithubIssueAction(input: unknown, context: GithubTriageInvocationContext): Promise<TriageTaskWriteResultV1> {
   const parsed = TriageSourceCredentialInputsV1.transition.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
@@ -182,7 +182,7 @@ function publicationPlanTargetsRequest(
 async function claimPublicationPlan(
   plan: ReviewCommentPublicationPlanV1,
   signal: AbortSignal,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ) {
   const claim = await context.services.actions.execute(
     'reviews.comments.claimPublicationDispatch',
@@ -197,7 +197,7 @@ async function settlePublicationPlan(
   claim: ReviewCommentClaimPublicationDispatchResponseV1,
   result: ReviewCommentPublicationResultV1,
   signal: AbortSignal,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<void> {
   await context.services.actions.execute(
     'reviews.comments.claimPublicationDispatch',
@@ -257,12 +257,12 @@ function namedReviewers(
  * also compared against the fresh read: a head that moved refuses with the
  * currently observed entity and ZERO writes.
  */
-export async function mergeGithubPullRequestAction(input: unknown, context: PluginInvocationContext) {
+export async function mergeGithubPullRequestAction(input: unknown, context: GithubTriageInvocationContext) {
   return withGithubOperationOutcomeV1(await runMergeGithubPullRequestAction(input, context));
 }
 async function runMergeGithubPullRequestAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestMergeResultV1> {
   const parsed = GithubPullRequestMergeInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -297,11 +297,11 @@ async function runMergeGithubPullRequestAction(
   }, { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-export async function enqueueGithubPullRequestAction(input: unknown, context: PluginInvocationContext) {
+export async function enqueueGithubPullRequestAction(input: unknown, context: GithubTriageInvocationContext) {
   return withGithubOperationOutcomeV1(await runEnqueueGithubPullRequestAction(input, context));
 }
 async function runEnqueueGithubPullRequestAction(
-  input: unknown, context: PluginInvocationContext,
+  input: unknown, context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestNativeMergeResultV1> {
   const parsed = GithubPullRequestEnqueueInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -313,11 +313,11 @@ async function runEnqueueGithubPullRequestAction(
   { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-export async function dequeueGithubPullRequestAction(input: unknown, context: PluginInvocationContext) {
+export async function dequeueGithubPullRequestAction(input: unknown, context: GithubTriageInvocationContext) {
   return withGithubOperationOutcomeV1(await runDequeueGithubPullRequestAction(input, context));
 }
 async function runDequeueGithubPullRequestAction(
-  input: unknown, context: PluginInvocationContext,
+  input: unknown, context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestNativeMergeResultV1> {
   const parsed = GithubPullRequestDequeueInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -328,11 +328,11 @@ async function runDequeueGithubPullRequestAction(
     { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-export async function setGithubPullRequestAutoMergeAction(input: unknown, context: PluginInvocationContext) {
+export async function setGithubPullRequestAutoMergeAction(input: unknown, context: GithubTriageInvocationContext) {
   return withGithubOperationOutcomeV1(await runSetGithubPullRequestAutoMergeAction(input, context));
 }
 async function runSetGithubPullRequestAutoMergeAction(
-  input: unknown, context: PluginInvocationContext,
+  input: unknown, context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestNativeMergeResultV1> {
   const parsed = GithubPullRequestAutoMergeSetInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -348,7 +348,7 @@ async function runSetGithubPullRequestAutoMergeAction(
 /** Publishes one canonical multi-comment plan through GitHub's single review endpoint. */
 export async function publishGithubPullRequestReviewAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ) {
   const parsed = GithubPullRequestReviewPublicationInputV1Schema.safeParse(input);
   if (!parsed.success) {
@@ -414,7 +414,7 @@ async function parsePublicationPlanOrReject(value: unknown): Promise<ReviewComme
 /** Publishes one pinned canonical proposal as a standalone review comment. */
 export async function createGithubPullRequestReviewCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ) {
   const parsed = GithubPullRequestReviewCommentCreateInputV1Schema.safeParse(input);
   if (!parsed.success) return Object.freeze({ kind: 'rejected' as const, reason: 'invalid_input' as const, failure: INVALID_INPUT_FAILURE });
@@ -445,7 +445,7 @@ export async function createGithubPullRequestReviewCommentAction(
 /** Publishes one canonical proposal as a reply to one exact GraphQL review thread. */
 export async function replyToGithubPullRequestThreadAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ) {
   const parsed = GithubPullRequestThreadReplyInputV1Schema.safeParse(input);
   if (!parsed.success) return Object.freeze({ kind: 'rejected' as const, reason: 'invalid_input' as const, failure: INVALID_INPUT_FAILURE });
@@ -480,7 +480,7 @@ export async function replyToGithubPullRequestThreadAction(
 /** Publishes one canonical proposal into one exact issue conversation. */
 export async function createGithubIssueCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ) {
   const parsed = GithubIssueCommentInputV1Schema.safeParse(input);
   if (!parsed.success) return Object.freeze({ kind: 'rejected' as const, reason: 'invalid_input' as const, failure: INVALID_INPUT_FAILURE });
@@ -508,7 +508,7 @@ export async function createGithubIssueCommentAction(
 }
 
 /** Replaces only the requested PR title and/or description. */
-export async function editGithubPullRequestAction(input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestStateResultV1> {
+export async function editGithubPullRequestAction(input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubPullRequestEditInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
@@ -520,7 +520,7 @@ export async function editGithubPullRequestAction(input: unknown, context: Plugi
   } }, { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-export async function changeGithubPullRequestBaseAction(input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestStateResultV1> {
+export async function changeGithubPullRequestBaseAction(input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubPullRequestChangeBaseInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
@@ -530,7 +530,7 @@ export async function changeGithubPullRequestBaseAction(input: unknown, context:
     { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-export async function convertGithubPullRequestToDraftAction(input: unknown, context: PluginInvocationContext): Promise<GithubPullRequestStateResultV1> {
+export async function convertGithubPullRequestToDraftAction(input: unknown, context: GithubTriageInvocationContext): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubPullRequestConvertToDraftInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
   const request = parsed.data;
@@ -543,7 +543,7 @@ export async function convertGithubPullRequestToDraftAction(input: unknown, cont
 /** Closes one open pull request, leaving its branch and commits untouched. */
 export async function closeGithubPullRequestAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubPullRequestCloseInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -566,7 +566,7 @@ export async function closeGithubPullRequestAction(
 /** Reopens one closed, unmerged pull request. */
 export async function reopenGithubPullRequestAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubPullRequestReopenInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -594,12 +594,12 @@ export async function reopenGithubPullRequestAction(
  * observed entity and ZERO writes. The write's effect IS a notification fan-out,
  * and against a stale head it summons reviewers to code the user never saw.
  */
-export async function markGithubPullRequestReadyAction(input: unknown, context: PluginInvocationContext) {
+export async function markGithubPullRequestReadyAction(input: unknown, context: GithubTriageInvocationContext) {
   return withGithubOperationOutcomeV1(await runMarkGithubPullRequestReadyAction(input, context));
 }
 async function runMarkGithubPullRequestReadyAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestMarkReadyResultV1> {
   const parsed = GithubPullRequestMarkReadyInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -630,7 +630,7 @@ async function runMarkGithubPullRequestReadyAction(
  */
 export async function updateGithubPullRequestBranchAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestUpdateBranchResultV1> {
   const parsed = GithubPullRequestUpdateBranchInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -662,7 +662,7 @@ export async function updateGithubPullRequestBranchAction(
  */
 export async function addGithubPullRequestReviewersAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestReviewersResultV1> {
   const parsed = GithubPullRequestAddReviewersInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -695,7 +695,7 @@ export async function addGithubPullRequestReviewersAction(
  */
 export async function removeGithubPullRequestReviewersAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestReviewersResultV1> {
   const parsed = GithubPullRequestRemoveReviewersInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -732,7 +732,7 @@ export async function removeGithubPullRequestReviewersAction(
  */
 export async function setGithubPullRequestThreadResolutionAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestThreadResolutionResultV1> {
   const parsed = GithubPullRequestThreadResolutionInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -759,7 +759,7 @@ export async function setGithubPullRequestThreadResolutionAction(
 /** Posts one new conversation comment on this issue or pull request. */
 export async function createGithubCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubCommentCreateResultV1> {
   const parsed = GithubCommentCreateInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -778,7 +778,7 @@ export async function createGithubCommentAction(
 /** Edits one existing comment body on this entry; GitHub decides who may. */
 export async function editGithubCommentAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubCommentEditResultV1> {
   const parsed = GithubCommentEditInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -825,7 +825,7 @@ export async function editGithubCommentAction(
  */
 export async function closeGithubIssueAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubIssueCloseInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -849,7 +849,7 @@ export async function closeGithubIssueAction(
 /** Reopens one closed issue. GitHub owns the `reopened` reason itself. */
 export async function reopenGithubIssueAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubPullRequestStateResultV1> {
   const parsed = GithubIssueReopenInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -879,7 +879,7 @@ export async function reopenGithubIssueAction(
  */
 export async function addGithubIssueAssigneesAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubIssueDeltaResultV1> {
   const parsed = GithubIssueAssigneeAddInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -902,7 +902,7 @@ export async function addGithubIssueAssigneesAction(
 
 export async function removeGithubIssueAssigneesAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubIssueDeltaResultV1> {
   const parsed = GithubIssueAssigneeRemoveInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -925,7 +925,7 @@ export async function removeGithubIssueAssigneesAction(
 
 export async function addGithubIssueLabelsAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubIssueDeltaResultV1> {
   const parsed = GithubIssueLabelAddInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
@@ -953,7 +953,7 @@ export async function addGithubIssueLabelsAction(
  */
 export async function removeGithubIssueLabelAction(
   input: unknown,
-  context: PluginInvocationContext,
+  context: GithubTriageInvocationContext,
 ): Promise<GithubIssueDeltaResultV1> {
   const parsed = GithubIssueLabelRemoveInputV1Schema.safeParse(input);
   if (!parsed.success) return failed(INVALID_INPUT_FAILURE);

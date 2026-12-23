@@ -146,6 +146,7 @@ export async function startDatabaseWorkbenchAgent(
  */
 export async function startDatabaseWorkbenchFixture(params: Readonly<{
   testDir: string;
+  daemonAuthentication?: Parameters<typeof import('./teamSetupF').startTeamSetupFFixture>[0]['daemonAuthentication'];
   postgresTls?: NonNullable<Parameters<typeof startDatabaseWorkbenchPostgres>[0]>['tls'];
   completeTerminalConnect?: Parameters<typeof import('./daemon/projectDaemon').startProjectDaemonFixture>[0]['completeTerminalConnect'];
   serverEnv?: EnvOverrides;
@@ -163,6 +164,7 @@ export async function startDatabaseWorkbenchFixture(params: Readonly<{
   const postgres = await startDatabaseWorkbenchPostgres({ tls: params.postgresTls });
   try {
     const composition = await startTeamSetupFFixture({ testDir: join(params.testDir, 'composition'),
+      daemonAuthentication: params.daemonAuthentication,
       completeTerminalConnect: params.completeTerminalConnect,
       dbProvider: 'postgres', observeActionRequests: true,
       guestReachableHome: params.guestReachableHome,
@@ -189,6 +191,8 @@ export async function startDatabaseWorkbenchFixture(params: Readonly<{
 export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
   testDir: string;
   postgresTls?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['postgresTls'];
+  accountEncryptionMode?: 'plain';
+  daemonAuthentication?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['daemonAuthentication'];
   workspaceDir?: string;
   prepareWorkspace?: (workspaceDir: string) => Promise<string | undefined>;
   workbenchModuleImportJournal?: string;
@@ -203,7 +207,7 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
 }>) {
   const fixture = await startDatabaseWorkbenchFixture(params);
   try {
-    const owner = await fixture.createAccount('insights-owner');
+    const owner = await fixture.createAccount('insights-owner', { encryptionMode: params.accountEncryptionMode });
     await fixture.claimHomeOwner(owner);
     const [{ ensureManagedJavaScriptRuntimeCommand }, { MANAGED_TOOLS_ROOT_ENV_KEY }] = await Promise.all([
       import('../../../cli-common/src/agents/managedJavaScriptRuntime'),

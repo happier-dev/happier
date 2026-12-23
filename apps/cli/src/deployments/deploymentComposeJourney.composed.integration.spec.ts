@@ -124,9 +124,8 @@ import { createOwnServerDockerBoundary, type OwnServerDockerInvocation } from '@
 import { createLocalServiceLauncherFeed } from '@/daemon/local/services/launch/feed';
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicePreviewRegistry } from '@/daemon/local/services/preview/registry';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 if (process.env.HAPPIER_RUN_DBW_TELEMETRY_F14 === '1') {
@@ -1356,7 +1355,13 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                             await daemon.reconnectMachineTransport();
                         }
                     } else {
-                        expect(await cancel(first.revision)).toMatchObject({ ok: true,
+                        const active = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                            ...address, deploymentId: first.id,
+                        }));
+                        expect(active).toMatchObject({ ok: true, cancellable: true,
+                            deployment: { id: first.id, state: 'running', revision: first.revision } });
+                        if (!active.ok) throw new Error(active.error);
+                        expect(await cancel(active.deployment.revision)).toMatchObject({ ok: true,
                             result: { ok: true, deploymentId: first.id } });
                         expect(await cancel(first.revision)).toMatchObject({ ok: true,
                             result: { ok: true, deploymentId: first.id } });
@@ -1397,6 +1402,37 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             };
             if (sourceKind === 'stored-pulling') {
                 await stopDuring(approval, ['image', 'pull'], held => docker.holdPullReply(held ? image.registryReference : undefined));
+                const nextApproval = await requestDeploymentReview();
+                await docker.holdActivationReply(true);
+                const { deploying, reportEarlySettlement } = deployBeforeHold(nextApproval);
+                try {
+                    await docker.waitForActivationReplyHeld().catch(reportEarlySettlement);
+                    const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                    const page = DeploymentReceiptListResultV1Schema.parse(await invoke('deployments.receipts.list', address));
+                    if (!page.ok) throw new Error(page.error);
+                    const committing = page.items.find(row => row.state === 'running');
+                    if (!committing) throw new Error('Expected the rollout receipt for the active Compose child');
+                    const active = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                        ...address, deploymentId: committing.id,
+                    }));
+                    if (!active.ok) throw new Error(active.error);
+                    expect(await requestCancel({
+                        ...address, deploymentId: committing.id, expectedReceiptRevision: active.deployment.revision,
+                    })).toMatchObject({ ok: false, errorCode: 'deployment_cancel_too_late' });
+                    expect(active).toMatchObject({ cancellable: false,
+                        deployment: { id: committing.id, state: 'running', revision: committing.revision } });
+                    for (const projection of ['previewHead', 'previewStatus'] as const) {
+                        const preview = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                            ...address, deploymentId: committing.id, projection,
+                        }));
+                        expect(preview).toMatchObject({ ok: true, deployment: { id: committing.id, revision: committing.revision } });
+                        expect(preview).not.toHaveProperty('cancellable');
+                    }
+                } finally {
+                    await docker.holdActivationReply(false);
+                    await deploying.catch(() => undefined);
+                }
+                expect(await deploying).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded' } });
             }
             if (isRailpack) {
                 const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });
@@ -2264,8 +2300,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             git('config', 'user.name', 'S0 Deployment Fixture');
             git('config', 'user.email', 's0-deployment@example.test');
             git('remote', 'add', 'origin', 'https://github.com/s0/app.git');
-            const sourceCompose = (images: typeof s0ImagesA) => JSON.stringify({ services: {
-                web: { image: images[0].registryReference, environment: { S0_SECRET: '${S0_SECRET:?}', PORT: '${PORT:?}' } },
+            const sourceCompose = (images: typeof s0ImagesA, useDomain = false) => JSON.stringify({ services: {
+                web: { image: images[0].registryReference, environment: { S0_SECRET: '${S0_SECRET:?}', PORT: '${PORT:?}',
+                    ...(useDomain ? { S0_DOMAIN_URL: '${S0_DOMAIN_URL:?}' } : {}) } },
                 db: { image: images[1].registryReference },
             } });
             await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesA));
@@ -2817,7 +2854,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             } finally { publicationSpy.mockRestore(); }
             // P40/P41: restore/deploy B → rollback retained A; never rewrite A.
             const s0ImagesB: typeof s0ImagesA = [await s0Docker.registerImage('web', 'B', webImageData), s0ImagesA[1]];
-            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB));
+            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB, true));
             git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'B');
             const commitB = git('rev-parse', 'HEAD');
             const readEnvironment = async () => {
@@ -2856,25 +2893,27 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!domainArtifact || typeof domainArtifact.body !== 'string') throw new Error('Journey Domain content is unavailable');
             // Consume the same Domain URL owner as deploymentLiveAddress.
             const liveUrl = readDeploymentDomainServingUrlV1(JSON.parse(domainArtifact.body));
-            expect(liveUrl).toBeTruthy();
-            const beforeB = await readEnvironment();
-            const candidateB = DeploymentContentV1Schema.parse({ ...candidateA,
-                images: s0ImagesB,
-                sourceIntent: { ...candidateA.sourceIntent, sha: commitB } });
+            if (!liveUrl) throw new Error('Journey Domain has no serving URL');
+            const beforeDomainBinding = await readEnvironment();
+            const domainBinding = await invoke('deployments.bindings.set', { serverId: home.serverId,
+                environmentId: environment.environmentId, expectedRevision: beforeDomainBinding.environment.revision,
+                set: [{ purpose: 'variable', name: 'S0_DOMAIN_URL', phase: 'runtime',
+                    source: { kind: 'deploymentFact', fact: 'domainUrl', domainId: journeyDomainId } }], remove: [] });
+            expect(domainBinding.ok, domainBinding.ok ? undefined : domainBinding.errorCode).toBe(true);
             const deployedB = await invoke('deployments.deploy', { serverId: home.serverId,
-                environmentId: environment.environmentId, expectedRevision: beforeB.environment.revision,
-                targetLinkId: target.targetLinkId, expectedTargetLinkRevision: beforeB.target.revision,
-                requestKey: 's0-deploy-b', ...await prepareContent(candidateB, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1) });
+                environmentId: environment.environmentId, targetLinkId: target.targetLinkId,
+                requestKey: 's0-deploy-b', sha: commitB });
             expect(deployedB.ok).toBe(true);
             if (!deployedB.ok) throw new Error(`Deployment B refused: ${deployedB.errorCode}`);
             const receiptB = DeploymentReceiptResultV1Schema.parse(deployedB.result);
             expect(receiptB).toMatchObject({ ok: true, state: 'succeeded' });
-            // Soft so the uninterrupted journey also reaches the native-failure
-            // leg when the successful Action still omits its serving address.
-            expect.soft(JSON.stringify(deployedB.result), 'Serving Action delivers the Domain live URL').toContain(liveUrl);
             if (!receiptB.ok) throw new Error(`Deployment B admission refused: ${receiptB.error}`);
-            expect((await readReceipt(receiptB.deploymentId)).content.sourceIntent).toMatchObject({ sha: commitB });
-            const p42Unattended = await observeP42Runtime(await readReceipt(receiptB.deploymentId));
+            const deployedReceiptB = await readReceipt(receiptB.deploymentId);
+            expect(deployedReceiptB.content.sourceIntent).toMatchObject({ sha: commitB });
+            const facts = 'domainUrlFacts' in deployedReceiptB.content ? deployedReceiptB.content.domainUrlFacts : undefined;
+            expect(facts?.domains.find(domain => domain.domainId === journeyDomainId)?.url).toBe(liveUrl);
+            expect((await s0Docker.readRuntimeEnvironment('web')).S0_DOMAIN_URL).toBe(liveUrl);
+            const p42Unattended = await observeP42Runtime(deployedReceiptB);
             expect(await readReceipt(receiptA.deploymentId)).toEqual(immutableA);
 
             // K1: enter through the same signed Action and real approval path
@@ -3387,7 +3426,14 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             expect(await invoke('deployments.domains.verify', { ...domainAddress,
                 expectedRevision: beforeVerify.revision, expectedDomainRevision: beforeVerify.domain.revision,
                 requestKey: randomUUID() })).toMatchObject({ ok: true, result: { ok: true } });
+            const afterVerify = await readCoverageDomain();
+            expect(await invoke('deployments.domains.verify', { ...domainAddress,
+                expectedRevision: afterVerify.revision, expectedDomainRevision: afterVerify.domain.revision,
+                requestKey: randomUUID(), projection: 'certificateRenewal' })).toMatchObject({ ok: true, result: {
+                    ok: true, certificateRenewal: { kind: expect.stringMatching(/^(unknown|observed)$/u) },
+                } });
             const beforeRemove = await readCoverageDomain();
+            expect(beforeRemove.domain.revision).toBe(afterVerify.domain.revision);
             expect(await invoke('deployments.domains.remove', { ...domainAddress,
                 expectedRevision: beforeRemove.revision, expectedDomainRevision: beforeRemove.domain.revision,
                 requestKey: randomUUID() })).toMatchObject({ ok: true, result: { ok: true } });

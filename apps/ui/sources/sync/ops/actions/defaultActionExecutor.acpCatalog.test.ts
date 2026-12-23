@@ -68,6 +68,38 @@ describe('captured UI ACP Agent Actions', () => {
         expect(posts).toBe(0);
         expect(content).toMatchObject({ t: 'plain', v: { definitions: [expect.objectContaining({ title: 'Other writer title' })] } });
     });
+    it('reads the Agent inventory preferences and catalog in one wave', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://acp-action-one-wave.test', scope: 'tab' });
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        let settingsReadsInFlight = 0;
+        let catalogOverlappedSettings = false;
+        const catalogAsked = Promise.withResolvers<void>();
+        setRuntimeFetch(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') {
+                settingsReadsInFlight += 1;
+                // Serial reads never ask for the catalog here, so the fixture lets them finish and fail the assertion.
+                await Promise.race([catalogAsked.promise, new Promise(resolve => setTimeout(resolve, 1_000))]);
+                settingsReadsInFlight -= 1;
+                return Response.json({ version: 7, content: { t: 'plain', v: {} } });
+            }
+            if (path === '/v1/artifacts') return Response.json([]);
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
+                catalogOverlappedSettings ||= settingsReadsInFlight > 0;
+                catalogAsked.resolve();
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+            }
+            return new Response(null, { status: 404 });
+        });
+        expect(await createDefaultActionExecutor().execute('agents.backends.list', { includeDisabled: false },
+            { serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } })).toMatchObject({ ok: true });
+        expect(catalogOverlappedSettings).toBe(true);
+    });
     it('lists, upserts and deletes only destination rows on the invoked Home, retaining Account preferences', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://acp-action-home.test', scope: 'tab' });
         await upsertAndActivateServer({ serverUrl: 'https://focused-acp-action-home.test', scope: 'tab' });

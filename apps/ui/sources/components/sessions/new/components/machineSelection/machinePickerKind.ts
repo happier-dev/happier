@@ -49,7 +49,8 @@ export function readMachinePickerMachineKinds(
   shared: boolean,
   managed: ManagedMachineV1 | undefined,
 ): readonly MachinePickerKind[] {
-  const made = managed
+  // A managed Machine from a private preset has no launch facts here.
+  const made = managed?.launch
     ? (classifyManagedProvisionerKind(managed.launch.provider) ??
       (managed.enrollmentIdentity?.role === 'sandbox' ? 'sandbox' : null))
     : null;

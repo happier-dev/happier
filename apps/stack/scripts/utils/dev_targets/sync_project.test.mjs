@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -336,6 +337,10 @@ test('project reconciliation removes orphan writers by identifier before resumin
     beta: { protocol: 'ssh', host: target.ssh, path: target.repoDir, connected: true, scanned: true },
     paused: false, status: 'watching', successfulCycles: 1 });
   const sessions = [session('sync_orphan', 'proj_old'), session('sync_current', 'proj_current'),
+    // Older executors used the unprefixed session name when running from alpha.
+    { ...session('sync_legacy', 'proj_legacy'), name: 'happier-mac' },
+    { ...session('sync_different_beta', 'proj_other_beta'), name: 'happier-mac',
+      beta: { protocol: 'ssh', host: target.ssh, path: `${target.repoDir}-standalone` } },
     // Lane brief task3: unrelated sources own distinct replica destinations.
     { ...session('sync_other_repository', 'proj_other', join(root, 'other')),
       beta: { protocol: 'ssh', host: target.ssh, path: `${target.repoDir}-other` } }];
@@ -349,12 +354,13 @@ test('project reconciliation removes orphan writers by identifier before resumin
       sessions.splice(i, 1);
     }
     if (args[0] === 'project' && ['resume', 'start'].includes(args[1])) {
-      assert.equal(sessions.filter(s => s.alpha.path === sourceDir).length, 1, 'an orphan cannot survive project activation');
+      assert.deepEqual(sessions.filter(s => s.beta.path === target.repoDir).map(s => s.identifier),
+        ['sync_current'], 'only the canonical writer survives project activation');
     }
     return { code: 0 };
   };
   await ensureDevTargetSyncProject(input, { runProcess });
-  assert.deepEqual(sessions.map(s => s.identifier), ['sync_current', 'sync_other_repository']);
+  assert.deepEqual(sessions.map(s => s.identifier), ['sync_current', 'sync_different_beta', 'sync_other_repository']);
   // A failed termination must preserve the old project and lock; otherwise the
   // next start rotates the lock while its old writers remain alive.
   const before = await readFile(runtime.projectFile, 'utf8');

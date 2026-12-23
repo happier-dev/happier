@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
 
@@ -8,7 +9,7 @@ afterEach(async () => { await standardCleanup(); for (const dispose of disposers
 
 describe('mounted Workflow conversation Action', () => {
     it('shares UI/agent admission, checks the current draft, and retires without storing another draft', async () => {
-        const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-action.test', accountId: 'account-a' }], route: () => undefined });
+        const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-action.test', accountId: 'account-a' }], route: request => createEmptyActionAutomationIndexHttpResponse(request.path) });
         disposers.push(() => boundary.dispose());
         const [{ registerMountedWorkflowDraftOwner }, { createWorkflowEditorDraft }] = await Promise.all([
             import('./workflowAuthoringAction'), import('@/sync/domains/workflows/workflowEditorDraft'),
@@ -61,7 +62,7 @@ describe('mounted Workflow conversation Action', () => {
         const boundary = await serveActionHomes({ homes: [
             { key: 'owner', serverUrl: 'https://workflow-owner.test', accountId: 'account-a' },
             { key: 'other', serverUrl: 'https://workflow-other.test', accountId: 'account-b' },
-        ], route: () => undefined });
+        ], route: request => createEmptyActionAutomationIndexHttpResponse(request.path) });
         disposers.push(() => boundary.dispose());
         const [{ registerMountedWorkflowDraftOwner }, { createWorkflowEditorDraft }] = await Promise.all([
             import('./workflowAuthoringAction'), import('@/sync/domains/workflows/workflowEditorDraft'),

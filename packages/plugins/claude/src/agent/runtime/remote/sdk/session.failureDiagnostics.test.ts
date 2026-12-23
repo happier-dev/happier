@@ -4,6 +4,7 @@ import { assertAgentExecutionRunConversationContract } from '../../../../../../.
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+    createDetachedClaudeExec,
     createEventsFixture,
     createPluginContextFixture,
     createSdkExecFixture,
@@ -12,40 +13,6 @@ import {
 import { createClaudeAgentSdkTurnOperations } from './session.js';
 import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 import type { AgentExecutionRunEvent, AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
-
-function createDetachedClaudeExec(
-    sdk: ReturnType<typeof createSdkExecFixture>,
-    observeWrite?: (value: unknown) => void | Promise<void>,
-    help = '--effort <level>',
-): ExecService {
-    // Genuine capsule boundary: only native process/system-tool ports are faked, not the opener or event codecs.
-    return {
-        readEnvironment: () => ({}),
-        systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
-        run: async () => ({ termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-            stdout: new TextEncoder().encode(help), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }),
-        clients: { spawn: async () => {
-            const handle = await sdk.service.spawnClient({ launch: { kind: 'agent-cli', agentId: 'claude' },
-                transport: { kind: 'stdio', framing: { kind: 'strict-lf-json' } }, protocol: { kind: 'json-stream' } });
-            const wait = async () => {
-                const result = await handle.process.exit;
-                return { termination: { observed: { kind: 'exit' as const, exitCode: result.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
-                    stdout: new TextEncoder().encode(result.stdout), stderr: new TextEncoder().encode(result.stderr), stdoutTruncated: false, stderrTruncated: false };
-            };
-            return { client: { async write(value) {
-                    await handle.client.writeRecord(value);
-                    await observeWrite?.(value);
-                },
-                subscribe(listener) { return { dispose: handle.client.subscribe(listener) }; }, dispose: () => handle.dispose() },
-                process: { write: data => handle.process.writeStdin(data), closeStdin: async () => {}, async waitForExit() { return (await this.wait()).termination; },
-                wait,
-                    onOutput: () => ({ dispose() {} }), dispose: () => handle.dispose() }, wait, dispose: () => handle.dispose(),
-            } satisfies PluginProtocolClientHandle<'jsonStream'>;
-        } },
-    } as unknown as ExecService;
-}
 
 describe('Claude SDK turn failure diagnostics', () => {
     it.each([
@@ -53,6 +20,12 @@ describe('Claude SDK turn failure diagnostics', () => {
             label: 'a structured HTTP 401 retry',
             message: { type: 'system', subtype: 'api_retry', error: 'authentication_failed',
                 error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 },
+            cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
+        },
+        {
+            label: 'the native authentication type on an HTTP 401',
+            message: { type: 'assistant', error: 'authentication_failed', api_error_type: 'authentication_error',
+                api_error_status: 401, message: { role: 'assistant', content: [{ type: 'text', text: 'Invalid key' }] } },
             cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
         },
         {
@@ -103,6 +76,59 @@ describe('Claude SDK turn failure diagnostics', () => {
             ]));
             expect(transcript).toEqual([]);
         } finally { await native.dispose(); }
+    });
+
+    it.each([
+        { ending: 'assistant', providerErrorCode: 'no_providers_available', httpStatus: 403 },
+        { ending: 'result', providerErrorCode: 'no_providers_available', httpStatus: 403 },
+        { ending: 'assistant', providerErrorCode: 'not_found_error', httpStatus: 404 },
+        { ending: 'result', providerErrorCode: 'not_found_error', httpStatus: 404 },
+    ])('preserves structured $providerErrorCode carried by the native $ending', async ({ ending, providerErrorCode, httpStatus }) => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'vercel-diagnostics', permissionMode: 'default',
+            initialModelId: 'claude-haiku-4-5', providerModel: { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
+            publishTranscriptMessages: true,
+        });
+        const issues: unknown[] = [];
+        const transcriptMessages: unknown[] = [];
+        const unsubscribe = operations.subscribeProviderEvents(event => {
+            if (event.kind === 'turn-failed') issues.push(event.issue);
+            if (event.kind === 'transcript-agent-message-committed') transcriptMessages.push(event.body);
+        });
+        const sessionId = 'a4d429e6-cfda-4a80-aa12-d68028f27817';
+        const providerText = 'API Error: ' + httpStatus + ' fixture-private-provider-detail';
+        const gatewayRefusal = { api_error_type: providerErrorCode, api_error_status: httpStatus, session_id: sessionId };
+        try {
+            operations.beginProviderTurn('vercel-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            await exec.emit({ type: 'system', subtype: 'init', session_id: sessionId });
+            // Claude Code 2.1.353 provides the vendor type independently from its wrapper error.
+            if (ending === 'assistant') {
+                await exec.emit({
+                    ...gatewayRefusal, type: 'assistant', error: 'authentication_failed', is_api_error_message: true,
+                    parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: providerText }] },
+                });
+            }
+            await exec.emit({
+                ...gatewayRefusal, type: 'result', subtype: 'success', is_error: true, result: providerText,
+            });
+            await completion;
+
+            expect(issues).toEqual([expect.objectContaining({
+                code: 'claude_' + providerErrorCode,
+                source: 'agent_session_error',
+                failureCause: {
+                    phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode,
+                },
+            })]);
+            expect(JSON.stringify({ issues, transcriptMessages })).not.toContain('fixture-private-provider-detail');
+        } finally {
+            unsubscribe();
+            await operations.disposeProviderSession();
+        }
     });
 
     it.each(['assistant', 'result'] as const)('carries the recorded Claude SDK allowance into a terminal %s failure', async terminal => {

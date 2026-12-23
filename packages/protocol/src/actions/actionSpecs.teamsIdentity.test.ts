@@ -34,7 +34,7 @@ describe('Team identity Action contracts', () => {
       expect(spec.requiredAuthority).toBe(automation.has(id) ? 'account_automation' : 'present_user');
       expect(spec.surfaces.agent, id).toBe(true);
       expect(spec.surfaces.mcp, id).toBe(true);
-      expect(spec.surfaces.api, id).toBe(automation.has(id));
+      expect(spec.surfaces.api, id).toBe(true);
     }
   });
 
@@ -93,7 +93,7 @@ describe('Team identity Action contracts', () => {
     const remove = getActionSpec('teams.identity.connections.remove');
     expect(remove.safety).toBe('danger');
     expect(remove.requiredAuthority).toBe('present_user');
-    expect(remove.surfaces).toMatchObject({ agent: true, mcp: true, api: false });
+    expect(remove.surfaces).toMatchObject({ agent: true, mcp: true, api: true });
     expect(remove.surfaces.cli).toBe(true);
     expect(remove.approval).toMatchObject({ result: 'required' });
 

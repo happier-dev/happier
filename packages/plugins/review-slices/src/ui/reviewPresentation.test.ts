@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { PluginUiReviewContextV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { PluginDeclarativeDocumentV1Schema } from '@happier-dev/protocol/plugins/contributions/ui';
+import { normalizePluginDeclarativeDocumentV1, PluginDeclarativeDocumentV1Schema } from '@happier-dev/protocol/plugins/contributions/ui';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { CLAWPATCH_PLUGIN } from '../manifest.js';
+import { reviewPresentationResource } from './reviewPresentation.js';
 
 describe('clawpatch contributed presentation', () => {
   it('renders the opened namespaced finding through its ordinary registered Resource', async () => {
@@ -20,6 +22,21 @@ describe('clawpatch contributed presentation', () => {
       expect(JSON.stringify(document)).toContain('Sign out, then reload the workspace.');
       expect(JSON.stringify(document)).toContain('Preserve the signed-out result.');
       expect(JSON.stringify(document)).toContain('auth');
+
+      const mounted = normalizePluginDeclarativeDocumentV1({
+        pluginId: CLAWPATCH_PLUGIN.manifest.id, occurrenceId: 'finding-occurrence', actions: [], document,
+        resourceContentTypes: { declaredContentType: reviewPresentationResource.contentType,
+          returnedContentType: reviewPresentationResource.contentType },
+      });
+      const copy = mounted.nodes.find(node => node.kind === 'action' && 'hostAction' in node);
+      if (!copy || !('hostAction' in copy) || !copy.hostAction) throw new Error('Opened finding offers no slice ID copy Action');
+      const clipboard: string[] = [];
+      const executor = createActionExecutor({
+        clipboardWrite: async ({ text }) => { clipboard.push(text); return { status: 'copied' }; },
+      } as ActionExecutorDeps);
+      expect(await executor.execute(copy.hostAction, copy.input, { surface: 'ui', authority: 'present_user' }))
+        .toEqual({ ok: true, result: { status: 'copied' } });
+      expect(clipboard).toEqual(['auth']);
     } finally { await plugin.dispose(); }
   });
 

@@ -1,6 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
 
@@ -66,6 +68,16 @@ export function useSideChatTitleRowClaims(enabled: boolean): Readonly<{ claim: (
 }
 
 /**
+ * The free space between a phone title row's last control (the touch header control's square) and the launcher's
+ * square that lets each reach a whole touch target without taking the other's (Settings search measured 40 px wide,
+ * its trailing side under the launcher's target, VOICE-VISUAL 12-19). The row's own gap counts toward it.
+ */
+function titleRowLauncherGapPx(): number {
+    const target = resolveHappierMinimumInteractiveTargetSize(Platform.OS);
+    return (target - HAPPIER_PAGE_METRICS.controlHeightPx) / 2 + (target - HAPPIER_ICON_BUTTON_SIZE) / 2;
+}
+
+/**
  * A self-titled page header's last trailing control: the launcher itself, a gap after the controls before it, while
  * this row holds it; nothing while another row of the focused page holds it; otherwise the room the floating launcher takes (`spacerWidthPx`).
  */
@@ -82,6 +94,8 @@ export function SideChatTitleRowLauncherSlot(props: Readonly<{ testID?: string; 
     if (focused && inFlow !== null && inFlow.claimant !== null && !holds) return null;
     return React.createElement(View, {
         testID: props.testID,
-        style: holds ? { flexDirection: 'row', alignItems: 'center', marginLeft: theme.space.s2 } : { width: props.spacerWidthPx },
+        style: holds
+            ? { flexDirection: 'row', alignItems: 'center', marginLeft: Math.max(theme.space.s2, titleRowLauncherGapPx() - theme.space.s8) }
+            : { width: props.spacerWidthPx },
     }, holds ? inFlow.launcher : null);
 }

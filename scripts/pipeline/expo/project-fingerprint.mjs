@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-fingerprint.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { parseExpoFingerprintFromCommandOutput } from './parse-json-from-command-output.mjs';
@@ -36,6 +37,19 @@ export async function generateProjectFingerprintHash({ uiDir, platform, profile,
     ));
   }
   return createCanonicalFingerprintFromExpoFingerprint(fingerprint, { includeBareNativeDirs: purpose === 'native-comparison' }).hash;
+}
+
+/**
+ * Read the source's native runtime without loading candidate App modules into
+ * release control or inheriting its publishing environment.
+ * @param {string} uiDir
+ * @param {{ historical?: boolean }} [options]
+ */
+export function readMobileStoreRuntimeVersion(uiDir, { historical = false } = {}) {
+  const reader = fileURLToPath(new URL('./read-native-store-runtime.mjs', import.meta.url));
+  return execFileSync(process.execPath, [reader, ...(historical ? ['--historical'] : [])], {
+    cwd: uiDir, env: {}, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
 }
 
 /**
@@ -87,8 +101,8 @@ export async function compareMobileNativeRuntimeRefs({ repositoryRoot, head, bas
       }
       const uiDir = path.join(directory, 'apps/ui');
       await fs.writeFile(path.join(uiDir, 'fingerprint.config.js'), controlNormalization);
-      const manifest = JSON.parse(await fs.readFile(path.join(uiDir, 'package.json'), 'utf8'));
-      sources.set(sha, { uiDir, packageManager, runtimeVersion: manifest.happierExpoRuntimeVersion, fingerprints: new Map() });
+      const runtimeVersion = readMobileStoreRuntimeVersion(uiDir, { historical: sha !== currentSourceSha });
+      sources.set(sha, { uiDir, packageManager, runtimeVersion, fingerprints: new Map() });
     }
     const fingerprint = async (sha, platform) => {
       const source = sources.get(sha);

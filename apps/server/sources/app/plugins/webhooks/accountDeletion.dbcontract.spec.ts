@@ -129,7 +129,7 @@ describe("plugin webhook Account-deletion native database contract", () => {
             await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: sharedEndpointId } }))
                 .resolves.toMatchObject({ accountId, pluginId: "happier.github", releasedAt: null });
 
-            await expect(deleteAccountForErasure({ accountId, now })).resolves.toEqual({ status: "deleted" });
+            await expect(deleteAccountForErasure({ accountId, now })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
             expect(await db.pluginWebhookEndpoint.findUnique({ where: { id: accountEndpointId } })).toBeNull();
             expect(await db.pluginWebhookRoute.findUnique({ where: { id: accountRouteId } })).toBeNull();
@@ -280,7 +280,7 @@ describe("plugin webhook Account-deletion native database contract", () => {
                 data: { id: machineId, accountId, metadata: "fixture" },
             });
 
-            await expect(deleteAccountForErasure({ accountId, now })).resolves.toEqual({ status: "deleted" });
+            await expect(deleteAccountForErasure({ accountId, now })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
             expect(await db.pluginWebhookEndpoint.findUnique({ where: { id: endpointId } })).toBeNull();
             expect(await db.pluginWebhookRoute.findUnique({ where: { id: routeId } })).toBeNull();

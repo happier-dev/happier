@@ -1,20 +1,22 @@
-import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
+import { accessSync, chmodSync, closeSync, constants as fsConstants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch } from 'node:fs';
+import { createConnection, createServer, Socket } from 'node:net';
 import { constants } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
+import { FOCUSED_PREPARATION_NEEDS_BUILD } from './exact_test_start.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
-// Native EOF now owns cancellation, including fallback. Previously loaded
-// producers drain their jobs; new requests reach only this lifetime owner.
-// v3 keys PATH by its resolved tools (see the client); v2 lifetimes drain.
-export const controllerAddress = repo => `/tmp/hstack-coalesce-${process.getuid()}/v3-${digest(realpathSync(repo))}.sock`;
+const canBuild = worker => !worker.connection.focusedPrimaryRepo;
+// A build needs the worker's writer even if it has another warm checkout.
+const buildAdmission = admission => ({ ...admission, focusedSourceRepo: undefined });
+// New requests can reuse an observed pre-test build requirement.
+// Older residents drain their existing requests on their own sockets.
+export const controllerAddress = (repo, { exact = false } = {}) =>
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v18' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -63,9 +65,50 @@ function writeOutput(output, data, { resolve, reject }) {
   }
 }
 
-function createExactPendingQueue(onIdle) {
+async function createExactPendingQueue(onIdle) {
+  const { isAdmissionOverdue, requiresAdmissionDiskWrite } = await import('./command_resources.mjs');
+  const { recordFocusedExactEvent } = await import('../../../../../scripts/testing/lib/exactTreeTelemetry.mjs');
   const calls = new Map();
   const workers = new Map();
+  const placementWatches = new Map();
+  // Only the most recent refusal during this resident's lifetime. A miss
+  // takes the normal primary route and never authorizes skipping preparation.
+  let lastBuild;
+
+  // One directory watch survives atomic config replacement. Let the usual
+  // worker selection serialize offers, including the client's pre-accept refresh.
+  function watchPlacement(call) {
+    const path = call.placement?.path;
+    if (!path || placementWatches.has(path)) return;
+    const failed = error => {
+      placementWatches.get(path)?.close();
+      placementWatches.delete(path);
+      for (const queued of calls.values()) {
+        if (queued.placement?.path === path && !queued.attempt) {
+          finish(queued, { state: 'unavailable', result: { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE', message: error.message } });
+        }
+      }
+    };
+    try {
+      const watcher = watch(dirname(path), (_, file) => {
+        if (file && file !== basename(path)) return;
+        try {
+          const version = exactPlacementVersion(path);
+          for (const queued of calls.values()) {
+            if (queued.placement?.path !== path || queued.placement.version === version || queued.attempt) continue;
+            if (!queued.workers.size) {
+              finish(queued, { state: 'placement-changed' });
+              continue;
+            }
+            dropParkedOffers(queued);
+            for (const worker of queued.workers.keys()) wake(worker);
+          }
+        } catch (error) { failed(error); }
+      });
+      watcher.on('error', failed);
+      placementWatches.set(path, watcher);
+    } catch (error) { failed(error); }
+  }
 
   function retireWorker(worker) {
     if (worker.calls.size || !worker.retired) return;
@@ -92,7 +135,12 @@ function createExactPendingQueue(onIdle) {
   function detach(call) {
     if (call.closed) return;
     call.closed = true;
+    clearTimeout(call.fallback);
     calls.delete(call.id);
+    if (!calls.size) {
+      for (const watcher of placementWatches.values()) watcher.close();
+      placementWatches.clear();
+    }
     dropParkedOffers(call);
     // An in-flight nominee may still retain the head. Settle its custody before dropping.
     if (call.attempt?.capacityHead !== call.capacityHead) dropCapacityHead(call);
@@ -128,10 +176,12 @@ function createExactPendingQueue(onIdle) {
   function unavailable(worker, { code, terminal }) {
     worker.available = false;
     worker.selecting?.capacityEvents?.clear();
-    if (!terminal) return;
-    worker.terminalCause = code ?? 'worker-unavailable';
+    if (terminal) worker.terminalCause = code ?? 'worker-unavailable';
     for (const call of worker.calls) {
-      const result = !call.attempt && allUnavailable(call);
+      // The broker's head leaves with its watch, even if an admitted sibling
+      // still needs the carrier to deliver its own result.
+      if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
+      const result = terminal && !call.attempt && allUnavailable(call);
       if (result) finish(call, { state: 'unavailable', result });
     }
   }
@@ -182,37 +232,41 @@ function createExactPendingQueue(onIdle) {
   }
 
   async function observe(worker) {
+    worker.retired = false;
+    worker.terminalCause = undefined;
+    let stop;
     try {
       const { openDevTargetExactAdmission } = await import('./executor.mjs');
       while (worker.calls.size) {
-        worker.stop = new AbortController();
-        const authorized = worker.stop.signal;
+        stop = new AbortController();
+        worker.stop = stop;
+        const authorized = stop.signal;
+        const current = () => worker.stop === stop && !authorized.aborted;
         try {
           worker.session = openDevTargetExactAdmission({ worker: worker.endpoint, signal: authorized,
-            onCapacity: event => { if (!authorized.aborted) observeCapacity(worker, event); },
-            onUnavailable: event => { if (!authorized.aborted) unavailable(worker, event); },
+            onCapacity: event => { if (current()) observeCapacity(worker, event); },
+            onUnavailable: event => { if (current()) unavailable(worker, event); },
           });
           wake(worker);
           await worker.session.completion;
-          if (!authorized.aborted) unavailable(worker, { terminal: true, code: worker.terminalCause });
+          if (current()) unavailable(worker, { terminal: true, code: worker.terminalCause });
         } catch (error) {
-          if (!authorized.aborted) unavailable(worker, { terminal: true, code: error.code });
-        } finally {
-          for (const call of worker.calls) {
-            if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
-          }
-          worker.session = undefined;
-          worker.available = false;
+          if (current()) unavailable(worker, { terminal: true, code: error.code });
         }
-        // Joining callers reuse a still-retiring stream key. Only the previous
-        // scope's completion lets a new connection open for this worker.
+        // A terminal watch can still carry granted payloads. Its final
+        // settlement has no authority over the next watch or its offers.
+        if (worker.stop !== stop) return;
+        worker.session = undefined;
+        worker.available = false;
         if (!authorized.aborted || worker.terminalCause) break;
       }
     } catch (error) {
       unavailable(worker, { terminal: true, code: error.code });
     } finally {
-      worker.retired = true;
-      retireWorker(worker);
+      if (!stop || worker.stop === stop) {
+        worker.retired = true;
+        retireWorker(worker);
+      }
     }
   }
 
@@ -257,8 +311,17 @@ function createExactPendingQueue(onIdle) {
       if (!call.closed) send(call.socket, { ...event, attemptId: attempt.id });
     };
     try {
-      publish({ state: 'offer', worker: worker.endpoint.name });
-      if (!await attempt.accepted.promise || call.closed) return;
+      if (call.parked) {
+        // The managed unit gave us this admission projection. Wake its normal
+        // submitter for changed placement; only that owner can refresh pins.
+        if (call.placement && exactPlacementVersion(call.placement.path) !== call.placement.version) {
+          finish(call, { state: 'placement-changed' });
+          return;
+        }
+      } else {
+        publish({ state: 'offer', worker: worker.endpoint.name });
+        if (!await attempt.accepted.promise || call.closed) return;
+      }
       attempt.capacityEvents = new Map();
       let result;
       if (session !== worker.session || worker.stop.signal.aborted || worker.terminalCause) {
@@ -274,22 +337,30 @@ function createExactPendingQueue(onIdle) {
           attempt.capacityHead = call.capacityHead ??= { worker, session, watchId, id: `${call.id}:${call.phase}` };
         }
         offered = true;
-        result = await session.attempt({ attemptId: attempt.id, capacityOfferId: attempt.id, admission: call.admission,
+        result = await session.attempt({ attemptId: attempt.id, capacityOfferId: attempt.id,
+          admission: worker.endpoint.name === call.primary
+            ? { ...call.admission, requiredFocusedSourceRepo: call.primaryRepo } : call.admission,
+          pairGrant: call.admission.pairedTreeId !== undefined,
           arrivedAt: call.arrivedAt, queueFirst: call.queueFirst, signal: attempt.stop.signal,
           capacityHeadId: attempt.capacityHead?.id, floors: call.workers.get(worker),
           onGrant(facts) {
             dropParkedOffers(call);
             if (attempt.capacityHead === call.capacityHead) call.capacityHead = undefined;
             else dropCapacityHead(call);
+            clearTimeout(call.fallback);
             attempt.granted = true;
             attempt.capacityEvents = undefined;
-            publish({ state: 'granted', facts, ioPreferredOver: attempt.ioPreferredOver });
+            publish({ state: 'granted', worker: worker.endpoint.name, facts, ioPreferredOver: attempt.ioPreferredOver, ioDecision: attempt.ioDecision });
             releaseSelection(worker, attempt);
             for (const candidate of call.workers.keys()) wake(candidate);
           },
           preparePayload: ({ signal } = {}) => requestPayload(call, attempt, signal),
+          onTestStart: call.testStart === true ? evidence => publish({ state: 'test-start', ...evidence }) : undefined,
           onOutput: event => forwardOutput(call, attempt, event),
         });
+      }
+      if (attempt.granted && worker.endpoint.name === call.primary && result.code === FOCUSED_PREPARATION_NEEDS_BUILD) {
+        lastBuild = call.admission.judgment;
       }
       if (attempt.capacityHead && attempt.capacityHead === call.capacityHead) {
         if (result.ineligible) dropCapacityHead(call);
@@ -298,13 +369,30 @@ function createExactPendingQueue(onIdle) {
           call.capacityHead = undefined;
         }
       }
+      if (offered && !attempt.granted && call.focusedAudit && (result.preGrant || result.ineligible)) {
+        // Edges may alternate between the same causes. Serialize only the audit
+        // writes, never worker selection, caller settlement or the parked client.
+        const causes = call.workers.get(worker).refusals ??= new Set();
+        const { code, capacityReason } = result;
+        const cause = JSON.stringify([code, capacityReason]);
+        if (!causes.has(cause)) {
+          causes.add(cause);
+          call.offerAudit = recordFocusedExactEvent({ ...call.focusedAudit, id: call.id, arrivedAt: call.arrivedAt },
+            'offer-refused', { target: worker.endpoint.name, result: code, capacityReason }, call.offerAudit);
+        }
+      }
       if (call.closed) return;
       call.attempt = undefined;
-      const detachedBeforeOffer = result.code === 'worker-admission-broker-disconnected';
-      if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer)) {
+      const unknownOffer = result.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN';
+      const detachedBeforeOffer = !offered || result.code === 'worker-admission-broker-disconnected';
+      if (!attempt.granted && (result.preGrant || result.ineligible || detachedBeforeOffer || unknownOffer)) {
+        // An unknown offer never transferred a payload. A live carrier needs
+        // a fresh watch before trying it again, but a terminal carrier may
+        // already have reported that no such watch is coming.
+        if (unknownOffer && call.capacityHead?.worker === worker) dropCapacityHead(call);
         const armed = result.preGrant && result.capacityWatchArmed;
         const staleWatch = result.preGrant && result.code === 'HSTACK_CAPACITY_WATCH_STALE';
-        const wait = armed || staleWatch || detachedBeforeOffer ? {
+        const wait = armed || staleWatch || detachedBeforeOffer || unknownOffer ? {
           watchId, sequence: result.capacityWatchSequence,
           capacityReason: result.capacityReason, blockingOfferSlotId: result.blockingOfferSlotId,
           offerId: armed ? attempt.id : undefined,
@@ -312,11 +400,19 @@ function createExactPendingQueue(onIdle) {
         const passedWhileRetiring = armed && [...attempt.capacityEvents.values()].some(edge => matchesCapacityEdge(wait, edge));
         if (wait && (watchId !== worker.watchId || passedWhileRetiring)) call.declines.delete(worker);
         else call.declines.set(worker, { result, wait });
-        if (!allUnavailable(call)) {
-          publish({ state: 'retired' });
+        if (wait && call.placement) {
+          watchPlacement(call);
+          if (call.closed) return;
+          // Cover a change during the acquire or before the first refusal.
+          if (exactPlacementVersion(call.placement.path) !== call.placement.version) dropParkedOffers(call);
+        }
+        const exhausted = allUnavailable(call);
+        if (!exhausted) {
+          if (!call.parked) publish({ state: 'retired' });
           for (const candidate of call.workers.keys()) wake(candidate);
           return;
         }
+        result = exhausted;
       }
       finish(call, { state: 'settled', attemptId: attempt.id, result });
     } catch (error) {
@@ -340,27 +436,71 @@ function createExactPendingQueue(onIdle) {
   }
 
   function nextCall(worker) {
+    const now = Date.now();
+    const focusedFirst = worker.session.nextServiceClass === 'focused';
     let next;
+    let nextPriority = -1;
     for (const call of worker.calls) {
-      if (call.attempt || call.declines.has(worker)) continue;
-      // Focused classes have equal broker rank. Leave all other classes on
-      // their existing admission path, which also handles class priority.
-      if (!next || call.queueFirst > next.queueFirst ||
-        (call.queueFirst === next.queueFirst && call.arrivedAt < next.arrivedAt)) next = call;
+      if (call.attempt || call.declines.has(worker)
+        || (call.fallback && worker.endpoint.name !== call.primary)) continue;
+      // Only one candidate can be presented at a time. Follow the broker's
+      // advertised turn among new offers, leaving it to decide capacity.
+      const priority = call.queueFirst ? 5 : call.capacityHead?.worker === worker ? 4
+        : call.admission.focusedWorktree === true ? (focusedFirst ? 3 : 2)
+          : isAdmissionOverdue(call, now) ? (focusedFirst ? 2 : 3)
+          : call.focusedPair ? 1 : 0;
+      if (priority > nextPriority || (priority === nextPriority && call.arrivedAt < next.arrivedAt)) {
+        next = call;
+        nextPriority = priority;
+      }
     }
     return next;
   }
 
-  function preferLowerIoPressure(worker, call) {
+  function preferAvailableWorker(worker, call, attempt) {
     let preferred = worker;
-    let pressure = worker.session.ioFullPressureAvg10;
-    if (call.capacityHead || pressure === undefined) return worker;
+    const first = worker.session.ioSample;
+    const samples = [{ name: worker.endpoint.name, ...first, position: 'front' }];
+    attempt.ioDecision = { reason: call.capacityHead ? 'protected-head' : 'no-comparison', samples };
+    if (call.capacityHead?.worker === worker) {
+      return worker;
+    }
+    // Rank offers only. The broker owns identity-specific pricing and the grant.
+    // Older offers omitted the class and preferred the free checkout writer.
+    const { className, focusedSourceRepo, revisionInstall } = call.admission;
+    // Let a source-only CLI offer try a roomier worker behind an active writer.
+    // Only the worker can confirm its published install and claim it at READY.
+    const mayReuseSource = className === 'focused-validation-cli' && focusedSourceRepo && revisionInstall;
+    const needsWriter = className === undefined || (!mayReuseSource && requiresAdmissionDiskWrite(className, 0, className));
+    let pressure = first?.pressure;
     for (const candidate of call.workers.keys()) {
       if (candidate === worker || !selectable(candidate)) continue;
-      const observed = candidate.session.ioFullPressureAvg10;
+      const peer = { name: candidate.endpoint.name, ...candidate.session.ioSample, position: 'unchecked' };
+      samples.push(peer);
+      const observed = peer.pressure;
+      const current = preferred.session.placement;
+      const other = candidate.session.placement;
+      let reason;
+      // A peer can wake first while a different offer is retiring. Give the
+      // ready nominee the same precedence regardless of which worker woke.
+      if (candidate === call.capacityHead?.worker) reason = 'protected-head';
+      else if (current && other) {
+        if (needsWriter && current.writerBusy !== other.writerBusy) {
+          if (other.writerBusy) continue;
+          reason = 'free-writer';
+        } else if (current.unreservedMemoryKiB !== other.unreservedMemoryKiB) {
+          if (other.unreservedMemoryKiB < current.unreservedMemoryKiB) continue;
+          reason = 'more-memory';
+        }
+      }
+      if (!reason && (pressure === undefined || observed === undefined || observed >= pressure)) continue;
       // Both workers must be able to select this request without passing
       // work already ahead of it. The broker still decides admission.
-      if (observed === undefined || observed >= pressure || nextCall(candidate) !== call) continue;
+      const next = nextCall(candidate) === call;
+      peer.position = next ? 'front' : 'not-next';
+      if (!next) continue;
+      attempt.ioDecision.reason = reason ?? 'lower-pressure';
+      if (reason === 'protected-head') return candidate;
       preferred = candidate;
       pressure = observed;
     }
@@ -377,8 +517,8 @@ function createExactPendingQueue(onIdle) {
       // Keep one unfinished offer per request. Other runnable requests may
       // use this worker while a compatible peer is deciding an older offer.
       if (!next) return;
-      const selected = preferLowerIoPressure(worker, next);
       const attempt = { id: randomUUID(), accepted: Promise.withResolvers(), stop: new AbortController() };
+      const selected = preferAvailableWorker(worker, next, attempt);
       if (selected !== worker) attempt.ioPreferredOver = worker.endpoint.name;
       selected.selecting = attempt;
       next.attempt = attempt;
@@ -399,12 +539,41 @@ function createExactPendingQueue(onIdle) {
         socket.end(JSON.stringify({ state: 'unavailable', result: { code: 'exact-request-already-attached' } }) + '\n');
         return;
       }
-      const call = { ...request, queueFirst: request.queueFirst === true, socket, workers: new Map(), declines: new Map() };
+      const { focusedPair, ...admission } = request.admission ?? {};
+      const call = { ...request, admission, focusedPair: focusedPair === true, queueFirst: request.queueFirst === true,
+        socket, workers: new Map(), declines: new Map() };
       calls.set(call.id, call);
       send(socket, { state: 'pending' });
-      for (const { name, connection } of request.workers) {
-        const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostMemoryFloorKiB, hostDiskFloorBytes } = connection;
-        // Transport and its selection lock belong to the worker. Floors belong to the offer.
+      if (!request.workers.length && call.placement?.path) {
+        // No worker can offer a refresh. Share the resident's directory watch
+        // and cover a rejoin between the client's read and this attachment.
+        watchPlacement(call);
+        if (!call.closed && exactPlacementVersion(call.placement.path) !== call.placement.version) {
+          finish(call, { state: 'placement-changed' });
+        }
+        return call;
+      }
+      // The original arrival survives refresh and reconnect. A parked refusal
+      // need not produce another broker edge when the fallback pool opens.
+      const { judgment } = admission;
+      const preferBuilders = admission.focusedWorktree && lastBuild?.commandDigest && lastBuild.commandDigest === judgment?.commandDigest
+        && lastBuild.treeIds?.length === 1 && judgment.treeIds?.length === 1 && lastBuild.treeIds[0] === judgment.treeIds[0]
+        && request.workers.some(canBuild);
+      const pool = preferBuilders ? request.workers.filter(canBuild) : request.workers;
+      if (preferBuilders) call.admission = buildAdmission(admission);
+      const primary = pool.find(worker => worker.connection.focusedPrimaryRepo);
+      const remaining = call.arrivedAt + 60_000 - Date.now();
+      call.primary = primary?.name;
+      call.primaryRepo = primary?.connection.focusedPrimaryRepo;
+      if (primary && pool.length > 1 && remaining > 0) {
+        call.fallback = setTimeout(() => {
+          call.fallback = undefined;
+          for (const worker of call.workers.keys()) wake(worker);
+        }, remaining);
+      }
+      for (const { name, connection } of pool) {
+        const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;
+        // Transport and its selection lock belong to the worker. The disk floor belongs to the offer.
         const key = JSON.stringify([name, alias, config, cliHomeDir, executorRepoDir, remotePath]);
         let worker = workers.get(key);
         const starts = !worker;
@@ -412,9 +581,11 @@ function createExactPendingQueue(onIdle) {
           worker = { key, endpoint: { name, connection: { alias, config, cliHomeDir, executorRepoDir, remotePath } }, calls: new Set() };
           workers.set(key, worker);
         }
-        call.workers.set(worker, { hostMemoryFloorKiB, hostDiskFloorBytes });
+        call.workers.set(worker, { hostDiskFloorBytes });
         worker.calls.add(call);
-        if (starts) void observe(worker);
+        // Older calls can stay parked on a peer after this scope retires.
+        // A later arrival reopens the worker once its previous scope has ended.
+        if (starts || worker.retired || worker.terminalCause) void observe(worker);
         else wake(worker);
       }
       const result = allUnavailable(call);
@@ -422,6 +593,16 @@ function createExactPendingQueue(onIdle) {
       return call;
     },
     detach,
+    supersede({ requestId, key, tree, commit }) {
+      const call = calls.get(requestId);
+      if (!call) return 'missing';
+      if (typeof key !== 'string' || !exactSupersessionKey.test(key) || call.supersession?.key !== key
+        || typeof tree !== 'string' || call.supersession.tree !== tree) return 'unmatched';
+      // A broker can grant an unanswered offer before the grant reaches this socket.
+      if (call.attempt) return 'active';
+      finish(call, { state: 'superseded', result: { status: 130, code: EXACT_REQUEST_SUPERSEDED, commit } });
+      return 'superseded';
+    },
     acknowledge(call, event) {
       const attempt = call.attempt;
       if (!attempt || event.attemptId !== attempt.id) throw new Error('Unmatched exact attempt');
@@ -431,6 +612,11 @@ function createExactPendingQueue(onIdle) {
       else if (event.state === 'payload-failed' && attempt.payload) {
         attempt.payload.reject(Object.assign(new Error(event.message), { code: event.code }));
       } else throw new Error('Invalid exact attempt acknowledgment');
+    },
+    lookup(id) {
+      const call = calls.get(id);
+      if (!call) return { state: 'missing' };
+      return { phase: call.phase, state: call.attempt?.granted ? 'granted' : 'pending' };
     },
     status() {
       const attached = [...calls.values()];
@@ -458,9 +644,10 @@ async function serve(address) {
       unlinkSync(address);
     }
   }
+  const { spawn } = await import('node:child_process');
   const groups = new Map();
   const connections = new Set();
-  const exact = createExactPendingQueue(() => idle());
+  const exact = await createExactPendingQueue(() => idle());
   let closing = false;
   const idle = () => {
     if (!closing && !process.connected && !groups.size && !connections.size && exact.idle()) {
@@ -516,7 +703,15 @@ async function serve(address) {
         exactCall = exact.attach(socket, request.exact);
         return;
       }
+      if (request.exactSupersession) {
+        socket.end(JSON.stringify({ supersession: exact.supersede(request.exactSupersession) }) + '\n');
+        return;
+      }
       if (request.status) {
+        if (typeof request.requestId === 'string') {
+          socket.end(JSON.stringify({ status: { exactRequest: exact.lookup(request.requestId) } }) + '\n');
+          return;
+        }
         const jobs = [...groups.values()].flatMap(group => [group.running, group.following].filter(Boolean));
         const attachedCallers = jobs.reduce((count, job) => count + job.clients.size, 0);
         socket.end(JSON.stringify({ status: {
@@ -587,18 +782,23 @@ function connect(address) {
   });
 }
 
-async function connectController(address) {
+function prepareControllerDirectory(address) {
   const directory = dirname(address);
   try { mkdirSync(directory, { mode: 0o700 }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const owner = lstatSync(directory);
   if (!owner.isDirectory() || owner.uid !== process.getuid()) throw new Error('Controller directory ownership mismatch');
   chmodSync(directory, 0o700);
+}
+
+async function connectController(address) {
+  prepareControllerDirectory(address);
   let bootstrap;
   let socket;
   try { socket = await connect(address); }
   catch (error) {
     if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
+    const { resolveReleasedSpawn } = await import('../proc/released_spawn.mjs');
     const start = resolveReleasedSpawn();
     bootstrap = start('/bin/sh', ['-c', 'umask 077; exec 8>"$1"; flock -x 8 || exit; exec "$2" "$3" --serve "$4"',
       'hstack-coalesce-bootstrap', address + '.lock', process.execPath, entry, address], {
@@ -616,12 +816,42 @@ async function connectController(address) {
   return socket;
 }
 
-export async function runScheduledExactPhase({ repo, request, signal, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
-  const address = controllerAddress(repo);
-  let announced = false;
+export function exactPlacementVersion(path) {
+  // Two atomic replacements can have the same ctime on the controller.
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return file && `${file.ino}:${file.ctimeNs}`;
+}
+
+function exactEnvelope(request, testStart) {
+  return { exact: testStart ? { ...request, testStart: true } : request, status: true };
+}
+
+export function exactWaitTransport(repo, request, testStart, script) {
+  // Use only the controller's optional system runtime. A project virtual
+  // environment or an installed dependency must never own the managed unit.
+  const python = '/usr/bin/python3';
+  if (process.platform !== 'linux' || !process.env.PATH?.split(':').includes('/usr/bin')) return;
+  try {
+    accessSync(python, fsConstants.X_OK);
+    accessSync(script, fsConstants.R_OK);
+  } catch { return; }
+  const address = controllerAddress(repo, { exact: true });
+  prepareControllerDirectory(address);
+  if (!lstatSync(address, { throwIfNoEntry: false })?.isSocket()) return;
+  const wire = JSON.stringify(exactEnvelope({ ...request, parked: true }, testStart)) + '\n';
+  return { address, python, wire };
+}
+
+export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload,
+  onPending, onGrant, onTestStart, onNeedsBuild, onOutput, onCleanupError, attachedFd }) {
+  const address = controllerAddress(repo, { exact: true });
+  let announced = attachedFd !== undefined;
+  let needsBuild = false;
   for (;;) {
     signal?.throwIfAborted();
-    const socket = await connectController(address);
+    const attached = attachedFd !== undefined;
+    const socket = attached ? new Socket({ fd: attachedFd, readable: true, writable: true }) : await connectController(address);
+    attachedFd = undefined;
     socket.on('error', () => socket.destroy());
     const lifetime = new AbortController();
     const stop = () => {
@@ -632,42 +862,83 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
     socket.once('close', stop);
     const lines = createInterface({ input: socket, signal: lifetime.signal });
     let attempt;
+    let cleanupFailed = false;
     try {
       signal?.throwIfAborted();
       // Older resident services recognize status and return their old shape.
       // A caller can report upgrade needed without replaying or opening SSH.
-      send(socket, { exact: request, status: true });
+      if (!attached) {
+        // Keep the original pool for placement refresh, but never send a build
+        // to the dedicated worker, even after a controller reconnect.
+        const workers = needsBuild ? request.workers.filter(canBuild) : request.workers;
+        if (needsBuild && !workers.length) return { code: FOCUSED_PREPARATION_NEEDS_BUILD };
+        send(socket, exactEnvelope({ ...request, workers }, onTestStart));
+      }
       // Worker credit bounds output to one frame per stream until delivery.
       // Keep reading this socket so EOF can interrupt a blocked destination.
       for await (const line of lines) {
         const event = JSON.parse(line);
         if (!attempt && event.status) return { code: 'worker-controller-exact-unsupported' };
-        if (!attempt && event.state === 'unavailable') return event.result;
+        if (!attempt && (event.state === 'unavailable' || event.state === 'superseded')) return event.result;
         if (event.state === 'pending' && !announced) {
           announced = true;
           onPending?.();
         }
         signal?.throwIfAborted();
         if (event.state === 'pending') continue;
+        if (event.state === 'placement-changed' && !attempt && (attached || !request.workers.length) && refreshWorkers) {
+          request = { ...request, workers: await refreshWorkers() };
+          break;
+        }
         if (event.state === 'offer') {
           if (attempt || !event.attemptId) throw new Error('Invalid exact attempt offer');
+          if (refreshWorkers) {
+            const workers = await refreshWorkers();
+            if (!workers.length && !request.placement?.path) return { code: 'no-compatible-worker' };
+            if (workers !== request.workers) {
+              // Reattach before acceptance so no broker acquires the old offer.
+              request = { ...request, workers };
+              if (!socket.destroyed) await new Promise(resolve => {
+                socket.once('close', resolve);
+                socket.end();
+              });
+              break;
+            }
+          }
           // Record the attempt before the controller can start its acquire.
           attempt = { id: event.attemptId, worker: event.worker };
           send(socket, { state: 'accept', attemptId: attempt.id });
           continue;
         }
-        if (!attempt || event.attemptId !== attempt.id) throw new Error('Unmatched exact attempt');
-        if (event.stream === 'stdout' || event.stream === 'stderr') {
+        if (attached && !attempt && event.attemptId && (event.state === 'settled' || event.state === 'granted' && event.worker)) {
+          attempt = { id: event.attemptId, worker: event.worker ?? event.result?.worker };
+        }
+        const output = event.stream === 'stdout' || event.stream === 'stderr';
+        // A managed wait can wake on a native diagnostic before any grant.
+        // Credit that stream without adopting a turn the resident may retire.
+        const diagnostic = attached && !attempt && output && event.attemptId;
+        if (!diagnostic && (!attempt || event.attemptId !== attempt.id)) throw new Error('Unmatched exact attempt');
+        if (output) {
           const data = Buffer.from(event.data, 'base64');
           await waitForOutput(lifetime.signal, pending => {
             if (onOutput) Promise.resolve(onOutput({ stream: event.stream, data })).then(pending.resolve, pending.reject);
             else writeOutput(process[event.stream], data, pending);
           });
-          send(socket, { state: 'output-written', attemptId: attempt.id, stream: event.stream });
+          send(socket, { state: 'output-written', attemptId: event.attemptId, stream: event.stream });
           continue;
         }
         if (event.state === 'settled') {
           attempt.outcome = event.result;
+          if (!needsBuild && attempt.payloadSent && !attempt.started && event.result?.code === FOCUSED_PREPARATION_NEEDS_BUILD
+            && request.workers.some(worker => worker.name === attempt.worker && worker.connection.focusedPrimaryRepo)
+            && request.workers.some(canBuild)) {
+            // The scope has exited before test launch. Finish releasing the
+            // original staging owner before offering the same arrival again.
+            request = { ...request, admission: buildAdmission(request.admission) };
+            needsBuild = true;
+            break;
+          }
+          if (event.result?.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' && !attempt.payloadSent) break;
           return attempt.outcome;
         }
         if (event.state === 'retired' && !attempt.grant) {
@@ -675,9 +946,15 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
           continue;
         }
         if (event.state === 'granted' && !attempt.grant) {
-          const { slotId, admittedAt } = event.facts;
-          attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt };
-          onGrant?.({ ...attempt.grant, ioPreferredOver: event.ioPreferredOver });
+          const { slotId, admittedAt, paired } = event.facts;
+          attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt, ...(paired === true && { paired: true }) };
+          onGrant?.({ ...attempt.grant, ...(event.ioPreferredOver && { ioPreferredOver: event.ioPreferredOver }),
+            ...(event.ioDecision && { ioDecision: event.ioDecision }) });
+          continue;
+        }
+        if (event.state === 'test-start') {
+          attempt.started = true;
+          if (attempt.grant) onTestStart?.({ workerElapsedMs: event.workerElapsedMs });
           continue;
         }
         if (event.state !== 'transfer' || !attempt.grant || attempt.transferRequested) {
@@ -687,7 +964,11 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
         try {
           const prepared = await preparePayload({ ...attempt.grant, signal: lifetime.signal });
           attempt.cleanup = prepared.cleanup;
-          if (!socket.destroyed) send(socket, { state: 'payload-ready', attemptId: attempt.id, launch: prepared.launch });
+          if (!socket.destroyed) {
+            // After this write the worker may execute even if the reply is lost.
+            attempt.payloadSent = true;
+            send(socket, { state: 'payload-ready', attemptId: attempt.id, launch: prepared.launch });
+          }
         } catch (error) {
           if (!socket.destroyed) send(socket, { state: 'payload-failed', attemptId: attempt.id,
             code: error.code, message: error.message });
@@ -699,10 +980,19 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
       signal?.removeEventListener('abort', stop);
       stop();
       try { await attempt?.cleanup?.(attempt.outcome); }
-      catch (error) { onCleanupError?.(error); }
+      catch (error) {
+        onCleanupError?.(error);
+        cleanupFailed = true;
+      }
     }
     signal?.throwIfAborted();
-    if (attempt) return { worker: attempt.worker, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' };
+    if (attempt?.outcome?.code === FOCUSED_PREPARATION_NEEDS_BUILD) {
+      if (cleanupFailed) return attempt.outcome;
+      onNeedsBuild?.(attempt.grant);
+      continue;
+    }
+    if (attempt?.payloadSent) return { worker: attempt.worker, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' };
+    if (attempt) process.stderr.write(`[exact-tree] admission interrupted on ${attempt.worker}; requeuing original arrival\n`);
   }
 }
 
@@ -728,18 +1018,86 @@ async function attach(address, request) {
   send(socket, request);
 }
 
+export const EXACT_REQUEST_SUPERSEDED = 'exact-request-superseded';
+const exactSupersessionKey = /^[a-f0-9]{64}$/u;
+
+export function readExactSupersessionKey(path) {
+  if (!path) throw new Error('Provide HAPPIER_EXACT_SUPERSESSION_KEY_FILE for exact supersession');
+  const file = statSync(path);
+  if (!file.isFile() || (file.mode & 0o077) !== 0) throw new Error('Exact supersession requires a private key file');
+  const key = readFileSync(path, 'utf8').trim();
+  if (!exactSupersessionKey.test(key)) throw new Error('Exact supersession requires a 32-byte key encoded as hex');
+  return key;
+}
+
+async function readControllerReply(address, request) {
+  try {
+    const socket = await connect(address);
+    send(socket, request);
+    socket.setEncoding('utf8');
+    let response = '';
+    for await (const chunk of socket) response += chunk;
+    return JSON.parse(response);
+  } catch (error) {
+    if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
+  }
+}
+
+async function readControllerStatus(address, requestId) {
+  const reply = await readControllerReply(address, { status: true, requestId });
+  if (reply) return requestId === undefined ? reply.status : reply.status.exactRequest ?? { state: 'unsupported' };
+  return requestId === undefined
+    ? { runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }
+    : { state: 'missing' };
+}
+
+function* drainingExactAddresses(address) {
+  const directory = dirname(address);
+  const suffix = basename(address).slice(basename(address).indexOf('-'));
+  let entries;
+  try { entries = readdirSync(directory, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const entry of entries) {
+    if (!entry.isSocket() || entry.name === basename(address)
+      || !/^v\d+-/u.test(entry.name) || entry.name.slice(entry.name.indexOf('-')) !== suffix) continue;
+    yield join(directory, entry.name);
+  }
+}
+
+async function controllerStatus(repo, exact, requestId) {
+  const address = controllerAddress(repo, { exact });
+  let status = await readControllerStatus(address, requestId);
+  if (!exact || requestId === undefined || status.state !== 'missing') return status;
+  for (const peerAddress of drainingExactAddresses(address)) {
+    const peer = await readControllerStatus(peerAddress, requestId);
+    if (peer.state === 'pending' || peer.state === 'granted') return peer;
+    if (peer.state === 'unsupported') status = peer;
+  }
+  return status;
+}
+
+export async function supersedePublishedExactRequest(repo, publication) {
+  const address = controllerAddress(repo, { exact: true });
+  const control = { exactSupersession: publication, status: true, requestId: publication.requestId };
+  let fallback = 'missing';
+  for (const peer of [address, ...drainingExactAddresses(address)]) {
+    const reply = await readControllerReply(peer, control);
+    if (!reply || reply.supersession === 'missing') continue;
+    if (reply.supersession) return reply.supersession;
+    // Older residents reply with read-only status and keep their original work.
+    if (reply.status?.exactRequest?.state !== 'missing') fallback = 'unsupported';
+  }
+  return fallback;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {
-    try {
-      const socket = await connect(controllerAddress(process.argv[3]));
-      readMessages(socket, event => process.stdout.write(JSON.stringify(event.status) + '\n'));
-      socket.on('error', () => { process.exitCode = 1; });
-      send(socket, { status: true });
-    } catch (error) {
-      if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-      process.stdout.write(JSON.stringify({ runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }) + '\n');
-    }
+    const { parseArgs } = await import('node:util');
+    const { values: { exact, request: requestId } } = parseArgs({
+      args: process.argv.slice(4), options: { exact: { type: 'boolean' }, request: { type: 'string' } },
+    });
+    console.log(JSON.stringify(await controllerStatus(process.argv[3], exact, requestId)));
   }
   else {
     const [repo, identityCwd, , names, command, mode] = process.argv.slice(2);
@@ -759,7 +1117,9 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) try {
       environmentNames: names.split(' ').filter(Boolean), environment: process.env, keyEnvironment,
     });
   }
-} catch {
-  process.stderr.write('[preferred-execution] controller coalescing unavailable; retry the command\n');
+} catch (error) {
+  process.stderr.write(error.code?.startsWith('ERR_PARSE_ARGS_')
+    ? 'Usage: node controller_coalescing.mjs --status <repo> [--exact] [--request <id>]\n'
+    : '[preferred-execution] controller coalescing unavailable; retry the command\n');
   process.exitCode = 1;
 }

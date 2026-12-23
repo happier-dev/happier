@@ -70,9 +70,22 @@ describe('Chrome Web Store registry adapter', () => {
   it('projects home, collection and category membership from recorded listing pages', async () => {
     const paths = { '/': 'home', '/collection/by_google': 'by_google', '/category/extensions': 'extensions' };
     const pages = Object.fromEntries(Object.entries(paths).map(([path, name]) => [path, readFileSync(new URL('./fixtures/' + name + '.html', import.meta.url), 'utf8')]));
-    const page = await chromeWebStoreRegistryAdapterV1.list({ http: listingHttp(pages) }, { source, kind: 'browserExtension' });
+    const recorded = listingHttp(pages);
+    const launched: string[] = [];
+    const home = Promise.withResolvers<void>();
+    const http: RegistryHttpV1 = { ...recorded, async getText(url, options) {
+      const path = new URL(url).pathname;
+      launched.push(path);
+      if (path === '/') await home.promise;
+      return recorded.getText(url, options);
+    } };
+    const opened = chromeWebStoreRegistryAdapterV1.list({ http }, { source, kind: 'browserExtension' });
+    const launchedWhileHomeWasPending = [...launched];
+    home.resolve();
+    const page = await opened;
+    expect(launchedWhileHomeWasPending).toEqual(Object.keys(paths));
     expect(page.status.state).toBe('ok');
-    expect(page.discovery?.categories).toHaveLength(3);
+    expect(page.discovery?.categories.map(category => category.id)).toEqual(['featured', 'collection-by-google', 'extensions']);
     for (const category of page.discovery!.categories) expect(category.items.length).toBeGreaterThan(1);
     expect(page.discovery!.categories[0]!.items).not.toEqual(page.discovery!.categories[1]!.items);
   });
@@ -102,11 +115,76 @@ describe('Chrome Web Store registry adapter', () => {
     const item = await chromeWebStoreRegistryAdapterV1.read({ http }, { source, kind: 'browserExtension', itemId: 'eimadpbcbfnmbkopoojfekhnkhdbieeh' });
     expect(RegistryItemV1Schema.parse(item).summary.publisher?.name).toBe(expected);
   });
+  it('checks two installed extensions in one upstream request and matches the response by extension ID', async () => {
+    const currentId = 'c'.repeat(32);
+    const previous = { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } as const;
+    const updated = { kind: 'content', digest: `sha256:${'b'.repeat(64)}` } as const;
+    const requests: string[][] = [];
+    const http: RegistryHttpV1 = {
+      ...listingHttp({}),
+      async getText(url) {
+        const requested = new URL(url).searchParams.getAll('x').map(data => new URLSearchParams(data).get('id')!);
+        requests.push(requested);
+        const apps = [...requested].reverse().map(extensionId => {
+          const receipt = extensionId === currentId ? '<updatecheck status="noupdate"/>'
+            : `<updatecheck status="ok" hash_sha256="${updated.digest.slice(7)}"/>`;
+          return `<app appid="${extensionId}" status="ok">${receipt}</app>`;
+        });
+        return { ok: true, fetchedAt: 1, value: `<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">${apps.join('')}</gupdate>` };
+      },
+    };
+    const installed = [id, currentId].map(itemId => ({
+      itemId, sourceId: source.id, sourceUrl: source.url, format: source.format, ref: previous, importedAt: 0,
+    }));
+    const result = await chromeWebStoreRegistryAdapterV1.latest({ http }, installed, { source });
+    expect(result.get(id)).toEqual(updated);
+    expect(result.get(currentId)).toEqual(previous);
+    expect(requests).toEqual([[id, currentId]]);
+  });
+
+  it('does not apply an update receipt for an unrequested extension', async () => {
+    const http: RegistryHttpV1 = {
+      ...listingHttp({}),
+      async getText() {
+        return { ok: true, fetchedAt: 1, value: `<gupdate><app appid="${'b'.repeat(32)}" status="ok"><updatecheck status="ok" hash_sha256="${'c'.repeat(64)}"/></app></gupdate>` };
+      },
+    };
+    await expect(chromeWebStoreRegistryAdapterV1.latest({ http }, [{
+      itemId: id, sourceId: source.id, sourceUrl: source.url, format: source.format,
+      ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` }, importedAt: 0,
+    }], { source })).rejects.toMatchObject({ status: { state: 'invalid_source' } });
+  });
+
+  it('splits a large selection at the Chrome updater URL limit', async () => {
+    const itemIds = Array.from({ length: 60 }, (_, index) =>
+      'a'.repeat(30) + String.fromCharCode(97 + Math.floor(index / 16), 97 + index % 16));
+    const ref = { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } as const;
+    const requests: string[] = [];
+    const http: RegistryHttpV1 = {
+      ...listingHttp({}),
+      async getText(url) {
+        requests.push(url);
+        const apps = new URL(url).searchParams.getAll('x').map(data => {
+          const appId = new URLSearchParams(data).get('id');
+          return `<app appid="${appId}" status="ok"><updatecheck status="noupdate"/></app>`;
+        });
+        return { ok: true, fetchedAt: 1, value: `<gupdate>${apps.join('')}</gupdate>` };
+      },
+    };
+    const installed = itemIds.map(itemId => ({
+      itemId, sourceId: source.id, sourceUrl: source.url, format: source.format, ref, importedAt: 0,
+    }));
+    expect(await chromeWebStoreRegistryAdapterV1.latest({ http }, installed, { source }))
+      .toEqual(new Map(itemIds.map(itemId => [itemId, ref])));
+    expect(requests).toHaveLength(2);
+    expect(requests.every(url => url.length <= 2_000)).toBe(true);
+  });
+
   it('searches through the private batchexecute owner and reads detail', async () => {
     const requests: string[] = [];
     const bodies: string[] = [];
     const http: RegistryHttpV1 = {
-      async getText(url) { requests.push(url); if (url.includes('clients2.google.com')) return { ok: true, fetchedAt: 2, value: `<response><updatecheck version="1.2.3" hash_sha256="${'b'.repeat(64)}" status="ok" codebase="https://example.test/x.crx" /></response>` }; return { ok: false, status: { state: 'unreachable' } }; },
+      async getText(url) { requests.push(url); if (url.includes('clients2.google.com')) return { ok: true, fetchedAt: 2, value: `<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0"><app appid="${id}" status="ok"><updatecheck version="1.2.3" hash_sha256="${'b'.repeat(64)}" status="ok" codebase="https://example.test/x.crx" /></app></gupdate>` }; return { ok: false, status: { state: 'unreachable' } }; },
       async postForm(url, body) { requests.push(url); bodies.push(body); if (url.includes('batchexecute')) return { ok: true, fetchedAt: 1, value: `)]}'\n${JSON.stringify(['wrb.fr', 'zTyKYc', JSON.stringify([tuple])])}` }; return { ok: false, status: { state: 'unreachable' } }; },
       async getJson(url) { requests.push(url); return { ok: true, fetchedAt: 1, value: url.includes('xY2Ddd') ? [tuple] : [[tuple]] }; },
       async getBytes() { return { ok: false, status: { state: 'unreachable' } }; },

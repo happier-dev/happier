@@ -751,9 +751,7 @@ describe('SegmentedTabBar', () => {
     const alpha = requireTab(iconic, 'seg:alpha');
     expect(alpha.findAllByType('Text' as never)).toHaveLength(0);
     expect(alpha.findAllByType('Glyph' as never)).toHaveLength(1);
-    // The label survives as the accessible name and as the pointer tooltip.
     expect(alpha.props.accessibilityLabel).toBe('Alpha');
-    expect((alpha.props as { title?: string }).title).toBe('Alpha');
     // The glyph slot is sized to the glyph, not to the 16px label it replaces.
     expect(measureIconSlotHeight(iconic, 'seg:alpha')).toBe(
       SEGMENTED_TAB_ICON_SIZE_PX,

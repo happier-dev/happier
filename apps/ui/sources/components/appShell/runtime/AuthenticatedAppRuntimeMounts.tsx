@@ -4,7 +4,9 @@ import { Platform } from 'react-native';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveVerifiedLocalBrowserRecordingCaptureMachineId } from '@/sync/domains/browser/recording/localReverseCaptureOwnership';
-import { useStorage, useAllMachines } from '@/sync/domains/state/storage';
+import { useStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 import { CurrentSessionPresentationRuntime } from '@/components/sessions/presentation/CurrentSessionPresentationRuntime';
@@ -100,6 +102,10 @@ function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement
     return uiAccountId ? <DeferredDesktopBrowserRecordingForAccount uiAccountId={uiAccountId} /> : null;
 }
 
+function selectIsVisibleActiveMachine(machine: Machine | null): boolean {
+    return Boolean(machine && isMachineVisibleForSelection(machine));
+}
+
 function DesktopBrowserRecordingForAccount({ uiAccountId, deps }: Readonly<{
     uiAccountId: string;
     deps: DesktopBrowserRecordingLoadedDeps;
@@ -107,10 +113,8 @@ function DesktopBrowserRecordingForAccount({ uiAccountId, deps }: Readonly<{
     const localDaemonControl = deps.useLocalDaemonControl();
     const activeServerSnapshot = useActiveServerSnapshot();
     const daemonMachineId = localDaemonControl.status?.machineId?.trim() ?? '';
-    // One boolean from the active Home's list: other Machines' publications leave this always-mounted owner quiet.
-    const isMachineVisibleOnActiveServer = useAllMachines(React.useCallback((machines: readonly { id: string }[]) => Boolean(
-        daemonMachineId && machines.some((machine) => machine.id.trim() === daemonMachineId),
-    ), [daemonMachineId]));
+    // One key-scoped boolean from the active Home: other Machines' publications never wake this always-mounted owner.
+    const isMachineVisibleOnActiveServer = useServerScopedMachine(undefined, daemonMachineId, selectIsVisibleActiveMachine);
     const verifiedMachineId = React.useMemo(
         () => resolveVerifiedLocalBrowserRecordingCaptureMachineId({
             daemonStatus: localDaemonControl.status,

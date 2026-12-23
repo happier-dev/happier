@@ -1,11 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { AGENTS } from './data/agents';
+import { routeManifest as prerenderManifest } from './entry-server';
 import { LOCALES, LOCALE_META } from './i18n/locales';
 import { BUNDLED_PLUGIN_COUNT } from './r11/generated/bundled-plugins';
 import { ROUTES, fileForRoute, findRoute, headTagsFor, routeManifest } from './routes';
+import { SITE_ORIGIN } from './siteOrigin';
 
 /**
  * Route-table guards.
@@ -27,10 +29,36 @@ describe('route table', () => {
     });
 
     it.each(['/plans', '/open'])('publishes %s in every site language', (path) => {
-        const entries = routeManifest().filter((entry) => LOCALES.some(
-            (locale) => entry.path === LOCALE_META[locale].pathPrefix + path,
-        ));
+        const entries = prerenderManifest().filter((entry) => entry.routePath === path);
         expect(entries.map((entry) => entry.locale).sort()).toEqual([...LOCALES].sort());
+        for (const entry of entries) {
+            expect(entry.path).toBe(LOCALE_META[entry.locale].pathPrefix + path);
+            expect(findRoute(entry.path)?.path).toBe(path);
+            expect(existsSync(new URL(`../${entry.clientEntry}`, import.meta.url))).toBe(true);
+            expect(entry.head).toContain(`<link rel="canonical" href="${SITE_ORIGIN}${entry.path}" />`);
+            for (const alternate of entries) {
+                expect(entry.head).toContain(
+                    `<link rel="alternate" hreflang="${alternate.htmlLang}" href="${SITE_ORIGIN}${alternate.path}" />`,
+                );
+            }
+            expect(entry.head).toContain(`<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${path}" />`);
+        }
+    });
+
+    it.each(['/features', '/changelog'])('keeps the emitted %s description consistent with server licensing', (routePath) => {
+        const { head } = prerenderManifest().find(entry => entry.routePath === routePath && entry.locale === 'en')!;
+        for (const key of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+            const description = new RegExp(`<meta ${key} content="([^"]+)"`).exec(head)?.[1];
+            expect(description).toBeTruthy();
+            expect(description).not.toMatch(/\bMIT\b/);
+        }
+    });
+
+    it('redirects both pricing URL spellings to Plans', () => {
+        const rules = REDIRECTS.split('\n').map((line) => line.trim().split(/\s+/));
+        for (const source of ['/pricing', '/pricing/']) {
+            expect(rules.find(([from]) => from === source), source).toEqual([source, '/plans', '301']);
+        }
     });
 
     it('gives every route a unique path', () => {

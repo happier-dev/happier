@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
+import { t } from '@/text';
 
 vi.mock('@/components/ui/popover', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
@@ -25,7 +26,7 @@ const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 const group = { title: 'happier · Auth refactor', tabCount: 3, color: 'blue' as const };
 
 async function open(props: Partial<React.ComponentProps<typeof BrowserTargetSwitcher>>) {
-  const screen = await renderScreen(<BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected onSelectTarget={vi.fn()} {...props} />);
+  const screen = await renderScreen(<BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected extensionAutomationAvailable onSelectTarget={vi.fn()} {...props} />);
   const trigger = screen.getTextContent();
   await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-switcher-trigger')!); });
   return { screen, trigger };
@@ -49,8 +50,8 @@ describe('BrowserTargetSwitcher', () => {
 
   it('offers Connect Chrome instead of a browser it cannot reach', async () => {
     const onInstallHost = vi.fn();
-    const { screen, trigger } = await open({ extensionConnected: false, bridgeStatus: 'disconnected', onInstallHost });
-    expect(trigger).toContain('Not connected');
+    const { screen, trigger } = await open({ extensionConnected: false, extensionAutomationAvailable: false, bridgeStatus: 'disconnected', onInstallHost });
+    expect(trigger).toContain(t('browserSurface.targetSwitcher.extensionDisconnected'));
     expect(screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
     await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-install-host')!); });
     expect(onInstallHost).toHaveBeenCalledOnce();

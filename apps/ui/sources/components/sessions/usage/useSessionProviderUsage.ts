@@ -365,6 +365,7 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
   );
   return {
     gauge,
+    usageAccount,
     quotaReadFailed,
     quotaRefreshFailedAsOf,
     retryQuotaRead,
@@ -375,7 +376,6 @@ export function useSessionProviderUsage(input: SessionProviderUsageInput) {
     /** The gauge's connected-service snapshot and the profile identity it matches, when it does. */
     gaugeQuotaSnapshot,
     gaugeQuotaProfileIdentity,
-    accountUsageSnapshot,
     recoveryCredits,
     applyRecoveryCreditSnapshot,
   };

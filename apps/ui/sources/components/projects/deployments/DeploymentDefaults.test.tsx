@@ -25,7 +25,8 @@ const { SETTINGS_PAGE_CATALOG } = await import('@/components/settings/catalog/pa
 const { SETTINGS_PAGE_DECLARATIONS } = await import('@/components/settings/catalog/settingsPageDeclarations');
 const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
 const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
-const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { t } = await import('@/text');
 const { Item } = await import('@/components/ui/lists/Item');
 const { IconButton } = await import('@/components/ui/buttons/IconButton');
 const original = storage.getState();
@@ -94,15 +95,26 @@ describe('deployment defaults pages', () => {
             const builder = () => screen.findAllByType(SessionMachineField).find(row => row.props.testID === 'deployment-defaults.builder')!;
             await act(async () => builder().props.defaultChoice!.onChoose());
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1).toEqual({ controllerMachineId: 'controller', retainPreviousDeployments: 2 }));
-            const database = () => screen.findAllByType(SegmentedChoiceItem).find(row => row.props.testIDPrefix === 'deployment-defaults.previewDatabase')!;
-            expect(database()).toBeDefined();
-            await act(async () => database().props.onChange('branch'));
+            const select = (id: string) => screen.findAllByType(DropdownMenu).find(row => row.props.testID === id)!;
+            const database = () => select('deployment-defaults.previewDatabase');
+            const schedule = () => select('deployment-defaults.backupSchedule');
+            // An unset default is a choice: Data and On a schedule are selects that lead with "Ask each time" (owner Q1, 2026-12-22).
+            for (const row of [database(), schedule()]) {
+                expect(row.props.selectedId).toBe('inherit');
+                expect(row.props.items[0]).toMatchObject({ id: 'inherit', title: t('projects.deployments.defaultsEditor.askedAtSetup') });
+            }
+            expect(database().props.items.map((item: { id: string }) => item.id)).toEqual(['inherit', 'none', 'own', 'branch']);
+            expect(schedule().props.items.map((item: { id: string }) => item.id)).toEqual(['inherit', 'off', 'on']);
+            await act(async () => database().props.onSelect('branch'));
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.previewDatabase).toBe('branch'));
+            expect(database().props.selectedId).toBe('branch');
+            await act(async () => schedule().props.onSelect('off'));
+            await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.backupSchedule).toBeNull());
+            await act(async () => schedule().props.onSelect('inherit'));
+            await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1).not.toHaveProperty('backupSchedule'));
             const count = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.backupRetention.daily')!;
             await act(async () => count().props.onCommit('14'));
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.backupRetention).toEqual({ kind: 'keep', daily: 14 }));
-            // The row shows the value it holds; there is no per-row "Use Happier's default" segment (UI refinements 11-18).
-            expect(database().props.options.map((option: { id: string }) => option.id)).toEqual(['none', 'own', 'branch']);
             // Notifications is a boolean, so it is a switch (UI-FIDELITY-R4 R4-12).
             const alerts = () => screen.findAllByType(Item).find(row => row.props.testID === 'deployment-defaults.alertChannels')!.props.rightElement;
             expect(alerts()).toBeDefined();

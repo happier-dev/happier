@@ -1564,7 +1564,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
 
-    it('keeps a loaded cached plugin snapshot read-only until same-version reconnect refreshes capabilities and projection', async () => {
+    it('keeps a loaded cached plugin snapshot read-only until same-version reconnect refreshes its Machine inventory', async () => {
         const installedPlugin = createInstalledPlugin({
             pluginId: 'installed-plugin',
             title: 'Installed Plugin',
@@ -1644,7 +1644,8 @@ describe('PluginSettingsHomeScreen', () => {
             expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(true);
             await act(async () => { freshCapabilities.resolve(); });
             expect(projectionDescribeRpc).toHaveBeenCalledTimes(initialProjectionRequests + 1);
-            expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(true);
+            // The switch acts on that inventory; the contribution projection is still being read.
+            await waitForHomeGovernance(() => expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(false));
         } finally {
             await act(async () => {
                 freshCapabilities.resolve();
@@ -1842,7 +1843,7 @@ describe('PluginSettingsHomeScreen', () => {
             headerTitle: 'Installed Plugin',
         }));
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.header')).toBeTruthy();
-        expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.id')).toBeTruthy();
+        expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.technicalDetails.header')).toBeTruthy();
         expect(screen.getTextContent()).toContain('trusted');
         // Actions and resources rest behind one disclosure and open in place.
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.contribution.action.com.acme.installed-plugin.refresh')).toBeFalsy();
@@ -2694,7 +2695,7 @@ describe('PluginSettingsHomeScreen', () => {
                 machineCapabilityDetectRpc.mockReturnValue(pending.promise);
             });
             expect(screen.findRow('settings.plugins.detail.installed-plugin.header')).toBeTruthy();
-            expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
+            expect(screen.findRow('settings.plugins.detail.installed-plugin.technicalDetails.header')).toBeTruthy();
         } finally {
             await act(async () => { pending.resolve(createCapabilitiesResponse([installedPlugin])); });
         }
@@ -2752,7 +2753,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
+        expect(screen.findRow('settings.plugins.detail.installed-plugin.technicalDetails.header')).toBeTruthy();
         expect(projectionDescribeRpc).toHaveBeenCalledTimes(1);
     });
 
@@ -3285,5 +3286,72 @@ describe('PluginSettingsHomeScreen', () => {
         });
 
         expect(capabilityRefreshRequests()).toHaveLength(1);
+    });
+});
+
+/**
+ * A Home with no Machine chosen yet, read through the real selection owner: its settled list is empty,
+ * it is still loading, or it offers two Machines to choose from (two, so none is picked for the person).
+ */
+async function presentUnselectedMachineInventory(inventory: 'settledEmpty' | 'loading' | 'twoMachines'): Promise<() => void> {
+    const home = lifecycleHomes.findByServerUrl('https://server-a');
+    if (!home) throw new Error('Expected the selected Home fixture');
+    const machines = inventory === 'twoMachines' ? ['machine-1', 'machine-2'].map((id) => {
+        const fixture = createHydratedPlainMachineFixture({ id, accountId: 'account-a' });
+        return { ...fixture, active: true, activeAt: Date.now(), metadata: { ...fixture.metadata!, displayName: id } };
+    }) : [];
+    if (inventory === 'settledEmpty') lifecycleHomes.answer(home.serverId, '/v1/machines', { body: [] });
+    // The Home's list read stays open until the caller releases it: the inventory is genuinely still loading.
+    const held = createDeferred<void>();
+    if (inventory === 'loading') lifecycleHomes.answer(home.serverId, '/v1/machines', { body: [], respondAfter: held.promise });
+    await act(async () => {
+        machineAdministrationFixture.activeMachines = machines;
+        machineAdministrationFixture.machineListByServerId = { 'server-a': machines };
+        machineAdministrationFixture.machineListStatusByServerId = { 'server-a': inventory === 'loading' ? 'loading' : 'idle' };
+        if (inventory !== 'loading') await publishMachineInventoryForTest({ serverId: 'server-a', accountId }, machines);
+        clearMachineAdministrationTargetFixture();
+    });
+    return () => held.resolve();
+}
+
+describe('plugin pages with no Machine chosen', () => {
+    // Each page's anchor renders whatever the Machine selection needs, so the page has settled before the notice is read.
+    it.each([
+        ['diagnostics', 'settings.plugins.diagnostics.readOnlySnapshot', 'settings.plugins.diagnostics.noTarget', 'settings.plugins.accountDataErase'],
+        ['development', 'settings.plugins.development.readOnlySnapshot', 'settings.plugins.management.development.noTarget',
+            'settings.plugins.management.development.action.create'],
+    ] as const)('%s leads to adding a Machine only when the Home has none to choose', async (page, noticeID, chooseID, anchorID) => {
+        const chipID = `settings.plugins.${page}.target.chip`;
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
+        const render = () => renderInAppPanes(React.createElement(page === 'diagnostics' ? PluginDiagnosticsScreen : PluginDevelopmentScreen));
+
+        await presentUnselectedMachineInventory('settledEmpty');
+        const empty = await render();
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        await waitForHomeGovernance(() => expect(empty.findRow(anchorID)).toBeTruthy());
+        expect(empty.findRow(noticeID)?.props.action?.onPress).toBeTypeOf('function');
+        // The empty chooser is not asked to choose: the notice names the need once, and no chip offers a choice it can't open.
+        expect(empty.findRow(chooseID)).toBeFalsy();
+        expect(empty.findByTestId(chipID)).toBeNull();
+        await act(async () => { empty.findRow(noticeID)?.props.action.onPress(); });
+        expect(routerPushSpy).toHaveBeenCalledWith('/settings/machines/add');
+        await empty.unmount();
+
+        const releaseMachineList = await presentUnselectedMachineInventory('loading');
+        const loading = await render();
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        await waitForHomeGovernance(() => expect(loading.findRow(anchorID)).toBeTruthy());
+        expect(loading.findRow(noticeID)?.props.action ?? null).toBeNull();
+        expect(loading.findByTestId(chipID)).not.toBeNull();
+        await loading.unmount();
+        releaseMachineList();
+
+        await presentUnselectedMachineInventory('twoMachines');
+        const choosable = await render();
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        await waitForHomeGovernance(() => expect(choosable.findRow(chooseID)).toBeTruthy());
+        expect(choosable.findRow(noticeID)).toBeFalsy();
+        expect(choosable.findByTestId(chipID)).not.toBeNull();
+        await choosable.unmount();
     });
 });

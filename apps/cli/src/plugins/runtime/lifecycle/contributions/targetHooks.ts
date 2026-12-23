@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
+import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { getPluginHookDefinitionV1 } from '@happier-dev/protocol/plugins/hooks';
 
@@ -35,8 +38,18 @@ type TargetRegistration = Readonly<{
     registration: ContributionRuntimeRegistration;
 }>;
 
+/** Process-local custody from the authenticated Session dispatcher. */
+export type TargetHookSessionRequester = Readonly<{
+    sessionId: string;
+    account: SavedSecretOperationContextV1;
+    attribution: RequesterWorkAttributionV1;
+    homeServerIdentityId?: string | null;
+    bootstrap?: AdmittedRequesterSessionBootstrap;
+}>;
+
 type TargetHookDispatcherContext = Readonly<{
     signal?: AbortSignal;
+    sessionRequester?: TargetHookSessionRequester;
     actionMachineId?: string;
     tools?: unknown;
 }>;
@@ -61,6 +74,9 @@ function readTargetHookDispatcherContext(context: unknown): TargetHookDispatcher
     const record = context as Readonly<Record<string, unknown>>;
     return {
         ...(record.signal instanceof AbortSignal ? { signal: record.signal } : {}),
+        ...(record.sessionRequester ? {
+            sessionRequester: record.sessionRequester as TargetHookSessionRequester,
+        } : {}),
         ...(typeof record.actionMachineId === 'string' ? { actionMachineId: record.actionMachineId } : {}),
         ...(Object.prototype.hasOwnProperty.call(record, 'tools') ? { tools: record.tools } : {}),
     };
@@ -230,6 +246,17 @@ export function createTargetHookHandlerRegistry(params: Readonly<{
                     const invocationServices = params.invocationServices;
                     const services = invocationServices
                         ? (() => {
+                            const requester = dispatcherContext.sessionRequester;
+                            const approvalContext = requester ? {
+                                defaultSessionMachineId: requester.attribution.machineId,
+                                runtimeAccountId: requester.attribution.accountId,
+                                serverId: requester.attribution.serverId,
+                                ...(requester.homeServerIdentityId ? { serverIdentityId: requester.homeServerIdentityId } : {}),
+                                requesterWorkAttributionV1: requester.attribution,
+                                requesterSessionBootstrap: requester.bootstrap,
+                            } : dispatcherContext.actionMachineId === undefined ? undefined : {
+                                defaultSessionMachineId: dispatcherContext.actionMachineId,
+                            };
                             const seed: PluginInvocationServicesSeed = Object.freeze({
                                 plugin,
                                 contribution,
@@ -238,9 +265,10 @@ export function createTargetHookHandlerRegistry(params: Readonly<{
                                 correlationId: randomUUID(),
                                 surface: 'agent',
                                 signal,
-                                ...(dispatcherContext.actionMachineId === undefined ? {} : {
-                                    approvalContext: { defaultSessionMachineId: dispatcherContext.actionMachineId },
-                                }),
+                                requireAdmittedSessionInventoryRequester: true,
+                                admittedRequesterAccountId: requester?.attribution.accountId ?? null,
+                                ...(requester ? { requesterAccount: requester.account, session: { id: requester.sessionId } } : {}),
+                                ...(approvalContext ? { approvalContext } : {}),
                                 bypassActionInterception: true,
                                 redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
                                 isOccurrenceCurrent: () => (

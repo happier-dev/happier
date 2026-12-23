@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -75,13 +76,31 @@ describe('native Compose adoption source', () => {
             environment: { web: { PG: '${PG:?required}' }, worker: { PG: '${PG:?required}' } },
         },
         {
-            description: 'interpolation and two distinct values with the same key',
+            description: 'interpolation and two distinct values with the same key (P42-C23)',
             web: { command: 'use ${K}', environment: { K: 'web-fixture' } },
             worker: { environment: { K: 'worker-fixture' } },
             variables: { K: { Name: 'K', Required: false, DefaultValue: '' } },
             workerInventory: {},
-            rows: ['K'],
-            environment: { web: { K: '${K:?required}' }, worker: { K: '${K:?required}' } },
+            rows: ['K', 'web_K', 'worker_K'],
+            environment: { web: { K: '${web_K:?required}' }, worker: { K: '${worker_K:?required}' } },
+        },
+        {
+            description: 'interpolation with a literal and an env-file value using the same key (P42-C23)',
+            web: { command: 'use ${K}', environment: { K: 'web-fixture' } },
+            worker: { env_file: ['worker.env'] },
+            variables: { K: { Name: 'K', Required: false, DefaultValue: '' } },
+            workerInventory: { K: 'worker-fixture' },
+            rows: ['K', 'web_K', 'worker_K'],
+            environment: { web: { K: '${web_K:?required}' }, worker: { K: '${worker_K:?required}' } },
+        },
+        {
+            description: 'shared interpolation in one service and a distinct literal in another',
+            web: { environment: { PG: '${PG}' } },
+            worker: { environment: { PG: 'worker-fixture' } },
+            variables: { PG: { Name: 'PG', Required: false, DefaultValue: '' } },
+            workerInventory: {},
+            rows: ['PG', 'worker_PG'],
+            environment: { web: { PG: '${PG:?required}' }, worker: { PG: '${worker_PG:?required}' } },
         },
         {
             description: 'a literal and an env-file value with the same key (C23)',
@@ -133,5 +152,26 @@ process.stdout.write(JSON.stringify(args.includes('--variables') ? ${JSON.string
             expect(log).toHaveBeenCalledTimes(1);
             expect(JSON.stringify([log.mock.calls, readActionOutputDiagnostic(refused)])).not.toMatch(/secret-private-payload/u);
         } finally { log.mockRestore(); await rm(root, { recursive: true, force: true }); }
+    });
+
+    it('preserves needs_repository and the Move remedy through Action normalization when capture refuses an unsupported Compose feature (c250)', async () => {
+        await withTempDir('happier-compose-needs-repo-', async root => {
+            const source = { projectName: 'existing', engineId: 'engine', workingDirectory: root,
+                configFiles: [join(root, 'compose.json')], containerIds: ['a'.repeat(64)] };
+            const model = { services: { web: { image: 'app:1', build: '.' } } };
+            const boundary = join(root, 'docker.cjs');
+            await writeFile(source.configFiles[0]!, JSON.stringify(model));
+            await writeFile(boundary, `const args=process.argv.slice(2);
+process.stdout.write(JSON.stringify(args.includes('--variables') ? {} : ${JSON.stringify(model)}));`);
+            const exec = createStablePluginExecService({ signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                resolveExecutable: async () => ({ command: process.execPath, args: [boundary] }), resolvePath: async () => root });
+
+            const refused: unknown = await captureNativeComposeDefinition({ exec, source, profiles: [] }).catch(error => error);
+            expect(refused).toMatchObject({ code: 'needs_repository' });
+            expect(normalizeActionExecutorThrownError(refused)).toMatchObject({
+                errorCode: 'needs_repository',
+                error: 'Move to a repository, then Prepare if needed',
+            });
+        });
     });
 });

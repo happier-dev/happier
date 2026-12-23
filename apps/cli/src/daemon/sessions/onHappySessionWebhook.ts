@@ -153,7 +153,8 @@ function registerExternalTrackedSession(input: Readonly<{
   const path = resolveSessionWebhookPath(input.metadata.path);
   const metadata = path === input.metadata.path ? input.metadata : { ...input.metadata, path };
   const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), startedBy: 'happy directly - likely by user from terminal',
-    happySessionId: input.sessionId, happySessionMetadataFromLocalWebhook: metadata, pid: input.pid };
+    happySessionId: input.sessionId, happySessionMetadataFromLocalWebhook: metadata, pid: input.pid,
+    sessionAcceptedAtMs: Date.now() };
   trackSession(input.trackedSessionsByKey, tracked);
   invalidateProcessLaunchDiscovery();
   return tracked;
@@ -263,6 +264,10 @@ function createStartupReadinessGate(): Readonly<{
 export function buildSessionCreationTerminalSpawnErrorResult(
   errorDetail: SessionCreationTerminalSpawnErrorDetail,
 ): DaemonSpawnStartupReadinessFailure {
+  if (errorDetail.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR) {
+    return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: errorDetail.message, errorDetail };
+  }
   if (errorDetail.kind === 'session_creation_currentness_unavailable') {
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: `Session creation could not proceed: Account encryption currentness is unavailable (${errorDetail.reason}).`,

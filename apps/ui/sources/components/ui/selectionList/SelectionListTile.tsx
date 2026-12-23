@@ -133,7 +133,7 @@ function MatchedTitle(
 
 /**
  * A tile's fact line as its control (its setup, or its fix): the same words, a caret, and amber when the choice needs
- * fixing before it can run. Open, it is underlined in ink while its panel is shown under the tiles.
+ * fixing before it can run. Open, it is underlined in ink while its options hang from it.
  */
 export function SelectionListTileFactButton(
   props: Readonly<{

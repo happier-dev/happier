@@ -1,8 +1,10 @@
 import type { Credentials, StoredCredentials } from '@/persistence';
-import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createResourceDataKey, requireOwnAccountSelfBirthRoot, withResourceContentRoot, type ResourceKeyCustody } from '@/api/encryption/resourceDataKey';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 
 import { decodeBase64, getRandomBytes } from '../encryption';
 
@@ -33,12 +35,11 @@ export function requireAccountEncryptionCredentials(
 
 export async function resolveSessionEncryptionContext(
   credential: StoredCredentials,
-  selfPurpose?: 'session',
-  accountRecipient?: AdmittedAccountSealRecipient,
+  ownerCustody: ResourceKeyCustody,
 ): Promise<EncryptionContext> {
   const keyedCredential = requireAccountEncryptionCredentials(credential);
   const resourceKey = await createResourceDataKey({ credentials: keyedCredential, mode: 'e2ee',
-    suite: selfPurpose ? 'self' : 'legacy', purpose: 'session', accountRecipient });
+    purpose: 'session', ...ownerCustody });
   if (resourceKey.mode !== 'e2ee') throw new AccountEncryptionMaterialUnavailableError();
 
   return {
@@ -49,39 +50,38 @@ export async function resolveSessionEncryptionContext(
   };
 }
 
-export function resolveMachineEncryptionContext(credential: StoredCredentials): EncryptionContext {
-  const keyedCredential = requireAccountEncryptionCredentials(credential);
-  try {
-    if (keyedCredential.encryption.type === 'rotatedContent') {
-      return createMachineDataEncryptionKeyV1({ contentRoot: keyedCredential.encryption.contentRoot, randomBytes: getRandomBytes });
-    }
-    if (keyedCredential.encryption.type === 'legacy' && keyedCredential.encryption.recoveryLocator) {
-      const contentRoot = deriveAccountContentRootV2(keyedCredential.encryption.secret);
-      try {
-        return createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: getRandomBytes });
-      } finally {
-        contentRoot.fill(0);
-      }
-    }
-    return createMachineDataEncryptionKeyV1({
-      material: keyedCredential.encryption,
-      ...(keyedCredential.encryption.type === 'dataKey' ? { dataKeyPublicKey: keyedCredential.encryption.publicKey } : {}),
-      randomBytes: getRandomBytes,
-    });
-  } catch { throw new AccountEncryptionMaterialUnavailableError(); }
-}
-
-/** Match the registration proof's recipient identity to the envelope writer's custody. */
-export async function resolveMachineRegistrationContentPublicKey(credential: StoredCredentials): Promise<Uint8Array | undefined> {
-  const encryption = credential.encryption;
-  if (encryption?.type === 'dataKey') return encryption.publicKey;
-  if (encryption?.type !== 'rotatedContent' && !(encryption?.type === 'legacy' && encryption.recoveryLocator)) return undefined;
-  const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-  if (encryption.type === 'rotatedContent') return await deriveAccountXWingDraft11PublicKey(encryption.contentRoot);
-  const contentRoot = deriveAccountContentRootV2(encryption.secret);
-  try {
-    return await deriveAccountXWingDraft11PublicKey(contentRoot);
-  } finally {
-    contentRoot.fill(0);
+/** A fresh Full Machine uses local custody for the exact recipient admitted by its Home. */
+export async function resolveMachineEncryptionContext(
+  credential: StoredCredentials,
+  admission: Readonly<{ currentness: AccountEncryptionCurrentnessResponse; homeId?: string | null }>,
+): Promise<EncryptionContext & { classicalPublicKey?: Uint8Array }> {
+  const { encryption } = requireAccountEncryptionCredentials(credential);
+  const { currentness, homeId } = admission;
+  const format = resolveResourceBirthEnvelopeV1({
+    mode: currentness.mode, accountRecipient: readResourceBirthRecipientStateV1(currentness), custody: 'local-root',
+  });
+  if (format.kind === 'plain' || format.kind === 'unavailable') {
+    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
   }
+  if (format.kind === 'legacy') {
+    if (encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator) {
+      throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    }
+    const classicalPublicKey = encryption.type === 'dataKey' ? encryption.publicKey : undefined;
+    return {
+      ...createMachineDataEncryptionKeyV1({
+        material: encryption, ...(classicalPublicKey ? { dataKeyPublicKey: classicalPublicKey } : {}), randomBytes: getRandomBytes,
+      }),
+      classicalPublicKey,
+      ...(classicalPublicKey ? { recipientFingerprint: computeContentPublicKeyFingerprint(classicalPublicKey) } : {}),
+    };
+  }
+  if (currentness.signedXWingRecipient && encryption.type === 'dataKey' && !encryption.contentRoot) {
+    throw new PairingContentRelinkRequiredError();
+  }
+  const { recipient } = await requireOwnAccountSelfBirthRoot({ credentials: credential, currentness, homeId });
+  return {
+    ...withResourceContentRoot(encryption, contentRoot => createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: getRandomBytes })),
+    recipientFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey),
+  };
 }

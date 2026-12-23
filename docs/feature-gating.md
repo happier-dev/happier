@@ -145,6 +145,12 @@ existing activation operations retain authentication and activation ownership.
 
 ### Store publishing and My listings (0.3 development)
 
+The built-in Happier Community catalogue reads the server configured as the
+build's default Account Service. Unconfigured builds use `https://api.happier.dev`.
+A Home's Community Index is a separate catalogue that users can add in Store
+Sources. When the built-in Index is disabled on its server, its source is
+unavailable and the other Store sources continue to load.
+
 **My listings** uses the same publishing availability decision as **Publish
 to Store**. It supports the current Home when `communityIndex` is enabled.
 When the Home enables `happierCloud.publishToCommunity` and the client holds

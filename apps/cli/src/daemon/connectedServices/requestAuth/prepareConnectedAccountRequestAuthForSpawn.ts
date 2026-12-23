@@ -83,6 +83,7 @@ export function resolveQualifiedPurposeBindingSnapshotForAgentSpawn(input: Reado
     contributions: AgentSpawnPurposeContributions;
     catalogEntry?: AgentSpawnPurposeCatalogEntry | null;
     purposeDemand?: 'agent';
+    sessionSource?: 'local' | 'cloud';
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
 }>): AgentSpawnQualifiedPurposeBindingSnapshot | null {
     const declarations = resolveLaunchPurposeDeclarations(input);

@@ -22,6 +22,11 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use happier_iroh_native::home_https::{
+    happier_iroh_native_prepare_managed_home_https_json,
+    happier_iroh_native_stop_managed_home_https_json,
+};
 use happier_iroh_native::{MachineHandshakeProvider, MachineHttpObserver};
 use happier_iroh_native::{
     begin_endpoint_shutdown_json, happier_iroh_native_create_endpoint_json,
@@ -206,6 +211,10 @@ pub fn get_availability() -> IrohNodeAvailability {
             "stopMachineTunnel",
             "getMachineTunnelStatus",
             "waitMachineTunnelClosed",
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            "prepareManagedHomeHttps",
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            "stopManagedHomeHttps",
         ]
         .iter()
         .map(|name| (*name).to_owned())
@@ -361,6 +370,19 @@ pub fn stop_machine_tunnel(env: &Env, request: String) -> Result<PromiseRaw<'_, 
 pub fn wait_machine_tunnel_closed(env: &Env, request: String) -> Result<PromiseRaw<'_, String>> {
     json_op(env, happier_iroh_native_wait_machine_tunnel_closed_json, request)
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[napi]
+pub fn prepare_managed_home_https(env: &Env, request: String) -> Result<PromiseRaw<'_, String>> {
+    json_op(env, happier_iroh_native_prepare_managed_home_https_json, request)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[napi]
+pub fn stop_managed_home_https(env: &Env, request: String) -> Result<PromiseRaw<'_, String>> {
+    json_op(env, happier_iroh_native_stop_managed_home_https_json, request)
+}
+
 #[napi]
 pub fn get_machine_tunnel_status(env: &Env, request: String) -> Result<PromiseRaw<'_, String>> {
     json_op(env, happier_iroh_native_get_machine_tunnel_status_json, request)

@@ -7,6 +7,8 @@ import {
     SessionCurrentProjectionRecordV1Schema,
     V2SessionByIdResponseSchema,
 } from "@happier-dev/protocol";
+import { sealPreparedSessionGrantRecipientV1 } from "@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { db } from "@/storage/db";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { auth } from "@/app/auth/auth";
@@ -14,6 +16,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionPendingRoutes } from "./pendingRoutes";
@@ -1009,23 +1012,12 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
 
     it("skips the protected owner tuple on the held grant writer", async () => {
         const { owner, recipient } = await fixture();
-        const keys = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(keys.publicKey);
-        await db.account.update({ where: { id: recipient.id }, data: {
-            encryptionMode: "e2ee", publicKey: binding.publicKey,
-            contentPublicKey: Buffer.from(binding.contentPublicKey),
-            contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
-        } });
+        await createRotatedE2eeAccount({ existingAccountId: recipient.id });
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: "held-grant", encryptionMode: "e2ee",
             metadata: "{}", currentStorageState: "hosted",
         } });
-        const envelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session',
-            suite: 'legacy',
-            dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey,
-            randomBytes: tweetnacl.randomBytes,
-        });
+        const homeId = await getOrCreateServerIdentityId();
         await withAuthenticatedTestApp(sessionRoutes, async app => {
             const reads: string[] = [];
             const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
@@ -1036,12 +1028,16 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                     method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(owner.id),
                     payload: { sessionId: session.id, recipientAccountId: recipient.id, prepareRecipientEnvelope: true },
                 });
-                expect(prepare.json()).toMatchObject({ kind: "legacy", recipientAccountId: recipient.id });
+                expect(prepare.statusCode, prepare.body).toBe(200);
+                const accountEnvelopeInput = await sealPreparedSessionGrantRecipientV1({
+                    prepared: prepare.json(), accountId: recipient.id, homeId,
+                    dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+                });
+                if (!accountEnvelopeInput) throw new Error("Missing enrolled recipient key");
                 const grant = await app.inject({
                     method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id),
                     payload: { sessionId: session.id, subject: { kind: "account", accountId: recipient.id },
-                        accessLevel: "view", canApprovePermissions: false,
-                        accountEnvelopeInput: { v: 1, encryptedDataKey: Buffer.from(envelope).toString("base64") } },
+                        accessLevel: "view", canApprovePermissions: false, accountEnvelopeInput },
                 });
                 expect(grant.statusCode, grant.body).toBe(200);
                 expect(reads.filter(read => read.includes(owner.id))).toHaveLength(0);
@@ -1052,17 +1048,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
 
     it("commits a ready recipient's openable Session DEK envelope with the fresh Session", async () => {
         const { owner, recipient } = await fixture();
-        const recipientKeys = tweetnacl.box.keyPair();
-        const recipientBinding = createSignedAccountContentBinding(recipientKeys.publicKey);
-        await db.account.update({
-            where: { id: recipient.id },
-            data: {
-                encryptionMode: "e2ee",
-                publicKey: recipientBinding.publicKey,
-                contentPublicKey: Buffer.from(recipientBinding.contentPublicKey),
-                contentPublicKeySig: Buffer.from(recipientBinding.contentPublicKeySig),
-            },
-        });
+        const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: recipient.id });
         const sessionDataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
             purpose: 'session',
@@ -1071,13 +1057,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             recipientPublicKey: tweetnacl.box.keyPair().publicKey,
             randomBytes: length => tweetnacl.randomBytes(length),
         });
-        const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session',
-            suite: 'legacy',
-            dataKey: sessionDataKey,
-            recipientPublicKey: recipientKeys.publicKey,
-            randomBytes: length => tweetnacl.randomBytes(length),
-        });
+        const homeId = await getOrCreateServerIdentityId();
 
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
             const missingEnvelope = await app.inject({
@@ -1108,6 +1088,16 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 },
             })).toBeNull();
 
+            const prepared = await app.inject({
+                method: "POST", url: "/v2/sessions/access-grants/prepare-initial-recipient", headers: headers(owner.id),
+                payload: { recipientAccountId: recipient.id },
+            });
+            expect(prepared.statusCode, prepared.body).toBe(200);
+            const accountEnvelopeInput = await sealPreparedSessionGrantRecipientV1({
+                prepared: prepared.json(), accountId: recipient.id, homeId,
+                dataKey: sessionDataKey, randomBytes: tweetnacl.randomBytes,
+            });
+            if (!accountEnvelopeInput) throw new Error("Missing enrolled recipient key");
             const created = await app.inject({
                 method: "POST",
                 url: "/v1/sessions",
@@ -1121,10 +1111,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                             subject: { kind: "account", accountId: recipient.id },
                             accessLevel: "view",
                             canApprovePermissions: false,
-                            accountEnvelopeInput: {
-                                v: 1,
-                                encryptedDataKey: Buffer.from(recipientEnvelope).toString("base64"),
-                            },
+                            accountEnvelopeInput,
                         }],
                     },
                 },
@@ -1146,7 +1133,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
             });
             expect(openEncryptedDataKeyEnvelopeV1({
                 envelope: new Uint8Array(storedEnvelope.encryptedDataKey),
-                recipientSecretKeyOrSeed: recipientKeys.secretKey,
+                recipient: currentRecipient, purpose: "session", kem: await loadXWingDraft11(),
             })).toEqual(sessionDataKey);
         });
     });

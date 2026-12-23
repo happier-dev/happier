@@ -21,7 +21,7 @@ const AnalyticsFilterV1Schema = z.union([
 const AnalyticsBreakdownDimensionV1Schema = z.union([
     z.strictObject({ kind: z.enum(dimensions) }),
     z.strictObject({ kind: z.enum(['entry', 'exit']) }),
-    z.strictObject({ kind: z.literal('property'), key: text }),
+    z.strictObject({ kind: z.literal('property'), key: text, scalarValues: z.optional(z.literal(true)) }),
 ]);
 
 export const ANALYTICS_INGEST_LIMITS_V1 = Object.freeze({
@@ -54,18 +54,31 @@ const range = <T extends { since: number; until: number }>() => z.refine<T>(valu
 const webVitalMetrics = ['LCP', 'INP', 'CLS', 'TTFB', 'FCP'] as const;
 const webVitalMetric = z.enum(webVitalMetrics);
 const referralChannels = ['organic_search', 'ai_referrals', 'social_referrals'] as const;
+const conversionGoalEvent = boundedText(128).check(z.refine(name => name !== '$pageview'));
+const maximumAttributionPosts = (goalEvents: readonly string[]) => Math.floor(
+    (PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - referralChannels.length - 1) / (1 + new Set(goalEvents).size),
+);
 const webVitalsInput = {
     ...address, ...time, bucketMs: positive, metric: z.optional(webVitalMetric),
     limit: z.optional(page.limit), offset: page.offset,
 };
-const referralChannelsInput = z.strictObject({ ...address, ...time });
+const referralAttribution = z.strictObject({
+    postKeys: z.optional(z.array(boundedText(128)).check(z.minLength(1))),
+    goalEvents: z.array(conversionGoalEvent).check(z.minLength(1)),
+}).check(z.refine(({ postKeys, goalEvents }) =>
+    maximumAttributionPosts(goalEvents) >= (postKeys ? new Set(postKeys).size : 1)));
+const referralChannelsInput = z.strictObject({ ...address, ...time, attribution: z.optional(referralAttribution) });
 export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
     z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit, includeVisitMetrics: z.optional(z.literal(true)) })
         .check(range(), z.refine(({ since, until }) => since - (until - since) >= 0)),
 );
 const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time }).check(range());
 const propertiesInput = z.strictObject({ ...address, ...time, ...page, event: z.optional(text) }).check(range());
-const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive, event: z.optional(text) }).check(range());
+const trendSelection = { filters: selection.filters, bucketMs: positive, event: z.optional(text) };
+const trendInput = z.strictObject({ ...address, ...time, ...trendSelection }).check(range());
+const trendResourceInput = z.strictObject({
+    view: z.literal('analytics-trend'), input: z.strictObject({ ...address, ...trendSelection }), windowMs: positive,
+});
 const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
 const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
@@ -99,7 +112,7 @@ const funnelSetInput = z.strictObject({
     return funnelId ? !!(steps || name) : !!steps && !name;
 }, { message: 'Provide steps, a named edit, a funnel to delete, or a full list' }));
 
-const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount });
+const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount, propertyValue: z.optional(scalar) });
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
 const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
@@ -111,6 +124,7 @@ export const HostedAnalyticsOverviewResultV1Schema = projectZodProtocolSchema(z.
     trend: trendResult,
     previous: trendResult,
     pageviews: trendResult,
+    previousPageviews: z.optional(trendResult),
     visitMetrics: z.optional(z.strictObject({ current: visitMetrics, previous: visitMetrics })),
     breakdowns: z.strictObject({
         device: breakdownResult,
@@ -135,6 +149,7 @@ const liveResult = z.strictObject({
 });
 const funnelStep = z.strictObject({ index: integer, event: text, actors: integer,
     conversionFromStart: z.number(), dropoffFromPrevious: z.number(), medianSecondsFromPrevious: z.nullable(z.number()) });
+const funnelConversionBuckets = z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }));
 const funnelReadResultFields = {
     definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
     steps: z.array(funnelStep),
@@ -142,7 +157,9 @@ const funnelReadResultFields = {
     activeFunnelId: z.optional(text),
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
     previousConversionFromStart: z.optional(z.nullable(z.number())),
-    conversionBuckets: z.optional(z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }))),
+    conversionBuckets: z.optional(funnelConversionBuckets),
+    previousConversionBuckets: z.optional(funnelConversionBuckets),
+    previousStepConversions: z.optional(z.array(z.nullable(z.number()))),
 };
 const funnelReadResult = z.strictObject(funnelReadResultFields);
 
@@ -165,7 +182,12 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         propertyKeys: z.array(text), hasMore: z.boolean(),
     })) },
     overview: { input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema },
-    trend: { input: projectZodProtocolSchema(trendInput), result: projectZodProtocolSchema(trendResult) },
+    trend: {
+        input: projectZodProtocolSchema(trendInput),
+        result: projectZodProtocolSchema(trendResult),
+        resourceInput: projectZodProtocolSchema(trendResourceInput),
+        resourceSnapshot: projectZodProtocolSchema(z.strictObject({ view: trendResourceInput.shape.view, result: trendResult })),
+    },
     webVitals: {
         metrics: webVitalMetrics,
         metric: projectZodProtocolSchema(webVitalMetric),
@@ -182,13 +204,23 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     },
     referralChannels: {
         channels: referralChannels,
+        conversionGoalEvent: projectZodProtocolSchema(conversionGoalEvent),
+        maximumAttributionPosts,
         input: projectZodProtocolSchema(referralChannelsInput),
         hostedInput: projectZodProtocolSchema(referralChannelsInput.check(range())),
         result: projectZodProtocolSchema(z.strictObject({
             rows: z.array(z.strictObject({ channel: z.enum(referralChannels), entries: positive })),
+            attribution: z.optional(z.strictObject({ ...time, observedEntries: integer, hasMorePosts: z.optional(z.literal(true)), posts: z.array(z.strictObject({
+                postKey: text, siteClicks: integer, cohortLandings: integer,
+                goals: z.array(z.strictObject({ event: text, count: integer })),
+            })) })),
         })),
     },
-    breakdown: { input: projectZodProtocolSchema(breakdownInput), result: projectZodProtocolSchema(breakdownResult) },
+    breakdown: {
+        input: projectZodProtocolSchema(breakdownInput),
+        result: projectZodProtocolSchema(breakdownResult),
+        propertyValue: projectZodProtocolSchema(scalar),
+    },
     retention: { input: projectZodProtocolSchema(retentionInput), result: projectZodProtocolSchema(retentionResult) },
     live: { input: projectZodProtocolSchema(liveInput), result: projectZodProtocolSchema(liveResult) },
     export: {

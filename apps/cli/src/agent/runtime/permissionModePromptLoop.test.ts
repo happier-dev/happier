@@ -18,7 +18,7 @@ import { formatProviderPromptErrorMessage } from './formatProviderPromptErrorMes
 import {
   createRuntimeTurnFailureAlreadySurfacedError,
   type RuntimeTurnOperations,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createDeferred } from '@/testkit/async/deferred';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -2054,6 +2054,40 @@ describe('runPermissionModePromptLoop', () => {
     expect(onAfterStart).toHaveBeenCalledTimes(1);
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(readySpy).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('settles startup before the first prompt, whether the runtime starts first or not (%s)', async (startRuntimeBeforeFirstPrompt) => {
+    const session = createPromptLoopSession();
+    const runtime = createRuntime();
+    const steps: string[] = [];
+
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider',
+      agentMessageType: 'qwen',
+      explicitPermissionMode: undefined,
+      session,
+      messageQueue: createModeQueue(),
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => steps.includes('settled'),
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {},
+      setThinking: () => {},
+      sendReady: () => {},
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      onAfterStart: () => { steps.push('started'); },
+      onStartupSettled: () => { steps.push('settled'); },
+      startRuntimeBeforeFirstPrompt,
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+      registerProviderAcceptedEffect: () => undefined,
+    });
+
+    expect(steps).toEqual(startRuntimeBeforeFirstPrompt ? ['started', 'settled'] : ['settled']);
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
   });
 
   it('reports a generic strict initial-resume failure from eager startup before rethrowing it', async () => {

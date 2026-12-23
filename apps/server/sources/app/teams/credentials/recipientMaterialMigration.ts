@@ -1,10 +1,5 @@
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { loadExistingHandyMasterSecret, loadExistingStorageSealingKeyring } from "@/flavors/light/env";
-import { hasFinishedPrismaMigration } from "@/migrations/readPrismaMigrationLedger";
-import {
-    runBackfilledMigrationDeployment,
-    type BackfilledMigrationStage,
-} from "@/migrations/backfilledMigrationDeployment";
 import { initEncrypt } from "@/modules/encrypt";
 import { readLegacyServerMasterSecret, readLegacyServerSealingSecret } from "@/modules/serverKeyring";
 import { createDbMaintenanceClient, type DbProvider } from "@/storage/db";
@@ -15,8 +10,6 @@ import {
 } from "./recipientMaterialStorage";
 
 const UTF8_DECODER = new TextDecoder();
-
-export const TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION = "20261206210500_seal_team_credential_recipient_material";
 
 type MigrationTarget = Readonly<{ provider: DbProvider; databaseUrl?: string; env: NodeJS.ProcessEnv }>;
 
@@ -35,7 +28,7 @@ async function initializeMigrationEncryption({ provider, env }: MigrationTarget)
     await initEncrypt(masterSecret, undefined, keyEnv);
 }
 
-async function sealLegacyTeamCredentialRecipientMaterial(target: MigrationTarget): Promise<void> {
+export async function sealLegacyTeamCredentialRecipientMaterial(target: MigrationTarget): Promise<void> {
     if (readEncryptionFeatureEnv(target.env).plainAccountCredentialsAtRest === "none") return;
 
     const client = await createDbMaintenanceClient(target.provider, target.databaseUrl);
@@ -81,24 +74,4 @@ async function sealLegacyTeamCredentialRecipientMaterial(target: MigrationTarget
             if (!failed) throw error;
         }
     }
-}
-
-export function runTeamCredentialRecipientMaterialMigrationDeployment<T>(input: MigrationTarget & Readonly<{
-    migrationsDir: string;
-    schemaPath?: string;
-    deploy: (stage: BackfilledMigrationStage) => Promise<T>;
-}>) {
-    return runBackfilledMigrationDeployment({
-        migrationsDir: input.migrationsDir,
-        schemaPath: input.schemaPath,
-        migrationSequence: {
-            contractMigration: TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION,
-        },
-        isContractApplied: () => hasFinishedPrismaMigration({
-            ...input,
-            migrationName: TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION,
-        }),
-        deploy: input.deploy,
-        runFinalContractBackfill: () => sealLegacyTeamCredentialRecipientMaterial(input),
-    });
 }

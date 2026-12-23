@@ -2,7 +2,8 @@ import { resolve } from 'node:path';
 
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AgentDispatchStructuredInputV1Schema, readStructuredInputMentionSourcesV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentInputV1Schema, ResolvedComposerAttachmentDispatchV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentInputV1Schema, readComposerExpressionV1, ResolvedComposerAttachmentDispatchV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { COMPOSER_REFERENCE_MENTION_KIND_V1, readComposerReferenceMentionV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { resolveSkillCatalogItemIdentityV1 } from '@happier-dev/protocol/runtime/catalog/skills';
@@ -584,16 +585,19 @@ function nonReadyComposerAttachmentResolutionError(
   return new StructuredInputComposerAttachmentResolutionError(code, outcome.retryable, message, undefined, preview);
 }
 
-async function resolveComposerAttachments(params: Readonly<{
+type ComposerAttachmentDispatchRequest = Readonly<{
   attachments: readonly ComposerAttachmentInputV1[];
   resolver?: StructuredInputComposerAttachmentResolver;
   scope?: PluginExecutionScopeV1;
   localId?: string;
   signal?: AbortSignal;
-}>): Promise<ResolvedComposerAttachmentProjection> {
-  if (params.attachments.length === 0) {
-    return Object.freeze({ attachments: Object.freeze([]), contextEntries: Object.freeze([]) });
-  }
+}>;
+
+async function resolvePluginComposerAttachmentGroups(
+  attachments: readonly ComposerAttachmentInputV1[],
+  params: Omit<ComposerAttachmentDispatchRequest, 'attachments'>,
+): Promise<readonly Readonly<{ group: ComposerAttachmentResolutionGroup; result: ComposerAttachmentResolveResultV1 }>[]> {
+  if (attachments.length === 0) return [];
   if (!params.resolver || !params.scope || !params.localId || !params.signal) {
     throw new StructuredInputComposerAttachmentUnavailableError();
   }
@@ -603,7 +607,7 @@ async function resolveComposerAttachments(params: Readonly<{
   const localId = params.localId;
   const signal = params.signal;
   signal.throwIfAborted();
-  const groups = groupComposerAttachmentsForDispatch(params.attachments);
+  const groups = groupComposerAttachmentsForDispatch(attachments);
   const resolvedGroups = await Promise.all(groups.map(async (group) => {
     signal.throwIfAborted();
     const result = await resolver.resolve({
@@ -625,9 +629,32 @@ async function resolveComposerAttachments(params: Readonly<{
     return { group, result };
   }));
   signal.throwIfAborted();
+  return resolvedGroups;
+}
 
-  const resolvedByInstanceId = new Map<string, ResolvedComposerAttachmentDispatchV1>();
+async function resolveComposerAttachments(params: ComposerAttachmentDispatchRequest): Promise<ResolvedComposerAttachmentProjection> {
+  if (params.attachments.length === 0) {
+    return Object.freeze({ attachments: Object.freeze([]), contextEntries: Object.freeze([]) });
+  }
+  params.signal?.throwIfAborted();
+  const pluginAttachments: ComposerAttachmentInputV1[] = [];
   const contextByInstanceId = new Map<string, ComposerAttachmentContextBlockEntryV1>();
+  for (const attachment of params.attachments) {
+    const expression = readComposerExpressionV1(attachment);
+    if (!expression) {
+      pluginAttachments.push(attachment);
+      continue;
+    }
+    // The portable expression already carries the display label. Agent input
+    // needs no asset lookup or attributed plugin invocation to describe it.
+    const { content: _content, ...portableAttachment } = attachment;
+    contextByInstanceId.set(attachment.instanceId, Object.freeze({
+      attachment: portableAttachment,
+      context: formatExpressionFallbackV1(expression),
+    }));
+  }
+
+  const resolvedGroups = await resolvePluginComposerAttachmentGroups(pluginAttachments, params);
   for (const { group, result } of resolvedGroups) {
     const outcomes = correlateComposerAttachmentResolution({
       attachment: group.attachment,
@@ -645,7 +672,6 @@ async function resolveComposerAttachments(params: Readonly<{
         ...(outcome.data === undefined ? {} : { data: outcome.data }),
         ...(outcome.forgeEvidence === undefined ? {} : { forgeEvidence: outcome.forgeEvidence }),
       });
-      resolvedByInstanceId.set(attachment.instanceId, resolved);
       contextByInstanceId.set(attachment.instanceId, Object.freeze({
         attachment: resolved,
         ...(outcome.context === undefined ? {} : { context: outcome.context }),
@@ -653,23 +679,19 @@ async function resolveComposerAttachments(params: Readonly<{
     });
   }
 
-  const attachments = params.attachments.map((attachment) => {
-    const resolved = resolvedByInstanceId.get(attachment.instanceId);
-    if (!resolved) {
+  const contextEntries = params.attachments.map((attachment) => {
+    const entry = contextByInstanceId.get(attachment.instanceId);
+    if (!entry) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
         retryable: true,
         message: 'Composer attachment resolution omitted a selected attachment',
       });
     }
-    return resolved;
-  });
-  const contextEntries = params.attachments.flatMap((attachment) => {
-    const entry = contextByInstanceId.get(attachment.instanceId);
-    return entry ? [entry] : [];
+    return entry;
   });
   return Object.freeze({
-    attachments: Object.freeze(attachments),
+    attachments: Object.freeze(contextEntries.map((entry) => entry.attachment)),
     contextEntries: Object.freeze(contextEntries),
   });
 }
@@ -869,6 +891,7 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
     }),
     resolveComposerAttachments({
       attachments,
+      signal: params.composerAttachments?.signal ?? params.signal,
       ...(params.composerAttachments
         ? {
             resolver: Object.freeze({
@@ -876,7 +899,6 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
             }),
             scope: params.composerAttachments.scope,
             localId: params.composerAttachments.localId,
-            signal: params.composerAttachments.signal,
           }
         : {}),
     }),

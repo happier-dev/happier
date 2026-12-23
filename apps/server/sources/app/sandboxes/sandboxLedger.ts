@@ -9,7 +9,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 import { readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
-import { isHostedMachineProvider } from '@/app/workers/hostedMachineProvisionerTargets';
+import { isHostedSandboxProvider } from '@/app/workers/hostedMachineProvisionerTargets';
 
 // Keep the stored names of the first two tiers readable.
 const resourceSizes = {
@@ -19,12 +19,30 @@ const resourceSizes = {
     '16vcpu_32gb': HOSTED_COMPUTE_SIZES.xlarge,
 } as const;
 export type SandboxResourceTier = keyof typeof resourceSizes;
+/** The ledger records the same fixed resource identity for acquisition and cleanup. */
+export function extractHostedSandboxProviderResourceId(nativeResource: unknown, fallback: string): string {
+    if (nativeResource && typeof nativeResource === 'object' && !Array.isArray(nativeResource)) {
+        const record = nativeResource as Record<string, unknown>;
+        for (const key of ['sandboxId', 'id', 'machineId', 'resourceId'] as const) {
+            const value = record[key];
+            if (typeof value === 'string' && value.trim().length > 0) return value;
+        }
+    }
+    return fallback;
+}
+
 const hostedComputeSizeToTier = {
     small: 'standard_2vcpu_4gb',
     standard: 'large_4vcpu_8gb',
     large: '8vcpu_16gb',
     xlarge: '16vcpu_32gb',
 } as const satisfies Record<keyof typeof HOSTED_COMPUTE_SIZES, SandboxResourceTier>;
+
+/** The tier whose size exactly matches a provider resource, or undefined when none does. */
+export function findSandboxResourceTierForSize(size: Readonly<{ cpuCores: number; memoryMB: number }>): SandboxResourceTier | undefined {
+    return (Object.keys(resourceSizes) as SandboxResourceTier[]).find(tier =>
+        resourceSizes[tier].cpuCores === size.cpuCores && resourceSizes[tier].memoryGb * 1024 === size.memoryMB);
+}
 
 export function resolveSandboxResourceTier(candidate: unknown): SandboxResourceTier {
     if (typeof candidate !== 'string') throw new SandboxCreditError('lease_unavailable');
@@ -169,7 +187,7 @@ export async function reserveHostedSandboxLease(input: Readonly<{
     allowReopenHibernated?: boolean;
     env?: NodeJS.ProcessEnv;
 }>) {
-    if (!isHostedMachineProvider(input.provider)) throw new SandboxCreditError('lease_unavailable');
+    if (!isHostedSandboxProvider(input.provider)) throw new SandboxCreditError('lease_unavailable');
     const reservedCredits = sandboxCreditsForAwakeSeconds(input.maxLeaseSeconds, input.resourceTier);
     return await inTx(async tx => {
         const lapse = await readAccountPlanLapseStateInTx(tx, input.accountId, input.env ?? process.env, input.now);
@@ -548,40 +566,4 @@ export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
         deleted += result.count;
     }
     return { deleted, examined: candidates.length, hasMore, nextCursor };
-}
-
-/** Release Account-erasure holds only after the recorded resource is absent. */
-export async function settleErasedHostedSandboxLeasesInTx(tx: Tx, accountId: string, endedAt: Date): Promise<boolean> {
-    const leases = await tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses, 'hibernated'] } } });
-    if (leases.length === 0) return true;
-    const distinctMachineIds = [...new Set(leases.map(lease => lease.managedMachineId))];
-    const machinesById = new Map<string, Readonly<{ custodianAccountId: string; allocation: string }>>();
-    for (const chunk of portableQueryChunks({ values: distinctMachineIds, bindingsPerValue: 1 })) {
-        const machines = await tx.managedMachine.findMany({
-            where: { id: { in: [...chunk] } },
-            select: { id: true, custodianAccountId: true, allocation: true },
-        });
-        for (const machine of machines) machinesById.set(machine.id, machine);
-    }
-    let pending = false;
-    const pendingEntries: SandboxCreditEntryInsert[] = [];
-    for (const lease of leases) {
-        const machine = machinesById.get(lease.managedMachineId) ?? null;
-        const absent = machine?.custodianAccountId === accountId && machine.allocation === 'confirmed-absent';
-        const neverStarted = !machine && lease.status === 'reserved' && !lease.providerResourceId && lease.resource === null;
-        if (!absent && !neverStarted) {
-            pending = true;
-            continue;
-        }
-        if (lease.status === 'hibernated') continue;
-        await settleLoadedHostedSandboxLeaseInTx(tx, lease, {
-            fenceToken: lease.fenceToken,
-            endedAt,
-            status: lease.status === 'running' ? 'settled' : 'failed',
-        }, { skipReadback: true, pendingEntries });
-    }
-    if (pendingEntries.length > 0) {
-        await tx.sandboxCreditEntry.createMany({ data: pendingEntries });
-    }
-    return !pending;
 }

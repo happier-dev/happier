@@ -88,7 +88,7 @@ describe('public Voice author composition', () => {
   it('renders ordered setup instructions through the shared step owner', () => {
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-      <SetupSteps steps={[{ key: 'service', title: 'Choose service', state: 'done' },
+      <SetupSteps align="centre" steps={[{ key: 'service', title: 'Choose service', state: 'done' },
         { key: 'try', title: 'Try it', state: 'current', body: <span>Editable input</span> }]} />
     </PluginUiProvider>);
     expect(view.container.querySelector('[role="list"]')).not.toBeNull();

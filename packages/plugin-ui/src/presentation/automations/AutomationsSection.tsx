@@ -1,4 +1,4 @@
-import { useMemo, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useMemo, type ComponentType, type ReactElement, type ReactNode, type RefCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { HappierSurfaceStateAction } from '../state/SurfaceState.js';
@@ -28,7 +28,7 @@ export type HappierAutomationsSectionBindings = Readonly<{
   RowDensity: ComponentType<Readonly<{ value: 'inspector'; children: ReactNode }>>;
   WidgetDescription: ComponentType<Readonly<{ variant: 'fact'; titleSentence: true; title: string; testID: string }>>;
   WidgetHeaderActions: ComponentType<Readonly<{ node: ReactNode }>>;
-  ActionBar: ComponentType<Readonly<{ anchor?: RefObject<View | null>; children: ReactNode }>>;
+  ActionBar: ComponentType<Readonly<{ anchor?: RefCallback<unknown>; children: ReactNode }>>;
   LoadStateRows: ComponentType<Readonly<{ testID: string; rows: number; accessibilityLabel: string; state: SectionReadState }>>;
   StateLine: ComponentType<Readonly<{
     testID: string; size: 'line'; kind: 'unavailable' | 'empty'; title: string; action?: HappierSurfaceStateAction;
@@ -52,8 +52,8 @@ type SectionControls = Readonly<{
   automateLabel: string;
   linkLabel: string;
   link: SectionLink | null;
-  addAnchor: RefObject<View | null>;
-  linkAnchor: RefObject<View | null>;
+  addAnchor: RefCallback<unknown>;
+  linkAnchor: RefCallback<unknown>;
   onAutomate: VoidAction;
 }>;
 

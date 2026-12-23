@@ -17,21 +17,22 @@ import { PagePinnedBarGutterContext } from '@/components/ui/layout/PagePinnedBar
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 
 import { PluginSurfacePageHeaderContext, type PluginSurfacePageIdentity } from './pluginSurfaceInteractionAvailability';
-import { pluginPageContentFrameStyle } from './pluginPageColumn';
+import { pluginCanvasPageFrameStyle, pluginPageContentFrameStyle } from './pluginPageColumn';
 
-export { pluginPageContentFrameStyle } from './pluginPageColumn';
+export { pluginCanvasPageFrameStyle, pluginPageContentFrameStyle } from './pluginPageColumn';
 
 /**
  * A plugin page's column: an App page, and a Details tab beside the Session, pad its body by the column gutter and
  * publish it as the column's edge. A plain block the plugin composes (a toolbar, a banner, a facts strip, a card)
  * stands on it, and the self-insetting anatomy (sheets, section titles, the page header, states, a Collection's text)
  * subtracts it, so sheets stay on the sheet edge and text on the content inset. A pinned bar still spans the whole
- * column.
+ * column. A canvas page has no column: its edge is the pane's own.
  */
-export function PluginPageColumnEdges(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+export function PluginPageColumnEdges(props: Readonly<{ canvas?: boolean; children: React.ReactNode }>): React.ReactElement {
+    const gutter = (props.canvas ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle).paddingHorizontal;
     return (
-        <HappierColumnEdgeContext.Provider value={pluginPageContentFrameStyle.paddingHorizontal}>
-            <PagePinnedBarGutterContext.Provider value={pluginPageContentFrameStyle.paddingHorizontal}>
+        <HappierColumnEdgeContext.Provider value={gutter}>
+            <PagePinnedBarGutterContext.Provider value={gutter}>
                 {props.children}
             </PagePinnedBarGutterContext.Provider>
         </HappierColumnEdgeContext.Provider>

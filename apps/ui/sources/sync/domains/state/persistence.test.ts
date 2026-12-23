@@ -1032,6 +1032,14 @@ describe('persistence', () => {
             selectedProfileId: null, selectedSecretId: null, agentType: 'codex' as const,
             permissionMode: 'default' as const, acpSessionModeId: null, updatedAt: 42,
         };
+        it('reopens a retained Crew draft with its deliberate Keep running as a Bot choice', () => {
+            const authoredAgentChoice = { kind: 'crew', crewId: 'release' };
+            store.set('new-session-draft-v1', JSON.stringify({
+                ...ordinaryDraft, authoredAgentChoice, keepRunningAsBot: true,
+            }));
+            expect(loadNewSessionDraft()).toMatchObject({ authoredAgentChoice, keepRunningAsBot: true });
+        });
+
         it('retains an inherited Agent and qualified Project without promoting legacy Agent fallback', () => {
             const projectContext = { projectRef: { serverId: 'home-a', projectKey: 'project-a' } };
             saveNewSessionDraft({ ...ordinaryDraft, agentTarget: null, projectContext });

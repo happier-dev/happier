@@ -10,13 +10,13 @@ import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { createSessionOwnerMetadataOpenerV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataResultOpenerV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
-import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
@@ -192,66 +192,50 @@ function requireMachineDaemonState(value: unknown, machineId: string): Record<st
 async function openMachineRows(params: Readonly<{
     rows: readonly AccountEncryptionMigrationMachineRow[];
     sourceEncryption: Encryption | null;
+    scope: AccountEncryptionMigrationScope;
 }>): Promise<Array<Readonly<{
     row: AccountEncryptionMigrationMachineRow;
     metadata: Record<string, unknown>;
     daemonState: unknown | null;
 }>>> {
-    const encryptedRows = params.rows.filter(
-        (row) => !isPlainMachineDataKeyMarker(row.dataEncryptionKey),
-    );
-    if (encryptedRows.length > 0) {
-        const encryption = requireEncryption(
-            params.sourceEncryption,
-            'encrypted Machine storage',
-        );
-        const keys = new Map<string, Uint8Array | null>();
-        const contexts = new Map(encryptedRows.map((row) => [row.id, encryption.captureMachineEncryptionContext(row.id, {
-            dataEncryptionKey: row.dataEncryptionKey ?? null,
-            expectedDataEncryptionKey: row.dataEncryptionKey ?? null,
-        })] as const));
-        for (const row of encryptedRows) {
-            const key = row.dataEncryptionKey
-                ? await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: 'machine' })
-                : null;
-            if (row.dataEncryptionKey && !key) {
-                throw new AccountEncryptionMachineKeyUnavailableError(row.id);
-            }
-            keys.set(row.id, key);
+    const readScope = { ...params.scope.scope, shouldContinue: params.scope.isCurrent };
+    const recoveryHistory = params.sourceEncryption?.beginSessionRecoveryHistoryRead();
+    let legacyReader: ReturnType<Encryption['beginLegacyMachineStoredContentRead']> | undefined;
+    const openRowReader = async (row: AccountEncryptionMigrationMachineRow) => {
+        if (isPlainMachineDataKeyMarker(row.dataEncryptionKey)) return decodePlainMachineStoredContent;
+        const encryption = requireEncryption(params.sourceEncryption, 'encrypted Machine storage');
+        if (!row.dataEncryptionKey) {
+            const reader = legacyReader ??= encryption.beginLegacyMachineStoredContentRead({ ...readScope, recoveryHistory });
+            return async (ciphertext: string): Promise<unknown> => {
+                const value = await reader.read(ciphertext);
+                assertAccountEncryptionMigrationScopeCurrent(params.scope);
+                if (value === null) throw new AccountEncryptionMachineKeyUnavailableError(row.id);
+                return value;
+            };
         }
-        await encryption.initializeMachines(keys, undefined, { isMachineCurrent: (machineId) => contexts.get(machineId)?.isCurrent() === true });
-    }
-
-    const opened = [];
-    for (const row of params.rows) {
-        if (row.metadata === null) throw new Error(`Invalid Machine metadata (${row.id})`);
-        if (isPlainMachineDataKeyMarker(row.dataEncryptionKey)) {
+        const key = await encryption.decryptEncryptionKey(row.dataEncryptionKey, {
+            ...readScope, recoveryHistory, dataKeyPurpose: 'machine', workClass: 'interactive',
+        });
+        if (!key) throw new AccountEncryptionMachineKeyUnavailableError(row.id);
+        const codec = await encryption.openEncryption(key, readScope);
+        return async (ciphertext: string): Promise<unknown> => (await codec.decrypt([decodeBase64(ciphertext)]))[0] ?? null;
+    };
+    try {
+        const opened = [];
+        for (const row of params.rows) {
+            if (row.metadata === null) throw new Error(`Invalid Machine metadata (${row.id})`);
+            const read = await openRowReader(row);
             opened.push({
                 row,
-                metadata: requireMachineMetadata(
-                    decodePlainMachineStoredContent(row.metadata),
-                    row.id,
-                ),
-                daemonState: row.daemonState
-                    ? requireMachineDaemonState(decodePlainMachineStoredContent(row.daemonState), row.id)
-                    : null,
+                metadata: requireMachineMetadata(await read(row.metadata), row.id),
+                daemonState: row.daemonState ? requireMachineDaemonState(await read(row.daemonState), row.id) : null,
             });
-            continue;
         }
-        const machineEncryption = requireEncryption(
-            params.sourceEncryption,
-            'encrypted Machine storage',
-        ).getMachineEncryption(row.id);
-        if (!machineEncryption) {
-            throw new Error(`Machine encryption is unavailable (${row.id})`);
-        }
-        const metadata = requireMachineMetadata(await machineEncryption.decryptRaw(row.metadata), row.id);
-        const daemonState = row.daemonState
-            ? requireMachineDaemonState(await machineEncryption.decryptRaw(row.daemonState), row.id)
-            : null;
-        opened.push({ row, metadata, daemonState });
+        return opened;
+    } finally {
+        legacyReader?.dispose();
+        recoveryHistory?.dispose();
     }
-    return opened;
 }
 
 async function buildMachineDirective(params: Readonly<{
@@ -259,12 +243,10 @@ async function buildMachineDirective(params: Readonly<{
     rows: readonly AccountEncryptionMigrationMachineRow[];
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
+    scope: AccountEncryptionMigrationScope;
 }>): Promise<AccountEncryptionMigrateMachinesDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
-    const opened = await openMachineRows({
-        rows: params.rows,
-        sourceEncryption: params.sourceEncryption,
-    });
+    const opened = await openMachineRows(params);
     if (params.toMode === 'plain') {
         return {
             action: 'migrate',
@@ -334,7 +316,7 @@ async function buildWorkspaceDirective(params: Readonly<{
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const items = [];
     for (const row of params.rows) {
-        if (classifyAccountJsonKvKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
+        if (classifyAccountJsonKvModeKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
         const decoded = await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
         const value = row.key === 'workspace:tabs:v1' || row.key.startsWith('workspace:handoff-tabs:v1:')
             ? WorkspaceTabsV1StoredSchema.parse(decoded) : decoded;
@@ -655,7 +637,7 @@ async function buildSessionDirective(params: Readonly<{
                 credentials: params.sourceCredentials,
                 readAccountMaterial: () => params.sourceStorage.material,
                 ...(predecessorHistory ? { openAccountOwnerMetadata: (material, ciphertext) =>
-                    createSessionOwnerMetadataOpenerV1(material, predecessorHistory)(ciphertext) } : {}),
+                    createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory)(ciphertext) } : {}),
             });
             return { status: ownerRead.kind === 'unavailable' && ownerRead.reason === 'invalid_ciphertext'
                 ? 'unavailable' : 'settled', ownerRead };
@@ -808,6 +790,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         rows: params.machines,
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
+        scope: params.scope,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const hasReviewComments = params.reviewCommentsInventory.items.length > 0;

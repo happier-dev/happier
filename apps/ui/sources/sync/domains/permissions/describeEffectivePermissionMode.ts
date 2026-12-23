@@ -31,9 +31,7 @@ export type EffectivePermissionModeDescription = Readonly<{
 export type EffectivePermissionModeReasonCode =
     | 'plan_not_supported_for_provider'
     | 'mode_mapped_for_provider'
-    | 'read_only_enforced_by_tool_gating'
     | 'approval_setting_controls_auto_approval'
-    | 'read_only_best_effort'
     | 'mcp_sandbox_restrictions_apply_on_spawn'
     | 'native_mode_overrides_permissions'
     | 'native_mode_pending'
@@ -83,12 +81,8 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
             return 'Plan mode is not a permission for this provider; fallback to Read-only. Tip: use the separate “Mode” control when it is available.';
         case 'mode_mapped_for_provider':
             return `Mapped to ${reason.params?.providerMode ?? 'default'} for this provider.`;
-        case 'read_only_enforced_by_tool_gating':
-            return 'Happier denies host-mediated ACP filesystem writes in Read Only and Plan. Trusted provider-native or direct writes remain best effort under the provider’s own policy.';
         case 'approval_setting_controls_auto_approval':
             return 'This setting controls tool auto-approval; sandbox limits may not change for the running session.';
-        case 'read_only_best_effort':
-            return 'Trusted provider-native or direct writes remain best effort under this provider’s own policy.';
         case 'mcp_sandbox_restrictions_apply_on_spawn':
             return 'This session uses MCP-style sandboxing: changing permissions mid-session updates approval behavior, but sandbox/environment restrictions apply at session start.';
         case 'applies_on_next_message':
@@ -173,16 +167,8 @@ export function describeEffectivePermissionMode(_params: {
         reasons.push({ code: 'mode_mapped_for_provider', params: { providerMode: providerNative } });
     }
 
-    if (descriptor?.source !== 'provider-native') {
-        if (effectiveMode === 'read-only' || effectiveMode === 'plan') {
-            reasons.push({ code: 'read_only_enforced_by_tool_gating' });
-        } else if (effectiveMode === 'safe-yolo' || effectiveMode === 'yolo') {
-            reasons.push({ code: 'approval_setting_controls_auto_approval' });
-        }
-    }
-
-    if (effectiveMode === 'read-only' && providerNative !== 'read-only' && descriptor?.source === 'provider-native') {
-        reasons.push({ code: 'read_only_best_effort' });
+    if (descriptor?.source !== 'provider-native' && (effectiveMode === 'safe-yolo' || effectiveMode === 'yolo')) {
+        reasons.push({ code: 'approval_setting_controls_auto_approval' });
     }
 
     if (core.sessionModes.kind === 'acpPolicyPresets' && !hasAcpSessionMetadata) {

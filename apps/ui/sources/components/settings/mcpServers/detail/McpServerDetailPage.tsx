@@ -121,7 +121,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     [secretAvailability, server],
   );
   const name = mcpServerDisplayName(server);
-  const list = detail.tools.list;
+  const { list, effectiveTokensPerTurn } = detail.tools;
   const toolCount =
     list?.snapshot?.tools.length ?? server.toolsSnapshot?.tools.length;
   // Built-in names are available before the Account catalog is read.
@@ -159,12 +159,12 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         ? {
             cost: {
               toolCount,
-              ...(list?.tokens != null ? { tokensPerTurn: list.tokens } : {}),
+              ...(effectiveTokensPerTurn != null ? { tokensPerTurn: effectiveTokensPerTurn } : {}),
             },
           }
         : {}),
     }),
-    [detail.names, list?.tokens, registryTitle, server.origin, server.transport, toolCount],
+    [detail.names, effectiveTokensPerTurn, registryTitle, server.origin, server.transport, toolCount],
   );
   const registryId =
     server.origin?.kind === 'registry'

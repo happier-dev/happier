@@ -4,7 +4,7 @@ import { Transform, type Readable, type Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
 import { resolveNpmCommandInvocation, resolvePnpmCommandInvocation, type CommandInvocation } from './commands';
-import { collectDescendantPids, terminateProcessTreeByPid } from './processTree';
+import { collectDescendantPidsAsync, terminateProcessTreeByPid } from './processTree';
 
 export type SpawnedProcess = {
   child: ChildProcess;
@@ -352,7 +352,7 @@ export function spawnLoggedProcess(params: {
   cleanupDescendantsOnExit?: boolean;
   cleanup?: () => void | Promise<void>;
   onDescendantObserved?: (pid: number) => void;
-  collectDescendants?: typeof collectDescendantPids;
+  collectDescendants?: (rootPid: number) => number[] | Promise<number[]>;
   terminateProcessTree?: typeof terminateProcessTreeByPid;
 }): SpawnedProcess & { hasExitedAndFlushedLogs: () => boolean } {
   type TimeoutHandle = ReturnType<typeof setTimeout>;
@@ -377,23 +377,35 @@ export function spawnLoggedProcess(params: {
 
   const stdout = createWriteStream(params.stdoutPath, { flags: 'w' });
   const stderr = createWriteStream(params.stderrPath, { flags: 'w' });
-  const collectDescendants = params.collectDescendants ?? collectDescendantPids;
+  const collectDescendants = params.collectDescendants ?? collectDescendantPidsAsync;
   const terminateProcessTree = params.terminateProcessTree ?? terminateProcessTreeByPid;
   const observedDescendantPids = new Set<number>();
   const detachCleanup = attachExitCleanup(child, () => [...observedDescendantPids]);
   let descendantObservationError: unknown = null;
-  const observeDescendants = () => {
-    if (typeof child.pid !== 'number' || child.pid <= 0) return;
-    try {
-      for (const pid of collectDescendants(child.pid)) {
-        const firstObservation = !observedDescendantPids.has(pid);
-        observedDescendantPids.add(pid);
-        if (firstObservation) params.onDescendantObserved?.(pid);
+  let inFlightObservation: Promise<number> | null = null;
+  const observeDescendants = (): Promise<number> => {
+    if (inFlightObservation) return inFlightObservation;
+    const pid = child.pid;
+    if (typeof pid !== 'number' || pid <= 0) return Promise.resolve(0);
+    const startedAtMs = Date.now();
+    const observation = (async () => {
+      try {
+        for (const descendantPid of await collectDescendants(pid)) {
+          const firstObservation = !observedDescendantPids.has(descendantPid);
+          observedDescendantPids.add(descendantPid);
+          if (firstObservation) params.onDescendantObserved?.(descendantPid);
+        }
+        descendantObservationError = null;
+      } catch (error) {
+        descendantObservationError = error;
       }
-      descendantObservationError = null;
-    } catch (error) {
-      descendantObservationError = error;
-    }
+      return Math.max(0, Date.now() - startedAtMs);
+    })();
+    inFlightObservation = observation;
+    void observation.finally(() => {
+      if (inFlightObservation === observation) inFlightObservation = null;
+    });
+    return observation;
   };
   let ownedCleanupPromise: Promise<void> | null = null;
   const cleanupOwnedResources = (): Promise<void> => {
@@ -413,17 +425,27 @@ export function spawnLoggedProcess(params: {
   const fastPollWindowMs = 1_000;
   const fastPollMs = 25;
   const slowPollMs = 250;
+  const slowScanBackoffMultiplier = 4;
 
-  const pollDescendants = () => {
+  const scheduleNextPoll = (lastScanDurationMs: number) => {
     if (!descendantPollerActive) return;
-    observeDescendants();
-    const nextDelay = Date.now() - pollStartedAtMs < fastPollWindowMs ? fastPollMs : slowPollMs;
-    descendantPoller = setTimeout(pollDescendants, nextDelay);
+    const baseDelay = Date.now() - pollStartedAtMs < fastPollWindowMs ? fastPollMs : slowPollMs;
+    const nextDelay = Math.max(baseDelay, lastScanDurationMs * slowScanBackoffMultiplier);
+    descendantPoller = setTimeout(() => {
+      descendantPoller = null;
+      void pollDescendants();
+    }, nextDelay);
     unrefTimeout(descendantPoller);
   };
 
+  const pollDescendants = async () => {
+    if (!descendantPollerActive) return;
+    const scanDurationMs = await observeDescendants();
+    scheduleNextPoll(scanDurationMs);
+  };
+
   if (descendantPollerActive) {
-    pollDescendants();
+    void pollDescendants();
   }
 
   const mapOutputLine = params.mapOutputLine;
@@ -463,7 +485,10 @@ export function spawnLoggedProcess(params: {
     if (descendantCleanupPromise) return descendantCleanupPromise;
     descendantCleanupPromise = (async () => {
       const errors: Error[] = [];
-      observeDescendants();
+      if (inFlightObservation) {
+        await inFlightObservation;
+      }
+      await observeDescendants();
       if (descendantObservationError) {
         errors.push(
           descendantObservationError instanceof Error

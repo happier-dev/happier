@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmComparisonSchema } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionDetailsPanelCommonModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -33,13 +36,15 @@ const runtime = installSessionPaneRuntimeTestHarness({ rpc: async (method, input
 const { SessionDetailsDestinationBody } = await import('./SessionDetailsDestinationBody');
 const { SessionCapturedScmReviewDetailsView } = await import('@/components/sessions/files/views/SessionCapturedScmReviewDetailsView');
 await import('@/components/sessions/files/views/SessionScmReviewDetailsView');
+const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
 const { parseSessionPaneUrlState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
 
 describe('hosted comparison navigation', () => {
     it('selects This session through the real scope menu and updates the scmReview destination', async () => {
         storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
-        const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now() });
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [runtime.serverId]: [machine] } });
+        // The capture waits until its Machine is known to be reachable.
+        await publishMachineInventoryForTest(runtime.accountScope!, [createHydratedPlainMachineFixture({
+            id: 'machine-1', accountId: runtime.accountScope!.accountId, machine: { activeAt: Date.now() } })]);
         const navigated: string[] = [];
         function Destination() {
             const [params, setParams] = React.useState<Record<string, string>>({ id: 's1', serverId: runtime.serverId,
@@ -55,6 +60,12 @@ describe('hosted comparison navigation', () => {
             </DestinationInstanceHost>;
         }
         const screen = await renderScreen(<runtime.Wrapper><Destination /></runtime.Wrapper>);
+        // The capture reads as many files as the first layout shows; the renderer delivers none by itself.
+        await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findAllByType(WorkspaceScmReviewBody)).toHaveLength(1); });
+        await act(async () => {
+            screen.findAllByType(WorkspaceScmReviewBody)[0]!.findAll(node => typeof node.props.onLayout === 'function')[0]!
+                .props.onLayout({ nativeEvent: { layout: { width: 900, height: 360 } } });
+        });
         await vi.waitFor(async () => {
             await flushHookEffects();
             expect(screen.findHostByTestId('captured-comparison-files'), screen.getTextContent()).not.toBeNull();

@@ -203,6 +203,7 @@ describe('native transport through the remote bootstrap task', () => {
   it.each([
     ['native', 'absent'], ['ssh', 'absent'], ['configured-native', 'absent'],
     ['native', 'admitted'], ['ssh', 'admitted'],
+    ['native', 'admitted-port'], ['ssh', 'admitted-port'],
     ['native', 'forged'], ['ssh', 'forged'], ['native', 'foreign'], ['ssh', 'foreign'],
   ] as const)('starts a sandbox and consumes only its admitted Create pairing approval (%s, %s)', async (transport, review) => {
     const seen: string[][] = [];
@@ -241,13 +242,16 @@ describe('native transport through the remote bootstrap task', () => {
     const admittedPort = createHostReviewedChildPortV1({ actionId: review === 'foreign' ? 'machines.managed.inspect' : 'machines.managed.acquire', input: managedEnrollment,
       context: {}, reviewAdmitted: true, execute: async () => ({ ok: true, result: {} }) });
     const forgedPort: HostReviewedChildPortV1 = { parent: admittedPort.parent, invoke: admittedPort.invoke };
-    const reviewedChild = review === 'absent' ? undefined : review === 'forged' ? forgedPort : admittedPort;
+    const reviewedChild = review === 'absent' || review === 'admitted-port' ? undefined : review === 'forged' ? forgedPort : admittedPort;
     let pairingPrompts = 0;
     let localApprovals = 0;
+    let admittedApprovals = 0;
+    const approveAdmittedEnrollmentRequest = review === 'admitted-port'
+      ? async () => { admittedApprovals++; } : undefined;
     const configuration = { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment,
       enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const }, serviceMode: 'user' as const };
     const nativeInput = {
-      configuration, reviewedChild, assertCurrent: async () => {}, installRemoteCli: async () => {},
+      configuration, reviewedChild, approveAdmittedEnrollmentRequest, assertCurrent: async () => {}, installRemoteCli: async () => {},
       approveLocalAuthRequest: async () => { localApprovals++; }, executor,
       ...(transport === 'configured-native' ? { startDaemonProcess: async () => { configuredStarts++; running = true; } } : {}),
     };
@@ -257,11 +261,12 @@ describe('native transport through the remote bootstrap task', () => {
       createRemoteEnrollmentExecutor: () => executor,
       createHappierJsonExecutor: () => ({ runHappierJson: async ({ args }) => normalizeRemoteBootstrapCliJsonResult(await executor.runHappierJson(args), args[0] === 'auth') }),
       runRemoteCommand: async () => { throw new Error('Canonical CLI executor owns these commands'); },
-    } satisfies RemoteSshBootstrapMachineDeps, { reviewedChild }));
+    } satisfies RemoteSshBootstrapMachineDeps, { reviewedChild, approveAdmittedEnrollmentRequest }));
     await expect(task.run({ params: { ...configuration, ssh: { target: 'sandbox@example.test', auth: 'agent' } },
       emit() {}, prompt: async () => { pairingPrompts++; return { approved: true }; } })).resolves.toMatchObject({ machineId: 'joined' });
-    expect(pairingPrompts).toBe(review === 'admitted' ? 0 : 1);
-    expect(localApprovals).toBe(1);
+    expect(pairingPrompts).toBe(review === 'admitted' || review === 'admitted-port' ? 0 : 1);
+    expect(localApprovals).toBe(review === 'admitted-port' ? 0 : 1);
+    expect(admittedApprovals).toBe(review === 'admitted-port' ? 1 : 0);
     expect(running).toBe(true);
     expect(seen.filter(args => args[0] === 'daemon' && args[1] === 'start')).toEqual(transport === 'configured-native' ? [] : [['daemon', 'start', '--json']]);
     expect(configuredStarts).toBe(transport === 'configured-native' ? 1 : 0);

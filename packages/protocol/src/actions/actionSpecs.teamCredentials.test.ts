@@ -84,7 +84,7 @@ describe('Team credential Action contracts', () => {
         ui: true,
         cli: true,
         agent: true,
-        api: id !== 'teams.credentials.test',
+        api: true,
         plugin: true,
       });
       expect(spec.title).toEqual(expect.any(String));
@@ -217,7 +217,7 @@ describe('Team credential Action contracts', () => {
       cli: true,
       agent: true,
       mcp: true,
-      api: false,
+      api: true,
       plugin: true,
     });
     expect(spec.inputSchema.parse({ teamId: 'team-1', resourceId: 'resource-1' })).toEqual({

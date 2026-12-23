@@ -36,7 +36,15 @@ export async function readRepoDesignEditor(
   const resolvedMedia = media
     ? await resolveDesignRepoActionMedia(media, async assetChunk => DesignRepoAssetChunkResultSchema.parse(
         await executeAction(DESIGN_ACTION_IDS.read, { ref, assetChunk }, { signal }),
-      ))
+      ), async assetTransferClose => {
+        void executeAction(
+          DESIGN_ACTION_IDS.read,
+          { ref, assetTransferClose },
+          { signal: new AbortController().signal },
+        ).catch(() => {
+          console.warn('Repository media transfer cleanup failed');
+        });
+      })
     : undefined;
   return {
     ref, title: header.title, work, diagnostics, repoSaveBasis,

@@ -238,7 +238,7 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
       authority: 'account_automation',
       actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
     });
-    expect(pluginBirth?.approvalProfileId).toBeUndefined();
+    expect(pluginBirth).toMatchObject({ ok: true, args: { approvalProfileId: undefined } });
 
     // Verified channel ingress already materializes its admitted selection in the operand.
     const admittedChannelBirth = buildSessionSpawnNewArgs(
@@ -246,7 +246,7 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
       { surface: 'plugin', authority: 'account_automation',
         actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' } },
     );
-    expect(admittedChannelBirth?.approvalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    expect(admittedChannelBirth).toMatchObject({ ok: true, args: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } });
 
     // Explicit override on data or context is respected.
     const pluginOverride = buildSessionSpawnNewArgs(
@@ -257,7 +257,7 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
         actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
       },
     );
-    expect(pluginOverride?.approvalProfileId).toBe('custom:slack-triage');
+    expect(pluginOverride).toMatchObject({ ok: true, args: { approvalProfileId: 'custom:slack-triage' } });
 
     // Explicit null opt-out on data or context is respected (not replaced by builtin:external_restricted).
     const pluginOptOutData = buildSessionSpawnNewArgs(
@@ -268,7 +268,7 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
         actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
       },
     );
-    expect(pluginOptOutData?.approvalProfileId).toBeNull();
+    expect(pluginOptOutData).toMatchObject({ ok: true, args: { approvalProfileId: null } });
 
     const pluginOptOutContext = buildSessionSpawnNewArgs(baseData, {
       surface: 'plugin',
@@ -276,7 +276,7 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
       actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
       approvalProfileId: null,
     });
-    expect(pluginOptOutContext?.approvalProfileId).toBeNull();
+    expect(pluginOptOutContext).toMatchObject({ ok: true, args: { approvalProfileId: null } });
 
     // Verified external event automation run defaults to External / Restricted.
     const eventRunCaller = {
@@ -300,13 +300,13 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
       { creationKey: 'automation-run:run-evt-1' },
       { authority: 'account_automation', actionCaller: eventRunCaller },
     );
-    expect(eventBirth?.approvalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    expect(eventBirth).toMatchObject({ ok: true, args: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } });
 
     const eventOptOut = buildSessionSpawnNewArgs(
       { creationKey: 'automation-run:run-evt-1' },
       { authority: 'account_automation', actionCaller: eventRunCaller, approvalProfileId: null },
     );
-    expect(eventOptOut?.approvalProfileId).toBeNull();
+    expect(eventOptOut).toMatchObject({ ok: true, args: { approvalProfileId: null } });
 
     // Scheduled automation run and interactive user births stay undefined when omitted.
     const scheduleBirth = buildSessionSpawnNewArgs(
@@ -329,12 +329,12 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
         },
       },
     );
-    expect(scheduleBirth?.approvalProfileId).toBeUndefined();
+    expect(scheduleBirth).toMatchObject({ ok: true, args: { approvalProfileId: undefined } });
 
     const interactiveBirth = buildSessionSpawnNewArgs(baseData, {
       surface: 'ui',
       authority: 'present_user',
     });
-    expect(interactiveBirth?.approvalProfileId).toBeUndefined();
+    expect(interactiveBirth).toMatchObject({ ok: true, args: { approvalProfileId: undefined } });
   });
 });

@@ -13,6 +13,7 @@ import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/s
 import { repoRootDir } from '../paths';
 import type { ShipFindingDraft } from '../databaseWorkbenchShipCapture';
 import { startUiWeb, type StartedUiWeb } from '../process/uiWeb';
+import { resolveUiWebExportSuiteTimeoutMs } from '../process/uiWebEnv';
 import { ensureUiWebWorkspacePrebuild } from '../process/uiWebWorkspacePrebuild';
 import { approveTerminalConnect } from './approveTerminalConnect';
 import { buildCredentialsAuthBootstrapStorageSnapshot } from './buildAuthBootstrapStorageSnapshot';
@@ -50,6 +51,7 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
     throw error;
   }
   const child = spawn(process.execPath, [vitest, 'run', '--config', 'vitest.core.config.ts', '--maxWorkers=1',
+    '--testTimeout', String(resolveUiWebExportSuiteTimeoutMs(process.env)),
     'src/testkit/uiE2e/databaseWorkbenchFixtureProcess.test.ts'], {
     cwd: packageDir, stdio: 'inherit', env: { ...process.env, HAPPIER_DBW_BROWSER_FIXTURE_PIPE: pipe },
   });

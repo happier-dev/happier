@@ -102,6 +102,9 @@ export const API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS = {
     "oauthExternal.authParams": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "ip" },
     "oauthExternal.connectParams": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
     "oauthExternal.callback": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "ip" },
+    // An assistant registering or exchanging its code. A hosted assistant sends every user's request from its maker's
+    // address, so this shares the sign-in callback's budget rather than one person's token budget.
+    "mcpOAuth.client": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "ip" },
     "share.public.read": { defaultMax: 10, defaultWindow: "1 minute", keyMode: "ip" },
     "share.public.messages": { defaultMax: 20, defaultWindow: "1 minute", keyMode: "ip" },
     "share.public.manage": { defaultMax: 10, defaultWindow: "1 minute", keyMode: "user" },

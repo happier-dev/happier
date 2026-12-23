@@ -11,6 +11,7 @@ import {
 import { listVoicePromptHotPathSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 
 import {
+  createOpenAiPcmSessionUpdate,
   createOpenAiRealtimeProtocolAdapter,
   createOpenAiToolSessionUpdate,
   encodeOpenAiRealtimeClientEvent,
@@ -85,6 +86,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     };
     expect(createOpenAiToolSessionUpdate([tool])).toEqual({
       type: 'session.update',
+      event_id: expect.any(String),
       session: { type: 'realtime', tool_choice: 'auto', tools: [{ type: 'function', ...tool }] },
     });
   });
@@ -106,6 +108,29 @@ describe('OpenAI Realtime protocol adapter', () => {
     expect(events).toEqual([{ type: 'provider_error', code, terminal }]);
     expect(JSON.stringify(events)).not.toMatch(/private-secret|private-input/);
     expect(adapter.decodeControl({ type: 'error', event_id: 'provider-error', error: { code: providerCode } })).toEqual([]);
+  });
+
+  it('ends the call with a typed setup failure only when OpenAI rejects our session.update', () => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const webRtcUpdate = createOpenAiToolSessionUpdate([]) as Readonly<{ event_id?: unknown }>;
+    const pcmUpdate = createOpenAiPcmSessionUpdate({ voice: 'alloy' }, []) as Readonly<{ event_id?: unknown }>;
+    // OpenAI echoes the causing client event's event_id in error.event_id.
+    expect(webRtcUpdate.event_id).toEqual(expect.any(String));
+    expect(pcmUpdate.event_id).toBe(webRtcUpdate.event_id);
+    const rejection = (serverEventId: string, clientEventId: unknown) => adapter.decodeControl({
+      type: 'error', event_id: serverEventId,
+      error: { type: 'invalid_request_error', code: 'invalid_value', message: 'private instructions', param: 'session.instructions', event_id: clientEventId },
+    });
+
+    const events = rejection('rejected-update', webRtcUpdate.event_id);
+    expect(events).toEqual([{ type: 'provider_error', code: 'voice_session_config_rejected', terminal: true }]);
+    expect(JSON.stringify(events)).not.toContain('private');
+    expect(rejection('other-client-event', 'happier-context-item')).toEqual([
+      { type: 'provider_error', code: 'provider_response_invalid', terminal: false },
+    ]);
+    expect(rejection('uncorrelated', null)).toEqual([
+      { type: 'provider_error', code: 'provider_response_invalid', terminal: false },
+    ]);
   });
 
   it('projects transcription failure without finalizing partial text or ending the session', () => {
@@ -164,6 +189,45 @@ describe('OpenAI Realtime protocol adapter', () => {
         ],
       },
     })).toEqual([]);
+  });
+
+  it.each([
+    { type: 'function_call', call_id: 'broken', name: 'two', arguments: '{' },
+    { type: 'function_call', call_id: 'valid', name: 'two', arguments: '{}' },
+    { type: 'function_call', call_id: 'partial', name: 'two', arguments: '{}', status: 'incomplete' },
+  ])('does not publish a completed tool group with a malformed or duplicate call ($call_id)', (sibling) => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const events = adapter.decodeControl({
+      type: 'response.done', event_id: 'completed-group', response: {
+        id: 'group', status: 'completed', output: [
+          { type: 'function_call', call_id: 'valid', name: 'one', arguments: '{}' },
+          sibling,
+        ],
+      },
+    });
+    expect(events).not.toContainEqual(expect.objectContaining({ type: 'tool_calls' }));
+  });
+
+  it.each([true, false])('settles text-only Realtime output once without playback with text.done=%s', (hasTextDone) => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const fields = { response_id: 'text-response', item_id: 'text-message', output_index: 0, content_index: 0 };
+    const delta = adapter.decodeControl({ ...fields, type: 'response.output_text.delta', event_id: 'text-delta', delta: 'Settings' });
+    expect(delta).toEqual([
+      expect.objectContaining({ type: 'transcript', event: expect.objectContaining({
+        type: 'voice.transcript.delta', itemId: 'text-message', text: 'Settings',
+      }) }),
+    ]);
+    const events = [
+      ...(hasTextDone ? adapter.decodeControl({ ...fields, type: 'response.output_text.done', event_id: 'text-done', text: 'Settings are open.' }) : []),
+      ...adapter.decodeControl({ type: 'response.done', event_id: 'text-response-done', response: {
+        id: 'text-response', status: 'completed', output: [{ type: 'message', id: 'text-message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Settings are open.' }] }],
+      } }),
+    ];
+    expect(events.filter(event => event.type === 'transcript' && event.event.type === 'voice.transcript.final')).toEqual([
+      expect.objectContaining({ event: expect.objectContaining({ itemId: 'text-message', role: 'assistant', text: 'Settings are open.' }) }),
+    ]);
+    expect(events).not.toContainEqual(expect.objectContaining({ type: 'assistant_output_started' }));
   });
 
   it('advertises the canonical Voice hot path and discovery in the documented Realtime session tool shape', () => {

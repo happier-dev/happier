@@ -6,7 +6,7 @@ import { measureNativeDisk, type NativeDiskMeasurement } from './measure/nativeD
 import type { ActivityLog } from '@/daemon/guard/activityLog';
 import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
-import { createStorageOperations } from './storageOperations';
+import { createStorageOperations, isStorageItemVisible, readPrivateCapturePaths } from './storageOperations';
 import type { StorageProtectionFacts } from './protection/protectedPaths';
 import { compareStorageSuggestions, readStorageScanHints, resolveStorageScanShortcuts, storageCandidateRepositoryFacts, type CompletedStorageSuggestionScan } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
@@ -166,11 +166,11 @@ export function createStorageService(deps: StorageServiceDeps) {
         if (!scanOwner) {
             scanOwner = (async () => {
                 if (readWholeDiskEnabled()) await deps.refreshVolumes?.();
-                const [{ createStorageScanRunner }, { createStorageScanIndex }] = await Promise.all([
-                    import('./scan/scanRunner'), import('./scan/scanIndex'),
+                const [{ createStorageScanRunner }, { createStorageScanIndex }, excludedPaths] = await Promise.all([
+                    import('./scan/scanRunner'), import('./scan/scanIndex'), readPrivateCapturePaths(deps.catalog.happyHomeDir),
                 ]);
                 assertActive();
-                const index = createStorageScanIndex({ activeServerDir: deps.catalog.activeServerDir, nowMs: deps.nowMs });
+                const index = createStorageScanIndex({ activeServerDir: deps.catalog.activeServerDir, nowMs: deps.nowMs, excludedPaths });
                 const runner = createStorageScanRunner({ index,
                     readVolumes: () => deps.readVolumes().map(volume => ({ id: volume.id, mountPath: volume.mount,
                         usedBytes: Math.max(0, volume.totalBytes - volume.availableBytes),
@@ -279,12 +279,13 @@ export function createStorageService(deps: StorageServiceDeps) {
         const provisionalSuggestions = await timeWebLatencyPhase('storage.summary.provisional-suggestions', () => operations.readSuggestionInventory(projected, inUse));
         const unions = [
             ...catalog.categoryIds.map(categoryId => ({ id: `category:${categoryId}`,
-                paths: projected.filter(item => item.categoryId === categoryId && canGo(item)).map(item => item.path), excludeIncomplete: true })),
+                paths: projected.filter(item => item.categoryId === categoryId && isStorageItemVisible(item) && canGo(item)).map(item => item.path), excludeIncomplete: true })),
             ...volumeFacts.map(volume => ({ id: `volume:${volume.id}`, paths: provisionalSuggestions.filter(item =>
                 item.verdict === 'safe' && volumeFor(item.path)?.id === volume.id).map(item => item.path), excludeIncomplete: true })),
         ];
         const paths = [...new Set(projected.map(item => item.path))];
-        const measured = paths.length || unions.some(union => union.paths.length) ? await timeWebLatencyPhase('storage.summary.measure-native', () => measureNativeDisk({ paths, unions }, { signal }))
+        const measured = paths.length || unions.some(union => union.paths.length) ? await timeWebLatencyPhase('storage.summary.measure-native', async () =>
+            measureNativeDisk({ paths, unions, excludedPaths: await readPrivateCapturePaths(deps.catalog.happyHomeDir) }, { signal }))
             : { v: 1 as const, perPath: [], totalAllocatedBytes: 0, totalExclusiveBytes: 0 };
         assertActive(signal);
         const byPath = new Map(measured.perPath.map(path => [path.path, path]));
@@ -306,8 +307,9 @@ export function createStorageService(deps: StorageServiceDeps) {
                 ? { lastChangedAt: value.lastChangedAtMs } : {}), ...(size.atLeast && item.verdict !== 'forbidden'
                 ? { verdict: 'check' as const, reason: { code: 'facts_unavailable' as const }, collectable: false } : {}) };
         });
+        const summaryItems = nextItems.filter(item => isStorageItemVisible(item));
         const categories = catalog.categoryIds.map(categoryId => {
-            const members = nextItems.filter(item => item.categoryId === categoryId);
+            const members = summaryItems.filter(item => item.categoryId === categoryId);
             const eligible = members.filter(canGo);
             // Hard links across two collectable items are reclaimable only as their union.
             const eligibleMeasurement = unionById.get(`category:${categoryId}`);
@@ -324,13 +326,13 @@ export function createStorageService(deps: StorageServiceDeps) {
             }));
             // Compare only when the catalog is measured, never on scan progress arrivals.
             const unchanged = previous && isDeepStrictEqual({ ...previous, revision: undefined }, { ...facts, revision: undefined })
-                && isDeepStrictEqual(detailItems(items.filter(item => item.categoryId === categoryId)), detailItems(members))
+                && isDeepStrictEqual(detailItems(items.filter(item => item.categoryId === categoryId && isStorageItemVisible(item))), detailItems(members))
                 && (categoryId !== 'trash' || isDeepStrictEqual(sizedTrashEntries, trashEntries));
             return { ...facts, revision: unchanged ? previous.revision : measuredRevision };
         });
         assertActive(signal);
         const byVolume = new Map<string, number>();
-        for (const item of nextItems) {
+        for (const item of summaryItems) {
             const volume = volumeFor(item.path);
             if (volume) byVolume.set(volume.id, (byVolume.get(volume.id) ?? 0) + item.size.allocatedBytes);
         }
@@ -678,8 +680,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             assertActive(options.signal);
             requirePolicy();
             const current = { revision, sizedAt: cached?.sizedAt ?? 0, incomplete: cached?.incomplete };
-            const visible = items.filter(item => item.categoryId === categoryId && (options.sessionIds === undefined
-                || item.sessionId !== undefined && options.sessionIds.has(item.sessionId)));
+            const visible = items.filter(item => item.categoryId === categoryId && isStorageItemVisible(item, options.actor ?? options));
             const groups = new Map<StorageCategoryGroupV1['id'], StorageCategoryGroupV1>();
             for (const item of visible) {
                 if (!item.categoryGroup) continue;

@@ -1,4 +1,8 @@
+// @happier-test-preparation host-native
+import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   SessionSectionResultV1Schema,
@@ -12,7 +16,9 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_FOLDER_MAX_DEPTH, type SessionFolderWorkspaceRefV1 } from '@happier-dev/protocol/sessions/folders/folderSettings';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createSession, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -254,32 +260,62 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(await list(native)).toEqual(expect.arrayContaining([section, folder, child]));
     expect(organizationWrites()).toEqual([]);
 
-    const neighbor = await createFolder(person, 'Trunk');
+    const neighbor = await createFolder(person, 'Trunk', section.folderId);
     fixture.takeRequestObservations();
-    const moved = SessionSectionResultV1Schema.parse(await invoke(native, 'session.folders.update', {
-      folderId: child.folderId, parentId: neighbor.folderId,
-    })).folder;
-    expect(moved.parentId).toBe(neighbor.folderId);
+    await invoke(native, 'session.folders.update', { folderId: child.folderId, parentId: neighbor.folderId, name: 'Ready' });
+    expect(await list(person)).toContainEqual(expect.objectContaining({ folderId: child.folderId, parentId: neighbor.folderId,
+      displayState: { status: 'available', value: { name: 'Ready', icon: null } } }));
     expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
+
+    await invoke(native, 'session.folders.reorder', { folderId: neighbor.folderId, beforeFolderId: folder.folderId });
+    expect((await list(person)).filter(row => row.parentId === section.folderId).map(row => row.folderId))
+      .toEqual([neighbor.folderId, folder.folderId]);
+
+    const cleared = SessionSectionSetResultV1Schema.parse(await invoke(native, 'session.folder.set', {
+      sessionIds: [first.sessionId], folderId: null,
+    }));
+    if (!('results' in cleared)) throw new Error('Expected native Session filing receipt');
+    expect(cleared.results).toEqual([{ sessionId: first.sessionId, ok: true, folderId: null, previousFolderId: child.folderId }]);
+    const receipt = cleared.results[0];
+    if (!receipt?.ok) throw new Error('Missing native clear receipt');
+    expect(await invoke(native, 'session.folder.set', { sessionIds: [receipt.sessionId], folderId: receipt.previousFolderId }))
+      .toEqual({ results: [{ sessionId: first.sessionId, ok: true, folderId: child.folderId, previousFolderId: null }] });
+
     const beforeCycle = await list(person);
     expect(await native('session.folders.update', { folderId: neighbor.folderId, parentId: child.folderId }))
       .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
     expect(await list(person)).toEqual(beforeCycle);
+    // Section, Trunk and Ready hold depths 1-3; fill the tree to the maximum depth.
     let parentId = child.folderId;
-    for (let depth = 2; depth < SESSION_FOLDER_MAX_DEPTH; depth++) {
+    for (let depth = 3; depth < SESSION_FOLDER_MAX_DEPTH; depth++) {
       parentId = (await createFolder(person, `Depth ${depth + 1}`, parentId)).folderId;
     }
     const beforeTooDeep = await list(person);
     expect(await native('session.folders.create', { name: 'Too deep', parentId }))
       .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
     expect(await list(person)).toEqual(beforeTooDeep);
+
+    expect(await invoke(native, 'session.folders.delete', { folderId: neighbor.folderId }))
+      .toMatchObject({ removed: true, folderId: neighbor.folderId });
+    const reopenedFolders = await list(person);
+    expect(reopenedFolders.some(row => row.folderId === neighbor.folderId)).toBe(false);
+    expect(reopenedFolders).toContainEqual(expect.objectContaining({ folderId: child.folderId, parentId: section.folderId }));
+    const readback = await fetch(`${fixture.server.baseUrl}/v2/session-organization?includeAllFolderAssignments=true`, {
+      headers: { authorization: `Bearer ${account.auth.token}` },
+    });
+    expect(readback.status).toBe(200);
+    const { folderAssignments } = SessionOrganizationSnapshotResponseSchema.parse(await readback.json()).snapshot;
+    expect(folderAssignments).toEqual(expect.arrayContaining(sessionIds.map(sessionId => ({ sessionId, folderId: child.folderId }))));
   });
 
   it('accepts a Session only inside its own Project folder', async () => {
     const machine = await prepareSession();
-    const { sessionId } = machine.sessionControl;
+    const { sessionId, metadata } = machine.sessionControl;
+    const rootPath = normalizeWorkspaceRootPathV1(await realpath(machine.workspaceDir));
+    if (!rootPath) throw new Error('The temporary checkout must have a qualified root path');
     const project: SessionFolderWorkspaceRefV1 = { t: 'workspaceScope', serverId: fixture.serverId,
-      machineId: machine.target.machineId, rootPath: machine.workspaceDir };
+      machineId: machine.target.machineId, rootPath };
+    expect(readSessionFolderProjectFactsV1({ serverId: fixture.serverId, metadata }).workspace).toEqual(project);
     const makeProjectFolder = async (name: string, scope: SessionFolderWorkspaceRefV1) =>
       SessionSectionResultV1Schema.parse(await invoke(person, 'session.folders.create', { name, project: scope })).folder;
     fixture.takeRequestObservations();
@@ -292,10 +328,59 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
       .toMatchObject({ results: [{ ok: true, sessionId, folderId: child.folderId }] });
     expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);
 
-    const other = await makeProjectFolder('Elsewhere', { ...project, rootPath: join(machine.workspaceDir, '..', 'other-project') });
+    const other = await makeProjectFolder('Elsewhere', { ...project, rootPath: join(rootPath, '..', 'other-project') });
     fixture.takeRequestObservations();
     expect(await person('session.folder.set', { sessionIds: [sessionId], folderId: other.folderId }))
       .toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
     expect(organizationWrites()).toEqual([]);
+  });
+
+  it('files a started Session only inside a Folder of its own Project', async () => {
+    const machine = await prepareSession();
+    await promisify(execFile)('git', ['init', '--quiet', machine.workspaceDir]);
+    const execute = await fixture.resolveSessionControlExecute(account, machine);
+    const rootPath = normalizeWorkspaceRootPathV1(await realpath(machine.workspaceDir));
+    if (!rootPath) throw new Error('The temporary checkout must have a qualified root path');
+    const project: SessionFolderWorkspaceRefV1 = { t: 'workspaceScope', serverId: fixture.serverId,
+      machineId: machine.target.machineId, rootPath };
+    const makeProjectFolder = async (name: string, scope: SessionFolderWorkspaceRefV1) =>
+      SessionSectionResultV1Schema.parse(await invoke(person, 'session.folders.create', { name, project: scope })).folder;
+    // Both Folders belong to the same Account; only one belongs to the started checkout's Project.
+    const own = await createFolder(person, 'Birth release', (await makeProjectFolder('Birth here', project)).folderId);
+    const other = await makeProjectFolder('Birth elsewhere', { ...project, rootPath: join(rootPath, '..', 'other-project') });
+    const start = (sectionId: string) => execute('session.spawn_new', {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode: 'default', approvalProfileId: null,
+      connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+      organizationPlacement: { sectionId, tagIds: [] },
+    });
+    const assignedTo = async (folderId: string) => {
+      const response = await fetch(`${fixture.server.baseUrl}/v2/session-organization?includeAllFolderAssignments=true`, {
+        headers: { authorization: `Bearer ${account.auth.token}` },
+      });
+      return SessionOrganizationSnapshotResponseSchema.parse(await response.json()).snapshot.folderAssignments
+        .filter(assignment => assignment.folderId === folderId).map(assignment => assignment.sessionId);
+    };
+
+    expect(await start(other.folderId)).toMatchObject({ ok: false, errorCode: 'organization_invalid' });
+    expect(await assignedTo(other.folderId)).toEqual([]);
+
+    const started = await start(own.folderId);
+    if (!started.ok) throw new Error(`Same-Project Session did not start (${started.errorCode})`);
+    const accepted = SessionSpawnNewActionResultV1Schema.parse(started.result);
+    if (accepted.type !== 'success') throw new Error(`Same-Project Session did not start (${accepted.type})`);
+    expect(await assignedTo(own.folderId)).toEqual([accepted.sessionId]);
+
+    // The first birth registers the checkout's Project. A Folder bound to that Project, not its path, accepts the next one.
+    const readProjectKey = async () => (await fetchSessionV2(fixture.server.baseUrl, account.auth.token, accepted.sessionId)).projectKey;
+    await waitFor(async () => typeof await readProjectKey() === 'string', { timeoutMs: 30_000 });
+    const projectKey = String(await readProjectKey());
+    const byProject = (workspaceRefId: string): SessionFolderWorkspaceRefV1 => ({ t: 'workspaceRef', serverId: fixture.serverId, workspaceRefId });
+    const ownProject = await makeProjectFolder('Birth by Project', byProject(projectKey));
+    const otherProject = await makeProjectFolder('Birth by another Project', byProject(`${projectKey}-other`));
+    expect(await start(otherProject.folderId)).toMatchObject({ ok: false, errorCode: 'organization_invalid' });
+    expect(await start(ownProject.folderId)).toMatchObject({ ok: true, result: { type: 'success' } });
+    expect(await assignedTo(ownProject.folderId)).toHaveLength(1);
   });
 });

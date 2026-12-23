@@ -7,6 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import * as dependencies from './dependency_refresh.mjs';
+import { dependencyWriterEnv } from './dependency_consumption.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
@@ -101,7 +102,7 @@ process.exit(child.status ?? 1);
   const tree = await lstat(join(root, 'node_modules'));
   await assert.rejects(pnpm(['install', '--frozen-lockfile', '--ignore-scripts', '--offline']),
     error => /ERR_PNPM_LOCKFILE_CONFIG_MISMATCH/u.test(error.stdout + error.stderr));
-  const written = await execFileAsync(launcher, ['--local', '--', 'pnpm', 'install', '--lockfile-only', '--offline'],
+  const written = await execFileAsync(launcher, ['--local', '--local-reason=exercise the fixture workspace lock', '--', 'pnpm', 'install', '--lockfile-only', '--offline'],
     { cwd: root, env, signal: t.signal });
   assert.doesNotMatch(written.stdout + written.stderr, /HAPPIER_DEPENDENCY_REFRESH_FAILED/u);
   assert.notEqual(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'), beforeLockfile);
@@ -159,6 +160,29 @@ test('frozen pnpm failure preserves the existing tree and marker and the correct
     pnpm(['install', '--frozen-lockfile', '--ignore-scripts', '--offline']);
   })).refreshed, true);
   assert.equal((await dependencies.inspectDependencyRefresh({ installDir: fixture.root, env })).required, false);
+});
+
+test('checkout-owned policy reads inside the exact launcher writer without admitting independent readers', async t => {
+  const { fixture, env } = await setup(t);
+  // A distinct URL loads a second module instance, as in the worker's GREEN checkout.
+  const checkout = await import(new URL('./dependency_refresh.mjs?checkout', import.meta.url));
+  const options = { installDir: fixture.root, env, wait: false };
+  const acquired = deferred();
+  const release = deferred();
+  const writer = dependencies.withDependencyRefreshLock(options, async ({ lockPath, owner }) => {
+    acquired.resolve();
+    await release.promise;
+    return checkout.withDependencyRefreshLock({ ...options, env: dependencyWriterEnv(lockPath, owner, env) },
+      () => checkout.withDependencyConsumption(options, () => 'prepared'));
+  });
+  try {
+    await Promise.race([acquired.promise, writer]);
+    await assert.rejects(checkout.withDependencyConsumption(options, () => assert.fail('foreign read')),
+      { dependencyRefreshWriterBusy: true });
+  } finally {
+    release.resolve();
+    assert.equal(await writer, 'prepared');
+  }
 });
 
 test('a detached former writer cannot bypass a later independent writer', async t => {
@@ -220,14 +244,15 @@ test('starter readiness waits for an active writer and consumes complete install
 
 test('refresh records the identity consumed before install and a later source edit requires the next refresh', async t => {
   const { fixture, env } = await setup(t);
+  const before = await dependencies.inspectDependencyInputs({ installDir: fixture.root });
   let installs = 0;
   await dependencies.withDependencyRefresh({ installDir: fixture.root, env }, async () => {
     installs++;
     await writeFile(fixture.path('pnpm-lock.yaml'), '# edited while installing\n');
   });
   const marker = JSON.parse(await readFile(dependencies.resolveDependencyRefreshMarkerPath(fixture.root), 'utf8'));
-  assert.equal(typeof marker.identity, 'string');
-  assert.deepEqual(Object.keys(marker).sort(), ['identity', 'stacksNeedingRestart', 'version']);
+  assert.equal(marker.identity, before.installIdentity);
+  assert.deepEqual(marker.inputs, dependencies.installInputFingerprints(before.inputSnapshot));
   assert.equal((await dependencies.inspectDependencyRefresh({ installDir: fixture.root, env })).required, true);
   await dependencies.withDependencyRefresh({ installDir: fixture.root, env }, async () => { installs++; });
   assert.equal((await dependencies.inspectDependencyRefresh({ installDir: fixture.root, env })).required, false);

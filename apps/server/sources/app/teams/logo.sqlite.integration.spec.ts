@@ -146,7 +146,7 @@ describe("Team logo custody (SQLite integration)", () => {
         const publishedPath = set.team.logo?.path ?? "";
 
         await expect(deleteAccountForErasure({ accountId: owner.id }))
-            .resolves.toEqual({ status: "deleted" });
+            .resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         expect(await db.account.findUnique({ where: { id: owner.id } })).toBeNull();
         const stored = readStoredTeamLogo(

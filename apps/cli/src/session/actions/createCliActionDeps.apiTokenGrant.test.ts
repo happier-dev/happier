@@ -4,7 +4,8 @@ import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { API_TOKEN_FULL_GRANT_V1, ApprovalRequestV2Schema, FeaturesResponseSchema, type ActionExecutorContext } from '@happier-dev/protocol';
-import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -97,6 +98,51 @@ describe('CLI grant source attribution', () => {
       return { status: 403, data: { error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' } };
     });
     await expect(outsider.start(input)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+  });
+
+  it('refuses a Publication Preview to a requester without access to the Review and never reads it with the daemon bearer', async () => {
+    const actionId = 'review.publication.preview';
+    const target = { kind: 'machine' as const, machineId: 'review-machine' };
+    const envelope = { v: 1 as const, requestId: 'preview-outsider', target, input: {} };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'outsider-proof', binding: {
+      accountId: 'outsider', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1,
+      serverIdentityId: 'review-home', machineId: target.machineId, custodianAccountId: 'custodian', installationId: 'installation',
+      actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      accountEncryptionMode: 'plain',
+    } });
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
+    const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionTarget: target,
+      externalActionCredential: { accountId: 'outsider', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 },
+      externalActionExecutionAuthorization: authorization };
+    const homeRequests: Array<Readonly<{ path: string; bearer: boolean; proof: unknown }>> = [];
+    // The Home is the only boundary: it knows the Review belongs to the custodian and refuses the outsider.
+    const record = (url: unknown, config: { headers?: unknown } | undefined) => {
+      const headers: Record<string, unknown> = config?.headers && typeof config.headers === 'object' ? Object.fromEntries(Object.entries(config.headers)) : {};
+      homeRequests.push({ path: new URL(String(url)).pathname, bearer: 'Authorization' in headers,
+        proof: headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] });
+    };
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      record(url, config);
+      return new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+        ? { status: 200, data: createAccountEncryptionCurrentnessFixture() }
+        : { status: 403, data: { error: 'credential_scope_denied' } };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, _body, config) => {
+      record(url, config);
+      return { status: 403, data: { error: 'credential_scope_denied' } };
+    });
+    const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'review-home', serverHttpBaseUrl: 'https://review-home.example',
+      serverIdentityId: 'review-home',
+      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
+    const result = await createActionExecutor(deps).execute(actionId, {
+      reviewId: '00000000-0000-4000-8000-000000000019', roundOrdinal: 1, headRevision: 'a'.repeat(40),
+      pullRequestUrl: 'https://github.com/example/repo/pull/42', commentIds: [], includeWalkthrough: false,
+    }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+    expect(homeRequests.length).toBeGreaterThan(0);
+    expect(homeRequests.filter(request => request.bearer)).toEqual([]);
+    expect(homeRequests.every(request => request.proof === 'outsider-proof')).toBe(true);
   });
 
   it('observes a retained approval result using PAT requester headers for every Home read', async () => {
@@ -287,9 +333,11 @@ describe('CLI grant source attribution', () => {
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken, encryption: null }) });
-    const executor = createCliActionExecutor({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+    // The requester has no Action Automations; their own admission is not under test, and the Home's hosted index is not served here.
+    const executor = createActionExecutor({ ...createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
       sessionId: 'bound-session', mode: 'plain', ctx: null, serverIdentityId: 'home', admittedAccountEncryptionMode: 'plain',
-      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
+      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' }),
+      actionAutomations: createActionAutomationPortV1({ accountId: 'requester', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }) });
     const childResult = await invokeHostReviewedChildV1({ parent: { actionId, input: envelope.input },
       context: projectCliAccountCallerContext(context, 'custodian'),
       child: { action: 'prompt_doc.create', role: 'create_instructions', input: { title: 'Bot instructions', markdown: 'Content' } },

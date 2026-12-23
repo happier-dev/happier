@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { sealEncryptedDataKeyEnvelopeV1, type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
+import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
 import { getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -11,7 +10,7 @@ import { setSessionAttentionStandingsInTx, setWorkflowFolderAssignmentsInTx } fr
 import { hashSessionOrganizationKey } from '@/app/session/organization/hashKeys';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealSessionGrantEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
@@ -186,31 +185,14 @@ describe('W53-C Session Creation & Organization SQL cost contracts (SQLite)', ()
     const grants: SessionInitialAccessMaterializedV1['grants'] = [];
 
     for (let i = 0; i < 12; i += 1) {
-      const kp = tweetnacl.box.keyPair();
-      const binding = createSignedAccountContentBinding(kp.publicKey);
-      const collab = await db.account.create({
-        data: {
-          publicKey: binding.publicKey,
-          encryptionMode: 'e2ee',
-          contentPublicKey: Buffer.from(binding.contentPublicKey),
-          contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
-        },
-        select: { id: true },
-      });
+      const collab = await createEnrolledE2eeFixtureAccount();
       collaboratorIds.push(collab.id);
       await db.teamMembership.create({ data: { teamId: team.id, accountId: collab.id, role: 'member' } });
-      const sealed = sealEncryptedDataKeyEnvelopeV1({
-        purpose: 'session',
-        suite: 'legacy',
-        dataKey: sessionDataKey,
-        recipientPublicKey: binding.contentPublicKey,
-        randomBytes: (length) => tweetnacl.randomBytes(length),
-      });
       grants.push({
         subject: { kind: 'account', accountId: collab.id },
         accessLevel: 'edit',
         canApprovePermissions: false,
-        accountEnvelopeInput: { v: 1 as const, encryptedDataKey: encodeBase64(new Uint8Array(sealed)) },
+        accountEnvelopeInput: await sealSessionGrantEnvelopeFixture(collab.id, sessionDataKey),
       });
     }
 

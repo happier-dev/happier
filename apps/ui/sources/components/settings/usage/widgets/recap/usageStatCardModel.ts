@@ -188,9 +188,8 @@ export function buildUsageStatCardModel(
   if (streak)
     stats.push({
       id: 'streak',
-      value: streak.bound === 'at_least'
-        ? t('usage.board.charts.daysCount', { count: streak.days })
-        : t('usage.board.recap.daysValue', { count: streak.days }),
+      // One figure either way ("62d"); a lower bound adds only its small "at least" (USAGE 346 D12, lab "23d streak").
+      value: t('usage.board.recap.daysValue', { count: streak.days }),
       ...(streak.bound === 'at_least' ? { qualifier: t('usage.board.page.atLeast') } : {}),
       label: t('usage.board.recap.statStreak'),
     });

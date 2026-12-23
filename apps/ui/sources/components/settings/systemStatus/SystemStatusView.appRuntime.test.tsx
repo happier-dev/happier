@@ -57,6 +57,7 @@ vi.mock('@/text', async () => {
             params ? `${key}:${JSON.stringify(params)}` : key
         ),
         translateLoose: (key: string) => key,
+        getPreferredLanguage: () => 'de',
     });
 });
 
@@ -154,5 +155,15 @@ describe('SystemStatusView app runtime info', () => {
         expect(payload.homeTransports).toEqual(homeTransportDiagnostics);
         expect(payload.ui.socketLastError).not.toContain('copy-me-never');
         expect(payload.ui.socketLastError).toContain('[redacted]');
+    });
+
+    it('says the last sync in the app language, not the browser locale', async () => {
+        const syncedAt = Date.UTC(2020, 0, 2, 12);
+        act(() => { storage.getState().setLastSyncAt(syncedAt); });
+        const screen = await renderScreen(<SystemStatusView />);
+        await flushHookEffects({ cycles: 10 });
+
+        const inAppLanguage = new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' }).format(syncedAt);
+        expect(screen.getTextContent()).toContain(inAppLanguage);
     });
 });

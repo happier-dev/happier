@@ -242,8 +242,9 @@ describe('FSP search production composition', () => {
         expect(await execute()).toEqual({ ok: true, result: answer });
         response = { status: 'loading' };
         expect(await execute()).toEqual({ ok: true, result: response });
+        // A declared refusal settles as a failure and keeps its own details (5d6d9ef18de).
         response = { status: 'error', errorCode: 'unsaved_editor_changes', diskHash };
-        expect(await execute()).toEqual({ ok: true, result: response });
+        expect(await execute()).toMatchObject({ ok: false, errorCode: 'unsaved_editor_changes', details: response });
         response = { ...answer, fileHash: undefined };
         expect(await execute()).toMatchObject({ ok: false, errorCode: 'invalid_response' });
     });

@@ -2,7 +2,8 @@ import type { InputHints } from '@happier-dev/protocol/inputs/inputFields';
 import { readUsageGroupByOptions } from '@happier-dev/protocol/inputs/usageQuery';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
-import { t, type TranslationKeyNoParams } from './i18n';
+import { getTranslationValue, t, type TranslationKeyNoParams } from './i18n';
+import type { SupportedLanguage } from './_all';
 
 const BUILTIN_PROMPT_KEYS = {
   'Which project?': 'widgetAdd.prompts.project',
@@ -109,6 +110,88 @@ function localized(
   return Object.hasOwn(keys, text) ? t(keys[text]!) : text;
 }
 
+/** Existing UI labels shared with Action forms. */
+const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> = {
+  "Action id": "actionPicker.actionId",
+  "Also write a walkthrough": "reviewWalkthrough.dialog.alsoWalkthrough",
+  "Browser profile": "browserShell.profile.title",
+  "Choice": "workflows.page.inspector.resultFields.typeChoice",
+  "Compare with": "reviewWalkthrough.start.compareWith",
+  "Configuration": "settingsAgents.configuration",
+  "Connected services": "connectedServices.title",
+  "Crew id": "crews.crew",
+  "Description": "tools.fullView.description",
+  "Destination": "sessionsList.moveSheetDestinationLabel",
+  "Environment variables": "settingsAgents.detailPage.environmentTitle",
+  "Folder": "promptLibrary.folderLabel",
+  "Git identity": "settingsSourceControl.gitIdentity.title",
+  "Instructions": "settingsBackgroundTasks.instructionsTitle",
+  "Kind": "artifacts.browser.kindLabel",
+  "Model id": "settingsVoice.byo.realtime.modelPicker.prompt.title",
+  "Model selection": "settingsAgents.modelSelectionTitle",
+  "Muted": "voicePresence.muted",
+  "Narrator": "reviewWalkthrough.dialog.narrator",
+  "Operation": "projects.deployments.receipt.operation",
+  "Owner": "shareSheet.owner",
+  "Permission mode": "executionRuns.details.labels.permissionMode",
+  "Profile id": "connectedServices.profile.profileId",
+  "Project directory": "contextBar.projectDirectory",
+  "Push current branch": "files.sourceControlOperations.update.publishRepository.pushCurrentBranch",
+  "Question": "workStatus.words.question",
+  "Reason": "approvals.failureTechnicalLabels.reason",
+  "Remote name": "files.sourceControlOperations.update.remotes.nameLabel",
+  "Repository": "projects.sources.repositoryTitle",
+  "Repository name": "files.sourceControlOperations.update.publishRepository.repositoryNameLabel",
+  "Requests": "deploymentTelemetry.metrics.requests",
+  "Retention policy": "executionRuns.details.labels.retentionPolicy",
+  "Reviewers": "runPage.review.reviewers",
+  "Run": "workflows.destination.columns.run",
+  "Run class": "executionRuns.details.labels.runClass",
+  "Side question": "sideQuestion.accessibilityName",
+  "Source session": "automations.detail.trigger.sourceSession",
+  "Status": "approvals.fieldStatus",
+  "Steps": "workflows.destination.columns.steps",
+  "Tags": "promptLibrary.tagsLabel",
+  "Terminal": "settings.terminal",
+  "Then": "workflows.triggers.then.label",
+  "Title": "sessionRowLayout.slotTitle",
+  "Visibility": "files.sourceControlOperations.update.publishRepository.visibilityLabel",
+  "Voice conversation": "settingsVoice.history.conversationUntitled",
+  "Workspace transfer": "settingsSession.handoff.workspaceTransfer.groupTitle",
+  "Keep running as bot": "newSession.crewStart.keepRunningAsBot",
+  "Use my own account for this start": "newSession.startAs.useOwnAccount",
+};
+
+/** Looks up the host's UI copy without falling back when asked for one specific locale. */
+export function readBuiltinInputFieldTitle(source: string, language?: SupportedLanguage): string | undefined {
+  // Protocol keeps the identifier wording for agents; the App opens a picker for the Run.
+  const label = source === 'Run id' ? 'Run' : source;
+  const labels = getTranslationValue('actionPresentation.fieldLabels', language);
+  if (labels && typeof labels === 'object' && Object.hasOwn(labels, label)) {
+    const title: unknown = Reflect.get(labels, label);
+    if (typeof title === 'string') return title;
+  }
+  const keys: Readonly<Record<string, TranslationKeyNoParams>> = BUILTIN_LABEL_KEYS;
+  const key = Object.hasOwn(ACTION_FIELD_LABEL_KEYS, label) ? ACTION_FIELD_LABEL_KEYS[label]
+      : Object.hasOwn(keys, label) ? keys[label] : undefined;
+  if (key === undefined) return undefined;
+  const title = getTranslationValue(key, language);
+  return typeof title === 'string' ? title : undefined;
+}
+
+export function localizeBuiltinInputFieldTitle(source: string, language?: SupportedLanguage): string {
+  return readBuiltinInputFieldTitle(source, language) ?? readBuiltinInputFieldTitle(source, 'en') ?? source;
+}
+
+export function localizeBuiltinInputFieldTitles<T extends Readonly<{ title: string }>>(
+  fields: readonly T[], language?: SupportedLanguage,
+): readonly T[] {
+  return fields.map(field => {
+    const title = localizeBuiltinInputFieldTitle(field.title, language);
+    return title === field.title ? field : { ...field, title };
+  });
+}
+
 /** Dynamic host choices use the same vocabulary as their descriptor's static choices. */
 export function localizeBuiltinInputLabel(text: string): string {
   return text.split(' · ').map(part => localized(BUILTIN_LABEL_KEYS, part)).join(' · ');
@@ -131,7 +214,7 @@ export function localizeBuiltinInputHints(hints: InputHints): InputHints {
     ...hints,
     fields: hints.fields.map((field) => ({
       ...field,
-      title: localized(BUILTIN_LABEL_KEYS, field.title),
+      title: localizeBuiltinInputFieldTitle(field.title),
       ...(field.unsetLabel === undefined ? {} : { unsetLabel: localized(BUILTIN_LABEL_KEYS, field.unsetLabel) }),
       ...(field.placeholder !== undefined && field.placeholder === `All ${field.title.toLowerCase()}`
         ? { placeholder: t('usage.board.page.filterAllOf', { what: localized(BUILTIN_LABEL_KEYS, field.title).toLocaleLowerCase() }) }

@@ -8,6 +8,13 @@ import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessI
 import { RUNNER_ACTIVATION_BINDING_SELECT, runnerActivationBinding } from './activationService';
 import { acquireRunnerActivationLockInTx } from './activationLock';
 
+const RUNNER_ACTIVATION_CLAIM_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    state: true,
+    closeReason: true,
+    claim: true,
+} as const;
+
 export type ClaimEphemeralRunnerActivationResult =
     | Readonly<{ status: 'claimed'; claim: RunnerClaimV1 }>
     | Readonly<{ status: 'unavailable' }>;
@@ -32,7 +39,10 @@ export async function claimEphemeralRunnerActivation(
             throw error;
         }
         await acquireRunnerActivationLockInTx(tx, params.activationId);
-        const row = await tx.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+        const row = await tx.ephemeralRunnerActivation.findUnique({
+            where: { id: params.activationId },
+            select: RUNNER_ACTIVATION_CLAIM_SELECT,
+        });
         if (!row || row.homeServerIdentityId !== options.homeServerIdentityId || row.state === 'closed' || row.state === 'materialized') return { status: 'unavailable' };
         const binding = runnerActivationBinding(row);
         const claim = verifyRunnerClaimV1({ claim: params.claim, expectedBinding: binding });

@@ -10,8 +10,9 @@ import {
     machineStoredContentMatchesAccountMode,
 } from '@happier-dev/protocol';
 import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { deriveAccountEncryptionCurrentnessFromRow, readAccountResourceRecipientAdmissionsInTx,
+    type AccountResourceRecipientAdmission } from '@/app/encryption/accountContentKeyAdmission';
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -125,19 +126,17 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const [account, hostedPreset] = await Promise.all([
-        tx.account.findUnique({
-            where: { id: input.requesterAccountId },
-            select: { id: true, status: true },
-        }),
-        tx.managedMachinePreset.findFirst({
-            where: {
-                id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
-                teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
-            },
-            select: { launch: true },
-        }),
-    ]);
+    const account = await tx.account.findUnique({
+        where: { id: input.requesterAccountId },
+        select: { id: true, status: true },
+    });
+    const hostedPreset = await tx.managedMachinePreset.findFirst({
+        where: {
+            id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
+            teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
+        },
+        select: { launch: true },
+    });
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
@@ -244,8 +243,43 @@ export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<
     return hash.digest('hex');
 }
 
+const HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT = {
+    id: true,
+    homeId: true,
+    custodianAccountId: true,
+    controllerMachineId: true,
+    controllerInstallationId: true,
+    admittedActionRequestId: true,
+    presetId: true,
+    creationState: true,
+    archivedAt: true,
+    allocation: true,
+    admittedInput: true,
+    launch: true,
+    resource: true,
+} as const satisfies Prisma.ManagedMachineSelect;
+
+type HostedPresetPlacementPinManagedRow = Pick<
+    StoredManagedMachine,
+    keyof typeof HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT
+>;
+
+type HostedPresetSandboxEscrowManagedRow = Pick<
+    StoredManagedMachine,
+    | 'homeId'
+    | 'custodianAccountId'
+    | 'admittedActionRequestId'
+    | 'presetId'
+    | 'controllerMachineId'
+    | 'controllerInstallationId'
+    | 'creationState'
+    | 'archivedAt'
+    | 'admittedInput'
+    | 'launch'
+>;
+
 /** Opens the exact allocation snapshot with the current arm's copy key. */
-export async function openHostedPresetSandboxEscrowInTx(tx: Tx, job: HostedPresetControllerJobCapability, managed: StoredManagedMachine) {
+export async function openHostedPresetSandboxEscrowInTx(tx: Tx, job: HostedPresetControllerJobCapability, managed: HostedPresetSandboxEscrowManagedRow) {
     const armingGrantId = job.hostedEscrowArmingGrantId;
     if (!armingGrantId || job.homeId !== managed.homeId || job.requesterAccountId !== managed.custodianAccountId
         || job.requestId !== managed.admittedActionRequestId || job.presetId !== managed.presetId
@@ -398,6 +432,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         throw new ManagedMachineError('resource_mismatch');
     }
 
+    let accountRecipientAdmission: AccountResourceRecipientAdmission | undefined;
     let verifiedRestricted: Readonly<{
         expected: MachineInstallationBindingPayloadV1;
         binding: MachineInstallationBindingV1 | MachineInstallationBindingV2;
@@ -428,14 +463,14 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || Buffer.from(input.installationPublicKey).toString('base64url') !== installation.data.installationEd25519Pk) {
             throw new ManagedMachineError('admission_unavailable');
         }
-        const account = await readCurrentAccountPqBindingInTx(tx, job.requesterAccountId);
-        if (!account) throw new ManagedMachineError('admission_unavailable');
+        accountRecipientAdmission = (await readAccountResourceRecipientAdmissionsInTx(tx, [job.requesterAccountId])).get(job.requesterAccountId);
+        if (accountRecipientAdmission?.status !== 'available') throw new ManagedMachineError('admission_unavailable');
         const machineId = restricted?.machineId ?? deriveManagedRestrictedMachineIdV1({
             homeId: job.homeId, accountId: job.requesterAccountId, managedId: row.id, installationId: installation.data.installationId,
         });
         const expected = { v: 1 as const, homeId: job.homeId, accountId: job.requesterAccountId,
             machineId, ...installation.data };
-        const accountMlDsa65Pk = account.binding.mlDsa65Pk;
+        const accountMlDsa65Pk = accountRecipientAdmission.value.signedXWingRecipient.binding.mlDsa65Pk;
         if (hostedPlacement) {
             if (row.enrolledMachineId !== null && row.enrolledMachineId !== machineId) {
                 throw new ManagedMachineError('enrollment_retired');
@@ -499,7 +534,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             installationId: existingGuest.installationId,
             alreadyEnrolled: true,
             ...(hostedBinding && credential ? {
-                nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, token: credential.token },
+                nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, ...(verifiedRestricted ? { privateProvisionTrust: { accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk } } : {}), token: credential.token },
                 nativeRegistrationIntentRevision: row.intentRevision,
             } : {}),
         };
@@ -529,36 +564,42 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         }
         metadata = encodePlainMachineStoredContent(initialMetadata);
         dataEncryptionKey = new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
-    } else if (input.encryptedMetadata !== undefined) {
-        metadata = input.encryptedMetadata;
-        dataEncryptionKey = input.dataEncryptionKey == null ? null : new Uint8Array(input.dataEncryptionKey);
-        // A supplied LEGACY wrap targets the classical key, which a rotation retires.
-        if (dataEncryptionKey && isLegacyEncryptedDataKeyEnvelopeV1(dataEncryptionKey)
-            && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, [job.requesterAccountId])) {
-            throw new ManagedMachineError('admission_unavailable');
-        }
     } else {
-        const recipient = await readAccountSealRecipientInTx(tx, job.requesterAccountId);
-        if (input.dataEncryptionKey != null || (recipient.kind !== 'legacy' && recipient.kind !== 'other')
-            || (verifiedRestricted && recipient.kind !== 'other')) {
+        const admission = accountRecipientAdmission ??
+            (await readAccountResourceRecipientAdmissionsInTx(tx, [job.requesterAccountId])).get(job.requesterAccountId);
+        const classical = account && admission?.status === 'unavailable' && admission.reason === 'encryption_setup_required'
+            ? deriveAccountRecipientEnvelopeReadinessFromRow(account, currentness) : null;
+        const recipient = admission?.status === 'available' ? { kind: 'other' as const, recipient: admission.value.recipient }
+            : classical?.status === 'available' ? { kind: 'legacy' as const, binding: classical.binding } : null;
+        if (!recipient || (verifiedRestricted && recipient.kind !== 'other')) {
             throw new ManagedMachineError('admission_unavailable');
         }
-        const dataKey = randomBytes(32);
-        try {
-            const nonce = randomBytes(12);
-            const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
-            const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
-            metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
-            dataEncryptionKey = await sealDataKeyForAccountRecipient({ recipient, purpose: 'machine', dataKey });
-            if (verifiedRestricted) {
-                installationDataEncryptionKey = await sealMachineInstallationDataKeyEnvelopeV1({
-                    ...verifiedRestricted, dataKey, scope: { purpose: 'machine' }, randomBytes,
-                });
-                if (!installationDataEncryptionKey) throw new ManagedMachineError('admission_unavailable');
+        if (input.encryptedMetadata !== undefined) {
+            metadata = input.encryptedMetadata;
+            dataEncryptionKey = input.dataEncryptionKey == null ? null : new Uint8Array(input.dataEncryptionKey);
+            // The supplied predecessor arm has no signed pin for an OTHER recipient.
+            if (recipient.kind !== 'legacy' || (dataEncryptionKey && !isLegacyEncryptedDataKeyEnvelopeV1(dataEncryptionKey))) {
+                throw new ManagedMachineError('admission_unavailable');
             }
-            contentPublicKeyFingerprint = accountSealRecipientFingerprint(recipient);
-        } finally {
-            dataKey.fill(0);
+        } else {
+            if (input.dataEncryptionKey != null) throw new ManagedMachineError('admission_unavailable');
+            const dataKey = randomBytes(32);
+            try {
+                const nonce = randomBytes(12);
+                const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
+                const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
+                metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
+                dataEncryptionKey = await sealDataKeyForAccountRecipient({ recipient, purpose: 'machine', dataKey });
+                if (verifiedRestricted) {
+                    installationDataEncryptionKey = await sealMachineInstallationDataKeyEnvelopeV1({
+                        ...verifiedRestricted, dataKey, scope: { purpose: 'machine' }, randomBytes,
+                    });
+                    if (!installationDataEncryptionKey) throw new ManagedMachineError('admission_unavailable');
+                }
+                contentPublicKeyFingerprint = accountSealRecipientFingerprint(recipient);
+            } finally {
+                dataKey.fill(0);
+            }
         }
     }
     if (!machineStoredContentMatchesAccountMode({ mode, metadata, dataEncryptionKey })) {
@@ -648,7 +689,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         enrolledMachineId: machineId,
         installationId,
         ...(hostedBinding && hostedCredential ? {
-            nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, token: hostedCredential.token },
+            nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, ...(verifiedRestricted ? { privateProvisionTrust: { accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk } } : {}), token: hostedCredential.token },
             nativeRegistrationIntentRevision: refreshed.intentRevision,
         } : {}),
     };
@@ -711,26 +752,26 @@ async function readHostedPresetPlacementPinCoreInTx(
         runId: string;
         escrowJob?: HostedPresetControllerJobCapability;
     }>,
-    preloaded?: Readonly<{ loadedManaged?: StoredManagedMachine; homeIdVerified?: boolean }>,
+    preloaded?: Readonly<{ loadedManaged?: HostedPresetPlacementPinManagedRow; homeIdVerified?: boolean }>,
 ): Promise<HostedPlacementPinV1 | null> {
     if (!preloaded?.homeIdVerified && await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
-    const [managed, run] = await Promise.all([
-        preloaded?.loadedManaged
-            ? Promise.resolve(preloaded.loadedManaged)
-            : tx.managedMachine.findUnique({ where: { id: input.managedId } }),
-        tx.automationRun.findUnique({
-            where: { id: input.runId },
-            select: {
-                id: true,
-                accountId: true,
-                automationId: true,
-                state: true,
-                claimedByMachineId: true,
-                admittedPresetPlacement: true,
-                automation: { select: { templateCiphertext: true } },
-            },
-        }),
-    ]);
+    const managed = preloaded?.loadedManaged
+        ?? await tx.managedMachine.findUnique({
+            where: { id: input.managedId },
+            select: HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT,
+        });
+    const run = await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        select: {
+            id: true,
+            accountId: true,
+            automationId: true,
+            state: true,
+            claimedByMachineId: true,
+            admittedPresetPlacement: true,
+            automation: { select: { templateCiphertext: true } },
+        },
+    });
     const placement = run && readAutomationRunPresetPlacement(run);
     if (
         !managed

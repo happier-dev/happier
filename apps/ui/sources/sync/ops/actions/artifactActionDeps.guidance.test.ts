@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1, createActionExecutor, readLegacyRolesV1 } from '@happier-dev/protocol';
 import { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -26,8 +28,10 @@ describe('UI generic Artifact deletion and current guidance authority', () => {
             handleRequest: async path => path === '/v2/account/settings'
                 ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null,
         });
-        const content = { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
-            memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+        const content = { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
         const draftId = '11111111-1111-4111-8111-111111111111';
         const releaseId = '22222222-2222-4222-8222-222222222222';
         const copyId = '33333333-3333-4333-8333-333333333333';

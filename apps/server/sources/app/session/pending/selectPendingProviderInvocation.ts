@@ -1,12 +1,14 @@
 import {
     normalizePendingRequestedActionV1,
+    resolvePendingPriorityInvocation,
+    type PendingForegroundState,
     type PendingRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 
-export type PendingClaimForegroundState = 'ready' | 'active_steerable' | 'active_unsteerable';
+export type PendingClaimForegroundState = PendingForegroundState;
 export type PendingClaimDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 export type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 
@@ -31,6 +33,8 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
 }>): boolean {
     if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row);
     if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return false;
+    // A 0.2 input has no receipt; it is held only when another person wrote it, and they can send it again.
+    if (row.inputAdmissionReceipt == null) return true;
     const follow = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1;
     return follow?.delivery === 'wake' && 'sourceSessionId' in follow.original;
 }
@@ -66,6 +70,17 @@ function isAutonomousCheckInHold(row: PendingInvocationCandidate): boolean {
     return row.deliveryState === 'blocked' && row.deliveryBlockedReason === 'autonomous_check_in';
 }
 
+function orderedPendingCandidates(rows: readonly PendingInvocationCandidate[]): PendingInvocationCandidate[] {
+    // A final Team refusal stays visible for the original input without fencing fresh input after regrant.
+    return rows.filter(row => row.deliveryState !== 'blocked'
+        || row.deliveryBlockedReason !== 'team_access_removed').sort(compareRows);
+}
+
+export function pendingFifoNeedsSuccessors(rows: readonly PendingInvocationCandidate[]): boolean {
+    const [head] = orderedPendingCandidates(rows);
+    return !head || isAutonomousCheckInHold(head);
+}
+
 function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[]): PendingInvocationCandidate {
     const head = ordered[0]!;
     if (!isAutonomousCheckInHold(head)) return head;
@@ -82,10 +97,34 @@ function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[]): Pe
     return head;
 }
 
-function selectExactAction(
-    row: PendingInvocationCandidate,
+const explicitPriorityActions = [
+    { v: 1, kind: 'send_now' }, { v: 1, kind: 'steer_now' },
+] as const satisfies readonly PendingRequestedActionV1[];
+const steeringPolicyAction = { v: 1, kind: 'steer_if_active' } as const satisfies PendingRequestedActionV1;
+const priorityActions = [
+    ...explicitPriorityActions, steeringPolicyAction, { v: 2, kind: 'recover_execution_run' },
+] as const satisfies readonly PendingRequestedActionV1[];
+
+export function readExactPendingProviderActions(foregroundState: PendingClaimForegroundState, explicitActionsOnly = false) {
+    return (explicitActionsOnly ? explicitPriorityActions : priorityActions).flatMap(action => {
+        const providerAction = resolvePendingPriorityInvocation(action.kind, foregroundState, false);
+        return providerAction ? [{ action, providerAction }] : [];
+    });
+}
+
+export function readBackgroundSteeringInvocation(
     foregroundState: PendingClaimForegroundState,
-): PendingProviderInvocationSelection | null {
+    deliveryTiming: PendingClaimDeliveryTiming,
+    readRuntimeActivity: () => 'idle' | 'active' | 'unknown',
+) {
+    if (foregroundState !== 'ready' || deliveryTiming !== 'after_runtime_idle') return null;
+    const providerAction = resolvePendingPriorityInvocation(
+        steeringPolicyAction.kind, foregroundState, readRuntimeActivity() === 'active',
+    );
+    return providerAction ? { action: steeringPolicyAction, providerAction } : null;
+}
+
+function selectExactAction(row: PendingInvocationCandidate, actions: ReturnType<typeof readExactPendingProviderActions>) {
     if (row.deliveryState !== null && row.deliveryState !== undefined) return null;
     let action: PendingRequestedActionV1;
     try {
@@ -93,25 +132,8 @@ function selectExactAction(
     } catch {
         return null;
     }
-    if (action.kind === 'recover_execution_run') {
-        return foregroundState === 'ready' ? { localId: row.localId, providerAction: 'send' } : null;
-    }
-    if (action.kind === 'send_now') {
-        return {
-            localId: row.localId,
-            providerAction: foregroundState === 'ready' ? 'send' : 'interrupt_and_send',
-        };
-    }
-    if (action.kind === 'steer_now') {
-        return {
-            localId: row.localId,
-            providerAction: foregroundState === 'ready' ? 'send' : 'steer',
-        };
-    }
-    if (action.kind === 'steer_if_active' && foregroundState === 'active_steerable') {
-        return { localId: row.localId, providerAction: 'steer' };
-    }
-    return null;
+    const exact = actions.find(candidate => candidate.action.kind === action.kind);
+    return exact ? { localId: row.localId, providerAction: exact.providerAction } : null;
 }
 
 /** A steer can pipeline only behind delivering steers whose claims the current runner holds. */
@@ -136,12 +158,13 @@ export function selectPendingProviderInvocation(params: Readonly<{
     deliveryTiming: PendingClaimDeliveryTiming;
     readRuntimeActivity: () => 'idle' | 'active' | 'unknown';
     steerPipelineOpen?: boolean;
+    explicitActionsOnly?: boolean;
+    allowBackgroundSteering?: boolean;
 }>): PendingProviderInvocationSelection {
-    // The final Team refusal remains visible for the original input but cannot
-    // fence independent fresh input after regrant. Never re-dispatch that row.
-    const ordered = params.rows.filter(row => row.deliveryState !== 'blocked'
-        || row.deliveryBlockedReason !== 'team_access_removed').sort(compareRows);
-    if (ordered.length === 0) return { deferredReason: 'no_pending' };
+    const ordered = orderedPendingCandidates(params.rows);
+    if (ordered.length === 0) {
+        return { deferredReason: params.explicitActionsOnly ? 'waiting_for_predecessor' : 'no_pending' };
+    }
     const steerPipelineOpen = params.steerPipelineOpen === true;
     if (ordered[0]!.deliveryState === 'delivering' && !steerPipelineOpen) {
         return { deferredReason: 'waiting_for_predecessor' };
@@ -150,13 +173,26 @@ export function selectPendingProviderInvocation(params: Readonly<{
     // Automatic claims remain FIFO. An explicit action instead targets its exact localId and may
     // bypass ordinary or blocked predecessors; any unresolved delivering claim is rejoined before
     // this selector and remains a hard predecessor above, except for the steer pipeline.
+    const actions = readExactPendingProviderActions(params.foregroundState, params.explicitActionsOnly);
     for (const row of ordered) {
-        const exactAction = selectExactAction(row, params.foregroundState);
+        const exactAction = selectExactAction(row, actions);
         if (!exactAction) continue;
-        if (steerPipelineOpen && 'providerAction' in exactAction && exactAction.providerAction !== 'steer') break;
+        if (steerPipelineOpen && exactAction.providerAction !== 'steer') break;
         return exactAction;
     }
-    if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
+    if (steerPipelineOpen || params.explicitActionsOnly) return { deferredReason: 'waiting_for_predecessor' };
+
+    let activity: 'idle' | 'active' | 'unknown' | undefined;
+    const readRuntimeActivity = () => activity ??= params.readRuntimeActivity();
+    const backgroundSteering = params.allowBackgroundSteering !== false
+        ? readBackgroundSteeringInvocation(params.foregroundState, params.deliveryTiming, readRuntimeActivity)
+        : null;
+    if (backgroundSteering) {
+        for (const row of ordered) {
+            const exactAction = selectExactAction(row, [backgroundSteering]);
+            if (exactAction) return exactAction;
+        }
+    }
 
     const candidate = selectFifoCandidate(ordered);
     if (candidate.deliveryState !== null && candidate.deliveryState !== undefined) {
@@ -169,7 +205,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
         return { deferredReason: 'waiting_for_foreground_turn' };
     }
     const runtimeActivity = params.deliveryTiming === 'after_runtime_idle'
-        ? params.readRuntimeActivity()
+        ? readRuntimeActivity()
         : 'idle';
     if (runtimeActivity !== 'idle') {
         return {

@@ -15,11 +15,11 @@ import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
+import { prepareDesignImportedWork } from '../../artifacts/designWorkCreation.js';
+import { DesignAssetImportPicker } from '../DesignAssetImportPicker.js';
 import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
 import { importDesignFigmaFile } from '../designFigmaImport.js';
-import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import {
@@ -31,26 +31,23 @@ import {
   type DesignArtifactBinary,
 } from '../designArtifactReads.js';
 import { failureText, type PresentDesignFailure } from '../designMessages.js';
-import { DesignStoreUpdate } from '../DesignStoreUpdate.js';
+import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from '../DesignStoreUpdate.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
+  PublishedDesignSystemScope,
 } from '../designStudioRoutes.js';
-import { DesignStylesheet } from '../DesignStylesheet.js';
-import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
-import { DesignSystemLibrary } from './DesignSystemLibrary.js';
+import { DesignSystemsSurface as Shell, SavedDesignSystemPreview } from './SavedDesignSystemPreview.js';
 import {
   blendDesignReferences,
   readDesignSourceEvidence,
   type DesignBlendOutcome,
   type ExecuteDesignAction,
 } from './DesignSystemCreate.js';
-import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
 import {
   designMarkdownSections,
-  savedDesignSystemOutcome,
 } from './designSystemsModel.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 
@@ -62,18 +59,6 @@ type StudioViewBase = Readonly<{
   presentFailure?: PresentDesignFailure;
   onBack(): void;
 }>;
-
-function Shell({
-  phone,
-  children,
-}: Readonly<{ phone: boolean; children: React.ReactNode }>) {
-  return (
-    <div className={`dce dss${phone ? ' ph' : ''}`}>
-      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_SYSTEMS_CSS} />
-      {children}
-    </div>
-  );
-}
 
 function Waiting({
   phone,
@@ -114,6 +99,7 @@ function SavedSystem({
   appearance,
   binary,
   artifactId,
+  scope,
   systemTab,
   onBack,
   onShare,
@@ -126,12 +112,12 @@ function SavedSystem({
   Readonly<{
     binary?: DesignArtifactBinary;
     artifactId: string;
+    scope?: PublishedDesignSystemScope;
     systemTab?: 'components';
   }> & SavedSystemActions) {
-  const { phone, mode } = useDesignAppearance(appearance);
+  const { phone, mode, theme } = useDesignAppearance(appearance);
   const [opened, setOpened] = useState<{
     title: string;
-    outcome: DesignBlendOutcome;
     owned: boolean;
     readOnly: boolean;
     revision: ArtifactRevisionV1;
@@ -143,50 +129,47 @@ function SavedSystem({
       executeAction,
       binary,
       artifactId,
-      { includeAssets: true },
+      { includeAssets: true, ...scope },
       { signal },
     )
       .then(document => {
-        const { title, system, access, revision } = document;
+        const { title, access, revision } = document;
         if (!signal.aborted)
-          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner', readOnly: access === 'view', revision, document });
+          setOpened({ title, owned: access === 'owner', readOnly: access === 'view', revision, document });
       })
       .catch(async (reason) => {
         const text = await failureText(reason, 'The design system could not be opened.', presentFailure, signal);
         if (!signal.aborted) setError(text);
       });
-  }, [artifactId, binary, executeAction, presentFailure, signal]);
-  return opened ? (
-    <Shell phone={phone}>
-      {!signedInLink && !opened.readOnly && opened.document.storeCopy ? <DesignStoreUpdate
-        kind="designSystem" copy={opened.document.storeCopy} artifactId={artifactId} serverId={serverId}
-        readSaved={() => ({ body: opened.document.system, copy: opened.document.storeCopy!, revision: opened.revision })}
-        executeAction={executeAction} signal={signal}
-        onReplaced={onStoreReplace} onCopy={onStoreCopy}
-      /> : null}
-      <DesignSoulPreview
+  }, [artifactId, binary, executeAction, presentFailure, scope, signal]);
+  if (!opened) return <Waiting phone={phone} label="Loading design system…" onBack={onBack} {...(error ? { error } : {})} />;
+  const copy = opened.document.storeCopy;
+  const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
+      <SavedDesignSystemPreview
         title={opened.title}
-        outcome={opened.outcome}
+        document={opened.document}
         executeAction={executeAction}
         signal={signal}
         presentFailure={presentFailure}
         phone={phone}
         initialMode={mode}
         initialTab={systemTab}
-        renderComponents={appearanceMode => <DesignSystemLibrary document={opened.document} mode={appearanceMode} />}
-        saveLabel="Save design system"
         onBack={onBack}
+        {...storeUpdate}
         {...(opened.owned && onShare ? { onShare } : {})}
         {...((signedInLink || opened.readOnly) && onDuplicate ? { onDuplicate: () => onDuplicate(opened, signal) } : {})}
       />
+  );
+  return (
+    <Shell phone={phone}>
+      {!signedInLink && !opened.readOnly && copy ? <DesignStoreUpdate
+        kind="designSystem" copy={copy} artifactId={artifactId} serverId={serverId}
+        readSaved={() => ({ body: opened.document.system, copy, revision: opened.revision })}
+        executeAction={executeAction} signal={signal} theme={theme}
+        onReplaced={onStoreReplace} onCopy={onStoreCopy}>
+        {preview}
+      </DesignStoreUpdate> : preview()}
     </Shell>
-  ) : (
-    <Waiting
-      phone={phone}
-      label="Loading design system…"
-      onBack={onBack}
-      {...(error ? { error } : {})}
-    />
   );
 }
 
@@ -427,46 +410,6 @@ function ImportAssets({
     onImported(artifactId: string): void;
   }>) {
   const { phone } = useDesignAppearance(appearance);
-  const file = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Readonly<{ text: string; retry?: () => void }>>();
-  async function read(selectedFiles: readonly File[]) {
-    setBusy(true);
-    setFailure(undefined);
-    try {
-      if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
-      const inputs = selectedFiles.map(item => {
-        const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === item.type);
-        if (!mime) {
-          throw new Error('Choose PNG, JPEG, WebP, GIF, or SVG images.');
-        }
-        return { item, mime };
-      });
-      const title = selectedFiles.length === 1
-        ? selectedFiles[0]!.name.replace(/\.[^.]+$/u, '') || 'Imported assets'
-        : 'Imported assets';
-      const images = await Promise.all(inputs.map(async ({ item, mime }) => ({
-        mime, label: item.name, bytes: new Uint8Array(await item.arrayBuffer()),
-      })));
-      signal.throwIfAborted();
-      const { work, media } = prepareDesignImageWork(title, images);
-      const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
-      if (signal.aborted) return;
-      if (isPluginActionApprovalRequestCreated(created)) {
-        setFailure({ text: 'Approve the request to finish importing assets.' });
-        return;
-      }
-      if (!isRecord(created) || typeof created.artifactId !== 'string') {
-        throw new Error('Design work could not be created.');
-      }
-      onImported(created.artifactId);
-    } catch (reason) {
-      const text = await failureText(reason, 'The assets could not be imported.', presentFailure, signal);
-      if (!signal.aborted) setFailure({ text, retry: () => { void read(selectedFiles); } });
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
-  }
   return (
     <Shell phone={phone}>
       <div className="dss-col">
@@ -474,32 +417,15 @@ function ImportAssets({
           Back to Design
         </button>
         <h1>Import assets</h1>
-        <p>
-          Choose PNG, JPEG, WebP, GIF, or SVG assets to start a new Design work with them.
-        </p>
-        <input
-          ref={file}
-          type="file"
-          aria-label="Import assets"
-          accept={DESIGN_IMAGE_MIME_TYPES.join(',')}
-          multiple
-          hidden
-          onChange={(event) => {
-            const selected = event.currentTarget.files ? [...event.currentTarget.files] : [];
-            event.currentTarget.value = '';
-            if (selected.length > 0) void read(selected);
-          }}
-        />
-        <button
-          type="button"
-          className="dce-btn primary"
-          disabled={busy}
-          aria-busy={busy}
-          onClick={() => file.current?.click()}
-        >
-          {busy ? 'Importing…' : 'Choose images or SVGs'}
-        </button>
-        <ImportFailure failure={failure} />
+        <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onImport={async ({ title, items }) => {
+          if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
+          const { work, media } = prepareDesignImportedWork(title, items.map(item => item.prepared));
+          const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
+          if (signal.aborted) return;
+          if (isPluginActionApprovalRequestCreated(created)) throw new Error('Approve the request to finish importing assets.');
+          if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error('Design work could not be created.');
+          onImported(created.artifactId);
+        }} />
       </div>
     </Shell>
   );
@@ -525,6 +451,7 @@ export type DesignStudioView =
   | Readonly<{
       kind: 'system';
       artifactId: string;
+      scope?: PublishedDesignSystemScope;
       systemTab?: 'components';
       binary?: DesignArtifactBinary;
       onBack(): void;

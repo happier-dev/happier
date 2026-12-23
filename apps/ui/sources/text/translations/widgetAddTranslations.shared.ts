@@ -130,7 +130,7 @@ export type WidgetAddTranslation = Readonly<{
     areaWriteFailed: string;
     areaApprovalPending: string;
     /** Why an Add or save was refused, and the next step. */
-    refusals: Readonly<Record<'areaUnavailable' | 'inputsInvalid' | 'typeUnavailable' | 'sizeUnsupported' | 'editDenied' | 'writeUnconfirmed' | 'inputsAccessDenied' | 'inputsChoiceGone' | 'inputsChoicesUnavailable', string>>;
+    refusals: Readonly<Record<'areaUnavailable' | 'inputsInvalid' | 'typeUnavailable' | 'sizeUnsupported' | 'editDenied' | 'writeUnconfirmed' | 'inputsAccessDenied' | 'inputsChoiceGone' | 'inputsChoicesUnavailable' | 'publicPresentationUnavailable', string>>;
     valueNotFound: (params: Readonly<{ value: string }>) => string;
     chooseAnother: (params: Readonly<{ field: string }>) => string;
     chooseField: (params: Readonly<{ field: string }>) => string;
@@ -288,6 +288,7 @@ export const widgetAddTranslationsEnglish = { en: {
             inputsAccessDenied: 'That session isn’t readable by you, so the widget can’t show it.',
             inputsChoiceGone: 'That choice isn’t available anymore. Choose another.',
             inputsChoicesUnavailable: 'Couldn’t load the choices for this widget. Try again in a moment.',
+            publicPresentationUnavailable: 'This widget can’t appear on a public profile.',
         },
         valueNotFound: ({ value }) => `${value} can’t be found`,
         chooseAnother: ({ field }) => `Choose another ${inSentence(field)}`,

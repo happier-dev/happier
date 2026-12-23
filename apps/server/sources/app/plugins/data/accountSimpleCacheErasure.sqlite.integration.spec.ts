@@ -124,7 +124,7 @@ describe("SimpleCache entity erasure correctness (SQLite integration)", () => {
             expect(await db.simpleCache.findUnique({ where: { key } }), `precondition key=${key}`).not.toBeNull();
         }
 
-        await expect(deleteAccountForErasure({ accountId: targetAccountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId: targetAccountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         for (const key of Object.values(targetKeys)) {
             expect(await db.simpleCache.findUnique({ where: { key } }), `erased key=${key}`).toBeNull();

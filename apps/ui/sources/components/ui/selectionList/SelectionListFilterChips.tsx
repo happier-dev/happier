@@ -5,6 +5,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierFilterChip, HappierPageRowFieldLayoutContext, resolveHappierFocusRingVisible, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { GlassBackedInkContext, glassQuietThemeInks, resolveGlassPictureInk } from '@/components/ui/glass/glassBackedInk';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -18,6 +19,9 @@ import { SELECTION_LIST_LARGE_POPOVER_SIZE } from './_constants';
 import type { SelectionListFilter, SelectionListOption, SelectionListStep } from './_types';
 import { SelectionList } from './SelectionList';
 import { SelectionListCommandHost, type SelectionListCommandInvoke } from './SelectionListCommandHost';
+
+/** The share of a phone screen a sheet with a search field keeps while its results narrow. */
+const SEARCHED_SHEET_HEIGHT_FRACTION = 0.74;
 
 /**
  * The filter chip: what a filter is set to, as one compact bordered chip that opens a small popover
@@ -66,14 +70,22 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     const hasChooser = filter.renderPopoverContent !== undefined
         || (filter.options !== undefined && filter.options.length > 0 && filter.onChange !== undefined);
     const canOpen = hasChooser && filter.disabled !== true;
-    const phoneSheet = filter.renderPopoverContent !== undefined || filter.selectedIds !== undefined;
+    const phoneSheet = filter.phonePresentation === 'sheet'
+        || filter.renderPopoverContent !== undefined || filter.selectedIds !== undefined;
     const largePicker = filter.popoverSize === 'large';
     const clearable = !hasChooser && filter.onClear !== undefined && filter.disabled !== true;
     const toggleable = !hasChooser && !clearable && filter.onToggle !== undefined && filter.disabled !== true;
     // A destination, not a filter: one press opens its page.
     const navigates = !hasChooser && !clearable && !toggleable && filter.onPress !== undefined && filter.disabled !== true;
-    // An on/off chip that is on takes the selection fill (lab dk-checks); off, it reads quieter.
+    // An on/off chip that is on is an ink slab with paper text, as a checked box is (lab presets-crews-final `pc9-fil`);
+    // off, it is the bordered chip with quieter ink.
     const toggledOn = toggleable && filter.selected === true;
+    // On the slab every ink inverts: a caller's glyph in a theme ink reads in the paper colour, as text on a
+    // picture plane that took the page colour does.
+    const slabInk = React.useMemo(() => resolveGlassPictureInk({
+        primary: theme.colors.text.primary, page: theme.colors.surface.base,
+        themeSecondary: theme.colors.text.secondary, themeQuietInks: glassQuietThemeInks(theme.colors), pictureInk: 'page',
+    }), [theme.colors]);
     const testID = filter.testID ?? `selection-list-filter:${filter.id}`;
 
     const { onChange } = filter;
@@ -115,8 +127,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
 
     const suffix = !filter.valueQualifier && !filter.note ? null : (
         <>
-            {filter.valueQualifier ? <Text style={[styles.label, filter.muted ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, styles.qualifier]} numberOfLines={1}>{`· ${filter.valueQualifier}`}</Text> : null}
-            {filter.note ? <Text style={[styles.label, styles.labelMuted, styles.note]} numberOfLines={1}>{filter.note}</Text> : null}
+            {filter.valueQualifier ? <Text style={[styles.label, filter.muted ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, styles.qualifier, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{`· ${filter.valueQualifier}`}</Text> : null}
+            {filter.note ? <Text style={[styles.label, styles.labelMuted, styles.note, toggledOn ? styles.quietOnInk : null]} numberOfLines={1}>{filter.note}</Text> : null}
         </>
     );
     return (
@@ -133,7 +145,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     accessibilityLabel={clearable
                         ? [valueLabel, filter.count, filter.clearAccessibilityLabel].filter(Boolean).join(', ')
                         : navigates ? [filter.label, filter.count].filter(Boolean).join(', ')
-                        : [announcedValue && announcedValue !== filter.label ? `${filter.label}: ${announcedValue}` : filter.label, filter.note].filter(Boolean).join(', ')}
+                        : [announcedValue && announcedValue !== filter.label ? `${filter.label}: ${announcedValue}` : filter.label, filter.note, filter.presenceLabel].filter(Boolean).join(', ')}
                     {...(filter.accessibilityHint === undefined ? {} : { accessibilityHint: filter.accessibilityHint })}
                     expanded={canOpen ? open : undefined}
                     hasPopup={canOpen ? filter.renderPopoverContent ? 'dialog' : 'listbox' : undefined}
@@ -146,7 +158,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         filter.muted && !filter.active ? styles.chipMuted : null,
                         filter.active ? { borderColor: theme.colors.text.link } : null,
                         state.pressed ? styles.chipPressed : null,
-                        { backgroundColor: paintColor(state.pressed ? theme.colors.surface.pressed : toggledOn ? theme.colors.surface.selected : theme.colors.surface.base) },
+                        { backgroundColor: toggledOn ? theme.colors.text.primary : paintColor(state.pressed ? theme.colors.surface.pressed : theme.colors.surface.base) },
+                        toggledOn && state.pressed ? styles.chipToggledOnPressed : null,
                         toggledOn ? styles.chipToggledOn : null,
                         focusRingStyle({
                             focused: resolveHappierFocusRingVisible(state.focused),
@@ -154,10 +167,10 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         }),
                     ]}
                 >
-                    {leading}
+                    {toggledOn && leading !== null ? <GlassBackedInkContext.Provider value={slabInk}>{leading}</GlassBackedInkContext.Provider> : leading}
                     {iconOnly ? null : <>
-                    {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name]} numberOfLines={1}>{filter.label}</Text> : null}
-                    <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null]} numberOfLines={1}>{shownValueLabel}</Text>
+                    {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name, toggledOn ? styles.quietOnInk : null]} numberOfLines={1}>{filter.label}</Text> : null}
+                    <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{shownValueLabel}</Text>
                     {compactSuffix === undefined || suffix === null ? suffix : compactSuffix.compact ? null : (
                         <View ref={compactSuffix.suffixRef} collapsable={false} style={{
                             flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
@@ -166,7 +179,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         }}>{suffix}</View>
                     )}
                     {filter.count !== undefined || filter.reserveCount
-                        ? <Text style={[styles.label, styles.labelMuted, styles.count]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
+                        ? <Text style={[styles.label, styles.labelMuted, styles.count, toggledOn ? styles.quietOnInk : null]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
                     </>}
                     {filter.presence || filter.reservePresence ? (
                         <View
@@ -200,9 +213,10 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     : { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true }}
                 containerStyle={{ paddingHorizontal: 0 }}
                 onRequestClose={closeFromUi}
-                // A chooser that lays out its own content, or keeps several choices open, is the app's bottom
-                // sheet on a phone; a plain one-tap list stays the anchored menu beside its chip.
-                {...(phoneSheet ? { phonePresentation: 'sheet' as const, accessibilityLabel: filter.label } : {})}
+                // Custom content and multi-select already use the phone sheet. Other lists can opt into it.
+                {...(phoneSheet ? { phonePresentation: 'sheet' as const, accessibilityLabel: filter.label,
+                    // A searched list holds its height, so narrowing it never moves the field on the phone.
+                    ...(filter.searchPlaceholder ? { sheetHeightFraction: SEARCHED_SHEET_HEIGHT_FRACTION } : {}) } : {})}
             >
                 {({ maxHeight }) => (
                     <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme" scrollEnabled={false}>
@@ -241,6 +255,7 @@ function FilterChipOptions({
     const filter = open ? currentFilter : lastOpenFilter;
     const optionsStep = React.useMemo<SelectionListStep>(() => ({
         id: `filter:${filter.id}`,
+        inputPlaceholder: filter.searchPlaceholder,
         sections: [{
             kind: 'static',
             id: `filter:${filter.id}:options`,
@@ -255,7 +270,7 @@ function FilterChipOptions({
                 testID: `${testID}:${option.id}`,
             })),
         }],
-    }), [filter.id, filter.options, filter.resultHint, testID]);
+    }), [filter.id, filter.options, filter.resultHint, filter.searchPlaceholder, testID]);
     return (
         <SelectionList
             currentUiContextCommandScope={open && commandScope ? `${commandScope}.list` : undefined}
@@ -285,9 +300,10 @@ export const SelectionListFilterChips = React.memo(function SelectionListFilterC
     /**
      * Where a row's first chip stands: level with the search field above it (`field`, the default), on the
      * page's own edge when the row is a page header's band (`page`), or on its container's own edge under a
-     * bordered field that already stands there (`flush`, `inputPlacement: 'field'`).
+     * bordered field that already stands there (`flush`, `inputPlacement: 'field'`). `text`: on the page header's text
+     * edge, where the list itself is the page (`inputPlacement: 'body'`).
      */
-    edge?: 'field' | 'page' | 'flush';
+    edge?: 'field' | 'page' | 'flush' | 'text';
     testID?: string;
 }>): React.ReactElement | null {
     const styles = stylesheet;
@@ -304,7 +320,7 @@ export const SelectionListFilterChips = React.memo(function SelectionListFilterC
 });
 
 /** The row scrolls sideways; a chip cut at an edge that hides more fades out, so it reads as more, not as the end. */
-function SelectionListFilterChipRow(props: Readonly<{ children: React.ReactNode; edge: 'field' | 'page' | 'flush'; testID?: string }>) {
+function SelectionListFilterChipRow(props: Readonly<{ children: React.ReactNode; edge: 'field' | 'page' | 'flush' | 'text'; testID?: string }>) {
     const styles = stylesheet;
     const mask = useHorizontalScrollEdgeMask({ fadePx: CHIP_ROW_FADE_PX, style: styles.row });
     return mask.wrapScroller(
@@ -315,7 +331,7 @@ function SelectionListFilterChipRow(props: Readonly<{ children: React.ReactNode;
             testID={props.testID}
             style={mask.scrollerStyle}
             contentContainerStyle={[styles.rowContent, props.edge === 'page' ? styles.rowContentPageEdge
-                : props.edge === 'flush' ? styles.rowContentFlush : null]}
+                : props.edge === 'flush' ? styles.rowContentFlush : props.edge === 'text' ? styles.rowContentTextEdge : null]}
             onScroll={mask.onScroll}
             onLayout={mask.onViewportLayout}
             onContentSizeChange={mask.onContentSizeChange}
@@ -360,6 +376,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     chipToggledOn: {
         borderColor: 'transparent',
     },
+    chipToggledOnPressed: {
+        opacity: 0.85,
+    },
     chipPressed: {
         backgroundColor: theme.colors.surface.pressed,
     },
@@ -372,6 +391,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     labelMuted: {
         color: theme.colors.text.secondary,
+    },
+    labelOnInk: {
+        color: theme.colors.surface.base,
+    },
+    // The quiet parts of an ink chip (its name, note and count) are the chip's own paper, a step quieter (lab `pc9-fil i`).
+    quietOnInk: {
+        color: theme.colors.surface.base,
+        opacity: 0.65,
     },
     name: {
         flexShrink: 0,
@@ -427,6 +454,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // A header's band stands on the sheets' edge; its first chip stands on the page text's edge, under the title.
     rowContentFlush: { paddingHorizontal: 0 },
+    rowContentTextEdge: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     rowContentPageEdge: {
         paddingHorizontal: Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - resolveItemGroupContentHorizontalInsetPx()),
     },

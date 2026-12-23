@@ -19,7 +19,7 @@ export async function seedPersistedHomeProfilesForTests(input: Readonly<{
     if (input.browserStorage) input.browserStorage.setItem(`${storageId}:server-state-v1`, value);
     else new MMKV({ id: storageId }).set('server-state-v1', value);
     const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
-    resetServerProfilesRuntimeForTests();
+    resetServerProfilesRuntimeForTests({ preserveGenerations: true });
 }
 
 /**

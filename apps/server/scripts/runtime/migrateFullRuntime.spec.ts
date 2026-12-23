@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { isFullRuntimeMigrationApplied, runFullRuntimeMigration } from './migrateFullRuntime';
-import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsBackfill';
+import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsMigrationDeployment';
 import { loadDefaultPrismaClientModule } from '../../sources/storage/prismaClientConstruction';
 
 const tempRoots: string[] = [];
@@ -109,12 +109,98 @@ describe('runFullRuntimeMigration', () => {
         );
         let spawned = false;
 
-        await expect(runFullRuntimeMigration({
+        const options = {
             executablePath: artifact.executablePath,
             env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgres://artifact/database' },
+            createClient: async () => ({
+                $connect: async () => undefined,
+                $disconnect: async () => undefined,
+                $queryRawUnsafe: async () => [],
+            }),
             processBoundary: { async spawn() { spawned = true; return { status: 0, signal: null }; } },
-        })).rejects.toThrow(/forward-recovery-capable updater/u);
+        };
+        await expect(runFullRuntimeMigration(options)).rejects.toThrow(/forward-recovery-capable updater/u);
         expect(spawned).toBe(false);
+    });
+
+    it.each([
+        { provider: 'postgres', hasPending: false },
+        { provider: 'mysql', hasPending: false },
+        { provider: 'pglite', hasPending: false },
+        { provider: 'postgres', hasPending: true },
+    ])('requires updater handoff only for pending irreversible work ($provider, pending=$hasPending)', async ({ provider, hasPending }) => {
+        const artifact = await createArtifact();
+        const name = '20260725100000_activate_qualified_connected_accounts_v4';
+        const prismaRoot = provider === 'mysql' ? join(artifact.root, 'prisma', 'mysql') : join(artifact.root, 'prisma');
+        const migrationDir = join(prismaRoot, 'migrations', name);
+        await mkdir(migrationDir);
+        await writeFile(join(migrationDir, 'migration.sql'), 'SELECT 1;\n');
+        if (hasPending) {
+            const pendingDir = join(prismaRoot, 'migrations', '20260905220000_add_team_home_governance');
+            await mkdir(pendingDir);
+            await writeFile(join(pendingDir, 'migration.sql'), 'SELECT 1;\n');
+        }
+
+        const runtimeUrl = 'postgresql://runtime.invalid/home';
+        const directUrl = 'postgresql://direct.invalid/home';
+        const mysqlUrl = 'mysql://runtime.invalid/home';
+        const pgliteUrl = 'postgresql://127.0.0.1:54321/postgres?connection_limit=1';
+        const databaseUrl = provider === 'mysql' ? mysqlUrl : runtimeUrl;
+        const deploys: Array<string | undefined> = [];
+        const ledgerConnections: Array<string | undefined> = [];
+        let sessionClosed = false;
+        const options = {
+            executablePath: artifact.executablePath,
+            env: { HAPPIER_DB_PROVIDER: provider, DATABASE_URL: databaseUrl, DIRECT_URL: directUrl },
+            createClient: async (_provider: string, url?: string) => {
+                ledgerConnections.push(url);
+                return {
+                    $connect: async () => undefined,
+                    $disconnect: async () => undefined,
+                    $queryRawUnsafe: async () => [{ migration_name: name }],
+                };
+            },
+            pgliteBoundary: {
+                open: async () => ({
+                    databaseUrl: pgliteUrl,
+                    close: async () => { sessionClosed = true; },
+                }),
+            },
+            processBoundary: { async spawn(_command: string, _args: string[], { env }: { env: NodeJS.ProcessEnv }) {
+                deploys.push(env.DATABASE_URL);
+                return { status: 0, signal: null };
+            } },
+        };
+        const expectedUrl = provider === 'pglite' ? pgliteUrl : provider === 'postgres' ? directUrl : mysqlUrl;
+        if (hasPending) {
+            await expect(runFullRuntimeMigration(options)).rejects.toThrow(/forward-recovery-capable updater/u);
+            expect(deploys).toEqual([]);
+            return;
+        }
+        const result = await runFullRuntimeMigration(options).catch((error: unknown) => String(error));
+        expect(result).toBe(0);
+        expect(ledgerConnections).toEqual([expectedUrl]);
+        expect(deploys).toEqual([expectedUrl]);
+        expect(sessionClosed).toBe(provider === 'pglite');
+    });
+
+    it('refuses before converting a legacy PGlite database if no capable updater was handed off', async () => {
+        const artifact = await createArtifact();
+        const database = join(artifact.root, 'data');
+        await mkdir(database);
+        const versionPath = join(database, 'PG_VERSION');
+        await writeFile(versionPath, '17\n');
+        await mkdir(join(artifact.root, 'prisma', 'migrations', '20260725100000_activate_qualified_connected_accounts_v4'));
+        const attempts: string[] = [];
+
+        await expect(runFullRuntimeMigration({
+            executablePath: artifact.executablePath,
+            env: { HAPPIER_DB_PROVIDER: 'pglite', HAPPIER_SERVER_LIGHT_DB_DIR: database },
+            processBoundary: { async spawn() { attempts.push('deploy'); return { status: 0, signal: null }; } },
+        })).rejects.toThrow(/forward-recovery-capable updater/u);
+
+        expect(await readFile(versionPath, 'utf8')).toBe('17\n');
+        expect(attempts).toEqual([]);
     });
 
     it.each([
@@ -248,7 +334,7 @@ describe('isFullRuntimeMigrationApplied', () => {
 
         expect(applied).toBe(true);
         expect(disconnected).toBe(1);
-        expect(queries[0]).toContain("migration_name = '20260725100000_activate_qualified_connected_accounts_v4'");
+        expect(queries[0]).toContain("'20260725100000_activate_qualified_connected_accounts_v4'");
         expect(queries[0]).toContain('finished_at IS NOT NULL');
         expect(queries[0]).toContain('rolled_back_at IS NULL');
     });

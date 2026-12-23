@@ -7,4 +7,4 @@ import { serveDatabaseWorkbenchFixture } from './databaseWorkbenchFixtureProcess
 const pipe = process.env.HAPPIER_DBW_BROWSER_FIXTURE_PIPE;
 test.skipIf(!pipe)('serve the process-owned DBW browser fixture', async () => {
   await serveDatabaseWorkbenchFixture(pipe!);
-}, 0);
+});

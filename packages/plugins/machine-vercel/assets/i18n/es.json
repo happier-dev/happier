@@ -27,5 +27,8 @@
   "machineVercel.customSize": "Tamaño personalizado",
   "machineVercel.signIn": "Iniciar sesión con Vercel",
   "machineVercel.signInTeamIdDescription": "Déjalo vacío para elegir entre tus equipos después de iniciar sesión.",
-  "machineVercel.projectRequired": "Elige un proyecto de Vercel para los sandboxes"
+  "machineVercel.projectRequired": "Elige un proyecto de Vercel para los sandboxes",
+  "plugins.machine.vercel.actions.prepare-build": "Generar instantánea preparada de Vercel",
+  "plugins.machine.vercel.actions.prepare-inspect": "Inspeccionar instantánea preparada de Vercel",
+  "plugins.machine.vercel.actions.prepare-destroy": "Eliminar instantánea preparada de Vercel"
 }

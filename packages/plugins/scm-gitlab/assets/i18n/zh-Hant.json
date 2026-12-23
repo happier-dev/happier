@@ -1,4 +1,5 @@
 {
+  "plugins.gitlab.actions.readMergeRequestStatus": "讀取 GitLab 合併請求的狀態",
   "plugins.triage.sourceSettings.failure.authentication": "此已連結帳戶不再獲得授權。請在「已連結帳戶」中重新連結。",
   "plugins.triage.sourceSettings.failure.permission": "此已連結帳戶無法存取此範圍。請在提供方為其授予存取權。",
   "plugins.triage.sourceSettings.failure.rateLimit": "提供方正在限制此帳戶的請求頻率。請稍後再試。",
@@ -260,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "概覽",
   "plugins.gitlab.ui.tabs.pipelines": "管線",
   "plugins.gitlab.ui.tabs.reviews": "審查",
+  "plugins.gitlab.ui.tabs.review": "審查",
   "plugins.gitlab.ui.tabs.workSessions": "工作階段",
   "plugins.gitlab.ui.publication.loading": "正在讀取建議的審查留言…",
   "plugins.gitlab.ui.publication.proposalsFailed": "建議的審查留言無法使用",
@@ -399,5 +401,17 @@
   "plugins.triage.reviewSkip.authors.bot": "機器人",
   "plugins.triage.reviewSkip.authors.unsupported": "其他帳號",
   "plugins.triage.reviewSkip.reviewAnyway": "仍然審查",
-  "plugins.triage.reviewSkip.editAutomation": "編輯自動化"
+  "plugins.triage.reviewSkip.editAutomation": "編輯自動化",
+  "plugins.gitlab.actions.listProjects": "列出 GitLab 專案",
+  "plugins.gitlab.actions.listDeployments": "列出 GitLab 部署執行個體",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "讀取 GitLab 合併請求或議題",
+  "plugins.gitlab.actions.listNotes": "讀取一頁 GitLab 備註",
+  "plugins.gitlab.actions.refreshOverview": "重新整理 GitLab 概覽",
+  "plugins.gitlab.actions.listActivityEvents": "讀取一頁 GitLab 活動事件",
+  "plugins.gitlab.actions.listDiscussions": "讀取一頁 GitLab 討論",
+  "plugins.gitlab.actions.readApprovals": "讀取 GitLab 合併請求的核准",
+  "plugins.gitlab.actions.listPipelines": "讀取一頁 GitLab 管線",
+  "plugins.gitlab.actions.listChangedFiles": "讀取一頁 GitLab 已變更檔案",
+  "plugins.gitlab.actions.readRawDiff": "讀取 GitLab 原始差異",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "準備 GitLab 合併請求的審查工作區"
 }

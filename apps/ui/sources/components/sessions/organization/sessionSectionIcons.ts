@@ -1,3 +1,7 @@
+import { SECTION_AND_CREW_ICON_TOKENS_V1 } from '@happier-dev/protocol/plugins/ui';
+
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
+import { t } from '@/text';
 import type { IconName } from '@/components/ui/icons/Icon';
 
 /** A section without a chosen icon leads with the section lines (lab `lsSection`). */
@@ -8,20 +12,16 @@ export const SESSION_SECTION_DEFAULT_ICON: IconName = 'list';
  * free string an Action may also write; only names from this set are drawn, anything else keeps the
  * default lines.
  */
-export const SESSION_SECTION_ICON_CHOICES: readonly IconName[] = [
-  'list',
-  'rocket',
-  'eye',
-  'star',
-  'flag',
-  'bug',
-  'lightning',
-  'target',
-  'flask',
-  'book',
-  'heart',
-  'sparkle',
-];
+export type SectionAndCrewIconToken = (typeof SECTION_AND_CREW_ICON_TOKENS_V1)[number];
+
+export const SESSION_SECTION_ICONS = SECTION_AND_CREW_ICON_TOKENS_V1.map(token => ({
+  token, name: resolvePluginUiIconName(token, 'ltr'),
+}));
+export const SESSION_SECTION_ICON_CHOICES: readonly IconName[] = SESSION_SECTION_ICONS.map(({ name }) => name);
+
+export function sectionAndCrewIconLabel(token: SectionAndCrewIconToken): string {
+  return t(`sessionsList.sectionIcons.${token}`);
+}
 
 /** A folder (one level or more below a Section, or a Project's folder) draws the folder glyph (lab fFolders). */
 export const SESSION_FOLDER_ICON: IconName = 'folder';

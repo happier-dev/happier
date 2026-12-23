@@ -5,6 +5,7 @@ import { View } from 'react-native';
 
 import { WorkspaceRightPanelGitView } from '@/components/projects/scm/WorkspaceRightPanelGitView';
 import { WorkspaceScmReviewDetailsView, type WorkspaceScmReviewDetailsViewProps } from '@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView';
+import { SessionListQueryHomeIdentityRefusal } from '@/components/sessions/shell/SessionListQueryHomeIdentityRefusal';
 import { useScmReviewTabState } from '@/components/sessions/files/comparison/useSessionScmReviewTabState';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { t } from '@/text';
@@ -39,7 +40,11 @@ function ProjectReviewSurface(props: WorkspaceScmReviewDetailsViewProps) {
         publishedEvidence.current = next;
         return next;
     }, [roster.items, rows, props.machineId, props.rootPath]);
-    return <WorkspaceScmReviewDetailsView {...props} evidenceSessions={evidenceSessions} />;
+    return <>
+        {roster.identityConflictServerId ? <SessionListQueryHomeIdentityRefusal
+            serverId={roster.identityConflictServerId} testID="project-review-evidence.home-identity" /> : null}
+        <WorkspaceScmReviewDetailsView {...props} evidenceSessions={evidenceSessions} />
+    </>;
 }
 
 export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonly<{

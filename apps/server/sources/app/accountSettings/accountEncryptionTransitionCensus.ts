@@ -29,22 +29,20 @@ export async function inspectAccountSettingsForEncryptionTransitionInTx(
     });
     if (!account) return { status: "account_not_found" };
 
-    const [declarativeSettings, history] = await Promise.all([
-        tx.userKVStore.findFirst({
-            where: {
-                accountId,
-                key: { startsWith: PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX },
-                value: { not: null },
-            },
-            select: { id: true },
-        }),
-        tx.accountSettingsSnapshot.findFirst({
-            where: {
-                accountId,
-            },
-            select: { id: true },
-        }),
-    ]);
+    const declarativeSettings = await tx.userKVStore.findFirst({
+        where: {
+            accountId,
+            key: { startsWith: PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX },
+            value: { not: null },
+        },
+        select: { id: true },
+    });
+    const history = await tx.accountSettingsSnapshot.findFirst({
+        where: {
+            accountId,
+        },
+        select: { id: true },
+    });
     if (!declarativeSettings && !history) return { status: "empty" };
 
     return {

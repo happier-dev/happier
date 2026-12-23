@@ -36,6 +36,7 @@ import {
   renderSystemdServiceUnit,
   renderWindowsScheduledTaskWrapperPs1,
   resolveServiceBackend,
+  writeOwnerOnlyTextFile,
 } from '@happier-dev/cli-common/service';
 import {
   mergeSelfHostServerEnvText,
@@ -1754,6 +1755,7 @@ function buildSelfHostServerServiceSpec({ config, envText }) {
     programArgs: [config.serverBinaryPath],
     workingDirectory: config.installRoot,
     env: parseEnvText(envText),
+    protectEnv: true,
     stdoutPath: config.serverStdoutLogPath,
     stderrPath: config.serverStderrLogPath,
   };
@@ -1814,13 +1816,13 @@ export async function runSelfHostRuntimeMutationWithServiceRecovery({
   } catch (error) {
     if (previousEnvExisted) {
       await mkdir(dirname(config.configEnvPath), { recursive: true });
-      await writeFile(config.configEnvPath, previousEnvText, 'utf-8');
+      await writeOwnerOnlyTextFile(config.configEnvPath, previousEnvText);
     } else {
       await rm(config.configEnvPath, { force: true }).catch(() => {});
     }
     if (previousDefinitionExisted) {
       await mkdir(dirname(previousDefinition.path), { recursive: true });
-      await writeFile(previousDefinition.path, previousDefinitionContents, 'utf-8');
+      await writeOwnerOnlyTextFile(previousDefinition.path, previousDefinitionContents);
     } else {
       await rm(previousDefinition.path, { force: true }).catch(() => {});
     }
@@ -1937,7 +1939,7 @@ async function performSelfHostPostPromoteSteps({
     existingEnvText,
     envOverrides,
   });
-  await writeFile(config.configEnvPath, envTextWithOverrides, 'utf-8');
+  await writeOwnerOnlyTextFile(config.configEnvPath, envTextWithOverrides);
   const installEnv = parseEnvText(envTextWithOverrides);
   const healthPort = resolveSelfHostEffectiveServerPort({ config, env: installEnv });
   await runSelfHostPostMigrationStepWithRollbackProtection({
@@ -2355,7 +2357,7 @@ async function cmdRollback({ channel, mode, argv, json }) {
   });
   const nextEnvText = envText ? mergeEnvTextWithDefaults(envText, defaultsEnvText) : defaultsEnvText;
   await mkdir(configWithPort.configDir, { recursive: true });
-  await writeFile(configWithPort.configEnvPath, nextEnvText, 'utf-8');
+  await writeOwnerOnlyTextFile(configWithPort.configEnvPath, nextEnvText);
 
   const serviceSpec = buildSelfHostServerServiceSpec({ config: configWithPort, envText: nextEnvText });
   await installManagedService({
@@ -2574,7 +2576,7 @@ async function cmdConfig({ channel, mode, argv, json }) {
       });
       const nextEnvText = applyEnvOverridesToEnvText(baseEnvText, envOverrides);
       await mkdir(config.configDir, { recursive: true });
-      await writeFile(config.configEnvPath, nextEnvText, 'utf-8');
+      await writeOwnerOnlyTextFile(config.configEnvPath, nextEnvText);
     }
 
     await writeSelfHostState(config, {

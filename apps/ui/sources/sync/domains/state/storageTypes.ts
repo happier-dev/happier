@@ -60,6 +60,7 @@ export interface Session {
      * Session content encryption mode. Missing means legacy/unknown and should be treated as `e2ee`.
      */
     encryptionMode?: 'e2ee' | 'plain',
+    runtimePlacement?: V2SessionRecord['runtimePlacement'],
     createdAt: number,
     updatedAt: number,
     meaningfulActivityAt?: number | null,
@@ -97,6 +98,7 @@ export interface Session {
     /** Viewer-private Follow census projection; absent is unknown. */
     receivedRuleCount?: number,
     latestTurnId?: string | null,
+    latestTurnAuthorityInput?: import('@happier-dev/protocol/sessions/turns/sessionTurnV1').SessionTurnAuthorityInputV1,
     latestTurnStatus?: PrimaryTurnStatusV1 | null,
     latestTurnStatusObservedAt?: number | null,
     lifecycleStateReason?: MachineDeletedSessionLifecycleReason,
@@ -116,6 +118,7 @@ export interface Session {
      */
     currentStorageState?: 'machine_only' | 'server_partial' | 'snapshot_complete' | 'hosted' | 'legacy_external_unknown',
     cloudCopyLeftAt?: number,
+    cloudCopyLeavesAt?: number,
     acceptedThroughServerSeq?: number | null,
     materializedThroughSourceAt?: number | null,
     publishedThroughServerSeq?: number | null,
@@ -230,10 +233,9 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     source?: 'local_outbound' | 'server_pending';
     deliveryStatus?: 'queued' | 'accepted';
     /**
-     * Local display only: a new Session's launch owns this first message until its terminal result.
-     * No Message writer (send, retry, edit, remove, reorder) may act on it; `failed` keeps the text visible
-     * with the launch's typed reason and the persisted New Session draft that still holds the input;
-     * `unresolved` means the launch's terminal wait ended without a known outcome (the input may have been accepted).
+     * Local display of a first message while a new Session's launch owns it. A failed launch can
+     * open its retained New Session draft. On a committed Session, `sendState: 'failed'` offers a
+     * retry of the original Message identity after rejection or an unconfirmed outcome.
      */
     pendingLaunch?: Readonly<{ state: 'starting' }> | Readonly<{ state: 'unresolved' }>
         | Readonly<{ state: 'failed'; message: string; draftId: string | null;

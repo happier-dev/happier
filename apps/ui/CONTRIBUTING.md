@@ -62,6 +62,9 @@ owns deployment target **16.4** and React Native source compilation;
 `Podfile.properties.json` supplies the floor, with no second hardcoded target.
 The existing Expo Widgets patch exposes its target minimum so the widget target
 also consumes that app-configured deployment target and can import the floored pods.
+The generated Podfile applies the tracked SocketRocket 0.7.1 patch to the CocoaPods
+source pod. This supplies the private loopback route for Home certificate WebSockets.
+Regenerate the iOS project with prebuild to install the patched pod in an existing checkout.
 Native changes require a new binary and runtime train (`happierExpoRuntimeVersion` in
 `package.json`); publicdev keeps its existing fingerprint policy.
 

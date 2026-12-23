@@ -39,11 +39,9 @@ export interface SessionAccessAccountStatusEffects {
  * candidate actually had access.
  */
 async function resolveAccountStatusAffectedSessionIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
-    const [owned, shares, collective] = await Promise.all([
-        tx.session.findMany({ where: { accountId }, select: { id: true } }),
-        tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId: accountId }, select: { sessionId: true } }),
-        readCollectiveSessionGrantIdsForAccountInTx(tx, accountId),
-    ]);
+    const owned = await tx.session.findMany({ where: { accountId }, select: { id: true } });
+    const shares = await tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId: accountId }, select: { sessionId: true } });
+    const collective = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
     return [...new Set([...owned.map(session => session.id), ...shares.map(share => share.sessionId), ...collective])].sort();
 }
 

@@ -340,6 +340,7 @@ fn recover_normal_app_frame(
 pub(crate) fn configure_app_window(
     window: &tauri::WebviewWindow,
     initial: Option<WindowFrame>,
+    is_full: bool,
 ) -> Result<(), String> {
     let app = window.app_handle();
     let saved = saved_window_state(app, window.label());
@@ -360,7 +361,7 @@ pub(crate) fn configure_app_window(
         .as_ref()
         .map(|monitor| monitor.scale_factor())
         .unwrap_or(1.0);
-    let frame = saved
+    let saved_frame = saved
         .as_ref()
         .map(|saved| {
             let rect = normalize_persisted_rect_to_logical(saved, scale);
@@ -370,8 +371,11 @@ pub(crate) fn configure_app_window(
                 width: rect.width,
                 height: rect.height,
             }
-        })
-        .or(initial);
+        });
+    let fresh_default_work_area = (is_full && saved_frame.is_none() && initial.is_none())
+        .then(|| monitor.as_ref().map(monitor_work_area))
+        .flatten();
+    let frame = resolve_app_window_frame(saved_frame, initial, fresh_default_work_area);
     let normal = recover_normal_app_frame_with_monitor(window, frame, Some(monitor.as_ref()))?;
     track_window_frame_with(
         window,
@@ -386,6 +390,35 @@ pub(crate) fn configure_app_window(
         window.maximize().map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Saved and explicitly requested app-window frames retain precedence over any fresh-window
+/// default supplied by the caller's window kind.
+#[cfg(desktop)]
+fn resolve_app_window_frame(
+    saved: Option<WindowFrame>,
+    initial: Option<WindowFrame>,
+    fresh_default_work_area: Option<WindowFrame>,
+) -> Option<WindowFrame> {
+    saved.or(initial).or_else(|| {
+        fresh_default_work_area.map(|work_area| {
+            let rect = resolve_launch_window_rect(
+                Rect {
+                    x: work_area.x,
+                    y: work_area.y,
+                    width: work_area.width,
+                    height: work_area.height,
+                },
+                None,
+            );
+            WindowFrame {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            }
+        })
+    })
 }
 
 /// Single canonical disconnected-monitor retention policy shared by live deferred flush
@@ -1573,6 +1606,62 @@ mod tests {
         assert!(rect.y >= monitor.y);
         assert!(rect.x + rect.width <= monitor.x + monitor.width + 0.01);
         assert!(rect.y + rect.height <= monitor.y + monitor.height + 0.01);
+    }
+
+    #[test]
+    fn fresh_full_app_window_uses_normal_work_window_geometry() {
+        let frame = resolve_app_window_frame(
+            None,
+            None,
+            Some(WindowFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 1600.0,
+                height: 1000.0,
+            }),
+        )
+        .expect("fresh full app window should receive a normal work-window frame");
+
+        assert_eq!(
+            frame,
+            WindowFrame {
+                x: 120.0,
+                y: 75.0,
+                width: 1360.0,
+                height: 850.0,
+            }
+        );
+    }
+
+    #[test]
+    fn app_window_frame_keeps_saved_and_explicit_frames_ahead_of_fresh_default() {
+        let saved = WindowFrame {
+            x: 40.0,
+            y: 30.0,
+            width: 720.0,
+            height: 540.0,
+        };
+        let explicit = WindowFrame {
+            x: 80.0,
+            y: 50.0,
+            width: 960.0,
+            height: 640.0,
+        };
+        let work_area = WindowFrame {
+            x: 0.0,
+            y: 0.0,
+            width: 1600.0,
+            height: 1000.0,
+        };
+
+        assert_eq!(
+            resolve_app_window_frame(Some(saved), Some(explicit), Some(work_area)),
+            Some(saved)
+        );
+        assert_eq!(
+            resolve_app_window_frame(None, Some(explicit), Some(work_area)),
+            Some(explicit)
+        );
     }
 
     #[test]

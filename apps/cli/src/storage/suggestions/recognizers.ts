@@ -1,6 +1,6 @@
 import { MachineStoragePolicyV1Schema, type DiskNodeV1, type StorageItemV1, type StorageSizeV1, type StorageReasonV1, type StorageEvidenceV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { StorageProtectionFacts } from '../protection/protectedPaths';
-import { classifyPath, classifyPaths } from '../protection/protectedPaths';
+import { classifyPath, createStoragePathClassifier, type StoragePathClassification } from '../protection/protectedPaths';
 import { lstat, readdir, stat } from 'node:fs/promises';
 import { storageAbsolutePath, storagePathBasename as basename, storagePathDirname as dirname, storagePathJoin as join,
   createStoragePathIndex, storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains, storagePathToFs } from '../storagePath';
@@ -208,12 +208,17 @@ function canRecognizeStorageCandidate(candidate: StorageRecognitionCandidate, fa
   return RECOGNIZER_OLD_PATH_RULES.some(rule => readRulePathsForFacts(rule, facts).some(path => rule.children
     ? canonicalAbsolutePathsEqual(parentDir, path) : canonicalAbsolutePathsEqual(candidate.path, path)));
 }
-export async function recognizeStorageCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts): Promise<StorageRecognitionResult | null> {
+export function recognizeStorageCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts): Promise<StorageRecognitionResult | null> {
+  return recognizeCandidate(candidate, facts, candidate => classifyPath(candidate.path, { ...facts.protection, browserProfileRoots: [
+    ...(facts.protection.browserProfileRoots ?? []), ...(candidate.browserProfileRoot ? [candidate.browserProfileRoot] : [])] }));
+}
+
+async function recognizeCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts,
+  classify: (candidate: StorageRecognitionCandidate) => Promise<StoragePathClassification>): Promise<StorageRecognitionResult | null> {
   if (!canRecognizeStorageCandidate(candidate, facts)) return null;
   let entry; try { entry = await lstat(storagePathToFs(candidate.path)); } catch (error) { if (absent(error)) return null; throw error; }
   if (entry.isSymbolicLink()) return null;
-  const protection = await classifyPath(candidate.path, { ...facts.protection, browserProfileRoots: [
-    ...(facts.protection.browserProfileRoots ?? []), ...(candidate.browserProfileRoot ? [candidate.browserProfileRoot] : [])] });
+  const protection = await classify(candidate);
   if (protection.tier === 'keep' || protection.tier === 'forbidden') return null;
   const candidateName = basename(candidate.path);
   // Docker owns its data. Specific failed recognizers never gain authority from the empty-folder fallback.
@@ -286,11 +291,11 @@ export function compareStorageSuggestions(left: StorageItemV1, right: StorageIte
 }
 
 export function createStorageSuggestions(deps: StorageSuggestionsDeps) {
-  async function project(items: readonly StorageItemV1[], protection: StorageProtectionFacts): Promise<Suggestion[]> {
+  async function project(items: readonly StorageItemV1[], classify: ReturnType<typeof createStoragePathClassifier>): Promise<Suggestion[]> {
     const candidates: Suggestion[] = [];
     const eligible = items.filter(item => item.collectable && !item.size.atLeast && (item.verdict === 'safe' || item.verdict === 'caution'));
-    const classifications = await classifyPaths(eligible.map(item => ({ path: item.path,
-      ...(item.categoryId === undefined ? {} : { managedItemPath: item.path }) })), protection);
+    const classifications = await classify(eligible.map(item => ({ path: item.path,
+      ...(item.categoryId === undefined ? {} : { managedItemPath: item.path }) })));
     for (const [index, item] of eligible.entries()) {
       const classified = classifications[index];
       if (classified.tier === 'keep' || classified.tier === 'forbidden') continue;
@@ -315,11 +320,12 @@ export function createStorageSuggestions(deps: StorageSuggestionsDeps) {
   return {
     /** Keep recognition as-of sizedAt while refreshing protection and Account declines. */
     async projectSnapshot(items: readonly StorageItemV1[], options: StorageSuggestionListOptions) {
-      return select(await project(items, await deps.readProtectionFacts()), options);
+      return select(await project(items, createStoragePathClassifier(await deps.readProtectionFacts())), options);
     },
     async list(options: StorageSuggestionListOptions) {
     const [catalog, protection, scan] = await Promise.all([deps.readCatalogItems(), deps.readProtectionFacts(), deps.readCompletedScan?.() ?? null]);
-    const candidates = await project(catalog, protection);
+    const classify = createStoragePathClassifier(protection);
+    const candidates = await project(catalog, classify);
     // A completed whole-disk index is the only producer of outside-Happier candidates.
     if (scan?.status === 'complete' && scan.scope === 'whole-disk') {
       const ignoredByRepository = new Map<string, Promise<readonly string[] | null>>();
@@ -354,10 +360,15 @@ export function createStorageSuggestions(deps: StorageSuggestionsDeps) {
           current = parent;
         }
       };
+      const knownBrowserRoots = new Set(protection.browserProfileRoots);
       for (const candidate of scan.candidates) {
         if (!canRecognizeStorageCandidate(candidate, facts)) continue;
         if (catalogIndex.hasAncestor(candidate.path) || hasAcceptedScanAncestor(candidate.path)) continue;
-        const recognized = await recognizeStorageCandidate(candidate, facts);
+        // An indexed profile can come from an earlier observation. Preserve
+        // that candidate's additional protection if the current facts omit it.
+        const recognized = candidate.browserProfileRoot && !knownBrowserRoots.has(candidate.browserProfileRoot)
+          ? await recognizeStorageCandidate(candidate, facts)
+          : await recognizeCandidate(candidate, facts, async ({ path }) => (await classify([{ path }]))[0]!);
         if (!recognized) continue;
         if (recognized.recognizerId === 'empty-folder') {
           verifiedEmptyFolders.add(candidate.path);

@@ -1,6 +1,6 @@
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { evaluateSessionEligibility } from './sessionEligibility';
 import { planGuard, planIdleSessions, projectGuardLadderV1, type GuardTarget } from './guardPlanner';
 import { processRef } from '../processes/view/processRef';
@@ -93,6 +93,24 @@ describe('memory guard canonical ladder', () => {
     expect(planIdleSessions({ policy: { enabled: true, afterMs: 120000, warnBeforeMs: 60000 }, ownership,
       inventory: changed, targets: [targets[2]!], now: 60000, keepRunningAnchors: new Map() }))
       .toMatchObject({ nextAt: 120050, items: [{ anchor: 50, stopAt: 120050, candidate: { settledAt: 50 } }] });
+  });
+  it('starts a resumed Session\'s idle clock when its runner was accepted, not at its old transcript or host', () => {
+    // Old marker and a warm host far older than the resume: only the daemon's own acceptance time counts.
+    const resumedRoot = { ...roots[2]!, ownerCreatedAtMs: 1 };
+    const resumed = { ...targets[2]!, root: resumedRoot } as GuardTarget;
+    // The live-work inventory keys on the tracked object itself, so stamp that one and restore it.
+    tracked.sessionAcceptedAtMs = 110000;
+    onTestFinished(() => { delete tracked.sessionAcceptedAtMs; });
+    const policy15 = { enabled: true, afterMs: 120000, warnBeforeMs: 60000 };
+    expect(planIdleSessions({ policy: policy15, ownership, inventory, targets: [resumed], now: 120000, keepRunningAnchors: new Map() }))
+      .toMatchObject({ nextAt: 230000, items: [{ anchor: 110000, stopAt: 230000 }] });
+    // Still idle once the interval has run: due as before.
+    expect(planIdleSessions({ policy: policy15, ownership, inventory, targets: [resumed], now: 230000, keepRunningAnchors: new Map() })
+      .items[0]!.stopAt).toBeLessThanOrEqual(230000);
+    // After a daemon restart nothing was accepted by this daemon: the Session keeps its own idle time.
+    delete tracked.sessionAcceptedAtMs;
+    expect(planIdleSessions({ policy: policy15, ownership, inventory, targets: [targets[2]!], now: 120000, keepRunningAnchors: new Map() })
+      .items[0]!.anchor).toBe(1);
   });
   it('names every ladder row by the census process identity, the same ref the Processes census and stop Actions use', () => {
     const ladder = projectGuardLadderV1(planGuard({ policy, ownership, inventory, targets, now: 120000 }).ladder);

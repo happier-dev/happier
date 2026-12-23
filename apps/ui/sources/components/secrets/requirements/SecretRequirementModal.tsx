@@ -599,11 +599,12 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                             sharedEntries={savedSecretCatalog.sharedEntries}
                             resolveSharedReference={savedSecretCatalog.resolveReference}
                             sharedCatalogError={savedSecretCatalog.errorCause}
+                            olderSecrets={savedSecretCatalog.olderSecrets}
+                            unreadableOlderSecrets={savedSecretCatalog.unreadableOlderSecrets}
                             sharedCatalogStale={savedSecretCatalog.status === 'error' || (savedSecretCatalog.status === 'ready' && savedSecretCatalog.stale)}
                             onRetrySharedCatalog={() => { void savedSecretCatalog.reload().catch(() => undefined); }}
                             onCreatePersonal={canManage ? savedSecretCatalog.personalMutations.create : undefined}
                             allowAdd={canManage}
-                            allowEdit={false}
                             title={t('secrets.savedTitle')}
                             footer={null}
                             includeNoneRow={variant === 'defaultForProfile'}

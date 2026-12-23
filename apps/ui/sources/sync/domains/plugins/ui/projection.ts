@@ -470,6 +470,14 @@ export type PluginUiConnectedAccountDescriptorProjection = Readonly<{
     hostAccountOrigin: NonNullable<ReturnType<typeof readPluginUiAccountExecutableOrigin>>;
 }>;
 
+export type PluginUiAccountProviderParserProjection = Readonly<{
+    id: string;
+    pluginId: string;
+    occurrenceId: string;
+    definition: import('@happier-dev/protocol/providers/contributions/v1').ProviderContributionV1;
+    hostAccountOrigin: NonNullable<ReturnType<typeof readPluginUiAccountExecutableOrigin>>;
+}>;
+
 export type PluginUiProjectionModel = Readonly<{
     /** Current daemon diagnostics remain scoped to their reporting Machine. */
     diagnostics?: Readonly<DaemonContributionRegistryProjection['diagnostics']>;
@@ -504,6 +512,7 @@ export type PluginUiProjectionModel = Readonly<{
     actionsById: Readonly<Record<string, PluginUiActionProjection>>;
     /** Exact descriptor metadata and authentication targets from Account Availability. */
     connectedAccountDescriptorsById?: Readonly<Record<string, PluginUiConnectedAccountDescriptorProjection>>;
+    accountProviderParsersById?: Readonly<Record<string, PluginUiAccountProviderParserProjection>>;
     /** Exact current Resource declarations for host-owned qualified consumers. */
     resourcesById: Readonly<Record<string, PluginUiResourceProjection>>;
     /** Exact Machine hosting declarations used by the connected-account purpose reader. */
@@ -550,6 +559,7 @@ export const EMPTY_PLUGIN_UI_PROJECTION: PluginUiProjectionModel = Object.freeze
     composerReferencesById: Object.freeze({}),
     actionsById: Object.freeze({}),
     connectedAccountDescriptorsById: Object.freeze({}),
+    accountProviderParsersById: Object.freeze({}),
     resourcesById: Object.freeze({}),
     machineProvisionersById: Object.freeze({}),
     inputTypesById: Object.freeze({}),

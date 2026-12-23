@@ -582,6 +582,18 @@ describe('target action executor', () => {
     expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', failureCause }));
   });
 
+  it.each<Readonly<Record<string, string>>>([
+    { code: 'target_unavailable', reason: 'caller_workspace_unavailable' },
+    { code: 'target_unavailable', reason: 'platform_unsupported', agentId: 'codex', platformReason: 'os' },
+  ])('names a rethrown Start refusal reason in the failure diagnostic (%o)', async (details) => {
+    const diagnostic = vi.fn(async () => {});
+    const executor = createExecutor({ resolve: () => resolved(), diagnostic, invoke: async () => ({
+      status: 'failed', code: 'target_unavailable', message: 'target_unavailable', data: { details } }) });
+    await expect(executor.execute({ pluginId: 'acme.alpha', localId: 'run', input: {}, surface: 'cli' }))
+      .resolves.toMatchObject({ status: 'failed', code: 'target_unavailable' });
+    expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', refusalReason: details.reason }));
+  });
+
   it('normalizes requester rejection, cancellation, and invocation throws without escaping the final owner', async () => {
     const invoke = vi.fn(async () => { throw new Error('handler escaped'); });
     const requesterFailure = createExecutor({

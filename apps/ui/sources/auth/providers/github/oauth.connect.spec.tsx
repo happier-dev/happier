@@ -164,8 +164,9 @@ describe('/oauth/[provider] (connect flow)', () => {
         await runWithOAuthScreen(async () => {
             await flushOAuthEffects();
             expect(promptSpy).toHaveBeenCalled();
+            // The page leaves only once the Home has answered the cancellation.
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/settings/account'));
             expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/v1/connect/external/github/pending/'), expect.anything());
-            expect(replaceSpy).toHaveBeenCalledWith('/settings/account');
         });
 
 
@@ -193,7 +194,7 @@ describe('/oauth/[provider] (connect flow)', () => {
         await runWithOAuthScreen(async () => {
             await flushOAuthEffects();
             expect(promptSpy).toHaveBeenCalled();
-            expect(replaceSpy).toHaveBeenCalledWith('/settings/account');
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/settings/account'));
         });
 
     });

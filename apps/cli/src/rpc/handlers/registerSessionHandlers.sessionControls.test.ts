@@ -150,6 +150,41 @@ describe('registerSessionHandlers session controls', () => {
     });
     expect(checkUsageLimitRecoveryNow).not.toHaveBeenCalled();
   });
+
+  it.each(['current', 'stale', 'different_session', 'connected_account'] as const)('uses only the addressed live Session’s current native issue for reset credit (%s)', async match => {
+    const { handlers, registrar } = createRegistrar();
+    const register = await loadRegisterSessionHandlers();
+    const consumeUsageLimitResetCredit = vi.fn(async () => ({ ok: true, status: 'ready' }));
+    const issueFingerprint = 'usage-limit:codex:turn-1:1000:5000';
+    register(registrar, '/tmp', {
+      isUsageLimitRecoveryEnabled: () => true,
+      readCurrentUsageLimitRecoveryIssue: async () => SessionRuntimeIssueV1Schema.parse({
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+        agentId: 'codex', agentTurnId: 'turn-1', occurredAt: 1_000,
+        usageLimit: { v: 1, resetAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait',
+          ...(match === 'connected_account' ? { connectedService: { serviceId: 'openai-codex', profileId: 'work', groupId: null } } : {}) },
+      }),
+      sessionRuntimeControls: { consumeUsageLimitResetCredit },
+    });
+    const handler = handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT);
+    if (!handler) throw new Error('Reset credit is not registered');
+    const result = await handler({
+      sessionId: match === 'different_session' ? 'another-session' : 'session-1',
+      issueFingerprint: match === 'stale' ? 'usage-limit:codex:turn-0:500:4000' : issueFingerprint,
+      resumePromptMode: 'off',
+    });
+    if (match === 'current') {
+      expect(result).toMatchObject({ ok: true, status: 'ready', sessionId: 'session-1' });
+      expect(consumeUsageLimitResetCredit).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'session-1', issueFingerprint, resumePromptMode: 'off',
+      });
+    } else {
+      expect(result).toMatchObject({ ok: false,
+        errorCode: match === 'different_session' ? 'invalid_parameters' : 'session_usage_limit_recovery_control_issue_mismatch' });
+      expect(consumeUsageLimitResetCredit).not.toHaveBeenCalled();
+    }
+  });
+
   it('reads opened native goal ownership without invoking provider goal refresh', async () => {
     const { registerSessionControlHandlers } = await import('./sessionControls');
     for (const native of [true, false]) {
@@ -416,7 +451,7 @@ describe('registerSessionHandlers session controls', () => {
     });
 
     const reviewRequest = {
-      engineIds: ['codex'],
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
       instructions: 'Check correctness.',
       runLocation: 'current_session',
       changeType: 'uncommitted',
@@ -757,7 +792,6 @@ describe('registerSessionHandlers session controls', () => {
     const enableUsageLimitWaitResume = vi.fn(async () => ({ ok: true, recovery: { status: 'waiting' } }));
     const cancelUsageLimitWaitResume = vi.fn(async () => ({ ok: true, recovery: { status: 'cancelled' } }));
     const checkUsageLimitRecoveryNow = vi.fn(async () => ({ ok: true, status: 'waiting' }));
-    const consumeUsageLimitResetCredit = vi.fn(async () => ({ ok: true, status: 'ready' }));
     const notifyUsageLimitWaitResumeCancelled = vi.fn(async () => ({ ok: true }));
 
     registerSessionHandlers(registrar, process.cwd(), {
@@ -766,7 +800,6 @@ describe('registerSessionHandlers session controls', () => {
         enableUsageLimitWaitResume,
         cancelUsageLimitWaitResume,
         checkUsageLimitRecoveryNow,
-        consumeUsageLimitResetCredit,
       },
       notifyUsageLimitWaitResumeCancelled,
     });
@@ -788,12 +821,6 @@ describe('registerSessionHandlers session controls', () => {
       provider: 'codex',
       resumePromptMode: 'off',
     })).resolves.toEqual({ ok: true, status: 'waiting', sessionId: 'sess_1' });
-    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT)?.({
-      sessionId: 'sess_1',
-      provider: 'codex',
-      issueFingerprint: 'usage-limit:codex:turn-1',
-      resumePromptMode: 'off',
-    })).resolves.toEqual({ ok: true, status: 'ready', sessionId: 'sess_1' });
 
     expect(enableUsageLimitWaitResume).toHaveBeenCalledWith({
       sessionId: 'sess_1',
@@ -814,12 +841,6 @@ describe('registerSessionHandlers session controls', () => {
     expect(checkUsageLimitRecoveryNow).toHaveBeenCalledWith({
       sessionId: 'sess_1',
       agentId: 'codex',
-      resumePromptMode: 'off',
-    });
-    expect(consumeUsageLimitResetCredit).toHaveBeenCalledWith({
-      sessionId: 'sess_1',
-      agentId: 'codex',
-      issueFingerprint: 'usage-limit:codex:turn-1',
       resumePromptMode: 'off',
     });
   });

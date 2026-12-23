@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "永続ボリューム付きVM",
   "machineFly.presentation.ready": "アカウント接続済み",
   "machineFly.presentation.unavailable": "アカウント利用不可",
-  "machineFly.presentation.customSize": "カスタムサイズ"
+  "machineFly.presentation.customSize": "カスタムサイズ",
+  "plugins.machine.fly.actions.prepare-build": "Fly の準備済みイメージを作成",
+  "plugins.machine.fly.actions.prepare-inspect": "Fly の準備済みイメージを確認",
+  "plugins.machine.fly.actions.prepare-destroy": "Fly の準備済みイメージを削除",
+  "plugins.machine.fly.actions.check": "Fly API へのアクセスを確認",
+  "plugins.machine.fly.actions.options": "Fly の利用可能なオプションを探す",
+  "plugins.machine.fly.actions.acquire": "Fly Machine を確保",
+  "plugins.machine.fly.actions.reconcile": "指定の Fly Machine の確保結果を復元",
+  "plugins.machine.fly.actions.bootstrap": "Fly の非公開の初期化方法を特定",
+  "plugins.machine.fly.actions.inspect": "指定の Fly Machine を確認",
+  "plugins.machine.fly.actions.power": "Fly Machine の稼働状態を変更",
+  "plugins.machine.fly.actions.destroy": "指定の Fly Machine と所有する付属リソースを削除",
+  "plugins.machine.fly.actions.observe-cleanup": "指定の Fly リソースの削除待ち状況を確認",
+  "plugins.machine.fly.actions.exec": "Fly の非公開の初期化 I/O を実行",
+  "plugins.machine.fly.actions.put-file": "Fly の非公開の初期化ファイルを書き込む"
 }

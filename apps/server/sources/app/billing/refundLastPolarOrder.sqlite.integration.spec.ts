@@ -59,8 +59,8 @@ describe("refund last verified Polar order", () => {
                 if (url.pathname === `/v1/orders/${old.id}`) return Response.json(old);
                 if (url.pathname === `/v1/orders/${newest.id}`) return Response.json(newest);
                 if (url.pathname === `/v1/orders/${otherSubscription.id}`) return Response.json(otherSubscription);
-                if (url.pathname === "/v1/refunds/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
-                if (url.pathname === "/v1/refunds" && init?.method === "POST") {
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
+                if (url.pathname === "/v1/refunds/" && init?.method === "POST") {
                     const body = JSON.parse(String(init.body));
                     posted.push(body);
                     return Response.json({ id: randomUUID(), order_id: body.order_id, status: "pending", amount: body.amount,
@@ -93,8 +93,8 @@ describe("refund last verified Polar order", () => {
                     subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
-                if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
-                if (url.pathname === "/v1/refunds" && init?.method === "POST") {
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
+                if (url.pathname === "/v1/refunds/" && init?.method === "POST") {
                     const body = JSON.parse(String(init.body));
                     posted.push(body);
                     if (body.amount !== 1200) return Response.json({ detail: "Invalid refundable subtotal" }, { status: 422 });
@@ -126,8 +126,8 @@ describe("refund last verified Polar order", () => {
                     subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
-                if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
-                if (url.pathname === "/v1/refunds" && init?.method === "POST") { writes++; throw new TypeError("network lost after send"); }
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
+                if (url.pathname === "/v1/refunds/" && init?.method === "POST") { writes++; throw new TypeError("network lost after send"); }
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
         expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, subscriptionCustomerId: null, polar })).toEqual({ status: "outcome_unknown", orderId });
@@ -152,7 +152,7 @@ describe("refund last verified Polar order", () => {
                     subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
-                if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [{
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return Response.json({ items: [{
                     id: randomUUID(), order_id: orderId, status: "pending", amount: 500, currency: "usd",
                     created_at: "2026-12-04T00:00:00Z",
                 }], pagination: { max_page: 1, total_count: 1 } });
@@ -181,8 +181,8 @@ describe("refund last verified Polar order", () => {
                     subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
-                if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
-                if (url.pathname === "/v1/refunds" && init?.method === "POST") {
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
+                if (url.pathname === "/v1/refunds/" && init?.method === "POST") {
                     if (reject) return Response.json({ detail: "Invalid refund" }, { status: 422 });
                     return Response.json({ id: randomUUID(), order_id: orderId, status: "pending", amount: 500,
                         tax_amount: 0, currency: "usd", created_at: "2026-12-05T00:00:00Z" }, { status: 201 });
@@ -226,8 +226,8 @@ describe("refund last verified Polar order", () => {
                 if (url.pathname === "/v1/orders/") return orderPage([reused, stranger]);
                 if (url.pathname === `/v1/orders/${reused.id}`) return Response.json(reused);
                 if (url.pathname === `/v1/orders/${stranger.id}`) return Response.json(stranger);
-                if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return orderPage([]);
-                if (url.pathname === "/v1/refunds" && init?.method === "POST") {
+                if (url.pathname === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return orderPage([]);
+                if (url.pathname === "/v1/refunds/" && init?.method === "POST") {
                     const body = JSON.parse(String(init.body));
                     posted.push(body);
                     return Response.json({ id: randomUUID(), order_id: body.order_id, status: "pending", amount: body.amount,

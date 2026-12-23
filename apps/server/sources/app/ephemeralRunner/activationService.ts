@@ -18,7 +18,13 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { acquireRunnerActivationLockInTx } from './activationLock';
 import { closeEphemeralRunnerActivationInTx, PREMATERIALIZED_RUNNER_ACTIVATION_STATES } from './activationLifecycle';
-import { isRunnerActivationRecipientCurrent, readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx, type RunnerCreatorCurrentness } from './activationCurrentness';
+import {
+    RUNNER_ACTIVATION_CURRENTNESS_SELECT,
+    isRunnerActivationRecipientCurrent,
+    readRunnerCreatorCurrentnessInTx,
+    reconcileRunnerActivationCurrentnessInTx,
+    type RunnerCreatorCurrentness,
+} from './activationCurrentness';
 import {
     resolveRunnerArtifactAvailability,
     type RunnerArtifactSourceOptions,
@@ -52,6 +58,28 @@ export const RUNNER_ACTIVATION_BINDING_SELECT = {
 
 export type RunnerActivationBindingRow = Pick<ActivationRow, keyof typeof RUNNER_ACTIVATION_BINDING_SELECT>;
 
+export const RUNNER_ACTIVATION_PROJECTION_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    draftId: true,
+    state: true,
+    closeReason: true,
+    progressPhase: true,
+    claim: true,
+    endpointFacts: true,
+    review: true,
+    consent: true,
+    readiness: true,
+} as const;
+
+export type RunnerActivationProjectionRow = Pick<ActivationRow, keyof typeof RUNNER_ACTIVATION_PROJECTION_SELECT>;
+
+const RUNNER_ACTIVATION_CREATE_EXISTING_SELECT = {
+    ...RUNNER_ACTIVATION_PROJECTION_SELECT,
+    authenticationEvidence: true,
+} as const;
+
+type RunnerActivationCreateExistingRow = Pick<ActivationRow, keyof typeof RUNNER_ACTIVATION_CREATE_EXISTING_SELECT>;
+
 export function runnerActivationBinding(row: RunnerActivationBindingRow): RunnerActivationBindingV1 {
     return RunnerActivationBindingV1Schema.parse({
         activationId: row.id, homeServerIdentityId: row.homeServerIdentityId,
@@ -65,7 +93,7 @@ export function runnerActivationBinding(row: RunnerActivationBindingRow): Runner
     });
 }
 
-export function projectRunnerActivation(row: ActivationRow, current: RunnerCreatorCurrentness): EphemeralRunnerActivationProjection {
+export function projectRunnerActivation(row: RunnerActivationProjectionRow, current: RunnerCreatorCurrentness): EphemeralRunnerActivationProjection {
     let endpointFacts: EphemeralRunnerActivationProjection['endpointFacts'] = null;
     if (row.endpointFacts !== null) {
         if (current.status !== 'ready') {
@@ -96,7 +124,7 @@ export function projectRunnerActivation(row: ActivationRow, current: RunnerCreat
     });
 }
 
-function matchesCreate(row: ActivationRow, request: RunnerActivationCreateRequestV1): boolean {
+function matchesCreate(row: RunnerActivationCreateExistingRow, request: RunnerActivationCreateRequestV1): boolean {
     return row.id === request.activationId && row.draftId === request.draftId
         && row.homeServerIdentityId === request.homeServerIdentityId
         && row.activationSigningPublicKey === request.activationSigningPublicKey
@@ -133,7 +161,10 @@ export async function createEphemeralRunnerActivation(
         if (current.status !== 'ready') return current;
         const recipient = request.endpointFactsRecipient;
         await acquireRunnerActivationLockInTx(tx, request.activationId);
-        let existing = await tx.ephemeralRunnerActivation.findUnique({ where: { id: request.activationId } });
+        let existing = await tx.ephemeralRunnerActivation.findUnique({
+            where: { id: request.activationId },
+            select: RUNNER_ACTIVATION_CREATE_EXISTING_SELECT,
+        });
         if (!existing) {
             // No activation row was locked above. The existing draft is the
             // creation resource; cancellation also writes KV before Activation.
@@ -141,7 +172,10 @@ export async function createEphemeralRunnerActivation(
                 accountId: params.creatorAccountId, address: { kind: 'newSession', draftId: request.draftId },
             })) return { status: 'draft_unavailable' };
             await acquireRunnerActivationLockInTx(tx, request.activationId);
-            existing = await tx.ephemeralRunnerActivation.findUnique({ where: { id: request.activationId } });
+            existing = await tx.ephemeralRunnerActivation.findUnique({
+                where: { id: request.activationId },
+                select: RUNNER_ACTIVATION_CREATE_EXISTING_SELECT,
+            });
         }
         if (existing) {
             return existing.creatorAccountId === params.creatorAccountId && existing.creatorTokenEpoch === current.creatorTokenEpoch && matchesCreate(existing, request)
@@ -175,7 +209,10 @@ export async function createEphemeralRunnerActivation(
         }, select: { id: true } });
         if (attachedIdentity) await acquireRunnerActivationLockInTx(tx, attachedIdentity.id);
         const attached = attachedIdentity
-            ? await tx.ephemeralRunnerActivation.findUnique({ where: { id: attachedIdentity.id } })
+            ? await tx.ephemeralRunnerActivation.findUnique({
+                where: { id: attachedIdentity.id },
+                select: RUNNER_ACTIVATION_CURRENTNESS_SELECT,
+            })
             : null;
         if (attached && (await reconcileRunnerActivationCurrentnessInTx(tx, attached, current)).state !== 'closed') return { status: 'conflict' };
         const row = await tx.ephemeralRunnerActivation.create({ data: {
@@ -220,10 +257,13 @@ async function readCreatorActivation(creatorAccountId: string, identity: { id: s
         }, select: { id: true } });
         if (!initial) return null;
         await acquireRunnerActivationLockInTx(tx, initial.id);
-        const row = await tx.ephemeralRunnerActivation.findFirst({ where: {
-            id: initial.id, creatorAccountId,
-            ...('draftId' in identity ? { state: { in: PREMATERIALIZED_RUNNER_ACTIVATION_STATES } } : {}),
-        } });
+        const row = await tx.ephemeralRunnerActivation.findFirst({
+            where: {
+                id: initial.id, creatorAccountId,
+                ...('draftId' in identity ? { state: { in: PREMATERIALIZED_RUNNER_ACTIVATION_STATES } } : {}),
+            },
+            select: RUNNER_ACTIVATION_PROJECTION_SELECT,
+        });
         if (!row) return null;
         const current = await readRunnerCreatorCurrentnessInTx(tx, creatorAccountId);
         const reconciled = await reconcileRunnerActivationCurrentnessInTx(tx, row, current);
@@ -247,7 +287,10 @@ export async function cancelEphemeralRunnerActivation(params: Readonly<{ creator
             throw error;
         }
         await closeEphemeralRunnerActivationInTx(tx, { ...params, reason: 'canceled' });
-        const current = await tx.ephemeralRunnerActivation.findFirst({ where: { id: params.activationId, creatorAccountId: params.creatorAccountId } });
+        const current = await tx.ephemeralRunnerActivation.findFirst({
+            where: { id: params.activationId, creatorAccountId: params.creatorAccountId },
+            select: RUNNER_ACTIVATION_PROJECTION_SELECT,
+        });
         // A materialized winner or an earlier close is returned truthfully, never recast as cancellation.
         return current ? projectRunnerActivation(current, await readRunnerCreatorCurrentnessInTx(tx, params.creatorAccountId)) : null;
     });

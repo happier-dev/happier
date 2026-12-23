@@ -37,6 +37,89 @@ function createLeaseFactory() {
 }
 
 describe('provider-neutral loopback tunnel supervisor', () => {
+    it('retires a pending origin-and-identity lease without publishing it to waiting holders', async () => {
+        let finishStart!: (tunnel: { nativeTunnelId: string; localPort: number }) => void;
+        const openHandles = new Set<string>();
+        const pendingStart = new Promise<{ nativeTunnelId: string; localPort: number }>((resolve) => {
+            finishStart = (tunnel) => {
+                openHandles.add(tunnel.nativeTunnelId);
+                resolve(tunnel);
+            };
+        });
+        const supervisor = createLoopbackTunnelSupervisor<Request, LoopbackTunnelLease>({
+            adapter: {
+                async startLoopbackTunnel(request) {
+                    if (request.verificationToken === 'old') return pendingStart;
+                    const nativeTunnelId = request.verificationToken ?? request.remoteHostId;
+                    openHandles.add(nativeTunnelId);
+                    return { nativeTunnelId, localPort: 49153 };
+                },
+                async stopLoopbackTunnel(handle) {
+                    openHandles.delete(handle);
+                },
+            },
+            probe: async () => ({ ok: true }),
+            buildKey: (request) => JSON.stringify([request.remoteHostId, request.verificationToken]),
+            createLease: createLeaseFactory(),
+        });
+        const old = { ...createRequest(), verificationToken: 'old' };
+        const first = supervisor.ensureTunnel(old).catch((error: unknown) => error);
+        const second = supervisor.ensureTunnel(old).catch((error: unknown) => error);
+        const retirement = supervisor.retireTunnel(JSON.stringify([old.remoteHostId, 'old']));
+
+        const successor = await supervisor.ensureTunnel({ ...old, verificationToken: 'replacement' });
+        finishStart({ nativeTunnelId: 'old', localPort: 49152 });
+        await retirement;
+
+        expect(await first).toMatchObject({ message: 'loopback_tunnel_retired' });
+        expect(await second).toMatchObject({ message: 'loopback_tunnel_retired' });
+        expect(openHandles).toEqual(new Set(['replacement']));
+        expect(supervisor.listTunnels().leases).toEqual([successor]);
+        await supervisor.releaseTunnel(successor.leaseId);
+        expect(openHandles.size).toBe(0);
+    });
+
+    it('retires after a last release already started native stop and preserves a reopened lease', async () => {
+        let finishStop!: () => void;
+        let nextHandle = 0;
+        const open = new Set<string>();
+        const stopping = new Set<string>();
+        const supervisor = createLoopbackTunnelSupervisor<Request, LoopbackTunnelLease, never, string>({
+            adapter: {
+                async startLoopbackTunnel() {
+                    const handle = `native-${++nextHandle}`;
+                    open.add(handle);
+                    return { nativeTunnelId: handle, localPort: 49152, native: handle };
+                },
+                async stopLoopbackTunnel(handle) {
+                    if (stopping.has(handle)) throw new Error('native handle is already stopping');
+                    stopping.add(handle);
+                    if (handle === 'native-1') await new Promise<void>(resolve => { finishStop = resolve; });
+                    open.delete(handle);
+                },
+            },
+            probe: async () => ({ ok: true }),
+            buildKey: () => 'same-binding',
+            createLease: (params) => ({
+                ...createLeaseFactory()(params),
+                leaseId: params.native!,
+            }),
+        });
+
+        const old = await supervisor.ensureTunnel(createRequest());
+        const releases = supervisor.releaseTunnel(old.leaseId);
+        const retirement = supervisor.retireTunnel(old.key);
+        finishStop();
+        await Promise.all([releases, retirement]);
+
+        const reopened = await supervisor.ensureTunnel(createRequest());
+        await supervisor.releaseTunnel(old.leaseId);
+        expect(supervisor.listTunnels().leases).toEqual([reopened]);
+        expect(open).toEqual(new Set(['native-2']));
+        await supervisor.releaseTunnel(reopened.leaseId);
+        expect(open.size).toBe(0);
+    });
+
     it('coalesces starts and releases the native tunnel after the final lease', async () => {
         const adapter: LoopbackTunnelAdapter<Request> = {
             startLoopbackTunnel: vi.fn(async () => ({ nativeTunnelId: 'native-1', localPort: 49152 })),
@@ -558,6 +641,27 @@ describe('provider-neutral loopback tunnel supervisor', () => {
                 leaseId: lease.leaseId,
                 status: 'failed',
             })]);
+        });
+
+        it('retries a failed final release on foreground without reopening demand for its handle', async () => {
+            const stopLoopbackTunnel = vi.fn(async () => {})
+                .mockRejectedValueOnce(new Error('native_stop_failed'));
+            const adapter: LoopbackTunnelAdapter<Request> = {
+                startLoopbackTunnel: vi.fn(async () => ({ nativeTunnelId: 'native-1', localPort: 49152 })),
+                stopLoopbackTunnel,
+            };
+            const probe = vi.fn(async () => ({ ok: true as const }));
+            const supervisor = createSupervisor(adapter, probe);
+            const lease = await supervisor.ensureTunnel(createRequest());
+            await expect(supervisor.releaseTunnel(lease.leaseId)).rejects.toThrow('native_stop_failed');
+            supervisor.markSuspended();
+            probe.mockClear();
+
+            await supervisor.markForeground();
+
+            expect(supervisor.listTunnels().leases).toEqual([]);
+            expect(stopLoopbackTunnel.mock.calls).toEqual([['native-1'], ['native-1']]);
+            expect(probe).not.toHaveBeenCalled();
         });
 
         it('stops a stale ready tunnel before replacing it', async () => {

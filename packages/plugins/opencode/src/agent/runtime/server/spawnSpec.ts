@@ -1,5 +1,5 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
-import { resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isWindowsSystemEnvKey, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
 import { resolveOpenCodeRequestAuthPluginPath, resolveOpenCodeRequestAuthV2PluginDir, resolveOpenCodeRequestAuthV2PluginSourcePath } from '../../auth/services/requestAuth/assets.js';
 
@@ -24,7 +24,9 @@ import {
 /**
  * The complete ambient environment an owned `opencode serve` child may inherit.
  * The host replaces rather than merges the child environment, so this list is
- * the whole inheritance.
+ * the whole inheritance. `PATH` is the command lookup the host composed for
+ * this Session's native launch; without it the server's shell tool cannot find
+ * ordinary commands.
  *
  * `XDG_DATA_HOME` and `OPENCODE_DB` are deliberately absent and must stay
  * absent: OpenCode resolves its data root as
@@ -33,9 +35,15 @@ import {
  * — for instance toward plugin storage, by analogy with the managed Provider
  * filesystem roots — repoints the server at an empty database, and every read
  * silently returns zero sessions instead of the user's corpus.
+ *
+ * On Windows the child also keeps the system folders (`SystemRoot`, `ComSpec`,
+ * `PATHEXT`, `windir`, …) and its temp folders, without which shells and child
+ * programs cannot start. `USERPROFILE` is the Windows home and is excluded like
+ * `HOME`.
  */
 export const OPENCODE_CHILD_LAUNCH_ENV_KEYS = Object.freeze([
   ...OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+  'PATH',
   'XDG_CONFIG_HOME',
   OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
 ] as const);
@@ -49,7 +57,29 @@ export const OPENCODE_DATA_ROOT_OVERRIDE_ENV_KEYS = Object.freeze([
   'XDG_DATA_HOME',
   'OPENCODE_DB',
   'HOME',
+  'USERPROFILE',
 ] as const);
+
+const OPENCODE_WINDOWS_TEMP_ENV_KEYS: ReadonlySet<string> = new Set(['TEMP', 'TMP']);
+
+/** Windows system and temp folders, in the launch's own spelling. */
+function readWindowsChildEntries(env: Readonly<Record<string, string>> | undefined): [string, string][] {
+  if (process.platform !== 'win32') return [];
+  return Object.entries(env ?? {}).filter(([name]) => (
+    isWindowsSystemEnvKey(name, 'win32') || OPENCODE_WINDOWS_TEMP_ENV_KEYS.has(name.toUpperCase())
+  ));
+}
+
+/** Windows environment names are case-insensitive; a launch may carry `Path`. */
+function readInheritedEntry(
+  env: Readonly<Record<string, string>> | undefined,
+  key: string,
+): [string, string][] {
+  if (typeof env?.[key] === 'string') return [[key, env[key]]];
+  if (process.platform !== 'win32') return [];
+  const entry = Object.entries(env ?? {}).find(([name]) => name.toUpperCase() === key.toUpperCase());
+  return entry ? [entry] : [];
+}
 
 export function buildOpenCodeConfigLaunchEnvironment(
   env: Readonly<Record<string, string>> | undefined,
@@ -77,9 +107,8 @@ export function buildOpenCodeManagedLaunchEnvironment(
   const { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: additionalContent, ...additionalValues } = additionalEnv ?? {};
   const permissionEnv = buildOpenCodePermissionEnv(permissionMode, workspaceWrites);
   return buildOpenCodeConfigLaunchEnvironment({
-    ...Object.fromEntries(OPENCODE_CHILD_LAUNCH_ENV_KEYS.flatMap((key) => (
-      typeof env?.[key] === 'string' ? [[key, env[key]]] : []
-    ))),
+    ...Object.fromEntries(readWindowsChildEntries(env)),
+    ...Object.fromEntries(OPENCODE_CHILD_LAUNCH_ENV_KEYS.flatMap((key) => readInheritedEntry(env, key))),
     ...permissionEnv,
     ...additionalValues,
     ...(workspaceWrites === 'deny' ? permissionEnv : {}),

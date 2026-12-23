@@ -1,5 +1,5 @@
 import { accountSettingsParse, resolveAttentionDeliveryPolicyDecision, type AccountSettings, type AttentionDeliveryPolicyV1 } from '@happier-dev/protocol/account/settings/accountSettings';
-import { composeAttentionDeliveryPolicyDeviceOverrides } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
+import { DEFAULT_ATTENTION_PREVIEW_BEHAVIOR, composeAttentionDeliveryPolicyDeviceOverrides } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { readNextAttentionQuietHoursBoundaryMs } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import type { ResolveAttentionDeliveryPolicyDecisionParams } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
@@ -163,13 +163,13 @@ export function resolveStricterActivitySurfacePrivacyMode(
 function applySurfacePrivacyOverrides(policy: AttentionDeliveryPolicyV1, overrides: AttentionDeviceOverridesV1): void {
     if (overrides.liveActivities.privacyMode !== 'account') {
         policy.privacy.surfaces.live_activity = resolveStricterActivitySurfacePrivacyMode(
-            policy.privacy.surfaces.live_activity ?? policy.privacy.defaultPreviewBehavior,
+            policy.privacy.surfaces.live_activity ?? policy.privacy.defaultPreviewBehavior ?? DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
             overrides.liveActivities.privacyMode,
         );
     }
     if (overrides.widgets.privacyMode !== 'account') {
         policy.privacy.surfaces.home_widget = resolveStricterActivitySurfacePrivacyMode(
-            policy.privacy.surfaces.home_widget ?? policy.privacy.defaultPreviewBehavior,
+            policy.privacy.surfaces.home_widget ?? policy.privacy.defaultPreviewBehavior ?? DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
             overrides.widgets.privacyMode,
         );
     }
@@ -182,7 +182,7 @@ function applyDefaultPrivacyOverride(
 ): void {
     if (overrides.privacy.previewBehavior === 'account') return;
     policy.privacy.defaultPreviewBehavior = resolveStricterActivitySurfacePrivacyMode(
-        accountPolicy.privacy.defaultPreviewBehavior,
+        accountPolicy.privacy.defaultPreviewBehavior ?? DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
         overrides.privacy.previewBehavior,
     );
 }
@@ -278,7 +278,7 @@ export function resolveActivityAttentionDeliveryPlan(
     const previewBehavior = privacySurface
         ? resolveStricterActivitySurfacePrivacyMode(
             decision.previewBehavior,
-            policy.privacy.surfaces[privacySurface] ?? policy.privacy.defaultPreviewBehavior,
+            policy.privacy.surfaces[privacySurface] ?? policy.privacy.defaultPreviewBehavior ?? DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
         )
         : decision.previewBehavior;
     return {

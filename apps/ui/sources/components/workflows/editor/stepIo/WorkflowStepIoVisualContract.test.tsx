@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { View } from 'react-native';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
 const mockFactRef = vi.hoisted(() => ({ current: null as unknown }));
@@ -33,7 +35,7 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
         failure: input.history.failure,
         retry: input.history.retry,
       }),
-    useWorkflowInputProducerOutputs: () => new Map(),
+    useWorkflowInputProducerProgress: () => new Map(),
     useWorkflowStepOccurrences: () => [],
   };
 });
@@ -114,7 +116,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
       id: 'inv-1',
       contentRevision: 1,
       status: 'succeeded',
-      attemptNumber: 1,
+      attempt: '0',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:05.000Z',
       opened: {
@@ -125,6 +127,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoOutputPane
+        format="preview" onSelectFormat={vi.fn()}
         draftStore={draftStore}
         blockId="step-2"
         onChange={vi.fn()}
@@ -180,6 +183,37 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(centreBar).toBeDefined();
     expect(centreBar?.props.compact).toBe(true);
     expect(centreBar?.props.segmentSizing).toBe('content');
+  });
+
+  it('shows the configured Agent mark and the Repeat source and concurrency in Step headers', async () => {
+    const repeatDefinition: WorkflowDefinitionV1 = {
+      ...twoStepDefinition,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: twoStepDefinition.blocks.map(block => block.kind === 'step' && block.id === 'step-1' ? {
+        ...block,
+        result: buildWorkflowResultFieldsContract([{ name: 'web', required: true, type: 'list', itemType: 'text' }]),
+      } : block.kind === 'loop' ? {
+        kind: 'loop', id: 'loop-1', name: 'For each web PR', body: [],
+        repetition: { kind: 'items', items: { kind: 'result', producer: { blockId: 'step-1', scope: { kind: 'current' } }, path: ['web'] },
+          execution: 'parallel', failurePolicy: 'fail_stop', maxConcurrent: 2 },
+      } : block),
+    };
+    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...repeatDefinition });
+    const renderOverlay = (blockId: string) => (
+      <WorkflowStepIoOverlay draftStore={draftStore} blockId={blockId} initialTab="settings"
+        onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={false} anchorRef={{ current: null }}
+        renderStepTab={null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
+        runDefinition={null} runHistory={emptyHistory} runLifetime={null} debugCut={null} canSeedRun={false}
+        pinScope={null} onClose={vi.fn()} testIDPrefix="wf" />
+    );
+    const screen = await renderScreen(renderOverlay('step-2'));
+    const icons = screen.findAllByType(AgentIcon);
+    const mark = screen.findHostByTestId('wf-step-io-mark');
+    expect.soft(mark?.findAll(node => icons.includes(node)).map(icon => icon.props.agentId)).toEqual(['claude']);
+    await screen.update(renderOverlay('loop-1'));
+    const detail = screen.findHostByTestId('wf-step-io-kind');
+    expect(detail?.props.children).toContain('workflows.page.inspector.forEachIn');
+    expect(detail?.props.children).toContain('workflows.page.inspector.atATime');
   });
 
   it('keeps the selected tab and panel in sync when the open overlay narrows or widens', async () => {

@@ -18,5 +18,7 @@ describe('readMachineDriveCallerId', () => {
         expect(readMachineDriveCallerId({ authTokenKind: 'account' }, 'origin')).toBe('origin');
         expect(readMachineDriveCallerId({ authMachineId: 'origin' }, 'origin')).toBe('origin');
         expect(readMachineDriveCallerId({ authMachineId: 'other' }, 'origin')).toBeNull();
+        expect(readMachineDriveCallerId({ authMachineId: 'other' }, 'origin', () => 'elsewhere')).toBeNull();
+        expect(readMachineDriveCallerId({ authMachineId: 'other' }, 'origin', () => 'origin')).toBe('origin');
     });
 });

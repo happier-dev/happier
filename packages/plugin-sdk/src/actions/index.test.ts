@@ -29,10 +29,7 @@ import type {
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type {
   ActionSpec as CanonicalActionSpec,
-  PluginActionInputById as CanonicalPluginActionInputById,
   PLUGIN_ACTION_INPUT_SCHEMAS as canonicalPluginActionInputSchemas,
-  PluginActionResultById as CanonicalPluginActionResultById,
-  PluginInvocableActionId as CanonicalPluginInvocableActionId,
   SessionTranscriptGetExternalShareableInputV1 as CanonicalSessionTranscriptGetExternalShareableInputV1,
   SessionTranscriptGetExternalShareableResultV1 as CanonicalSessionTranscriptGetExternalShareableResultV1,
 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -57,14 +54,13 @@ import type {
     ExecutionRunGetResponse,
     ExecutionRunListResponse,
     ExecutionRunSendResponse,
-    ExecutionRunStartResponse,
     ExecutionRunStopResponse,
-    ExecutionRunWaitResult,
     SessionSpawnNewInputV2,
 } from '@happier-dev/protocol';
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { getActionSpec } from './service.js';
+import type { PluginInvocableActionId as GeneratedActionId } from './actionTypeMap.generated.js';
 import { PluginMachineExecutionOriginV1Schema } from './index.js';
 import {
     actionInputOptionValueKey,
@@ -75,7 +71,6 @@ import {
     resolveEffectiveInputFields,
 } from './inputHints.js';
 import type {
-    ActionId,
     ActionInputFieldHint,
     ActionInputHints,
     ActionInputOption,
@@ -240,55 +235,18 @@ describe('ActionsService source contract', () => {
 
     it('projects exact canonical Action identities without a second registry', () => {
         expect(getActionSpec).toBe(canonicalGetActionSpec);
-        expectTypeOf<ActionId>().toEqualTypeOf<CanonicalPluginInvocableActionId>();
-        expectTypeOf<PublicActionId>().toEqualTypeOf<ActionId>();
-        expectTypeOf<Parameters<typeof getActionSpec>[0]>()
-            .toEqualTypeOf<CanonicalPluginInvocableActionId>();
-        expectTypeOf<ReturnType<typeof getActionSpec>>().toEqualTypeOf<ActionSpec>();
-        expectTypeOf<ActionSpec['id']>().toEqualTypeOf<CanonicalPluginInvocableActionId>();
+        expectTypeOf<PublicActionId>().toEqualTypeOf<GeneratedActionId>();
         expectTypeOf<ActionSpec['inputHints']>()
             .toEqualTypeOf<CanonicalActionSpec['inputHints']>();
         expectTypeOf<ActionSpec['inputSchema']>().toEqualTypeOf<unknown>();
-        // Public author inputs deliberately accept ordinary readonly JSON.
-        // Preprocessors accept unknown wire input, so only validated canonical
-        // inputs can be assigned to the typed author contract. The external
-        // author fixture separately proves rejection of invalid inline blocks.
-        // `expectTypeOf(...).toMatchTypeOf(...)` distributes object-union
-        // properties into a synthetic shape with impossible `never` members.
-        // Assignment functions prove the intended one-way public projections
-        // without changing the public map. Protocol validator brands are
-        // deliberately erased from SDK results, so arbitrary public strings
-        // do not flow back into canonical parser-output types.
-        // The producer refines only the recursive validator's erased inline
-        // definition. Preserve each containing request and every other Action.
         type TriggerActionId = 'workflow.trigger.add' | 'workflow.trigger.update';
-        type RefineInlineDefinition<T> = T extends { kind: 'inline'; definition: unknown }
-            ? Omit<T, 'definition'> & { definition: CanonicalWorkflowDefinitionV1 } : T;
-        type RefineTarget<T> = {
-            [K in keyof T]: K extends 'target' ? RefineInlineDefinition<T[K]> : T[K];
-        };
-        // A homomorphic mapping preserves the executable/observation-only
-        // request union instead of combining its mutually exclusive fields.
-        type RefineTriggerInput<T> = {
-            [K in keyof T]: K extends 'patch' ? RefineTarget<T[K]>
-                : K extends 'target' ? RefineInlineDefinition<T[K]> : T[K];
-        };
-        type CanonicalAuthorInputs = {
-            [Id in keyof CanonicalPluginActionInputById]: Id extends TriggerActionId
-                ? RefineTriggerInput<CanonicalPluginActionInputById[Id]>
-                : CanonicalPluginActionInputById[Id];
-        };
         type InlineDefinition<T> = Extract<NonNullable<T>, { kind: 'inline' }> extends { definition: infer D } ? D : never;
         type PublicTriggerDefinitions = {
             'workflow.trigger.add': InlineDefinition<PluginActionInputById['workflow.trigger.add']['target']>;
             'workflow.trigger.update': InlineDefinition<PluginActionInputById['workflow.trigger.update']['patch']['target']>;
         };
-        type CanonicalTriggerDefinitions = { [Id in TriggerActionId]: CanonicalWorkflowDefinitionV1 };
-        const canonicalInputsFitPublic = (
-            value: Omit<CanonicalAuthorInputs, 'session.spawn_new'>,
-        ): Omit<PluginActionInputById, 'session.spawn_new'> => value;
         const canonicalDefinitionsFitPublic = (
-            value: CanonicalTriggerDefinitions,
+            value: Record<TriggerActionId, CanonicalWorkflowDefinitionV1>,
         ): PublicTriggerDefinitions => value;
         // Birth triggers also carry the recursive inline Workflow validator.
         type InlineWorkflowInputActionId = TriggerActionId | 'session.spawn_new';
@@ -298,15 +256,8 @@ describe('ActionsService source contract', () => {
         const canonicalParsedInlineInputsFitPublic = (
             value: ParsedCanonicalInlineInputs,
         ): Pick<PluginActionInputById, InlineWorkflowInputActionId> => value;
-        const canonicalResultsFitPublic = (
-            value: CanonicalPluginActionResultById,
-        ): PluginActionResultById => value;
-        void canonicalInputsFitPublic;
         void canonicalDefinitionsFitPublic;
         void canonicalParsedInlineInputsFitPublic;
-        void canonicalResultsFitPublic;
-        expectTypeOf<PluginInvocableActionId>()
-            .toEqualTypeOf<CanonicalPluginInvocableActionId>();
         expectTypeOf<ActionExecuteResult>().toEqualTypeOf<CanonicalActionExecuteResult>();
         expectTypeOf<ActionHandler>().toEqualTypeOf<ActivationActionHandler>();
     });
@@ -423,14 +374,12 @@ describe('ActionsService source contract', () => {
         expect(getActionSpec('execution.run.stop').outputSchema).toBe(ExecutionRunStopResponseSchema);
         expect(getActionSpec('execution.run.wait').outputSchema).toBe(ExecutionRunWaitResultSchema);
 
-        const canonicalStartToProjected = (value: ExecutionRunStartResponse): PluginActionResultById['execution.run.start'] => value;
         const canonicalListToProjected = (value: ExecutionRunListResponse): PluginActionResultById['execution.run.list'] => value;
         const canonicalGetToProjected = (value: ExecutionRunGetResponse): PluginActionResultById['execution.run.get'] => value;
         const projectedSendToCanonical = (value: PluginActionResultById['execution.run.send']): ExecutionRunSendResponse => value;
         const canonicalSendToProjected = (value: ExecutionRunSendResponse): PluginActionResultById['execution.run.send'] => value;
         const projectedStopToCanonical = (value: PluginActionResultById['execution.run.stop']): ExecutionRunStopResponse => value;
         const canonicalStopToProjected = (value: ExecutionRunStopResponse): PluginActionResultById['execution.run.stop'] => value;
-        const canonicalWaitToProjected = (value: ExecutionRunWaitResult): PluginActionResultById['execution.run.wait'] => value;
         // Public DTO strings have not passed the canonical validator. Prove the
         // intended parser-output → author-DTO direction without fabricating brands.
         type PublicModelSelection = NonNullable<NonNullable<
@@ -438,16 +387,12 @@ describe('ActionsService source contract', () => {
         >['modelSelection']>;
         expectTypeOf<Extract<PublicModelSelection, { providerConnectionId: string }>['providerConnectionId']>()
             .toEqualTypeOf<string>();
-        void canonicalStartToProjected;
         void canonicalListToProjected;
         void canonicalGetToProjected;
         void projectedSendToCanonical;
         void canonicalSendToProjected;
         void projectedStopToCanonical;
         void canonicalStopToProjected;
-        void canonicalWaitToProjected;
-        expectTypeOf<ExecutionRunStartResponse['wait']>()
-            .toEqualTypeOf<ExecutionRunWaitResult | undefined>();
         expectTypeOf<PluginActionInputById['session.transcript.get']>()
             .toEqualTypeOf<CanonicalSessionTranscriptGetExternalShareableInputV1>();
         expectTypeOf<PluginActionResultById['session.transcript.get']>()
@@ -484,10 +429,10 @@ describe('ActionsService source contract', () => {
         expectTypeOf<ActionsService['execute']>().toBeFunction();
 
         const compileContract = (service: ActionsService) => {
-            expectTypeOf<Parameters<ActionsService['observe']>[0]>().toEqualTypeOf<PluginContributionRef>();
+            void service.observe({ pluginId: 'acme.target', localId: 'read' }, null, () => undefined);
             expectTypeOf<Parameters<ActionsService['observe']>[3]>()
                 .toEqualTypeOf<PublicContributedActionReadObservationOptions | undefined>();
-            // @ts-expect-error Host Actions have no contributed read observation overload.
+            // @ts-expect-error Transcript reads have no observation overload.
             void service.observe('session.transcript.get', { sessionId: 'session-1' }, () => undefined);
             void service.execute('agents.acp.backends.upsert', {
                 backend: {

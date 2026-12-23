@@ -223,7 +223,7 @@ describe('file editor AI suggestion policy', () => {
     expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue(selected).success).toBe(true);
     expect(accountSettingsParse({ filesEditorAiSuggestionsV1: { ...selected, futureDisplayFact: true } }).filesEditorAiSuggestionsV1)
       .toMatchObject(selected);
-    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue({ ...selected, nextEditModelId: 'not a model id' }).success).toBe(false);
+    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue({ ...selected, nextEditModelId: ' leading-space' }).success).toBe(false);
   });
   it('keeps existing Accounts off and retains exact source and privacy choices', () => {
     expect(accountSettingsParse({}).filesEditorAiSuggestionsV1).toMatchObject({
@@ -234,7 +234,7 @@ describe('file editor AI suggestion policy', () => {
       delay: 'relaxed', excludedGlobs: ['private/**'], disabledLanguageIds: ['markdown'] };
     expect(accountSettingsParse({ filesEditorAiSuggestionsV1: policy }).filesEditorAiSuggestionsV1)
       .toEqual({ ...policy, nextEditEnabled: false, nextEditModelId: null });
-    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue({ ...policy, modelId: 'not a model id' }).success).toBe(false);
+    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue({ ...policy, modelId: ' leading-space' }).success).toBe(false);
     expect(accountSettingsParse({ filesEditorAiSuggestionsV1: { ...policy, enabled: 'true' } })
       .filesEditorAiSuggestionsV1.enabled).toBe(false);
   });
@@ -510,7 +510,8 @@ describe('accountSettings', () => {
     } } } };
     const raw = { connectedAccountServiceConfigurationsV1: configurations,
       connectedAccountPurposeBindingsV1: purposes, connectedServicesDefaultAuthByAgentIdV1: ordinaryDefaults,
-      connectedServicesAdditionalDefaultAuthByAgentIdV1: additionalDefaults };
+      connectedServicesAdditionalDefaultAuthByAgentIdV1: additionalDefaults,
+      connectedServicesDefaultProfileByServiceId: { github: 'work' } };
     const persisted = AccountSettingsPersistedObjectSchema.parse(raw);
     expect(persisted).toEqual(raw);
     expect(readRetainedConnectedAccountCatalogRecordV1(persisted, 'configurations')).toMatchObject({
@@ -699,10 +700,27 @@ describe('accountSettings', () => {
     expect(accountSettingsParse({ sessionListSectionModeV1: 'activity' }).sessionListLayoutV1).toBe('projects');
   });
 
-  it('defaults Happier run instructions on while retaining an explicit opt-out', () => {
-    expect(ACCOUNT_SETTING_DEFINITIONS.executionRunsGuidanceEnabled.default).toBe(true);
-    expect(accountSettingsParse({}).executionRunsGuidanceEnabled).toBe(true);
-    expect(accountSettingsParse({ executionRunsGuidanceEnabled: false }).executionRunsGuidanceEnabled).toBe(false);
+  it('omits predecessor run guidance controls from the current settings catalog', () => {
+    expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('executionRunsGuidanceEnabled');
+    expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('executionRunsGuidanceMaxChars');
+  });
+
+  it('retains the deliberate MCP binding from a Crew entry with obsolete software progress', () => {
+    expect(accountSettingsParse({ crewRecipientChoicesV1: { crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+      software: [{ machineId: 'machine', choices: [{ key: 'lint', action: 'skip' }] }],
+    } } }).crewRecipientChoicesV1).toEqual({ crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+    } });
+  });
+
+  it('retains the deliberate MCP binding from a Crew entry with obsolete software progress', () => {
+    expect(accountSettingsParse({ crewRecipientChoicesV1: { crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+      software: [{ machineId: 'machine', choices: [{ key: 'lint', action: 'skip' }] }],
+    } } }).crewRecipientChoicesV1).toEqual({ crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+    } });
   });
 
   it('keeps valid machine-bound recent paths, including long predecessor values, when sibling rows are malformed', () => {
@@ -1456,12 +1474,12 @@ describe('accountSettings', () => {
     expect(parsed.notificationsSettingsV1.connectedServiceQuotaRecovered).toBe(false);
   });
 
-  it('defaults coding prompt title updates to session start', () => {
+  it('defaults first titles to the background model', () => {
     const parsed = accountSettingsParse({});
 
     expect(parsed.codingPromptBehaviorV1).toEqual({
       v: 1,
-      sessionTitleUpdates: 'initial',
+      sessionTitleUpdates: 'background',
       sessionCompactionNudge: false,
       planStepsGuidance: true,
       visualSuggestions: true,
@@ -1606,10 +1624,10 @@ describe('accountSettings', () => {
     });
   });
 
-  it('defaults ready notification preview settings to enabled', () => {
+  it('defaults ready notifications to status-only', () => {
     const parsed = accountSettingsParse({});
 
-    expect(parsed.notificationsSettingsV1.readyIncludeMessageText).toBe(true);
+    expect(parsed.notificationsSettingsV1.readyIncludeMessageText).toBe(false);
   });
 
   it('accepts explicit ready notification preview settings', () => {
@@ -1618,14 +1636,14 @@ describe('accountSettings', () => {
         v: 1,
         pushEnabled: true,
         ready: true,
-        readyIncludeMessageText: false,
+        readyIncludeMessageText: true,
         permissionRequest: true,
         userActionRequest: true,
         foregroundBehavior: 'full',
       },
     });
 
-    expect(parsed.notificationsSettingsV1.readyIncludeMessageText).toBe(false);
+    expect(parsed.notificationsSettingsV1.readyIncludeMessageText).toBe(true);
   });
 
   it('defaults target-keyed backend settings maps', () => {
@@ -2206,22 +2224,25 @@ describe('isExpoPushNotificationChannelEnabled', () => {
         channels: { expo_push: { enabled: false }, local_notification: { enabled: true } },
       },
     })).toBe(false);
-  });  it('uses request previews after an older UI rewrites its known notification fields', () => {
+  });
+
+  it('keeps request previews private after an older UI rewrites its known notification fields', () => {
     // ui-mobile-v0.2.11 / ui-web-v0.2.11-preview.186, 98ea8fb76733b1dd785d38c31360179cafa84824:
     // NotificationsSettingsV1Schema strips unknown fields before the UI replaces the stored object.
     const parsed = accountSettingsParse({ notificationsSettingsV1: {
       v: 1, pushEnabled: true, ready: true, readyIncludeMessageText: true,
       permissionRequest: true, userActionRequest: true, foregroundBehavior: 'full',
     } });
-    expect(parsed.notificationsSettingsV1.requestIncludeMessageText).toBe(true);
+    expect(parsed.notificationsSettingsV1.requestIncludeMessageText).toBe(false);
+    expect(parsed.notificationsSettingsV1.readyIncludeMessageText).toBe(true);
     expect(parsed.notificationsSettingsV1.permissionRequest).toBe(true);
     expect(parsed.notificationsSettingsV1.userActionRequest).toBe(true);
   });
 
-  it('defaults request notification preview settings to enabled', () => {
+  it('defaults request notifications to status-only', () => {
     const parsed = accountSettingsParse({});
 
-    expect(parsed.notificationsSettingsV1.requestIncludeMessageText).toBe(true);
+    expect(parsed.notificationsSettingsV1.requestIncludeMessageText).toBe(false);
   });
 
   it('accepts explicit request notification preview settings', () => {
@@ -2230,14 +2251,14 @@ describe('isExpoPushNotificationChannelEnabled', () => {
         v: 1,
         pushEnabled: true,
         ready: true,
-        requestIncludeMessageText: false,
+        requestIncludeMessageText: true,
         permissionRequest: true,
         userActionRequest: true,
         foregroundBehavior: 'full',
       },
     });
 
-    expect(parsed.notificationsSettingsV1.requestIncludeMessageText).toBe(false);
+    expect(parsed.notificationsSettingsV1.requestIncludeMessageText).toBe(true);
   });
 
 

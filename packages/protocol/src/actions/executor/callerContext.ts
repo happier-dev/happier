@@ -10,6 +10,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode, resolveNearestPermissionModeAtOrBelow, type PermissionEscalationDecision } from '../permissionPrivilege.js';
 import { SessionInputCausalPermissionAuthorityV1Schema, SessionInputSourceSessionV1Schema, type SessionInputCausalPermissionAuthorityV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import type { ExecutionRunCallOptions } from './executionRuns.js';
+import type { SessionActionRpcOriginV1 } from '../../rpc/socketWorkspaceSyncRoutingV1.js';
 
 const ActionSurfaceKeySchema = lazyZodSchema(() => z.keyof(ActionSurfaceSchema));
 
@@ -29,6 +30,26 @@ export function normalizeActionCallerContext(ctx: ActionExecutorContext): Action
   const sessionId = normalizeId(ctx.actionCaller.sessionId);
   return sessionId ? { ...ctx, surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
     actionCaller: { ...ctx.actionCaller, sessionId } } : null;
+}
+
+/** Project a verified Session Action origin without replacing its caller or active-turn authority. */
+export function projectSessionActionOriginContextV1(origin: SessionActionRpcOriginV1): Pick<ActionExecutorContext,
+  'defaultSessionId' | 'callerPermissionMode' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'
+  | 'workspaceWrites' | 'sessionInputSource'
+> {
+  return {
+    defaultSessionId: origin.caller.sessionId,
+    callerPermissionMode: origin.callerPermissionMode,
+    causalPermissionAuthority: origin.causalPermissionAuthority ?? null,
+    ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}),
+    ...(origin.workspaceWrites ? { workspaceWrites: origin.workspaceWrites } : {}),
+    sessionInputSource: {
+      sourceSessionId: origin.caller.sessionId,
+      sourceTurnId: origin.sourceTurnId,
+      ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
+      via: 'action',
+    },
+  };
 }
 
 export function sessionBirthCallerFailure(
@@ -261,6 +282,7 @@ export type SessionMessageSendAdmission =
   | Readonly<{
       ok: true;
       permissionModeOverride?: string;
+      admittedPermissionCeiling?: string;
       sessionInputSource?: NonNullable<ReturnType<typeof resolveAgentSessionInputSource>>;
     }>
   | Readonly<{
@@ -305,6 +327,7 @@ export function resolveSessionMessageSendAdmission(
   return {
     ok: true,
     ...(permissionModeOverride ? { permissionModeOverride } : {}),
+    ...(permissionDecision?.ok ? { admittedPermissionCeiling: permissionDecision.normalizedMode } : {}),
     ...(sessionInputSource ? { sessionInputSource } : {}),
   };
 }

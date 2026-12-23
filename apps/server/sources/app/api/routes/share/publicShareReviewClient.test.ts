@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deriveBoxPublicKeyFromSeed, openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
@@ -111,6 +112,37 @@ describe('public share guest review client', () => {
         ] } });
     });
 
+    it.each([false, true])('shows private pack labels in owner replies with encryption %s', async encrypted => {
+        const review = encrypted ? encryptedReview() : {
+            commentMode: 'open', commentVisibility: 'own_and_replies', sealedDiscussionKey: null, email: { mode: 'hidden' },
+        };
+        const expression = {
+            t: 'expression',
+            attachment: {
+                v: 1, instanceId: 'sticker-reply', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'ship-it',
+                value: { kind: 'pack_asset', packId: 'fb0921df-edc8-4295-a66b-5ee8bbc26eb3', assetId: 'ship-it', version: '2', label: 'ship-it' },
+                presentation: { label: 'ship-it', typeLabel: 'Sticker' },
+            },
+        };
+        const parts = [[expression], [{ t: 'text', text: 'Ready ' }, expression, { t: 'text', text: ' now' }]];
+        const comments = await Promise.all(parts.map(async (body, index) => {
+            const value = { v: 1, parts: body, publicReview: { name: 'Owner' } };
+            const content = encrypted
+                ? { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(value, reviewKey)) }
+                : { t: 'plain', v: value };
+            return { id: `reply-${index}`, replyTo: 'guest-thread', author: 'owner', content, mine: false, createdAt: index + 1 };
+        }));
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({ ...review, comments, nextBeforeSeq: null }));
+
+        const result = await client(review, fetch, encrypted).list();
+
+        expect(result).toMatchObject({ ok: true, value: { comments: [
+            { id: 'reply-0', opened: { name: 'Owner', text: ':ship-it:', pin: null } },
+            { id: 'reply-1', opened: { name: 'Owner', text: 'Ready :ship-it: now', pin: null } },
+        ] } });
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('presents closed failures for a turned-off link, a revoked link and an unreachable Home', async () => {
         const review = encryptedReview();
         const responses = [json({ error: 'public_share_comments_disabled' }, 403), json({ error: 'not_found' }, 404)];
@@ -132,6 +164,47 @@ describe('public share guest review client', () => {
         expect(reviews.readable).toBe(false);
         expect(await reviews.post({ text: 'Hi', name: 'Ada' })).toEqual({ ok: false, failure: 'invalid' });
         expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('starts both admitted reaction decrypts before the first settles and preserves reactor order', async () => {
+        const review = encryptedReview();
+        const reaction = { kind: 'unicode' as const, emoji: '👍' };
+        const roles = ['owner', 'account'] as const;
+        const facts = await Promise.all(roles.map(async author => ({
+            targetKind: 'discussion_message', targetId: 'c1', actorId: author, mine: false, author,
+            encryptedPayload: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(reaction, reviewKey)) },
+        })));
+        const offTarget = { ...facts[0], targetId: 'c2' };
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({ facts: [facts[0], offTarget, facts[1]] }));
+        const subtle = globalThis.crypto.subtle;
+        const importedKey = await subtle.importKey('raw', new Uint8Array(reviewKey), 'AES-GCM', false, ['decrypt']);
+        const importKey = vi.spyOn(subtle, 'importKey').mockResolvedValue(importedKey);
+        const decryptPayload = subtle.decrypt.bind(subtle);
+        const firstStarted = Promise.withResolvers<void>();
+        const releaseFirst = Promise.withResolvers<void>();
+        const decrypt = vi.spyOn(subtle, 'decrypt').mockImplementation(async (...args) => {
+            if (decrypt.mock.calls.length === 1) {
+                firstStarted.resolve();
+                await releaseFirst.promise;
+            }
+            return decryptPayload(...args);
+        });
+        const pending = client(review, fetch).react('c1', { operation: 'remove', equalityToken: 'A'.repeat(43) });
+        try {
+            const started = await Promise.race([firstStarted.promise.then(() => true), pending.then(() => false)]);
+            expect(started).toBe(true);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(decrypt).toHaveBeenCalledTimes(2);
+        } finally {
+            releaseFirst.resolve();
+            await pending;
+            decrypt.mockRestore();
+            importKey.mockRestore();
+        }
+        expect(await pending).toEqual({ ok: true, value: [{
+            key: 'u:👍', reaction, count: 2, mine: false, viewerToken: null,
+            people: [{ actorId: 'owner', author: 'owner', mine: false }, { actorId: 'account', author: 'account', mine: false }],
+        }] });
     });
 
     it('opens reaction facts from list and mutates guest reactions via PUT /comments/:messageId/reactions', async () => {

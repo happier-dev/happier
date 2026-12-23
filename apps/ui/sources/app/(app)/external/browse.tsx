@@ -119,6 +119,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
             const copy = resolveBrowseProjectionFailureCopy({
                 phase: failedPhase,
                 failureReason: daemonMergedProjection.failureReason,
+                diagnostic: daemonMergedProjection,
                 machineName: readDisplayedMachineName(machine),
                 machineShared: machine?.isShared === true,
             });
@@ -131,6 +132,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
                     title={copy.title}
                     reason={copy.reason}
                     diagnosticCode={copy.diagnosticCode}
+                    diagnosticDetail={copy.diagnosticDetail}
                     action={{ label: t('common.retry'), onPress: retryProjection }}
                     secondaryAction={{
                         label: t('common.close'),

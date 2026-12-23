@@ -18,11 +18,17 @@ const WebInertView = View as React.ComponentType<
 
 const RETAINED_SCROLL_ROOT = 'data-retained-panel-surface';
 
+type RetainedScrollPosition = { top: number; left: number; maxTop: number };
+
+function readScrollPosition(node: HTMLElement): RetainedScrollPosition {
+    return { top: node.scrollTop, left: node.scrollLeft, maxTop: Math.max(0, node.scrollHeight - node.clientHeight) };
+}
+
 /** Hidden DOM moves can reset native scroll offsets without a scroll event. Keep only presented view state. */
 function useRetainedWebScroll(active: boolean, isWeb: boolean) {
     const presented = useLayoutPresentationActive() && active;
     const rootRef = React.useRef<HTMLElement | null>(null);
-    const [positions] = React.useState(() => ({ current: new Map<HTMLElement, { top: number; left: number }>() }));
+    const [positions] = React.useState(() => ({ current: new Map<HTMLElement, RetainedScrollPosition>() }));
     const attach = React.useCallback((node: React.ComponentRef<typeof View> | null) => {
         if (!isWeb || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) {
             rootRef.current = null;
@@ -43,8 +49,8 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
         };
         prune();
         if (!presented) return;
-        const pending = new Map<HTMLElement, Readonly<{ top: number; left: number }>>();
-        for (const [node, pos] of positions.current) pending.set(node, { top: pos.top, left: pos.left });
+        const pending = new Map<HTMLElement, Readonly<RetainedScrollPosition>>();
+        for (const [node, position] of positions.current) pending.set(node, { ...position });
         const nonOwned = new WeakSet<HTMLElement>();
         let observer: ResizeObserver | undefined;
         const inputEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
@@ -52,7 +58,7 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
             if (!(event.target instanceof Node)) return;
             for (const node of pending.keys()) {
                 if (!node.contains(event.target)) continue;
-                positions.current.set(node, { top: node.scrollTop, left: node.scrollLeft });
+                positions.current.set(node, readScrollPosition(node));
                 pending.delete(node);
             }
             if (pending.size === 0) stopRestoring();
@@ -70,13 +76,16 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
                 }
                 node.scrollTop = position.top;
                 node.scrollLeft = position.left;
-                if (node.scrollTop === position.top && node.scrollLeft === position.left) pending.delete(node);
+                const current = readScrollPosition(node);
+                if (current.top === position.top && current.left === position.left && current.maxTop === position.maxTop) {
+                    pending.delete(node);
+                }
             }
             if (pending.size === 0) stopRestoring();
         };
         restore();
-        // Revealing a retained page can precede its final viewport/content measurement. A browser
-        // clamp is not reader movement: retry only on geometry changes, until reachable or new input.
+        // The first revealed frame can have a temporary extent even if it accepts the saved offset.
+        // Keep restoring on geometry changes until the previous extent returns or the reader acts.
         if (pending.size > 0 && typeof ResizeObserver !== 'undefined') {
             observer = new ResizeObserver(restore);
             for (const node of pending.keys()) {
@@ -90,11 +99,17 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
         const capture = (event: Event) => {
             const node = event.target;
             if (!(node instanceof HTMLElement) || pending.has(node)) return;
-            // Established scrollers stay O(1) with zero closest() walks or per-frame allocations.
+            // Established scrollers stay O(1) with no closest() walk on scroll.
             const existing = positions.current.get(node);
             if (existing) {
-                existing.top = node.scrollTop;
+                const top = node.scrollTop;
+                const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+                // The outgoing phone chrome can shrink content one frame before the retained
+                // page hides. A clamp to the new end is not a new reader position.
+                if (top === maxTop && maxTop < existing.top && maxTop < existing.maxTop) return;
+                existing.top = top;
                 existing.left = node.scrollLeft;
+                existing.maxTop = maxTop;
                 return;
             }
             if (nonOwned.has(node)) return;
@@ -103,7 +118,7 @@ function useRetainedWebScroll(active: boolean, isWeb: boolean) {
                 return;
             }
             prune();
-            positions.current.set(node, { top: node.scrollTop, left: node.scrollLeft });
+            positions.current.set(node, readScrollPosition(node));
         };
         root.addEventListener('scroll', capture, { capture: true, passive: true });
         return () => {

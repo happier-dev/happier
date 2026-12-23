@@ -3,6 +3,7 @@ import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/cont
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
+import { t } from '@/text';
 import { resolvePluginLocalizedText, type PluginLocalizedTextResolver } from './i18n';
 import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from './projection';
 import type { PluginProjectedActionReviewPresentation } from './actionPresentationContract';
@@ -53,6 +54,23 @@ export function resolvePluginActionConfirmationDecision(
     };
 }
 
+/**
+ * The line a person reads under an Action's title: only one its author declared for translation. A literal description
+ * tells an agent how to call the Action (`contributedActionDefinition` gives it to them), as a host Action's spec does.
+ */
+export function readPluginActionPersonDescription(description: PluginLocalizedStringV2 | null | undefined): PluginLocalizedStringV2 | null {
+    return typeof description === 'object' ? description : null;
+}
+
+/**
+ * A plugin's own description on an approval that has no declared confirmation, marked as the plugin's. On one line, so
+ * its line breaks cannot read as lines of the App's.
+ */
+export function presentPluginActionApprovalDescription(description: string | null | undefined): string | null {
+    const text = description?.replace(/\s+/g, ' ').trim();
+    return text ? t('approvals.fromPluginText', { text }) : null;
+}
+
 function resolveActionText(params: Readonly<{
     value: PluginLocalizedStringV2;
     pluginId: string;
@@ -91,14 +109,12 @@ export function resolvePluginProjectedActionPresentation(params: Readonly<{
         locale: params.locale,
         localize: params.localize,
     });
-    const description = params.presentation.description;
+    const description = readPluginActionPersonDescription(params.presentation.description);
     const inputHints = params.presentation.inputHints;
 
     return Object.freeze({
         title: resolveText(params.presentation.title),
-        description: description === undefined || description === null
-            ? null
-            : resolveText(description),
+        description: description === null ? null : resolveText(description),
         inputHints: inputHints ? normalizeActionInputHintsText(inputHints, resolveText) : null,
     });
 }

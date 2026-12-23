@@ -11,6 +11,8 @@ import { createPluginSurfaceMountLifetimeFixture } from '@/dev/testkit/fixtures/
 import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createTestMessageChannel } from '@/dev/testkit/mocks/messageChannel';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 // react-test-renderer owns this test tree; browser DOM portal attachment is the
 // external renderer boundary. The real shell, guest engine and bridge stay mounted.
@@ -2188,12 +2190,17 @@ describe('PluginHostedWebPane', () => {
     it('bootstraps the selected B generated V2 Artifact frame from its nonce-bound sessionless ready message', async () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const { HostedFrameHost } = await import('@/components/ui/surfaces/framed/HostedFrameHost');
+        const scope = { serverId: 'v2-posted-gif-home', accountId: 'v2-posted-gif-reader' };
+        const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const postedGifMediaRevision = Object.freeze({});
+        saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: false }, 1);
+        const hostUrl = new URL('https://host.happier.test/');
         const listeners = new Set<(event: MessageEvent) => void>();
         const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
         const previousWindow = (globalThis as any).window;
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
         (globalThis as any).window = {
-            location: { origin: 'https://host.happier.test', href: 'https://host.happier.test/' },
+            location: hostUrl,
             addEventListener: (event: string, listener: (event: MessageEvent) => void) => {
                 if (event === 'message') listeners.add(listener);
             },
@@ -2206,7 +2213,7 @@ describe('PluginHostedWebPane', () => {
         };
         Object.defineProperty(globalThis, 'location', {
             configurable: true,
-            value: { origin: 'https://host.happier.test' },
+            value: hostUrl,
         });
         const bridgeProjection: PluginUiProjectionModel = {
             ...projection,
@@ -2242,7 +2249,7 @@ describe('PluginHostedWebPane', () => {
 
         try {
             const screen = await renderScreen(
-                <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
+                <PluginHostedWebPane mountLifetime={mountLifetime} accountLifetime={accountLifetime} interactionEnabled
                     contributionId="hostedWeb:acme.review:detail"
                     surfaceContext={{
                         ...sessionSurfaceContext,
@@ -2273,6 +2280,7 @@ describe('PluginHostedWebPane', () => {
                         target: { kind: 'browser', targetId: 'browser-targeted-hosted-77' },
                         accountEncryptionMode: 'plain',
                         translations: {},
+                        ...{ postedGifMediaRevision },
                         targetedContributions: {
                             target: {
                                 pluginId: 'acme.browser',
@@ -2389,6 +2397,31 @@ describe('PluginHostedWebPane', () => {
                     kind: 'result', requestId: 'import-local-file', result: 'checkout-image',
                 }),
             })));
+            await send(6, {
+                wireVersion: 1, kind: 'subscribe', identity: incumbentIdentity,
+                requestId: 'watch-posted-gifs', subscriptionId: 'posted-gif-context', method: 'watchContext',
+            });
+            const contextEvents = () => documentChannel.port1PostMessage.mock.calls.flatMap(([message]) => (
+                message.kind === 'hostApi'
+                && message.payload?.kind === 'subscription'
+                && message.payload.subscriptionId === 'posted-gif-context'
+                    ? [message.payload.event.surface]
+                    : []
+            ));
+            const before = contextEvents();
+            await act(async () => {
+                saveAccountSettings({ ...scope, serverId: 'other-v2-home' },
+                    { ...settingsDefaults, askBeforeLoadingExternalGifs: true }, 2);
+            });
+            expect(contextEvents()).toHaveLength(before.length);
+            await act(async () => {
+                saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: true }, 2);
+            });
+            const changed = contextEvents();
+            expect(changed, 'the admitted Home privacy write updates the existing guest port').toHaveLength(before.length + 1);
+            expect(changed.at(-1)?.postedGifRevision).toEqual(expect.any(Number));
+            expect(changed.at(-1)?.postedGifRevision).not.toBe(before.at(-1)?.postedGifRevision);
+            expect(screen.root.findByType(HostedFrameHost).props.bootstrapConfig!.identity).toEqual(incumbentIdentity);
         } finally {
             (globalThis as any).window = previousWindow;
             if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);

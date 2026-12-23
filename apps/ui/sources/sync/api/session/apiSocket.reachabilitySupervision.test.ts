@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 
@@ -32,6 +33,7 @@ afterEach(async () => {
 
 describe('apiSocket reachability supervision', () => {
     it('reconnects after reachability returns online even when the recovery socket dial fails', async () => {
+        const recoveryToken = createAccountTokenForTests('account-recovery');
         const boundary = createSocketIoBoundaryStub({ autoConnect: false });
         vi.doMock('socket.io-client', () => ({ io: () => boundary.socket }));
         const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -42,13 +44,13 @@ describe('apiSocket reachability supervision', () => {
         const { apiSocket } = await import('./apiSocket');
         vi.useFakeTimers();
         try {
-            apiSocket.initialize({ endpoint: 'https://recovery.example.test', token: 'recovery-token' }, null);
+            apiSocket.initialize({ endpoint: 'https://recovery.example.test', token: recoveryToken }, null);
             await vi.advanceTimersByTimeAsync(0);
             boundary.trigger('connect');
             await vi.advanceTimersByTimeAsync(0);
             expect(boundary.socket.connected).toBe(true);
 
-            pool.reportServerRestarting('https://recovery.example.test', 1_000, 'recovery-token');
+            pool.reportServerRestarting('https://recovery.example.test', 1_000, recoveryToken);
             await vi.advanceTimersByTimeAsync(0);
             expect(boundary.socket.connected).toBe(false);
             // A refused recovery dial retains demand at the managed socket
@@ -58,7 +60,7 @@ describe('apiSocket reachability supervision', () => {
                 boundary.trigger('connect_error', new Error('Recovery dial refused'));
             });
             await vi.advanceTimersByTimeAsync(1_000);
-            expect(pool.peekServerReachabilityState('https://recovery.example.test', 'recovery-token')?.phase).toBe('online');
+            expect(pool.peekServerReachabilityState('https://recovery.example.test', recoveryToken)?.phase).toBe('online');
             expect(boundary.socket.active).toBe(false);
             await vi.advanceTimersByTimeAsync(250);
             expect(boundary.socket.active).toBe(true);
@@ -202,7 +204,7 @@ describe('apiSocket reachability supervision', () => {
 
         const { apiSocket } = await import('./apiSocket');
         const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
-        apiSocket.initialize({ endpoint: 'https://api.example.test', token: 'token-a' }, encryption);
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
 
         const reconnectedSpy = vi.fn();
         apiSocket.onReconnected(reconnectedSpy);
@@ -240,6 +242,153 @@ describe('apiSocket reachability supervision', () => {
         });
 
         await vi.waitFor(() => expect(reconnectedSpy).toHaveBeenCalledTimes(1));
+    });
+
+    it('takes the one baseline branch when the first connect follows an outage seen at cold open', async () => {
+        const reachability = { listener: (_state: any): void => {} };
+        vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
+            return {
+                ...actual,
+                subscribeServerReachabilityState: (_serverUrl: string, listener: (state: any) => void) => {
+                    reachability.listener = listener;
+                    return () => {};
+                },
+                startServerReachabilitySupervisor: vi.fn(async () => {}),
+            };
+        });
+        const fakeSocket = createSocketStub();
+        vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
+
+        const { apiSocket } = await import('./apiSocket');
+        const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
+        const reconnectedSpy = vi.fn();
+        apiSocket.onReconnected(reconnectedSpy);
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const heard = { refresh: 0, failedRead: 0, currentRead: 0 };
+        const releases = [
+            subscribeHomeAccountChange(() => { heard.refresh += 1; }, { reconnect: 'refresh' }),
+            subscribeHomeAccountChange(() => { heard.failedRead += 1; }, { reconnect: { readNotCurrent: () => true } }),
+            subscribeHomeAccountChange(() => { heard.currentRead += 1; }, { reconnect: { readNotCurrent: () => false } }),
+        ];
+
+        // The Home is down when the app opens and this socket sees it. Reads failed before its first connect
+        // whether or not a Retry re-initialized the socket, so this is the same baseline wake as after a Retry.
+        reachability.listener({ phase: 'offline', reason: 'initial_connect', attempt: 1, nextRetryAt: null,
+            lastConnectedAt: null, lastDisconnectedAt: Date.now(), lastErrorMessage: 'unreachable' });
+        reachability.listener({ phase: 'online', reason: 'reconnect', attempt: 2, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+
+        await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
+        await vi.waitFor(() => expect(heard.failedRead).toBe(1));
+        expect(reconnectedSpy).not.toHaveBeenCalled();
+        expect(heard).toEqual({ refresh: 0, failedRead: 1, currentRead: 0 });
+        for (const release of releases) release();
+    });
+
+    it('wakes only not-current readers once on the first connect and again on the connect after a Retry', async () => {
+        const reachability = { listener: (_state: any): void => {} };
+        vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
+            return {
+                ...actual,
+                subscribeServerReachabilityState: (_serverUrl: string, listener: (state: any) => void) => {
+                    reachability.listener = listener;
+                    return () => {};
+                },
+                startServerReachabilitySupervisor: vi.fn(async () => {}),
+            };
+        });
+        const fakeSocket = createSocketStub();
+        vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
+
+        const { apiSocket } = await import('./apiSocket');
+        const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
+        const reconnectedSpy = vi.fn();
+        apiSocket.onReconnected(reconnectedSpy);
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const heard = { refresh: 0, failedRead: 0, currentRead: 0 };
+        const releases = [
+            subscribeHomeAccountChange(() => { heard.refresh += 1; }, { reconnect: 'refresh' }),
+            subscribeHomeAccountChange(() => { heard.failedRead += 1; }, { reconnect: { readNotCurrent: () => true } }),
+            subscribeHomeAccountChange(() => { heard.currentRead += 1; }, { reconnect: { readNotCurrent: () => false } }),
+        ];
+        const outage = () => reachability.listener({ phase: 'offline', reason: 'initial_connect', attempt: 1,
+            nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: Date.now(), lastErrorMessage: 'unreachable' });
+        const back = () => reachability.listener({ phase: 'online', reason: 'reconnect', attempt: 2,
+            nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+
+        // First connect: the Home is down when the app opens, this socket sees it, then it answers.
+        outage();
+        back();
+        await vi.waitFor(() => expect(heard.failedRead).toBe(1));
+        expect(heard).toEqual({ refresh: 0, failedRead: 1, currentRead: 0 });
+
+        // The Home drops again; the person presses Retry (Sync.retryNow: intentional disconnect that keeps
+        // HTTP requests, then connect) while it is still down, and it answers afterwards.
+        outage();
+        apiSocket.disconnect({ preserveHttpRequests: true });
+        apiSocket.connect();
+        outage();
+        back();
+        await vi.waitFor(() => expect(heard.failedRead).toBe(2));
+
+        // One baseline wake per connect: no refresh-class wake and no reconnect callback on either.
+        expect(heard).toEqual({ refresh: 0, failedRead: 2, currentRead: 0 });
+        expect(reconnectedSpy).not.toHaveBeenCalled();
+        for (const release of releases) release();
+    });
+
+    it('keeps an ordinary cold open as the baseline, waking only readers whose read is not current', async () => {
+        const reachability = { listener: (_state: any): void => {} };
+        vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
+            return {
+                ...actual,
+                subscribeServerReachabilityState: (_serverUrl: string, listener: (state: any) => void) => {
+                    reachability.listener = listener;
+                    return () => {};
+                },
+                startServerReachabilitySupervisor: vi.fn(async () => {}),
+            };
+        });
+        const fakeSocket = createSocketStub();
+        vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
+
+        const { apiSocket } = await import('./apiSocket');
+        const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
+        const reconnectedSpy = vi.fn();
+        apiSocket.onReconnected(reconnectedSpy);
+        // A Retry re-initializes the socket, so even a recovery from a cold-open outage connects as a
+        // baseline. A reader whose read failed before it (the Discussions list) must still hear it;
+        // a reader whose read is current, or a refresh-class reader, must not re-read.
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const heard = { refresh: 0, failedRead: 0, currentRead: 0 };
+        const releases = [
+            subscribeHomeAccountChange(() => { heard.refresh += 1; }, { reconnect: 'refresh' }),
+            subscribeHomeAccountChange(() => { heard.failedRead += 1; }, { reconnect: { readNotCurrent: () => true } }),
+            subscribeHomeAccountChange(() => { heard.currentRead += 1; }, { reconnect: { readNotCurrent: () => false } }),
+        ];
+        // The features answer that failed before this connect must not be what the woken reader reuses.
+        const features = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const serverId = getActiveServerSnapshot().serverId;
+        features.primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'error', reason: 'home_unreachable' } });
+        expect(features.readKnownServerFeaturesSnapshot({ serverId })).toMatchObject({ status: 'error' });
+
+        reachability.listener({ phase: 'connecting', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+            lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
+        reachability.listener({ phase: 'online', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+
+        await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
+        expect(reconnectedSpy).not.toHaveBeenCalled();
+        expect(heard).toEqual({ refresh: 0, failedRead: 1, currentRead: 0 });
+        expect(features.readKnownServerFeaturesSnapshot({ serverId })).toBeNull();
+        for (const release of releases) release();
     });
 
     it('delays socket.connect() until reachability is online', async () => {

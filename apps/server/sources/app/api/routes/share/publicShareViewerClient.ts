@@ -17,6 +17,7 @@ import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/workflowDefinitionTitleV1';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
@@ -154,7 +155,8 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 html = artifactHtmlBundleFromBodyV1(body.body, typeof header.mime === 'string' ? header.mime : 'text/html', 'stored');
             }
             const text = typeof body.body === 'string' ? body.body : '';
-            return { status: "ready", title: typeof header.title === "string" ? header.title : "Shared Artifact", ...artifactAccess,
+            const title = readWorkflowDefinitionTitleV1(header) ?? (typeof header.title === 'string' ? header.title : 'Shared Artifact');
+            return { status: "ready", title, ...artifactAccess,
                 text, ...(typeof header.mime === 'string' ? { mime: header.mime } : {}), ...(html ? { html } : {}), ...(binary ? { binary } : {}),
                 ...(typeof header.kind === 'string' && !html ? { artifact: { kind: header.kind, header,
                     body: binary ? { kind: 'binary', ...binary } : typeof body.body === 'string' ? { kind: 'text', text } : null } } : {}),
@@ -438,11 +440,20 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             }
         }
     }
-    root.replaceChildren(title, ...elements);
+    const children = [title, ...elements];
     if (action) {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = 'Load earlier messages';
-        button.addEventListener('click', action, { once: true }); root.append(button);
+        button.addEventListener('click', action, { once: true });
+        children.push(button);
+    }
+    const retained = new Set<Node>(children);
+    for (const child of Array.from(root.childNodes)) {
+        if (!retained.has(child)) root.removeChild(child);
+    }
+    for (const [index, child] of children.entries()) {
+        const next = root.childNodes[index];
+        if (next !== child) root.insertBefore(child, next ?? null);
     }
 }
 

@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "VM con volumi persistenti",
   "machineFly.presentation.ready": "Account collegato",
   "machineFly.presentation.unavailable": "Account non disponibile",
-  "machineFly.presentation.customSize": "Dimensioni personalizzate"
+  "machineFly.presentation.customSize": "Dimensioni personalizzate",
+  "plugins.machine.fly.actions.prepare-build": "Crea un’immagine preconfigurata Fly",
+  "plugins.machine.fly.actions.prepare-inspect": "Ispeziona un’immagine preconfigurata Fly",
+  "plugins.machine.fly.actions.prepare-destroy": "Elimina un’immagine preconfigurata Fly",
+  "plugins.machine.fly.actions.check": "Verifica l’accesso all’API di Fly",
+  "plugins.machine.fly.actions.options": "Scopri le opzioni disponibili di Fly",
+  "plugins.machine.fly.actions.acquire": "Alloca una Fly Machine",
+  "plugins.machine.fly.actions.reconcile": "Recupera l’allocazione Fly specifica",
+  "plugins.machine.fly.actions.bootstrap": "Individua i parametri di bootstrap privato di Fly",
+  "plugins.machine.fly.actions.inspect": "Ispeziona la Fly Machine specifica",
+  "plugins.machine.fly.actions.power": "Gestisci l’alimentazione di una Fly Machine",
+  "plugins.machine.fly.actions.destroy": "Elimina la Fly Machine specifica e le risorse collegate di sua proprietà",
+  "plugins.machine.fly.actions.observe-cleanup": "Monitora l’operazione di pulizia Fly in sospeso indicata",
+  "plugins.machine.fly.actions.exec": "Esegui l’I/O di bootstrap privato di Fly",
+  "plugins.machine.fly.actions.put-file": "Scrivi un file di bootstrap privato di Fly"
 }

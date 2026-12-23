@@ -239,7 +239,7 @@ it.each(['handoff', 'failed handoff', 'withdrawn access'] as const)(
         >
       >(async ({ context }) => {
         const capture =
-          await context?.requesterSessionBootstrap?.projectHandoffCaptureAccountContext(
+          await context?.requesterSessionBootstrap?.projectRetainedActionAccountContext(
             root,
             home,
           );

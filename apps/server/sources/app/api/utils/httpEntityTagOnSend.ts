@@ -74,3 +74,41 @@ export function createScopedHttpEntityTagOnSend<TRequest extends Pick<FastifyReq
         return payload;
     };
 }
+
+/**
+ * Canonical authenticated Account-scoped `onSend` ETag hook.
+ * Binds strong 200 JSON ETags to the request target URL, authenticated Account, and credential
+ * principal (`userId`, token kind, authority, machine id, API-token principal/credential ids,
+ * and ephemeral session-runner principal) with `Vary: Authorization` and
+ * `Cache-Control: private, no-cache`, preventing cross-principal or cross-resource 304 responses
+ * even when two callers receive identical JSON bytes.
+ */
+export function createAccountScopedHttpEntityTagOnSend(namespace: string) {
+    return createScopedHttpEntityTagOnSend({
+        varyHeaders: ['Authorization'],
+        resolveScopeKey: (request) => {
+            const authRequest = request as {
+                url?: string;
+                userId?: string;
+                authTokenKind?: string;
+                authAuthority?: string;
+                authMachineId?: string | null;
+                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+            };
+            if (!authRequest.userId) return null;
+            return JSON.stringify([
+                namespace,
+                authRequest.url ?? null,
+                authRequest.userId,
+                authRequest.authTokenKind ?? null,
+                authRequest.authAuthority ?? null,
+                authRequest.authMachineId ?? null,
+                authRequest.apiTokenPrincipal?.principalId ?? null,
+                authRequest.apiTokenPrincipal?.credentialId ?? null,
+                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                authRequest.sessionRuntimePrincipal?.machineId ?? null,
+            ]);
+        },
+    });
+}

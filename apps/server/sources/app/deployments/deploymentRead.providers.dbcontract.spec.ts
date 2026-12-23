@@ -28,6 +28,10 @@ import { buildDeploymentBackupActionInputV1 } from '@happier-dev/protocol/deploy
 import { readAdmittedDeploymentScopeInTx } from './deploymentPreparationAuthorization';
 import { sealDeploymentReadCursor } from './deploymentReadCursor';
 import { onDbClientQuery } from '@/storage/prisma';
+import { createAutomation } from '@/app/automations/automationCrudService';
+import { seedSavedChecksEnvironment } from '@/app/automations/savedHealthEnvironment.testkit';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { listEnvironmentSavedHealthWatchersInTx } from './deploymentReadAuthorization';
 
 const provider = getDbProviderFromEnv(process.env, 'postgres');
 describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine deployment list on native providers', () => {
@@ -53,6 +57,43 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
         else process.env.HAPPIER_SERVER_IDENTITY_ID = previousIdentity;
         if (previousMasterSecret === undefined) delete process.env.HANDY_MASTER_SECRET;
         else process.env.HANDY_MASTER_SECRET = previousMasterSecret;
+    });
+
+    it('pages only another Account’s visible saved Environment watchers on the native provider', async () => {
+        const team = await db.team.create({ data: { name: 'Native saved-check viewers' } });
+        const author = await seedSavedChecksEnvironment(serverId, team.id);
+        const reader = await seedSavedChecksEnvironment(serverId);
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.owner.id, role: 'member' } });
+        const saved = author.create(author.alternate.id, 'author-native-readiness', true);
+        const own = reader.create(reader.controller.id, 'reader-native-latency', true);
+        for (const [accountId, input] of [[author.owner.id, saved], [reader.owner.id, own]] as const) {
+            await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse(input) });
+        }
+        const exact = (environmentId: string, cursor?: string) => inReadSnapshot(tx => listEnvironmentSavedHealthWatchersInTx(tx, {
+            serverId, accountId: reader.owner.id, environmentId, authentication: {},
+            ...(cursor === undefined ? {} : { cursor }),
+        }));
+        const accountOwned = await exact(reader.environment.environmentId);
+        expect(accountOwned).toEqual({ savedHealthWatchers: [], nextCursor: null });
+        const page = await exact(author.environment.environmentId);
+        expect(page).toEqual({ savedHealthWatchers: [{ environmentId: author.environment.environmentId,
+            machineId: author.alternate.id, installationId: author.alternate.installationId,
+            triggerId: saved.triggers[0]!.triggerId, authorAccountId: author.owner.id }], nextCursor: null });
+        const structural = await db.automationTrigger.findUniqueOrThrow({ where: { id: saved.triggers[0]!.triggerId },
+            select: { automationId: true, kind: true, eventPluginId: true, eventLocalId: true, observationTransport: true,
+                sourceSelectorId: true, sourceContractVersion: true, definitionEnvelope: true,
+                watcherMachineId: true, watcherMachineInstallationId: true, watcherPluginId: true, watcherMaterializationId: true } });
+        const additional = Array.from({ length: AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS }, () => randomUUID());
+        await db.automationTrigger.createMany({ data: additional.map(id => ({ ...structural, id })) });
+        const first = await exact(author.environment.environmentId);
+        if (!first?.nextCursor) throw new Error('Expected the native provider to retain the first page cursor');
+        const remaining = await exact(author.environment.environmentId, first.nextCursor);
+        expect(first.savedHealthWatchers).toHaveLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
+        expect(remaining?.nextCursor).toBeNull();
+        expect([...first.savedHealthWatchers, ...(remaining?.savedHealthWatchers ?? [])].map(row => row.triggerId))
+            .toEqual([saved.triggers[0]!.triggerId, ...additional].sort());
+        await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
+        expect(await exact(author.environment.environmentId)).toBeNull();
     });
 
     it('captures shared tunnel retirement from live Environment Domains with one admission lookup on the native provider', async () => {

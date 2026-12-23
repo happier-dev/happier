@@ -76,4 +76,13 @@ describe('Windows ProgramFiles native boundary', () => {
       ['windows-program-files'], expect.objectContaining({ encoding: 'utf8', windowsHide: true }),
     );
   });
+
+  it('resolves the native KnownFolder with the helper staged for a source CLI on Node', () => {
+    Reflect.deleteProperty(process.versions, 'bun');
+    native.ffiAvailable = false;
+    Object.defineProperty(process, 'execPath', { ...execPath, value: 'C:/Program Files/nodejs/node.exe' });
+
+    expect(resolveWindowsProgramFiles((...segments) => join('C:/qa/apps/cli', ...segments)))
+      .toBe('D:\\Native Programs');
+  });
 });

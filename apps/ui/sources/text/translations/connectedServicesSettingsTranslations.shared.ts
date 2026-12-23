@@ -59,6 +59,12 @@ export const setupFidelityCopy = {
 
 
 export const en = {
+    homeCloudConsentTitle: "Cloud Sessions",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `Allow ${home} to use this Connected Account to run Cloud Sessions. People you give edit access to a shared Cloud Session can also run it on this account.`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} can use this Connected Account to run Cloud Sessions.`,
+    homeCloudConsentEncrypted: "Cloud Sessions can’t use this Connected Account while your Happier Account is end-to-end encrypted.",
+    homeCloudConsentAllow: "Allow",
+    homeCloudConsentWithdraw: "Withdraw",
     runtimeNotLoaded: "This service hasn’t loaded on a machine yet. Check its plugin settings, then refresh.",
     identityConflict: "Your machines report conflicting details for this service. Update its plugin on each machine, then refresh.",
     ...setupFidelityCopy,

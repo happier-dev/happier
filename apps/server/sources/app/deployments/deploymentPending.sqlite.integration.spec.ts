@@ -655,7 +655,7 @@ describe('protected deployment pending storage', () => {
                     pendingDeploy: DeploymentPendingDeployV1Schema.parse(mode === 'plain' ? { t: 'plain', v: pendingIntent }
                         : { t: 'encrypted', c: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(pendingIntent, contentKey))) }) };
                 const at = new Date(event.occurredAtMs);
-                const run = await db.automationRun.create({ data: { automationId: automation.id, accountId: owner.id,
+                const run = await db.automationRun.create({ data: { automationId: automation.id, accountId: owner.id, linkedAccountId: owner.id,
                     ...encodeAutomationRunCause({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
                         occurredAt: at.getTime(), occurrenceKey: requestKey, evidence: { eventRef: event.eventRef, sourceSelectorId } }),
                     triggerEvidenceEnvelope: mode === 'plain' ? JSON.stringify({ t: 'plain', v: evidence })

@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Vérifier l’accès à Daytona",
+  "plugins.machine.daytona.actions.options": "Choisir un instantané Daytona",
+  "plugins.machine.daytona.actions.acquire": "Créer un bac à sable Daytona",
+  "plugins.machine.daytona.actions.reconcile": "Récupérer un bac à sable Daytona",
+  "plugins.machine.daytona.actions.bootstrap": "Préparer l’instance invitée Daytona",
+  "plugins.machine.daytona.actions.inspect": "Inspecter un bac à sable Daytona",
+  "plugins.machine.daytona.actions.power": "Gérer l’alimentation d’un bac à sable Daytona",
+  "plugins.machine.daytona.actions.renew": "Maintenir un bac à sable Daytona actif et disponible",
+  "plugins.machine.daytona.actions.destroy": "Supprimer un bac à sable Daytona",
+  "plugins.machine.daytona.actions.observe-cleanup": "Suivre la suppression du bac à sable Daytona",
+  "plugins.machine.daytona.actions.prepare-build": "Créer un instantané préconfiguré Daytona",
+  "plugins.machine.daytona.actions.prepare-inspect": "Inspecter un instantané préconfiguré Daytona",
+  "plugins.machine.daytona.actions.prepare-destroy": "Supprimer un instantané préconfiguré Daytona",
+  "plugins.machine.daytona.actions.exec": "Exécuter une commande dans l’instance invitée Daytona",
+  "plugins.machine.daytona.actions.put-file": "Écrire un fichier dans l’instance invitée Daytona"
+}

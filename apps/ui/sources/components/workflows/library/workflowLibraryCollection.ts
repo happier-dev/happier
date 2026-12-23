@@ -1,6 +1,6 @@
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { WORKFLOW_TRIGGER_SET_STORAGE_NAME, workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -76,6 +76,15 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
             ?? (standaloneAction ? workflowBlockReferenceLabel(standaloneAction)
                 : set.observationOnly ? summary : describeTriggerTarget(set.target, () => null));
     return { name, sourceGone, triggerSummary };
+}
+
+/**
+ * The Library's name for the Account Workflow a Run reports by automationId: its row name when the opened
+ * trigger set is held, otherwise the stored name by the shared rule. Null when neither names it.
+ */
+export function describeAccountWorkflowName(storedName: string | null | undefined, set: WorkflowTriggerSetV1 | undefined): string | null {
+    if (set) return describeAccountWorkflowLibraryRecord(set).name;
+    return (storedName ? workflowTriggerDisplayNameV1({ name: storedName }) : undefined) ?? null;
 }
 
 /** One projection and ordering for saved definitions and standalone Account Workflows. No reads. */

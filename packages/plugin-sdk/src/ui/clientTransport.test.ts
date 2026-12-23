@@ -487,6 +487,27 @@ const preparedSelection = {
 };
 
 describe('plugin UI domain client transport adapter', () => {
+    it.each([false, true])('sends the selected Machine as Action receiver metadata (with Project: %s)', async withProject => {
+        let receive: ((message: unknown) => void) | undefined;
+        let sent: unknown;
+        const project = { machineId: 'picked-machine', directory: '/project', workspaceRefId: 'project-ref' };
+        const target = { kind: 'machine' as const, machineId: project.machineId, ...(withProject ? { project } : {}) };
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['executeAction'] });
+                if (message.kind !== 'request') return;
+                sent = message.payload;
+                receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+                    method: message.method, result: { admitted: true } });
+            },
+        } });
+        const options = { signal: new AbortController().signal, externalActionTarget: target };
+        await api.executeAction('start-panel', { brief: 'New hero' }, options);
+        expect(sent).toEqual({ action: 'start-panel', input: { brief: 'New hero' }, externalActionTarget: target });
+    });
+
     it('keeps Discussion producer, principal, Home and cutoff authority outside external Action input', async () => {
         let receive: ((message: unknown) => void) | undefined;
         const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {

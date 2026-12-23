@@ -59,6 +59,7 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
   const app = fastify();
   const serverHttpBaseUrl = 'http://requester-github-purpose.test';
+  const homeServerIdentityId = 'requester-github-home';
   const accountId = 'requester-github-purpose';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
@@ -166,9 +167,9 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
         } } : {}),
       });
       const cli = createCliActionExecutor({ token, credentials, happyHomeDir: home, sessionId: 'cli-global', mode: 'plain', ctx: null,
-        serverId: 'requester-github-home', serverHttpBaseUrl, runtimeActionMachineId: 'controller', savedSecretOperationContext });
+        serverId: homeServerIdentityId, serverHttpBaseUrl, runtimeActionMachineId: 'controller', savedSecretOperationContext });
       if (retained) retainedParent = await startRequesterAccountMcpSession({
-        credentials, snapshot, serverId: 'requester-github-home', serverHttpBaseUrl,
+        credentials, snapshot, serverId: homeServerIdentityId, homeServerIdentityId, serverHttpBaseUrl,
         accountId, machineId: 'controller', installationId: 'installation',
         sessionId: 'retained-github-source-session', happyHomeDir: home,
         pluginRuntimeRegistryLease: admittedRuntime.lease,
@@ -210,7 +211,7 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
         const cloudflareAccount = { service: { pluginId: cloudflare.manifest.id, localId: 'cloudflare' }, accountId: 'requester-cloudflare' };
         const source = { kind: 'plugin' as const, contribution: { pluginId: cloudflare.manifest.id, localId: 'workers' } };
         const request = DeploymentTargetLinkCreateIntentInputV1Schema.parse({
-          serverId: 'requester-github-home', environmentId: 'environment', expectedRevision: 1, requestKey: 'worker-git',
+          serverId: homeServerIdentityId, environmentId: 'environment', expectedRevision: 1, requestKey: 'worker-git',
           targetId: 'workers', targetKind: 'cloudflare-workers', role: 'runtime', machines: [], source,
           providerCreate: { credentialRef: cloudflareAccount, credentialPrincipal: { kind: 'account', accountId,
             purpose: { consumer: { pluginId: cloudflare.manifest.id, localId: 'workers-create' }, purpose: 'deploy.manage' },
@@ -226,7 +227,7 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
         const envelope = { v: 1 as const, requestId: 'worker-git-request', target: placement, input: request };
         const authorization = (actor: string) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: {
           accountId: actor, custodianAccountId: 'installed-custodian', authentication: { kind: 'account', tokenEpoch: 1 },
-          serverIdentityId: 'requester-github-home', machineId: 'controller', installationId: 'installation',
+          serverIdentityId: homeServerIdentityId, machineId: 'controller', installationId: 'installation',
           admittedMachineRole: 'manage', actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, requestId: envelope.requestId,
           target: placement, accountEncryptionMode: 'plain',
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),

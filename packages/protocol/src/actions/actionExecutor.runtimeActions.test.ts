@@ -43,6 +43,104 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (runtime-unification actions)', () => {
+  it.each(['computer.capture', 'computer.query', 'computer.input'] as const)(
+    'admits the mounted Voice host binding for %s while keeping unbound Voice operands narrow', async actionId => {
+      const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
+      const source = { machineId: 'machine', provider: 'cua', target, sourceId: 'source' };
+      const input = actionId === 'computer.input'
+        ? { ...source, captureId: 'capture', operation: { kind: 'click', x: 3, y: 4 } } : source;
+      const output = actionId === 'computer.query'
+        ? { status: 'queried', target, sourceId: 'source', accessibility: { status: 'partial', reason: 'accessibility_unavailable', nodes: [] } }
+        : actionId === 'computer.capture'
+          ? { status: 'captured', target, sourceId: 'source', captureId: 'capture',
+              geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+                originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+              frame: { mimeType: 'image/png', base64: 'cG5n' } }
+          : { status: 'dispatched', target, sourceId: 'source' };
+      const selection = { consentGranted: true, selectedTarget: target, sourceId: 'source', provider: 'cua',
+        approvalDisplay: { machineDisplayName: 'Workstation', requiresTargetSelection: false } };
+      const receiver = createActionExecutor(createDeps({ runtimeActionExecute: async () => selection }));
+      const executor = createActionExecutor(createDeps({
+        runtimeActionExecute: async args => {
+          if (args.actionId !== 'computer.target.get') return output;
+          if ('hostInternal' in args && args.hostInternal === true) return selection;
+          // A separate root reaches the receiving Machine's actual surface admission.
+          const result = await receiver.execute(args.actionId, args.input, args.context);
+          return result.ok ? result.result : result;
+        },
+      }));
+      const context = { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client' } as const;
+      expect(await executor.execute('computer.target.get', { machineId: source.machineId }, context))
+        .toMatchObject({ ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface' } });
+      expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await executor.execute(actionId, input, { ...context,
+        externalActionTarget: { kind: 'machine', machineId: source.machineId }, bypassApprovals: true }))
+        .toEqual({ ok: true, result: output });
+    });
+
+  it('dispatches Browser view open, focus, navigation and close through canonical CLI admission', async () => {
+    const view = { browserSessionId: 'browser-cli', viewId: 'view-cli' };
+    const effects: string[] = [];
+    // The Browser runtime is across the Machine transport; no admission logic is mocked.
+    const executor = createActionExecutor(createDeps({ runtimeActionExecute: async ({ actionId, input }) => {
+      effects.push(actionId);
+      return { v: 1, commandId: (input as { commandId: string }).commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] };
+    } }));
+    const rows = [
+      ['browser.view.open', { ...view, kind: 'openView', commandId: 'open-cli', platform: 'web',
+        target: { kind: 'externalUrl', targetId: 'page-cli', url: 'https://example.test/' }, engineOverride: 'userBrowser' }],
+      ['browser.view.focus', { ...view, kind: 'focusView', commandId: 'focus-cli' }],
+      ['browser.navigate', { ...view, kind: 'navigate', commandId: 'navigate-cli', url: 'https://example.test/next' }],
+      ['browser.view.close', { ...view, kind: 'closeView', commandId: 'close-cli' }],
+    ] as const;
+    for (const [actionId, input] of rows) {
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } });
+      expect(await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+        actionCaller: { kind: 'host' }, actionsSettings }), actionId)
+        .toEqual({ ok: true, result: { v: 1, commandId: input.commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] } });
+    }
+    expect(effects).toEqual(rows.map(([actionId]) => actionId));
+  });
+
+  it('schedules and cancels a wake only for the admitted calling conversation', async () => {
+    const wake = { wakeId: 'wake-1', scheduledAt: '2027-01-02T03:04:05.000Z', reason: 'Read the completed check' };
+    const hostSchedules = new Map<string, typeof wake>();
+    // The executing Session host is the custody boundary. Action parsing and admission stay real.
+    const executor = createActionExecutor(createDeps({
+      sessionWakeControl: async ({ actionId, sessionId, input }) => {
+        const key = `${sessionId}:${wake.wakeId}`;
+        if (actionId === 'session.wake.schedule') {
+          hostSchedules.set(key, wake);
+          return wake;
+        }
+        if (actionId === 'session.wake.cancel') {
+          const cancelled = 'wakeId' in input && input.wakeId === wake.wakeId && hostSchedules.delete(key);
+          return { cancelled };
+        }
+        return { wakes: hostSchedules.has(key) ? [wake] : [] };
+      },
+    }));
+    const agent = {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'calling-session',
+      actionCaller: { kind: 'session', sessionId: 'calling-session', starterDepth: 0, turnDepth: 0 },
+    } as const;
+    await expect(executor.execute('session.wake.schedule', { at: wake.scheduledAt, reason: wake.reason }, agent))
+      .resolves.toMatchObject({ ok: true, result: wake });
+    await expect(executor.execute('session.wake.schedule', {
+      at: wake.scheduledAt, reason: wake.reason, sessionId: 'different-session',
+    }, agent)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    await expect(executor.execute('session.wake.list', {}, agent))
+      .resolves.toMatchObject({ ok: true, result: { wakes: [wake] } });
+    await expect(executor.execute('session.wake.cancel', { wakeId: wake.wakeId }, agent))
+      .resolves.toMatchObject({ ok: true, result: { cancelled: true } });
+    await expect(executor.execute('session.wake.list', {}, agent))
+      .resolves.toMatchObject({ ok: true, result: { wakes: [] } });
+    await expect(executor.execute('session.wake.schedule', { inMinutes: 3 }, agent))
+      .resolves.toMatchObject({ ok: true, result: wake });
+    await expect(executor.execute('session.wake.list', {}, { ...agent, runtimeRunId: 'sibling-run' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+  });
+
   it('retains an exchange occurrence revision instead of preparing a fresh grant on replay', async () => {
     let currentRevision = 'session-message-row-revision:v1:0';
     const prepare = vi.fn(async () => currentRevision);
@@ -468,7 +566,7 @@ describe('createActionExecutor (runtime-unification actions)', () => {
     expect(executionRunStart).toHaveBeenCalledWith(
       'session-1',
       expect.objectContaining({ intent: 'task' }),
-      undefined,
+      { approvalProfileTeamOrGroupDerived: false },
     );
     expect(executionRunWait).toHaveBeenCalledWith(
       'session-1',

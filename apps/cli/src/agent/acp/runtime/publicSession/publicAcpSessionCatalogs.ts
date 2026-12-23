@@ -7,6 +7,7 @@ import type {
   AgentSessionModesSource,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectAgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { VENDOR_PERMISSION_MODE_CONFIG_CATEGORY } from '@happier-dev/agents';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { isDeepStrictEqual } from 'node:util';
@@ -59,12 +60,16 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
       models = models?.length === next.length && next.every((model, index) => model === models?.[index])
         ? models : Object.freeze(next);
     }
-    modelSnapshot = Object.freeze({
+    const currentModelId = state?.currentModelId ?? modelSnapshot.currentModelId;
+    const currentModelEvidence = state
+      ? state.currentModelEvidence ?? 'provider_observed'
+      : modelSnapshot.currentModelEvidence;
+    modelSnapshot = projectAgentSessionModelsSnapshot({
       observedAt: modelObservedAt,
       ...(params.catalogConfidence === undefined ? {} : { catalogConfidence: params.catalogConfidence }),
       models,
-      ...(state ? { currentModelId: state.currentModelId }
-        : modelSnapshot.currentModelId === undefined ? {} : { currentModelId: modelSnapshot.currentModelId }),
+      ...(currentModelId === undefined ? {} : { currentModelId }),
+      ...(currentModelEvidence === undefined ? {} : { currentModelEvidence }),
     });
     for (const subscriber of modelSubscribers) subscriber(modelSnapshot);
   };

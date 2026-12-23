@@ -4,8 +4,9 @@ import { HomeGovernanceErrorV1Schema, type HomeAccountDetailV1, type HomeRoleV1 
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
+import { presentAccountErasureWarning } from '@/components/settings/account/presentAccountErasureWarning';
 import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confirmForCapturedAccount';
-import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
+import { accountErasureReviewLead, reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
 import { teamDetailPath } from '@/components/settings/teams/teamsRoutes';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -21,6 +22,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Typography } from '@/constants/Typography';
 import { useHomeAccountDetail } from '@/hooks/home/useHomeAccountDetail';
 import { Modal } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -40,7 +42,8 @@ import {
     signOutHomeAccountEverywhere,
     type HomeGovernanceMutationOutcome,
 } from '@/sync/ops/home/homeGovernanceOperations';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { HomeActivityRow } from './HomeAdministrationActivityScreen';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -147,15 +150,16 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             if (!outcome) return null;
             if (outcome.kind === 'succeeded') {
                 announceAccessibilityMessage(`${pendingActionLabel(action)}. ${t('common.success')}`);
+                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure);
+                if (warning) await Modal.alertAsync(t('settingsAccount.deleteAccountDeletedTitle'), warning);
                 onChanged();
                 return outcome;
             }
             if (outcome.kind === 'incomplete') {
-                // Access is gone but cleanup is not finished. This is reported as
-                // a failure with a retry, never as a completed deletion.
+                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure);
                 await Modal.alertAsync(
                     t('homeGovernance.deleteIncompleteTitle'),
-                    t('homeGovernance.deleteIncompleteBody'),
+                    [t('homeGovernance.deleteIncompleteBody'), warning].filter(Boolean).join('\n\n'),
                 );
                 onChanged();
                 return outcome;
@@ -287,7 +291,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                     const resources = review.data.resources;
                     let reviewed: readonly ManagedResourceDispositionV1[] | null = null;
                     const current = await confirmForCapturedAccount({ captureDestructiveTarget: () => target }, async () => {
-                        reviewed = await reviewManagedResourceRemoval(resources);
+                        reviewed = await reviewManagedResourceRemoval(resources, undefined, { lead: accountErasureReviewLead() });
                         return reviewed !== null;
                     });
                     if (!current || !reviewed) return null;
@@ -331,6 +335,24 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 ]}
             />
             {props.banners}
+
+            <ItemGroup title={t('homeGovernance.accountSection')}>
+                <Item
+                    testID="home-account-id"
+                    title={t('settingsAccount.accountIdLabel')}
+                    detail={detail.accountId}
+                    detailStyle={Typography.mono()}
+                    copy={detail.accountId}
+                    showChevron={false}
+                />
+                <Item
+                    testID="home-account-created"
+                    title={t('homeGovernance.person.created')}
+                    detail={formatCalendarDate(detail.createdAt, getPreferredLanguage(), now)}
+                    mode="info"
+                    showChevron={false}
+                />
+            </ItemGroup>
 
             {actions.setRole.state === 'available' ? (
                 <ItemGroup title={t('homeGovernance.roleSheetTitle')}>
@@ -568,7 +590,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             </ItemGroup>
 
             {accessActions.length === 0 ? null : accessActionsAllBlocked ? (
-                <ItemGroup title={t('homeGovernance.accountSection')}>
+                <ItemGroup>
                     <Item
                         testID="home-account-access-unavailable"
                         title={t('homeGovernance.person.disableOrDelete')}
@@ -585,12 +607,14 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                     <SectionButtonRow
                         footnote={accessActions.map(unavailableReason)
                             .find((reason): reason is string => reason !== undefined)
-                            ?? (billing ? t('homeGovernance.billing.person.dangerFootnote') : t('homeGovernance.person.dangerFootnote'))}
+                            // The Home doesn't say why an Account is retired: by a deletion, which it finishes itself, or by a replacement.
+                            ?? (detail.status === 'disabled' ? t('homeGovernance.person.retiredFootnote')
+                                : billing ? t('homeGovernance.billing.person.dangerFootnote') : t('homeGovernance.person.dangerFootnote'))}
                         trailing={actions.delete.state === 'available' ? (
                             <RoundButton
                                 testID="home-account-delete"
                                 size="small"
-                                display="destructive"
+                                display={detail.status === 'disabled' ? 'secondary' : 'destructive'}
                                 title={deleteTitle}
                                 titleNumberOfLines="complete"
                                 disabled={busy}
@@ -680,7 +704,7 @@ const PersonLookup = React.memo(function PersonLookup(props: Readonly<{
             return withHeader(
                 <ItemGroup>
                     <SurfaceStateCard testID="home-account-unavailable" kind="unavailable" size="line"
-                        title={t('homeGovernance.errorAccountNotFound')} reason={t('homeGovernance.accountUnavailableBody')} />
+                        title={t('homeGovernance.errorAccountNotFound')} />
                 </ItemGroup>,
             );
         }

@@ -4,12 +4,10 @@ import { type HomeIrohModeV1, type HomeReachabilityV1 } from '@happier-dev/proto
 import { getRelayAccessProviderDescriptor } from "@happier-dev/cli-common/relayAccess";
 
 import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
-import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
 import {
     HomeSettingsMutationAbortError,
     REACHABILITY_ROUTED_SETTING_KEYS,
-    readHomeSettingsInTx,
     setHomeSettingsInTx,
 } from "@/app/home/settings/homeSettings";
 import type { InferredPublicServerAccess } from "@/app/integrations/publicUrl/publicServerUrlInference";
@@ -84,13 +82,14 @@ export function projectHomeReachability(params: Readonly<{
     access: InferredPublicServerAccess | null;
     iroh: HomeIrohEndpointState;
     irohAvailable: boolean;
+    appliedMode?: HomeIrohModeV1;
 }>): HomeReachabilityV1 {
     return {
         ...projectHomeIngressReachability(params),
         webApp: projectWebApp(params.env),
         iroh: {
             availability: params.irohAvailable ? "available" : "not_available",
-            mode: readServerConfig(params.env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === "disabled" ? "disabled" : "enabled",
+            mode: params.appliedMode ?? (readServerConfig(params.env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === "disabled" ? "disabled" : "enabled"),
             modeFixed: readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment",
             state: projectIrohState(params.iroh),
             endpointId: params.iroh.snapshot?.endpoint.endpointId ?? null,
@@ -112,7 +111,7 @@ export async function readHomeReachability(params: Readonly<{
 }
 
 export type HomeIrohModeSetResult =
-    | Readonly<{ status: "applied" }>
+    | Readonly<{ status: "applied"; mode: HomeIrohModeV1; endpoint: HomeIrohEndpointState }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "not_available" }>
     | Readonly<{ status: "needs_public_address" }>
@@ -136,27 +135,26 @@ function hasHttpsPublicAddress(env: ServerConfigEnv): boolean {
 export async function setHomeIrohMode(params: Readonly<{
     actorAccountId: string;
     mode: HomeIrohModeV1;
+    settingsRevision: number;
     /** The live configuration overlay of the request. */
     env: ServerConfigEnv;
 }>): Promise<HomeIrohModeSetResult> {
     const composition = readHomeIrohComposition();
     const written = await inTx(async (tx) => {
-        const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        const refuse = (reason: "not_available" | "needs_public_address") => ({ status: "preparation_refused" as const, reason });
+        // The settings owner admits and authorizes the actor once, then runs this preparation.
+        const result = await setHomeSettingsInTx<ReturnType<typeof refuse>>(tx, {
             actorAccountId: params.actorAccountId,
-            request: { operation: "manage_home_settings" },
-        });
-        if (authorization.status === "rejected") return { status: "forbidden" } as const;
-        if (!composition || readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment") {
-            return { status: "not_available" } as const;
-        }
-        if (params.mode === "disabled" && !hasHttpsPublicAddress(params.env)) return { status: "needs_public_address" } as const;
-        const current = await readHomeSettingsInTx(tx);
-        const result = await setHomeSettingsInTx(tx, {
-            actorAccountId: params.actorAccountId,
-            write: { expectedRevision: current.revision, values: { [IROH_MODE_KEY]: params.mode } },
+            write: () => {
+                if (!composition || readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment") return refuse("not_available");
+                if (params.mode === "disabled" && !hasHttpsPublicAddress(params.env)) return refuse("needs_public_address");
+                return { expectedRevision: params.settingsRevision, values: { [IROH_MODE_KEY]: params.mode } };
+            },
             routedKeys: REACHABILITY_ROUTED_SETTING_KEYS,
         });
         switch (result.status) {
+            case "preparation_refused":
+                return { status: result.reason } as const;
             case "applied":
                 return { status: "applied" } as const;
             case "forbidden":
@@ -167,6 +165,8 @@ export async function setHomeIrohMode(params: Readonly<{
                 // The mode is a registry enum validated by the input schema; an invalid write here
                 // means the registry entry changed underneath this owner.
                 throw new Error(`Home Iroh mode write refused: ${result.reason}`);
+            case "mtls_mapping_review":
+                throw new Error("Home Iroh mode write included a certificate identity rule");
             case "invalid_input":
                 // This owner never asks for a discard.
                 throw new Error("Home Iroh mode write refused: invalid_input");
@@ -175,7 +175,8 @@ export async function setHomeIrohMode(params: Readonly<{
         if (error instanceof HomeSettingsMutationAbortError) return { status: error.status };
         throw error;
     });
-    if (written.status !== "applied" || !composition) return written;
+    if (written.status !== "applied") return written;
+    if (!composition) return { status: "not_available" };
 
     const state = params.mode === "disabled" ? await retireHomeIrohEndpoint() : await resumeHomeIrohEndpoint();
     log({ module: "iroh", status: state.status, reason: state.failureReason ?? undefined }, `Home direct connections turned ${params.mode === "disabled" ? "off" : "on"} by the owner`);
@@ -184,5 +185,5 @@ export async function setHomeIrohMode(params: Readonly<{
         continuityStore: composition.continuityStore,
         visibility: "authenticated",
     });
-    return written;
+    return { status: "applied", mode: params.mode, endpoint: state };
 }

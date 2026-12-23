@@ -2,6 +2,11 @@ import type { StoreApi } from 'zustand/vanilla';
 import type { ImageMarksDocumentV1, ImageMarksOperationV1, ImageMarkV1, ImageMarkColorV1, ImageMarkSizeV1, ImagePointV1, ImageRectV1 } from '@happier-dev/protocol';
 
 export type ImageAnnotationSource = Readonly<{ uri: string; width: number; height: number; scale: number }>;
+export type AnnotatorCanvasProps = Readonly<{
+  annotator: ImageAnnotator;
+  /** Additional marks in the same picture space, outside selection and undo. */
+  guidance?: ImageMarksDocumentV1;
+}>;
 export type AnnotationChangeCause = 'edit' | 'undo' | 'redo';
 /** Localized by the host; no copy or screen-reader side effect belongs in the document owner. */
 export type AnnotationAnnouncement = Readonly<{ kind: 'selection' | 'undo' | 'redo'; mark?: Readonly<{

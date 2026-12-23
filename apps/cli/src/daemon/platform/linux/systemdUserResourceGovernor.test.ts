@@ -149,9 +149,26 @@ printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/
       await rm(version);
       await expect(prepare()).resolves.toBeNull();
 
-      // No socket means no manager to remember.
-      await rm(socket);
-      await expect(prepare()).resolves.toBeNull();
+      // Copied launch environments (e.g. plugin exec linuxUserSessionEnvironment) with identical
+      // user-manager coordinates must reuse the cached live manager instead of spawning systemctl again.
+      const third = await bindManager();
+      await writeFile(version, '255\n');
+      await rm(queries, { force: true });
+      await expect(prepareSystemdUserScopeLaunch({ environment: { ...process.env } })).resolves.toMatchObject({ supportsScopeOomPolicy: true });
+      expect(await readFile(queries, 'utf8')).toBe('x');
+      await rm(queries, { force: true });
+      for (const scope of await Promise.all(Array.from({ length: 6 }, () => prepareSystemdUserScopeLaunch({ environment: { ...process.env } })))) {
+        expect(scope).toMatchObject({ kind: 'systemd', supportsScopeOomPolicy: true });
+      }
+      await expect(readFile(queries, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      third.kill('SIGKILL');
+      await new Promise(exited => third.once('exit', exited));
+
+      // No socket and no D-Bus session address means no reachable user manager; skip spawning systemctl.
+      await rm(socket, { force: true });
+      await rm(queries, { force: true });
+      await expect(prepareSystemdUserScopeLaunch({ environment: { PATH: directory, XDG_RUNTIME_DIR: directory } })).resolves.toBeNull();
+      await expect(readFile(queries, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       for (const manager of managers) manager.kill('SIGKILL');
       vi.unstubAllEnvs();
@@ -213,7 +230,7 @@ printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/
     expect(shouldUseSystemdUserSessionResourceGovernor({ platform, startupSource })).toBe(expected);
   });
 
-  it('wraps an admitted agent session in the lower-weight jobs slice without imposing a cap', () => {
+  it('wraps a finite job in the lower-weight jobs slice without imposing a per-scope cap', () => {
     const spec = buildSystemdUserScopedLaunchSpec({
       supportsScopeOomPolicy: true,
       unit: 'happier-session-0123456789ab.session-123-nonce.scope',

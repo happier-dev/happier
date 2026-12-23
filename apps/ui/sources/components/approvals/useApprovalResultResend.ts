@@ -1,0 +1,75 @@
+import * as React from 'react';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
+import { useServerScopedMachineRecords } from '@/sync/store/hooks';
+import { t } from '@/text';
+import { alertApprovalFailure, type useApprovalDecisionHandler } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
+
+function readRecordedDecision(request: ApprovalRequest): 'approve' | 'reject' | 'cancel' {
+  if (request.status === 'canceled' || request.v === 2 && request.execution?.ok === false
+    && request.execution.errorCode === 'approval_canceled') return 'cancel';
+  return request.status === 'rejected' ? 'reject' : 'approve';
+}
+
+/**
+ * The asking computer, when this answer can only travel to it. A signed request's answer goes through its Session
+ * instead, which may run on another computer by now.
+ */
+function readOnlyDestinationMachineId(request: ApprovalRequest | null): string | undefined {
+  const origin = request?.v === 2 ? request.executionOriginV1 : undefined;
+  return origin?.externalActionExecutionAuthorization ? undefined : origin?.requesterSessionMachineId;
+}
+
+/**
+ * Sends a finished request's recorded answer to the asking Session once more, for the page and the card. It repeats
+ * the recorded decision through the ordinary decision Action, whose owner decides who may and never runs the Action again.
+ */
+export function useApprovalResultResend(params: Readonly<{
+  artifactId: string;
+  request: ApprovalRequest | null;
+  /** The Home that holds the request and lists its computers. */
+  serverId: string | null | undefined;
+  /** The newest receipt this view knows; the stored record may still be catching up. */
+  delivery: SessionInputAdmissionResultV1 | undefined;
+  /** The viewer may decide this request here. */
+  allowed: boolean;
+  decide: ReturnType<typeof useApprovalDecisionHandler>;
+}>): Readonly<{
+  delivery: SessionInputAdmissionResultV1 | undefined; resent: boolean; sending: boolean; sendAgain: (() => void) | null;
+  /** Why no later send can arrive: the asking computer was removed or replaced. Offline and unknown ones stay sendable. */
+  computerGone: string | null;
+}> {
+  const { artifactId, request, serverId, decide } = params;
+  const [sending, setSending] = React.useState(false);
+  const [receipt, setReceipt] = React.useState<Readonly<{ artifactId: string; delivery: SessionInputAdmissionResultV1 }> | null>(null);
+  const inFlight = React.useRef(false);
+  const resent = receipt?.artifactId === artifactId ? receipt.delivery : undefined;
+  const delivery = resent ?? params.delivery;
+  const undelivered = canSendApprovalResultAgainV1(delivery);
+  const machineId = undelivered ? readOnlyDestinationMachineId(request) : undefined;
+  const [machine] = useServerScopedMachineRecords(React.useMemo(
+    () => machineId ? [{ serverId, machineId }] : [], [machineId, serverId]));
+  const computerGone = !machine ? null : isMachineReplaced(machine) ? t('machine.replacedMachine')
+    : isMachineRevoked(machine) ? t('machine.removedMachine') : null;
+  const send = React.useCallback(async () => {
+    if (!request || inFlight.current) return;
+    inFlight.current = true;
+    setSending(true);
+    try {
+      await decide(readRecordedDecision(request), {
+        onExecution: (_execution, next) => { if (next) setReceipt({ artifactId, delivery: next }); },
+      });
+    } catch (error) {
+      alertApprovalFailure(error);
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
+  }, [artifactId, decide, request]);
+  return { delivery, resent: resent !== undefined, sending, computerGone,
+    sendAgain: request && params.allowed && undelivered && !computerGone ? () => { void send(); } : null };
+}

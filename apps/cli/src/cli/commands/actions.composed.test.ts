@@ -102,7 +102,7 @@ it('reads the CLI client’s saved Homes through actions invoke', async () => {
   });
 });
 
-it('answers each target in a Session continuation batch through the CLI Action port', async () => {
+it('answers each target in a Session continuation batch through the CLI Action executor', async () => {
   const sessionId = 'c111111111111111111111111';
   const baseUrl = 'https://continuation-home.example';
   const credentials: StoredCredentials = { token: 'continuation-fixture', encryption: null };
@@ -118,18 +118,16 @@ it('answers each target in a Session continuation batch through the CLI Action p
   });
   const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId,
     mode: 'plain', ctx: null, serverId: 'continuation-home', serverHttpBaseUrl: baseUrl });
-  const { sessionContinuationInspect } = deps;
-  if (!sessionContinuationInspect) throw new Error('Missing continuation inspection port');
-
+  const executor = createActionExecutor(deps);
   const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-  const result = await runWithServerHttpBaseUrl(baseUrl, () => sessionContinuationInspect({
-    input: { sessionId, selections: [{ v: 1, agentId: 'claude' }, { v: 1, agentId: 'codex' }] },
-    context: { surface: 'cli' },
-  }));
-  expect(result).toEqual({ status: 'batch', inspections: Array.from({ length: 2 }, () => ({
+  const result = await runWithServerHttpBaseUrl(baseUrl, () => executor.execute('session.continuation.inspect',
+    { sessionId, selections: [{ v: 1, agentId: 'claude' }, { v: 1, agentId: 'codex' }] },
+    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'continuation-home' },
+  ));
+  expect(result).toMatchObject({ ok: true, result: { status: 'batch', inspections: Array.from({ length: 2 }, () => ({
     status: 'answered',
     inspection: { type: 'unavailable', reason: 'unsupported_session' },
-  })) });
+  })) } });
   expect(get.mock.calls.filter(([url]) => url === sessionUrl)).toHaveLength(1);
 });
 
@@ -628,6 +626,50 @@ describe('actions root command', () => {
     });
     expect(approvalTerminal.promptInput).toHaveBeenCalledTimes(yes ? 0 : 1);
     expect(native).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { mode: 'native', code: 'invalid_materialization', guidance: /review.*checkout/i },
+    { mode: 'native', code: 'source_selection_changed', guidance: /review.*source/i },
+    { mode: 'generic', code: 'invalid_materialization', guidance: /review.*checkout/i },
+    { mode: 'generic-wait', code: 'source_selection_changed', guidance: /review.*source/i },
+  ])('prints actionable Projects Open refusal $code in $mode', async ({ mode, code, guidance }) => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, ...args) => {
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    await seedTestServerProfile({ id: 'open-home', homeId: 'srv_open_home', serverUrl: 'https://open-home.example' });
+    const projectOpen = vi.fn(async () => ({ kind: 'refused' as const, code, effectAttempted: false }));
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({
+        v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'projects.open': Object.keys(ActionSurfaceSchema.shape) },
+      }),
+      projectsOpen: projectOpen,
+    });
+    const args = ['--server-id', 'open-home', '--input-json', JSON.stringify({
+      serverId: 'srv_open_home', machineId: 'machine', source: { kind: 'folder', path: '/repo' },
+      materialization: { kind: 'attach' },
+    })];
+    const deps = {
+      readCredentialsForServerIdFn: async () => credentials('stored_session'),
+      createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('No Session'); } }),
+    };
+    if (mode === 'native') {
+      const [command] = compileActionCliCommands([{ spec: getActionSpec('projects.open'),
+        binding: { path: ['projects', 'open'], visibility: 'canonical' } }]);
+      if (!command) throw new Error('Missing native Projects Open command');
+      await runCompiledActionCliCommand({ command, argv: ['projects', 'open', ...args], deps });
+    } else {
+      await handleActionsCommand(['invoke', 'projects.open', ...args, ...(mode === 'generic-wait' ? ['--wait'] : [])], deps);
+    }
+    expect(projectOpen).toHaveBeenCalledOnce();
+    expect(stderr.mock.calls.flat().join(' ')).toMatch(guidance);
+    expect(stderr.mock.calls.flat().join(' ')).toContain('No effect attempted');
+    expect(process.exitCode).toBe(1);
   });
 
   it('wait preserves a settled result from an Action that declares an operation', async () => {

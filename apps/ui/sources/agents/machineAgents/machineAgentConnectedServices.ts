@@ -1,3 +1,4 @@
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -32,7 +33,10 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
     presentIdentity?: ConnectedAccountIdentityPresenter;
     groupOptionsByServiceId?: Readonly<Record<string, readonly ConnectedServicesAccountGroupOption[]>>;
 }>): Readonly<Record<string, readonly MachineAgentConnectedService[]>> {
-    const declarations = params.agents.flatMap((agent) => agent.connectedAccounts ?? []);
+    const agents = params.agents.map(agent => ({ ...agent,
+        connectedAccounts: selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts ?? [], 'local'),
+    }));
+    const declarations = agents.flatMap(agent => agent.connectedAccounts);
     const qualifiedOptions: Readonly<Record<string, readonly ConnectedServicesProfileOption[]>> = params.accountTransport === 'advertised-v4'
         ? buildQualifiedConnectedAccountProfileOptionsByServiceId({
             accounts: params.profile.connectedAccountsV4,
@@ -70,7 +74,7 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
             return map;
         })();
 
-    return Object.fromEntries(params.agents.map((agent) => [agent.agentId, (agent.connectedAccounts ?? []).map((declaration) => {
+    return Object.fromEntries(agents.map((agent) => [agent.agentId, agent.connectedAccounts.map((declaration) => {
         const serviceId = buildQualifiedPluginContributionKey(declaration.service);
         const entry = entriesByServiceKey.get(serviceId);
         const projectedTitle = entry?.projectedTitle ?? entry?.projectedDescriptor?.title;

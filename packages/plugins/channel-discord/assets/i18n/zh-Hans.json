@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "选择要验证的 Discord 机器人已连接账户。",
   "channels.discord.setup.submit": "验证机器人",
   "channels.discord.setup.credential": "Discord 机器人账户",
-  "channels.discord.setup.credential.description": "选择现有的 Discord 机器人已连接账户；无需在此输入机器人令牌。"
+  "channels.discord.setup.credential.description": "选择现有的 Discord 机器人已连接账户；无需在此输入机器人令牌。",
+  "plugins.channel.discord.actions.notifications.setup": "选择 Discord 通知目标",
+  "plugins.channel.discord.actions.discord.prepare-bot": "设置 Discord 通道",
+  "plugins.channel.discord.actions.discord.inspect-connection": "测试 Discord 连接",
+  "plugins.channel.discord.actions.discord.choose-channel": "查找 Discord 目标",
+  "plugins.channel.discord.actions.discord.resolve-user": "查找 Discord 成员"
 }

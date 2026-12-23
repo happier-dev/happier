@@ -1,5 +1,6 @@
 import { authChallenge, authChallengeProofV3 } from './challenge';
-import { createAuthenticationFailure, createHomeIdentityMismatchFailure } from './authenticationFailure';
+import { createAuthenticationFailure, createHomeIdentityMismatchFailure, createKeySignInUnavailableFailure } from './authenticationFailure';
+import { discoverAccountProofSuite } from './discoverAccountProofSuite';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 import { encodeBase64 } from '@/encryption/base64';
 import { deriveContentPublicKey } from '@/sync/encryption/encryption';
@@ -10,6 +11,7 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { canonicalizeKeyChallengeV2AudienceOrigin, KeyChallengeV2IssueResponseSchema, type KeyChallengeAuthRequest, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
@@ -17,6 +19,7 @@ import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/aut
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 
 type AuthRequest = (
@@ -157,7 +160,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             ['features', 'auth', 'login', 'keyChallenge', 'enabled'],
         );
         if (keyChallengeEnabledRaw === false) {
-            throw new Error('Authentication failed: key-challenge login is disabled on this server.');
+            throw createKeySignInUnavailableFailure('Authentication failed: key-challenge login is disabled on this server.');
         }
     }
 
@@ -168,12 +171,15 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         || params.credentialTarget === 'account_directory'
         || params.proofSuite === 'ml-dsa-65';
     if (requireKeyChallengeV2 && !supportsKeyChallengeV2) {
-        throw new Error('Authentication failed: key-challenge v2 is required for Account-bound login.');
+        const message = 'Authentication failed: key-challenge v2 is required for Account-bound login.';
+        // A Home that is still starting has no identity yet and can offer this a moment later.
+        if (!readyServerFeaturesSnapshot || !readObservedServerIdentityId(readyServerFeaturesSnapshot)) throw new Error(message);
+        throw createKeySignInUnavailableFailure(message);
     }
 
-    const prepareBody = async (proofSuite: KeyChallengeProofSuite, reuseIssuedChallenge = true): Promise<KeyChallengeAuthRequest> => {
+    const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeAuthRequest> => {
         if (supportsKeyChallengeV2 && readyServerFeaturesSnapshot) {
-            let issuedChallenge = reuseIssuedChallenge ? params.issuedChallenge : undefined;
+            let issuedChallenge = params.issuedChallenge;
             if (!issuedChallenge) {
                 const issueResponse = await params.request(authPaths.challenge, {
                     method: 'POST',
@@ -273,16 +279,18 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
     }, { includeAuth: false });
-    let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
-    let response = await redeem(await prepareBody(suite));
-    if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
-        const failure: unknown = await response.json().catch(() => null);
-        if (!(typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature')) {
-            throw createAuthenticationFailure(response.status, failure, params.credentialTarget);
-        }
-        suite = 'ed25519';
-        response = await redeem(await prepareBody(suite, false));
-    }
+    const redeemProof = async (proofSuite: KeyChallengeProofSuite) => await redeem(await prepareBody(proofSuite));
+    const isProofRefusal = async (answer: Response): Promise<boolean> => {
+        if (answer.status !== 401) return false;
+        const failure: unknown = await answer.json().catch(() => null);
+        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') return true;
+        // The body is read; name its cause here.
+        throw createAuthenticationFailure(answer.status, failure, params.credentialTarget);
+    };
+    const requestedSuite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
+    const { result: response, suite } = supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge
+        ? await discoverAccountProofSuite({ redeem: redeemProof, isProofRefusal, knownAccountKey: params.expectedAccountId !== undefined })
+        : { result: await redeemProof(requestedSuite), suite: requestedSuite };
     if (!response.ok) {
         await throwAuthenticationFailure(response, params.credentialTarget);
     }
@@ -309,6 +317,7 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     addressAnchorUrl?: string;
     /** Semantic browser/native carrier for this exact Home request. */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     signal?: AbortSignal;
     /** Captured flow lifetime; checked before each authentication request and result. */
     isCurrent?: () => boolean;
@@ -391,13 +400,16 @@ export async function authGetTokenAtEndpoint(
         endpointUrl: params.endpointUrl,
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         serverId: targetServerId,
         credentials: null,
         signal: params.signal,
     });
     const request: AuthRequest = async (path, init, options) => {
         assertCurrent();
-        const response = await endpointRequest(path, init, options);
+        const response = params.certificateEndpoint
+            ? await endpointRequest(path, init, options, bufferResponse)
+            : await endpointRequest(path, init, options);
         assertCurrent();
         return response;
     };
@@ -413,6 +425,7 @@ export async function authGetTokenAtEndpoint(
         endpointUrl: params.endpointUrl,
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         serverId: targetServerId,
         signal: params.signal,
         force: true,

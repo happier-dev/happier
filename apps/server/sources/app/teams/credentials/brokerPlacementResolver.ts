@@ -7,8 +7,8 @@ import type { Tx } from "@/storage/inTx";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import {
-    getMachinePoolCandidateSnapshot,
     getMachinePoolCandidateSnapshotInTx,
+    readOwnedMachinePoolPresenceTargets,
     type MachinePoolCandidateSnapshot,
 } from "@/app/machines/pools/machinePoolService";
 import { selectMachinePoolCandidate } from "@happier-dev/protocol/machines/pools";
@@ -74,12 +74,9 @@ export async function readTeamCredentialBrokerPresenceDemand(input: Readonly<{
     if (!read.ok || read.placement === null) return [];
     if (input.pinnedMachineId) return [input.pinnedMachineId];
     if (read.placement.kind === 'machine') return [read.placement.machineId];
-    const poolId = read.placement.poolId;
-    const snapshot = await getMachinePoolCandidateSnapshot({
-        accountId: input.resource.custodianAccountId, poolId,
-        presence: { state: 'unavailable' },
+    return await readOwnedMachinePoolPresenceTargets({
+        accountId: input.resource.custodianAccountId, poolId: read.placement.poolId,
     });
-    return snapshot.ok ? snapshot.value.members.filter(member => member.enabled).map(member => member.machineId) : [];
 }
 
 /** Opaque original resource location; revisions, policy and Pool membership are not identity. */

@@ -1,5 +1,6 @@
 import { vi, type Mock } from 'vitest';
 import { EventEmitter } from 'node:events';
+import type { ManagerOptions } from 'socket.io-client';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SessionRuntimeActivityProjectionSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -23,8 +24,9 @@ import {
 type SocketEventHandler = (...args: unknown[]) => void;
 type SocketAnyEventHandler = (event: string, ...args: unknown[]) => void;
 
-/** Socket.IO Manager boundary: its public timeout setter is chainable and accepts false. */
+/** Socket.IO Manager boundary for connection options and timeout. */
 class SocketIoManagerStub extends EventEmitter {
+    readonly opts: Partial<ManagerOptions> = {};
     private connectionTimeoutMs: number | false = 20_000;
 
     timeout(): number | false;
@@ -474,4 +476,27 @@ export function bindApiSessionSocketSequenceMock(
     }
 
     mockIo.mockImplementation(() => fallbackSocket);
+}
+
+/**
+ * A receiver behind the socket: opens each sealed call and binds its reply to that call, through the real codec.
+ * A Plain Account has no key, so its calls and replies travel as they are.
+ */
+export function createSealedRpcSocketStub(
+    encryptionKey: Uint8Array | null,
+    respond: (call: Readonly<{ method: string; params: unknown }>) => unknown,
+): ApiSessionSocketStub {
+    return createApiSessionSocketStub({
+        emitWithAck: async (event, payload) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return resolveApiSessionSocketDefaultAck(event, payload);
+            const request = payload as { method: string; params: unknown };
+            const { socketRpcCodec } = await import('@happier-dev/sync-client');
+            const { resolveSessionRpcContent } = await import('@/session/transport/rpc/sessionRpc');
+            const content = resolveSessionRpcContent(encryptionKey === null
+                ? { mode: 'plain' } : { ctx: { encryptionKey, encryptionVariant: 'dataKey' } });
+            const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+            const result = await respond({ method: request.method, params });
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, callId) };
+        },
+    });
 }

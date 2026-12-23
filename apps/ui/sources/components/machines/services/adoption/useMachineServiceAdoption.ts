@@ -75,9 +75,12 @@ export function useMachineServiceAdoption(input: Readonly<{
 
   const invoke = React.useCallback(async (actionInput: MachineServiceAdoptInputV1,
     onApproval: (approval: ActionApprovalContinuation) => void): Promise<ActionExecuteResult | null> =>
-    await run('machines.services.adopt', actionInput, (signal, bound) => execute('machines.services.adopt', actionInput, {
-      surface: 'ui', serverId, expectedAccountId: bound.scope.accountId, signal,
-    }), onApproval), [execute, run, serverId]);
+    // Apply is the Action's designed direct confirmation (`uiConfirmation: 'direct'`): the person's press travels with
+    // it, because the receiving Machine has no presenter and refuses an unconfirmed apply. Review is a read.
+    await run('machines.services.adopt', actionInput, (signal, bound) =>
+      (actionInput.mode === 'apply' ? execute.confirmed : execute)('machines.services.adopt', actionInput, {
+        surface: 'ui', serverId, expectedAccountId: bound.scope.accountId, signal,
+      }), onApproval), [execute, run, serverId]);
 
   const review = React.useCallback(async (profiles: readonly string[]) => {
     if (inFlight() || generation === null) return;

@@ -84,7 +84,7 @@ import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/role
 import { createHostTerminalTranscriptFollowService } from '@/agent/runtime/session/terminal/transcriptFollow';
 import { HostTerminalTranscriptFollowAdmissionError } from '@/agent/runtime/session/terminal/contract';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
-import { shareSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { logger } from '@/ui/logger';
 import type { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
@@ -136,6 +136,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
         sessionId: string;
         signal: AbortSignal;
     }>) => Promise<void>;
+    prepareNativeProviderBindingReplacement?: import('./types').RunnerAgentSessionRuntimeSource['prepareProviderBindingReplacement'];
     prepareNativeManagedProviderBinding?: NonNullable<
         import('./types').RunnerAgentSessionRuntimeSource[
             'prepareManagedProviderBinding'
@@ -329,6 +330,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 params.managedServicesCustodyPort,
                             resolveProviderCliAttachManagedServiceAccess:
                                 params.resolveProviderCliAttachManagedServiceAccess,
+                            prepareProviderBindingReplacement: params.prepareNativeProviderBindingReplacement,
                             ...(params.prepareNativeManagedProviderBinding
                                 ? {
                                     prepareManagedProviderBinding:
@@ -590,9 +592,10 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                     isCurrent: async () => input.isOccurrenceCurrent() && await captured.isCurrent() });
                                 projectInvocations.add(invocation);
                                 try { return await baseCreateRunInvocationServices({ ...workflowInput,
-                                    ...(captured.ingress ? { approvalContext: buildActionExecutorContextForRpc({
-                                        ...captured.ingress, signal: input.signal,
-                                    }) } : {}),
+                                    ...(captured.ingress ? { approvalContext: {
+                                        ...buildActionExecutorContextForRpc({ ...captured.ingress, signal: input.signal }),
+                                        ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
+                                    } } : {}),
                                     ...(nativeOperation ? { nativeOperation } : {}), prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch }); }
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
@@ -794,9 +797,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                     if (!session?.observeSourceTranscript) throw new Error('external_session_terminal_source_observation_unavailable');
                                                     await session.observeSourceTranscript(input);
                                                 },
-                                                projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
+                                                projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
                                                     session: runTranscriptSession, provider: nativeIdentity.agentId, event,
-                                                    ...(sourceReplayLocalId === undefined ? {} : { sourceReplayLocalId }),
+                                                    ...source,
                                                     ...(admission ? { admission } : {}),
                                                 }),
                                             }),
@@ -1110,10 +1113,12 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 resolveAccountSettingsSnapshot: options.resolveAccountSettingsSnapshot,
                                 agent: params.agent,
                                 sourceEnvironment: options.isolation?.env ?? {},
+                                unsetEnvironmentKeys: options.isolation?.unsetEnvKeys,
                                 ...(options.connectedServiceRuntimeAuthRefresh ? { refreshRuntimeAuthViaDaemon: options.connectedServiceRuntimeAuthRefresh } : {}),
                                 permissionMode: options.permissionMode,
                                 workspaceWrites: options.workspaceWrites,
                                 start: options.start ?? {},
+                                ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
                                 ...(options.getPermissionRequestStore
                                     ? { getPermissionRequestStore: options.getPermissionRequestStore }
                                     : {}),

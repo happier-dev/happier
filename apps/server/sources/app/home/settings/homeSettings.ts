@@ -1,34 +1,41 @@
 import * as privacyKit from "privacy-kit";
-import type { HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
-import { isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_CERTIFICATE_SETTING_KEYS, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
-import { type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
+import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
+import {
+    MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx,
+} from "@/app/auth/providers/accountIdentityLifecycle";
+import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
+import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
+import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
-import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
+import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
-import { projectHomeGovernancePolicyRow, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
+import { projectHomeGovernancePolicyRow, readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { encryptString } from "@/modules/encrypt";
+import { SERVER_SAMPLE_MASTER_SECRET_CODE, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
 import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, readHomeConfigFlag, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
-import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv } from "./startupHomeEnv";
+import { buildStartupHomeEnv, readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv } from "./startupHomeEnv";
 import {
     HOME_SETTINGS_ID,
     RETENTION_POLICY_CONTRACT_VERSION_KEY,
@@ -137,9 +144,13 @@ export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env
     });
 }
 
-async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promise<HomeConfigSnapshot> {
+export async function readHomeConfigSnapshotInTx(
+    tx: Tx,
+    base: ServerConfigEnv = process.env,
+    admittedPolicy?: HomeGovernancePolicyRecord,
+): Promise<HomeConfigSnapshot> {
     const effectiveBase = base === process.env ? (readRuntimeHomeBaseEnv() ?? base) : base;
-    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
+    if (!admittedPolicy && resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
         // Neither singleton is required to exist. Seed the join so an empty Home
         // still yields its defaults, with settings and governance from one read.
         // One statement is one snapshot; a composing transaction keeps its own mode and budget.
@@ -180,22 +191,19 @@ async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promis
             homeGovernancePolicy,
         };
     }
-    const [record, policyRow] = await Promise.all([
-        readHomeSettingsInTx(tx),
-        tx.homeGovernancePolicy.findUnique({
-            where: { id: HOME_SETTINGS_ID },
-            select: {
-                revision: true,
-                teamCreationPolicy: true,
-                teamsVisibleToMembers: true,
-                authenticationPolicy: true,
-                teamProviderPolicy: true,
-                identityNetworkPolicy: true,
-                sessionDefaults: true,
-            },
-        }),
-    ]);
-    const homeGovernancePolicy = projectHomeGovernancePolicyRow(policyRow);
+    const record = await readHomeSettingsInTx(tx);
+    const homeGovernancePolicy = admittedPolicy ?? projectHomeGovernancePolicyRow(await tx.homeGovernancePolicy.findUnique({
+        where: { id: HOME_SETTINGS_ID },
+        select: {
+            revision: true,
+            teamCreationPolicy: true,
+            teamsVisibleToMembers: true,
+            authenticationPolicy: true,
+            teamProviderPolicy: true,
+            identityNetworkPolicy: true,
+            sessionDefaults: true,
+        },
+    }));
     return {
         base: effectiveBase,
         record,
@@ -235,17 +243,27 @@ export async function readHomeConfigEnv(base: ServerConfigEnv = process.env): Pr
  * connection, so code already in a transaction must not read through `db`).
  */
 export async function readHomeConfigEnvInTx(tx: Tx, base: ServerConfigEnv = process.env): Promise<ServerConfigEnv> {
+    return (await readHomeConfigEnvAndPolicyInTx(tx, base)).env;
+}
+
+export async function readHomeConfigEnvAndPolicyInTx(
+    tx: Tx,
+    base: ServerConfigEnv = process.env,
+    admittedPolicy?: HomeGovernancePolicyRecord,
+): Promise<Readonly<{ env: ServerConfigEnv; homeGovernancePolicy: HomeGovernancePolicyRecord }>> {
     const signInPolicyGeneration = readSignInPolicyGeneration();
-    const snapshot = await readHomeConfigSnapshotInTx(tx, base);
-    return tagEnvSignInPolicyGeneration(
+    const snapshot = await readHomeConfigSnapshotInTx(tx, base, admittedPolicy);
+    const env = tagEnvSignInPolicyGeneration(
         buildHomeConfigEnvFromRecord(snapshot.base, snapshot.record, SERVER_CONFIG_REGISTRY, snapshot.policyValues),
         signInPolicyGeneration);
+    return { env, homeGovernancePolicy: snapshot.homeGovernancePolicy };
 }
 
 async function projectRecordInTx(
     tx: Tx,
     record: HomeSettingsRecord,
     registry: ServerConfigRegistry,
+    canViewConfigurationWarning = false,
 ): Promise<HomeSettingsProjectionV1> {
     const policyValues = await readHomeAuthenticationPolicyValues(tx);
     const startup = readStartupHomeEnv();
@@ -263,12 +281,15 @@ async function projectRecordInTx(
     const featureDecisions = resolveFeatureDecisionsFromEnv(runtimeEnv);
     // What the owner registers on the GitHub OAuth app: the address its callback route answers at.
     const publicServerUrl = resolveConfiguredPublicServerUrl(runtimeEnv);
+    const usesSampleSecret = canViewConfigurationWarning
+        && usesPublishedSampleMasterSecret(readRuntimeHomeBaseEnv() ?? process.env);
     return {
         revision: record.revision,
         startedAt: startup?.snapshot.appliedAt ?? null,
         entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key)),
         featureDecisions,
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
+        ...(usesSampleSecret ? { configurationWarning: SERVER_SAMPLE_MASTER_SECRET_CODE } : {}),
     };
 }
 
@@ -286,7 +307,10 @@ export async function readHomeSettingsProjectionInTx(
         request: { operation: "view" },
     });
     if (authorization.status === "rejected") return { status: "forbidden" };
-    return { status: "ok", projection: await projectRecordInTx(tx, await readHomeSettingsInTx(tx), input.registry ?? SERVER_CONFIG_REGISTRY) };
+    const projection = await projectRecordInTx(
+        tx, await readHomeSettingsInTx(tx), input.registry ?? SERVER_CONFIG_REGISTRY, authorization.authority.manageHomeSettings,
+    );
+    return { status: "ok", projection };
 }
 
 /**
@@ -312,6 +336,7 @@ function isPlansConfigSettingKey(key: string): boolean {
 }
 
 export type HomeSettingsSetResult =
+    | Readonly<{ status: "mtls_mapping_review"; review: HomeMtlsMappingReviewV1 }>
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "revision_conflict" }>
@@ -319,9 +344,9 @@ export type HomeSettingsSetResult =
     /** The write asked for a discard together with values or secrets (the route answers `invalid_home_input`). */
     | Readonly<{ status: "invalid_input" }>;
 
-/** A settings composition must roll back before translating either refusal into its result. */
+/** A first write that loses the create race rolls back before its caller reports the conflict. */
 export class HomeSettingsMutationAbortError extends Error {
-    constructor(readonly status: "forbidden" | "revision_conflict") {
+    constructor(readonly status: "revision_conflict") {
         super(`home_settings_${status}`);
         this.name = "HomeSettingsMutationAbortError";
     }
@@ -365,6 +390,58 @@ function discardPendingRestartWrite(
 }
 
 /**
+ * Locks the existing settings row for this write. A Home without a row has nothing to lock: its
+ * first writers serialize on their shared administrator admission and settle through the CAS.
+ * SQLite's single writer already serializes every write transaction.
+ */
+async function lockHomeSettingsRowInTx(tx: Tx): Promise<void> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "postgres") {
+        await tx.$queryRawUnsafe('SELECT "id" FROM "HomeSettings" WHERE "id" = $1 FOR UPDATE', HOME_SETTINGS_ID);
+    } else if (dialect === "mysql") {
+        await tx.$queryRawUnsafe("SELECT `id` FROM `HomeSettings` WHERE `id` = ? FOR UPDATE", HOME_SETTINGS_ID);
+    }
+}
+
+async function writeHomeSettingsRevisionInTx(
+    tx: Tx,
+    revision: number,
+    data: Readonly<{ values: object; encryptedSecrets?: Uint8Array<ArrayBuffer> | null }>,
+): Promise<boolean> {
+    if (revision === 0) {
+        try {
+            await tx.homeSettings.create({ data: { id: HOME_SETTINGS_ID, revision: 1, ...data }, select: { id: true } });
+        } catch (error) {
+            if (isPrismaErrorCode(error, "P2002")) return false;
+            throw error;
+        }
+        return true;
+    }
+    const updated = await tx.homeSettings.updateMany({
+        where: { id: HOME_SETTINGS_ID, revision },
+        data: { revision: revision + 1, ...data },
+    });
+    return updated.count === 1;
+}
+
+/** Record the already-active configuration with the first certificate link in its Serializable transaction. */
+export async function recordFirstMtlsMappingInTx(
+    tx: Tx,
+    mapping: Pick<AuthMtlsFeatureEnv, "identitySource" | "forwardedFormat">,
+): Promise<void> {
+    const row = await tx.homeSettings.findUnique({ where: { id: HOME_SETTINGS_ID }, select: { revision: true, values: true } });
+    const values = {
+        ...readHomeSettingsJsonObject(row?.values),
+        [HOME_CERTIFICATE_SETTING_KEYS.identitySource]: mapping.identitySource,
+        [HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat]: mapping.forwardedFormat,
+    };
+    if (!await writeHomeSettingsRevisionInTx(tx, row?.revision ?? 0, { values })) {
+        throw new TransactionReplayRequiredError("home-settings-revision-changed");
+    }
+    await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
+}
+
+/**
  * Applies one partial write under compare-and-set on `revision` (owners only, `manageHomeSettings`).
  * Every key is validated against the registry before anything is written; the first failing key is
  * reported. Each changed key is recorded in the audit trail in this transaction (`{key, from, to}`;
@@ -375,16 +452,28 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        /** Domain-specific preparation runs after the settings owner admits the caller. */
+        /** Domain-specific preparation runs after the settings owner admits and authorizes the caller. */
         write: HomeSettingsSetInputV1 | (() => HomeSettingsSetInputV1 | Refusal);
         registry?: ServerConfigRegistry;
         /** Set only by a domain owner that applies these routed keys itself. */
         routedKeys?: ReadonlySet<string>;
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
+        /** Resolve additional admission after locking the settings row and before locking Accounts. */
+        resolveAdmission?: () => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
+    // One admission before any domain work. The settings row comes first, keeping the Home-wide
+    // HomeSettings → Account order of the Session manager fence. The actor and the administrator
+    // audience this write publishes to are then locked together and authority is decided once:
+    // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
+    await lockHomeSettingsRowInTx(tx);
+    const admission = input.resolveAdmission ? await input.resolveAdmission() : undefined;
+    await acquireHomeGovernanceAdmissionInTx(tx, {
+        accountIds: [...new Set([input.actorAccountId, ...(admission?.accountIds ?? [])])].sort(),
+        intent: admission?.intent === "exclusive" ? "exclusive" : "serializing",
+    });
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId: input.actorAccountId,
         request: { operation: "manage_home_settings" },
@@ -439,21 +528,80 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
-    // Settings CAS owns concurrent merges. Current owner authority is decided again only after
-    // the existing ordered Account publication locks; the recheck acquires no resource locks.
-    beforeAccountChangePublication(tx, [input.actorAccountId], async transaction => {
-        const currentAuthorization = await authorizeHomeGovernanceMutationInTx(transaction, {
-            actorAccountId: input.actorAccountId,
-            request: { operation: "manage_home_settings" },
-        });
-        if (currentAuthorization.status === "rejected") throw new HomeSettingsMutationAbortError("forbidden");
-    });
-
     if (changes.length === 0) {
-        // The final owner check still needs the actor's publication lock when there is no wake.
-        await acquireAccountChangePublicationLocksInTx(tx, [input.actorAccountId], { intent: "serializing" });
+        if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
+            return { status: "revision_conflict" };
+        }
         afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
-        return { status: "applied", projection: await projectRecordInTx(tx, current, registry) };
+        const projection = await projectRecordInTx(tx, current, registry, authorization.authority.manageHomeSettings);
+        return { status: "applied", projection };
+    }
+
+    let applyMtlsMapping: (() => Promise<void>) | undefined;
+    if (changes.some(change => isMtlsMappingSetting(change.key))) {
+        const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
+        const base = readRuntimeHomeBaseEnv() ?? process.env;
+        const policyValues = homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication);
+        let currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
+        const proxy = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY;
+        const prospectiveBase = changes.some(change => change.key === proxy.key)
+            ? { ...base, [proxy.key]: buildStartupHomeEnv({
+                env: readHomeDeploymentEnv(), stored: { values, secrets: {} },
+                registry: { [proxy.key]: proxy }, now: new Date(),
+            }).env[proxy.key] }
+            : base;
+        const proposedEnv = buildHomeConfigEnvFromRecord(prospectiveBase, {
+            revision: current.revision, values, sealedSecrets: sealed,
+        }, registry, policyValues);
+        const { identitySource, forwardedFormat } = HOME_CERTIFICATE_SETTING_KEYS;
+        if (changes.some(change => change.key === identitySource || change.key === forwardedFormat)) {
+            const proposedMapping = readAuthMtlsFeatureEnv(proposedEnv);
+            if (!proposedMapping.forwardingConfigured) {
+                return { status: "invalid", key: identitySource, reason: "invalid_type" };
+            }
+            const proposedValues = {
+                [identitySource]: proposedMapping.identitySource,
+                [forwardedFormat]: proposedMapping.forwardedFormat,
+            };
+            for (const key of [identitySource, forwardedFormat]) {
+                const entry = registry[key];
+                if (!entry || !readServerConfigRaw(base, entry)) continue;
+                if ((hasOwn(values, key) && values[key] !== proposedValues[key])
+                    || (!hasOwn(values, key) && hasOwn(current.values, key))) {
+                    return { status: "invalid", key, reason: "not_home_editable" };
+                }
+            }
+
+            // A deployment override can already differ from the recorded mapping. Review
+            // against the mapping that admitted the existing links before advancing it.
+            if (typeof current.values[identitySource] === "string" || typeof current.values[forwardedFormat] === "string") {
+                currentEnv = {
+                    ...currentEnv,
+                    [identitySource]: typeof current.values[identitySource] === "string" ? current.values[identitySource] : currentEnv[identitySource],
+                    [forwardedFormat]: typeof current.values[forwardedFormat] === "string" ? current.values[forwardedFormat] : currentEnv[forwardedFormat],
+                };
+            }
+        }
+        const impact = await planMtlsMappingChangeInTx(tx, {
+            currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
+            hasOtherLiveSettingsChanges: changes.some(change => !isMtlsMappingSetting(change.key) && registry[change.key]?.apply === "live"),
+            ...(admission === undefined ? {} : { accountIds: admission.accountIds }),
+            ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
+            ...(write.mtlsMappingCursor === undefined ? {} : { cursor: write.mtlsMappingCursor }),
+        });
+        if (impact.status === "review") return { status: "mtls_mapping_review", review: impact.review };
+        if (impact.status === "conflict" || (impact.status === "unaffected"
+            && (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined))) {
+            return { status: "revision_conflict" };
+        }
+        if (impact.status === "apply") {
+            if (admission?.intent !== "exclusive") {
+                throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+            }
+            applyMtlsMapping = impact.apply;
+        }
+    } else if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
+        return { status: "revision_conflict" };
     }
 
     // The retention reader is strict (a deleting mode needs its days): refuse a write that would
@@ -466,21 +614,13 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         values[RETENTION_POLICY_CONTRACT_VERSION_KEY] = 1;
     }
 
-    const data = { values: values as object, encryptedSecrets: encodeSealedSecrets(sealed) };
-    if (current.revision === 0) {
-        try {
-            await tx.homeSettings.create({ data: { id: HOME_SETTINGS_ID, revision: 1, ...data }, select: { id: true } });
-        } catch (error) {
-            if (isPrismaErrorCode(error, "P2002")) throw new HomeSettingsMutationAbortError("revision_conflict");
-            throw error;
-        }
-    } else {
-        const updated = await tx.homeSettings.updateMany({
-            where: { id: HOME_SETTINGS_ID, revision: current.revision },
-            data: { revision: current.revision + 1, ...data },
-        });
-        if (updated.count === 0) return { status: "revision_conflict" };
+    if (!await writeHomeSettingsRevisionInTx(tx, current.revision, { values, encryptedSecrets: encodeSealedSecrets(sealed) })) {
+        // A losing insert must leave the transaction before another database read.
+        if (current.revision === 0) throw new HomeSettingsMutationAbortError("revision_conflict");
+        return { status: "revision_conflict" };
     }
+
+    await applyMtlsMapping?.();
 
     // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
     if (changes.some((change) => registry[change.key]?.section === "policies")) {
@@ -503,32 +643,70 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         values: nextValues,
         sealedSecrets: sealed,
     };
-    const projection = await projectRecordInTx(tx, nextRecord, registry);
+    const projection = await projectRecordInTx(tx, nextRecord, registry, authorization.authority.manageHomeSettings);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
     afterTx(tx, () => applyCommittedDiagnosticsFlags(nextRecord));
     return { status: "applied", projection };
 }
 
 /**
- * The transport entry: revision CAS and final owner authorization protect one transaction that
- * writes, audits and wakes every Home administrator. A concurrent first write that loses the create
- * race is settled by rereading the winning revision in a fresh transaction for the normal CAS conflict.
+ * The transport entry: one admission and revision CAS protect one transaction that writes, audits
+ * and wakes every Home administrator. A concurrent first write that loses the create race is
+ * settled by rereading the winning revision in a fresh transaction for the normal CAS conflict.
  */
 export async function setHomeSettings(
     input: Readonly<{ actorAccountId: string; write: HomeSettingsSetInputV1; registry?: ServerConfigRegistry }>,
 ): Promise<HomeSettingsSetResult> {
-    const attempt = async (): Promise<HomeSettingsSetResult> => {
+    const writesMapping = Object.keys(input.write.values).some(isMtlsMappingSetting);
+    const startup = input.write.discardPendingRestart ? readStartupHomeEnv() : null;
+    const mayDiscardMapping = startup !== null;
+    const attempt = () => inTx(async tx => {
+        let changesMapping = writesMapping;
+        const resolveAdmission = async () => {
+            if (startup) {
+                // Derive the affected restart setting through the same projection used by discard.
+                const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
+                const mappingRegistry = Object.fromEntries(Object.entries(registry)
+                    .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
+                const current = await readHomeSettingsInTx(tx);
+                const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
+                changesMapping ||= Object.keys(pending.values).length > 0;
+            }
+            // MySQL's Serializable cohort read takes range locks. Enrollment reads Home Settings
+            // before inserting a binding, so both flows must acquire those resources in that order.
+            if (changesMapping) {
+                return { accountIds: await readProviderLinkedAccountIdsInTx(tx, "mtls"), intent: "exclusive" as const };
+            }
+        };
         try {
-            return await inTx((tx) => setHomeSettingsInTx(tx, input), { isolationLevel: "ReadCommitted" });
+            return await setHomeSettingsInTx(tx, {
+                ...input,
+                ...(writesMapping || mayDiscardMapping ? { resolveAdmission } : {}),
+            });
         } catch (error) {
-            if (error instanceof HomeSettingsMutationAbortError && error.status === "forbidden") return { status: "forbidden" };
+            // The mapping preview is tied to the captured cohort. An expanded or withdrawn audience
+            // requires a fresh operator review, so do not feed it into the transaction replay loop.
+            if (changesMapping && error instanceof TransactionReplayRequiredError
+                && error.reason === "transaction-account-audience-changed") {
+                throw new HomeSettingsMappingConflictError(error);
+            }
             throw error;
         }
-    };
+    }, { isolationLevel: writesMapping || mayDiscardMapping ? "Serializable" : "ReadCommitted" });
     try {
         return await attempt();
     } catch (error) {
+        if (error instanceof HomeSettingsMappingConflictError || error instanceof MtlsIdentitySnapshotStaleError
+            || error instanceof ProviderAlreadyLinkedError) return { status: "revision_conflict" };
         if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
+        if (writesMapping || mayDiscardMapping) return { status: "revision_conflict" };
         return await attempt();
+    }
+}
+
+class HomeSettingsMappingConflictError extends Error {
+    constructor(cause: TransactionReplayRequiredError) {
+        super(cause.reason, { cause });
+        this.name = "HomeSettingsMappingConflictError";
     }
 }

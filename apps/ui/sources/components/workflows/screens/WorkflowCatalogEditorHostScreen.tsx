@@ -29,10 +29,10 @@ import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows
 import { preparePluginWorkflowTemplateDraft, storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
-import { createWorkflowStartPlacementChips } from '../run/workflowStartPlacementChips';
 import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { AccountTriggersReadContent } from '../triggers/AccountTriggersSection';
 import { formatTriggerSetSentence } from '../triggers/formatTriggerSummary';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
@@ -96,7 +96,9 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // Subscribe to the full fleet only while the Run composer is open.
     const focusedMachines = useActiveMachineFacts(accountLifetime === undefined && open);
     const triggerRequest = React.useMemo(() => ({ workflow: plugin.workflow }), [plugin.workflow]);
-    const triggerRead = useWorkflowTriggerSets(triggerRequest, accountLifetime);
+    const workflowRead = useWorkflowTriggerSets(triggerRequest, accountLifetime);
+    const accountSets = React.useMemo(() => accountWorkflowTriggerSets(workflowRead.sets), [workflowRead.sets]);
+    const triggerRead = React.useMemo(() => ({ ...workflowRead, sets: accountSets }), [workflowRead, accountSets]);
     const addressedMachines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', accountLifetime !== undefined && open);
     const machines = accountLifetime === undefined ? focusedMachines : addressedMachines ?? [];
     const { recentMachinePaths } = useWorkflowEditorAccountMemory(accountLifetime, { workspaceRefs: false });
@@ -135,6 +137,15 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // Run now anchors its composer under itself, as in the editor (convo-N7).
     const runAnchorRef = React.useRef<View | null>(null);
     const runNow = useWorkflowRunNowController(accountLifetime, `catalog:${plugin.workflow}:${plugin.version}`);
+    const changeValues = (next: typeof values) => {
+        if (chooseSession && runNow.refusal) {
+            const nextSession = ActionSessionAddressV1Schema.safeParse(next[chooseSession]).data;
+            if (nextSession?.sessionId !== selectedSession?.sessionId || nextSession?.serverId !== selectedSession?.serverId) {
+                runNow.clearRefusal();
+            }
+        }
+        setValues(next);
+    };
     const machineName = useServerScopedMachine(serverIdForMachines, target?.machineId ?? null, selectCatalogMachineName);
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `catalog:${plugin.workflow}:${plugin.version}`, name: plugin.title, definition: plugin.definition,
@@ -181,15 +192,15 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const runComposer = useWorkflowRunComposerModal({ open, anchorRef: runAnchorRef, props: {
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },
-        preview: plugin.description ?? '', values, onChangeValues: setValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
+        preview: plugin.description ?? '', values, onChangeValues: changeValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
         machineId: shownTarget?.machineId ?? null, directory: shownTarget && isWorkflowProjectTarget(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
         ...(retained || chooseSession ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowProjectTarget(current)
             ? { ...current, directory } : current) }),
         retainedRequest: retained,
-        extraActionChips: chooseSession ? [] : createWorkflowStartPlacementChips({ target: shownTarget, machines,
-            machineName: shownMachineName,
+        ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines, machineName: shownMachineName,
             ...(retained?.project ? {} : { onChange: setTarget }),
-            testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` }),
+            testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` } }),
+        onStartPlacementRecovered: runNow.clearRefusal,
         onRun: (inputs, overrides, _visibleTeamId, directory) => { void admit(inputs, overrides, directory); }, onCancel: () => { runNow.clearRefusal(); setOpen(false); },
         pending: runNow.isPending(runNow.pendingRunId ?? ''),
         startProblem: runNow.refusal,
@@ -199,7 +210,9 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const exportSource = async () => {
         if (!isCurrent()) return;
         try {
-            const result = await exportWorkflowDocumentViaAction({ definition: plugin.definition, accountLifetime: lifetime });
+            const result = await exportWorkflowDocumentViaAction({
+                definition: plugin.definition, title: plugin.title, description: plugin.description, accountLifetime: lifetime,
+            });
             if (isCurrent()) await confirmWorkflowDocumentExport({ name: plugin.title, json: result.json, isCurrent });
         } catch {
             if (isCurrent()) Modal.alert(t('workflows.destination.exportFailedTitle'), t('workflows.loadFailedBody'));

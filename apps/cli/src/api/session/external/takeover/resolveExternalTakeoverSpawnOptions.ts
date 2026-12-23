@@ -70,7 +70,7 @@ export type ExternalTakeoverFencedSpawnResult =
 
 type FinalTakeoverSpawnOptions = Pick<
   SpawnSessionOptions,
-  'transcriptStorage' | 'persistedTakeoverAdmission'
+  'transcriptStorage' | 'persistedTakeoverAdmission' | 'executionAuthorization'
 >;
 
 function invocationFailure(params: Readonly<{

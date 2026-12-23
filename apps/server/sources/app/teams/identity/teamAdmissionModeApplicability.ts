@@ -40,16 +40,15 @@ type TeamAdmissionModeApplicabilityInput = Readonly<{
 export async function resolveTeamAdmissionModeApplicabilityInTx(
     input: TeamAdmissionModeApplicabilityInput,
 ): Promise<TeamAdmissionModeApplicabilityV1> {
-    const [home, directorySources, rawConnectionCount, connections] = await Promise.all([
-        input.admitted?.home ?? readHomeGovernancePolicyInTx(input.tx),
-        input.tx.teamDirectorySource.findMany({
-            where: { teamId: input.teamId },
-            select: { id: true, kind: true, state: true, activeReconcileRunId: true },
-        }),
-        input.admitted?.rawConnectionCount ?? input.tx.teamIdentityConnection.count({ where: { teamId: input.teamId } }),
-        input.admitted?.connections.filter((connection): connection is TeamIdentityConnectionView => connection.teamId === input.teamId)
-            ?? listTeamIdentityConnectionsInTx(input.tx, { teamId: input.teamId }),
-    ]);
+    const home = input.admitted?.home ?? await readHomeGovernancePolicyInTx(input.tx);
+    const directorySources = await input.tx.teamDirectorySource.findMany({
+        where: { teamId: input.teamId },
+        select: { id: true, kind: true, state: true, activeReconcileRunId: true },
+    });
+    const rawConnectionCount = input.admitted?.rawConnectionCount
+        ?? await input.tx.teamIdentityConnection.count({ where: { teamId: input.teamId } });
+    const connections = input.admitted?.connections.filter((connection): connection is TeamIdentityConnectionView => connection.teamId === input.teamId)
+        ?? await listTeamIdentityConnectionsInTx(input.tx, { teamId: input.teamId });
     const allowedConnections = connections.filter(connection => resolveTeamProviderKindPolicy(home, connection.providerKind) === "allowed");
     const connected = allowedConnections.filter(connection => connection.enabled && connection.state === "connected");
     const currentRuntimes = input.admitted?.runtimeCurrentness ?? await readIdentityProviderRuntimeCurrentnessByIdsInTx(input.tx, {

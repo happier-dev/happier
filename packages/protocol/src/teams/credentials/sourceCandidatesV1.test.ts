@@ -82,7 +82,8 @@ describe('team credential source candidates', () => {
       createdAt: '2026-09-14T12:00:00.000Z',
       updatedAt: '2026-09-14T12:00:00.000Z',
     } as const;
-    expect(TeamCredentialSourceResourceAdministrationV1Schema.parse(row)).toEqual(row);
+    // This is an older Home's row: without the field, the Team reads as withheld instead of refusing the whole list.
+    expect(TeamCredentialSourceResourceAdministrationV1Schema.parse(row)).toEqual({ ...row, team: null });
     expect(TeamCredentialSourceResourceAdministrationV1Schema.safeParse({
       ...row,
       teamId: 'team-private',

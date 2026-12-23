@@ -99,8 +99,13 @@ function mayHaveChanged(result: Dispatch): boolean {
         && (result.error.status === undefined || result.error.status >= 500 || result.error.status < 300);
 }
 async function confirmedObservation(client: JiraClient, configuration: JiraConfiguration, id: string) {
-    const issue = await readExactJiraIssue(client, configuration, id);
-    return { issue, observation: projectJiraIssue(issue, client.origin, await jiraViewer(client)) };
+    const [issueResult, viewerResult] = await Promise.allSettled([
+        readExactJiraIssue(client, configuration, id),
+        jiraViewer(client),
+    ]);
+    if (issueResult.status === 'rejected') throw issueResult.reason;
+    if (viewerResult.status === 'rejected') throw viewerResult.reason;
+    return { issue: issueResult.value, observation: projectJiraIssue(issueResult.value, client.origin, viewerResult.value) };
 }
 const settleJiraWrite = settleAtMostOnceProviderWrite<
     Dispatch, Extract<TriageTaskWriteResultV1, { kind: 'applied' }>['observation'], ReturnType<typeof jiraFailure>
@@ -136,6 +141,7 @@ export async function createJiraIssue(raw: unknown, context: JiraSourceContext):
             confirm: async (sent) => {
                 if (!sent.ok || !numericId(object(sent.value).id)) return { kind: 'uncertain' as const, ...(!sent.ok ? { failure: jiraFailure(sent.error) } : {}) };
                 try {
+                    context.signal.throwIfAborted();
                     const { issue, observation } = await confirmedObservation(client, configuration, String(object(sent.value).id));
                     return { kind: matches(issue, input.fields) ? 'applied' as const : 'uncertain' as const, observation };
                 } catch (error) { return { kind: 'uncertain' as const, failure: jiraFailure(error) }; }
@@ -150,14 +156,22 @@ export async function editJiraIssue(raw: unknown, context: JiraSourceContext): P
         const { client, configuration } = await openJiraInstance(input.instance, context, input.localRef);
         const fields = nativeFields(input.fields, client.origin);
         if (Object.keys(fields).length === 0) refusal('jira/noChanges');
-        const before = await readExactJiraIssue(client, configuration, input.localRef.entryId);
-        const metadata = object(await client.request(`/rest/api/3/issue/${input.localRef.entryId}/editmeta`));
+        context.signal.throwIfAborted();
+        const [beforeResult, metadataResult] = await Promise.allSettled([
+            readExactJiraIssue(client, configuration, input.localRef.entryId),
+            client.request(`/rest/api/3/issue/${input.localRef.entryId}/editmeta`),
+        ]);
+        if (beforeResult.status === 'rejected') throw beforeResult.reason;
+        if (metadataResult.status === 'rejected') throw metadataResult.reason;
+        const before = beforeResult.value;
+        const metadata = object(metadataResult.value);
         validateMetadata(fields, object(metadata.fields), false);
         if (matches(before, input.fields)) return { kind: 'applied', observation: projectJiraIssue(before, client.origin, await jiraViewer(client)) };
         return settledResult(await settleJiraWrite({
             dispatch: () => dispatch(() => client.request(`/rest/api/3/issue/${input.localRef.entryId}`, 'PUT', { fields })), mayHaveChanged,
             confirm: async () => {
                 try {
+                    context.signal.throwIfAborted();
                     const { issue, observation } = await confirmedObservation(client, configuration, input.localRef.entryId);
                     return { kind: matches(issue, input.fields) ? 'applied' as const : 'uncertain' as const, observation };
                 } catch (error) { return { kind: 'uncertain' as const, failure: jiraFailure(error) }; }
@@ -186,8 +200,9 @@ function transitionNativeFields(transition: Record<string, unknown>, issue: Jira
             fields[fieldId] = value;
         } else {
             const ids = field.kind === 'choices' ? value : [value];
+            const optionIds = new Set(field.options.map(option => option.id));
             if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'
-                || !field.options.some(option => option.id === id)) || new Set(ids).size !== ids.length) refusal('jira/fieldValueUnavailable');
+                || !optionIds.has(id)) || new Set(ids).size !== ids.length) refusal('jira/fieldValueUnavailable');
             const nativeType = schema.type === 'array' ? schema.items : schema.type;
             const selected = ids.map(id => nativeType === 'string' ? id : nativeType === 'user' ? { accountId: id } : { id });
             fields[fieldId] = field.kind === 'choices' ? selected : selected[0];
@@ -212,7 +227,9 @@ function transitionFieldsMatch(issue: JiraIssue, transition: Record<string, unkn
         if (field.kind === 'choices') {
             if (!Array.isArray(stored) || !Array.isArray(value)) return false;
             const actual = stored.map(jiraTransitionOptionId);
-            return actual.length === value.length && value.every(id => actual.includes(id));
+            if (actual.length !== value.length) return false;
+            const actualSet = new Set(actual);
+            return value.every(id => actualSet.has(id));
         }
         return false;
     });
@@ -222,8 +239,15 @@ export async function transitionJiraIssue(raw: unknown, context: JiraSourceConte
     const input = TriageTaskTransitionInputV1Schema.parse(raw);
     try {
         const { client, configuration } = await openJiraInstance(input.instance, context, input.localRef);
-        const before = await readExactJiraIssue(client, configuration, input.localRef.entryId);
-        const transitions = await readJiraTransitions(client, input.localRef.entryId);
+        context.signal.throwIfAborted();
+        const [beforeResult, transitionsResult] = await Promise.allSettled([
+            readExactJiraIssue(client, configuration, input.localRef.entryId),
+            readJiraTransitions(client, input.localRef.entryId),
+        ]);
+        if (beforeResult.status === 'rejected') throw beforeResult.reason;
+        if (transitionsResult.status === 'rejected') throw transitionsResult.reason;
+        const before = beforeResult.value;
+        const transitions = transitionsResult.value;
         const transition = object(transitions.find((value) => value.id === input.transitionId));
         if (!string(transition.id)) refusal('jira/transitionUnavailable');
         const targetId = string(object(transition.to).id);
@@ -236,6 +260,7 @@ export async function transitionJiraIssue(raw: unknown, context: JiraSourceConte
             })), mayHaveChanged,
             confirm: async (sent) => {
                 try {
+                    context.signal.throwIfAborted();
                     const { issue, observation } = await confirmedObservation(client, configuration, input.localRef.entryId);
                     return { kind: object(issue.fields.status).id === targetId
                         && transitionFieldsMatch(issue, transition, values)
@@ -258,8 +283,15 @@ export async function commentJiraIssue(raw: unknown, context: JiraSourceContext)
                 const commentId = sent.ok ? string(object(sent.value).id) : undefined;
                 if (!commentId) return { kind: 'uncertain' as const, ...(!sent.ok ? { failure: jiraFailure(sent.error) } : {}) };
                 try {
-                    const comment = object(await client.request(`/rest/api/3/issue/${id}/comment/${encodeURIComponent(commentId)}`));
-                    const { observation } = await confirmedObservation(client, configuration, id);
+                    context.signal.throwIfAborted();
+                    const [commentResult, observationResult] = await Promise.allSettled([
+                        client.request(`/rest/api/3/issue/${id}/comment/${encodeURIComponent(commentId)}`),
+                        confirmedObservation(client, configuration, id),
+                    ]);
+                    if (commentResult.status === 'rejected') throw commentResult.reason;
+                    if (observationResult.status === 'rejected') throw observationResult.reason;
+                    const comment = object(commentResult.value);
+                    const { observation } = observationResult.value;
                     return { kind: comment.id === commentId && Object.hasOwn(comment, 'body')
                         && normalizeJiraBody(jiraAdfText(comment.body)).trimEnd() === normalizeJiraBody(input.body).trimEnd() ? 'applied' as const : 'uncertain' as const, observation };
                 } catch (error) { return { kind: 'uncertain' as const, failure: jiraFailure(error) }; }

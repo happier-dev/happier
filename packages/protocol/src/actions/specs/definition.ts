@@ -20,7 +20,7 @@ import type { DeploymentPreparationScopeDeclarationV1 } from './deploymentPrepar
 import type { DeploymentReadScopeV1 } from './deploymentReadScope.js';
 import type { ExternalActionTargetV1 } from '../externalActionApi.js';
 import { ActionSafetySchema } from '../safety.js';
-import { ActionIdSchema, type ActionId } from '../actionIds.js';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '../actionUiPlacements.js';
 import { ActionApprovalSchema, ActionApprovalPolicySchema, resolveActionApprovalFlow } from '../actionApprovalMetadata.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -61,7 +61,7 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 /** What a presenting app knows that an approval summary may use; every field is optional. */
 export type ApprovalPresentationContext = Readonly<{
   /** The host's existing choice-label owner; never changes the reviewed input. */
-  formatFieldChoice?: (key: string, value: unknown) => string | null;
+  formatFieldChoice?: (key: string, value: unknown) => Readonly<{ label: string; note?: string }> | null;
   /** Resolve the localized copy authored for a plugin confirmation. */
   resolvePluginConfirmationText?: (text: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2['title']) => string;
   /** Visible field hints and choice labels from an admitted target Action declaration. */
@@ -71,6 +71,8 @@ export type ApprovalPresentationContext = Readonly<{
   }>;
   /** The presenting host's catalog supplies declaration labels and units, never mutation policy. */
   readSettingDeclaration?: (anchor: string) => PortableSettingDeclarationV1 | null;
+  /** The Coach remedy the host resolved when it created this approval. */
+  usageCoachRemedy?: import('../../usage/coach/coachRemedy.js').UsageCoachRemedy;
   /** Public labels captured for the exact Team admission operands. */
   teamMemberPresentation?: TeamMemberApprovalPresentation;
   /** Recipient-safe source names captured before admission, never selected adapter facts. */
@@ -288,6 +290,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   bindings: z.optional(z.looseObject({
     // Tool name the voice client is allowed to expose (surface.voice).
     voiceClientToolName: z.optional(z.string().check(z.minLength(1))),
+    // Explicit mounted-client invocation for an unnamed Voice Action.
+    voiceActionById: z.optional(z.enum(['current_ui', 'mounted_client'])),
     // Optional direct MCP tool name; generic action_execute invokes by Action id.
     mcpToolName: z.optional(z.string().check(z.minLength(1))),
     // Optional generated SDK method-name override. Most public Actions derive
@@ -361,6 +365,12 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
     /** A supplied null on these paths explicitly clears the field; omitted values do not. In-process review metadata only. */
     clearInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    /**
+     * Members whose absence changes something, because the request replaces their whole group. Review reads each one
+     * first in its group, and reads it when the request leaves it out or clears its group, through
+     * `referenceForField(path, undefined)`. `[]` stands for the items or members the request doesn't name. In-process review metadata only.
+     */
+    absentInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Maps keyed by Home settings registry keys. The viewing Account supplies labels; a supplied null explicitly clears that entry. */
     homeSettingMapInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Input paths whose literal people compare character by character (a host key fingerprint): clients set it in the code face. */
@@ -378,7 +388,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     referenceForField: z.optional(z.custom<(path: string, value: unknown, input: unknown, parent?: unknown) => ApprovalActionReference | undefined>((value) => typeof value === 'function')),
     /** Private review field labels may declare strict descendants under a declared JSON parent. */
     inputHints: z.optional(ApprovalReviewInputHintsSchema),
-    /** Private history may retain this declared review after replay; live-only custody still wins. */
+    /** Private history keeps this review (or the input itself, without `projectInput`) after replay. Only for operands
+     * that hold no secret; live-only custody still wins. */
     retainInputOnSettlement: z.optional(z.literal(true)),
   })),
   /** Host-private output projection for observers; never changes the intentional caller result. */
@@ -451,14 +462,15 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   executionPlacementForInput: z.optional(z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined, surface: keyof ActionSurfaces) => ActionExecutionPlacement>((value) => typeof value === 'function')),
   /**
    * The Agent Machine limit ("start or drive work on"): `drive` covers a read that shows another Machine's screen;
-   * `outside` exempts Stop or cancel of existing work and changes to Home's own records. Without it, a Machine- or
-   * Session-placed effect drives its Machine (see `agentStartActions.ts`).
+   * `configures` saves executable configuration for later Machine admission.
+   * `outside` exempts Stop or cancel and changes to Home's own records. By default a Machine- or Session-placed
+   * effect drives its Machine (see `agentStartActions.ts`).
    */
-  agentMachineReach: z.optional(z.enum(['drive', 'outside'])),
+  agentMachineReach: z.optional(z.enum(['drive', 'outside', 'configures'])),
   /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
   machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => ActionMachineRuntimeDemandV1 | null>(
     (value) => typeof value === 'function')),
-  /** Requester content read by this input. `own-account` is limited to sealed PAT transport. Never serialized. */
+  /** Requester content read by this input; `own-account` still answers without it. Never serialized. */
   requesterAccountContentDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => RequesterAccountContentDemand>(
     (value) => typeof value === 'function')),
   /** Host-private Home projection; domain schemas admit its operands before Account capture. Never serialized. */
@@ -483,9 +495,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * Home admits it with Use (owner ruling 2026-11-23 ~15:10Z) instead of its private raw route's policy;
      * the receiving daemon's placement owner and the Action's domain owner still decide isolation and
      * whose Session or server it is. Custodian-only Actions use the Machine custodian's identity.
-     * Never serialized.
+     * Requester use/manage admit the signed Action at the declared role. The raw RPC
+     * retains its own route policy. Never serialized.
      */
-    machineAdmission: z.optional(z.enum(['requester_own_work', 'custodian_only'])),
+    machineAdmission: z.optional(z.enum(['requester_own_work', 'requester_use', 'requester_manage', 'custodian_only'])),
+    selectedProviderConnectionInputKey: z.optional(z.enum(['connectionId', 'sourceConnectionId'])),
   })),
   /** Explicit host-stamped caller authority for a Plugin Action. */
   pluginCallerPolicy: z.optional(ActionPluginCallerPolicySchema),
@@ -534,7 +548,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     });
   }
   if (value.approvalInputCustody === 'live_only') {
-    if (resolveActionApprovalFlow(value.approval) !== 'blocking') {
+    // Secret requests open a value-free approval before the live Session receives the person's choice.
+    const defersBeforePrivateChoice = value.id === SECRET_REQUEST_ACTION_ID_V1
+      && value.approval.flow === 'deferred' && value.approval.result === 'required';
+    if (resolveActionApprovalFlow(value.approval) !== 'blocking' && !defersBeforePrivateChoice) {
       ctx.addIssue({
         code: "custom",
         message: 'live-only approval input custody requires a blocking approval flow',
@@ -665,6 +682,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
 })));
 
 export type ActionSpec = z.infer<typeof ActionSpecSchema> & Readonly<{
+  /** Host title copy. The catalog supplies the conventional key when a declaration has no override. */
+  titleKey?: string;
   placements: readonly ActionUiPlacement[];
   requiredAuthority: ActionRequiredAuthority;
   executionPlacement: ActionExecutionPlacement;
@@ -696,6 +715,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   machineRuntimeDemandForInput?: ParsedActionSpec['machineRuntimeDemandForInput'];
   requesterAccountContentDemandForInput?: ParsedActionSpec['requesterAccountContentDemandForInput'];
   title: ParsedActionSpec['title'];
+  titleKey?: ActionSpec['titleKey'];
   confirmVerb?: ParsedActionSpec['confirmVerb'];
   irreversible?: ParsedActionSpec['irreversible'];
   permissionChanging?: ParsedActionSpec['permissionChanging'];

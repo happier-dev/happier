@@ -257,7 +257,7 @@ describe('executeTranscriptRollbackAction', () => {
     expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
   });
 
-  it('hands the owner refusal back unchanged', async () => {
+  it('hands the owner refusal back as its typed code, without its English prose', async () => {
     executeSpy.mockResolvedValueOnce({
       ok: true,
       result: {
@@ -273,8 +273,17 @@ describe('executeTranscriptRollbackAction', () => {
     });
     expect(seen.outcome).toEqual({
       kind: 'refused',
-      message: 'This Agent does not support the requested rewind mode.',
+      code: 'native_conversation_rollback_mode_unsupported',
     });
+    if (seen.outcome?.kind !== 'refused') throw new Error('expected a refused rewind');
+    const { presentUnsettledTranscriptRewind } = await import('./transcriptRewindOutcome');
+    // A code says it alone: the title, then the code under Technical details.
+    expect(presentUnsettledTranscriptRewind(seen.outcome)).toEqual([{
+      id: 'rewind',
+      title: 'session.rollback.rewind.refusedTitle',
+      reason: null,
+      code: 'native_conversation_rollback_mode_unsupported',
+    }]);
     expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
   });
 
@@ -301,8 +310,9 @@ describe('executeTranscriptRollbackAction', () => {
     });
     if (seen.outcome?.kind !== 'partial') throw new Error('expected a partial rewind');
     const { presentUnsettledTranscriptRewind } = await import('./transcriptRewindOutcome');
+    // The Agent's prose is never the reason: it is not localized. Its typed code alone stays in Technical details.
     expect(presentUnsettledTranscriptRewind(seen.outcome)).toEqual([
-      expect.objectContaining({ reason: 'OpenCode kept no snapshot for that turn.' }),
+      expect.objectContaining({ title: 'session.rollback.rewind.partialTitle', reason: null, code: 'snapshot_missing' }),
     ]);
   });
 
@@ -320,7 +330,7 @@ describe('executeTranscriptRollbackAction', () => {
     await screen.pressByTestIdAsync('rewind-scope-choice:conversation_and_workspace');
     await screen.pressByTestIdAsync('rewind-scope-confirm');
     expect(screen.getTextContent()).toContain('session.rollback.rewind.partialTitle');
-    expect(screen.getTextContent()).toContain('session.rollback.rewind.partialFallback');
+    expect(screen.getTextContent()).not.toContain('session.rollback.rewind.checkpoint');
     expect(screen.getTextContent()).toContain('common.done');
     expect(screen.getTextContent()).not.toContain(code);
     expect(writeExistingSessionDraftSpy).toHaveBeenCalledOnce();
@@ -354,7 +364,7 @@ describe('executeTranscriptRollbackAction', () => {
     const alert = modal().alert as ReturnType<typeof vi.fn<IModal['alert']>>;
     const [title, body, buttons] = alert.mock.calls[0]!;
     expect(title).toBe('session.rollback.rewind.partialTitle');
-    expect(body).toBe('session.rollback.rewind.partialFallback');
+    expect(body).toBeUndefined();
     const technical = buttons?.find((button) => button.text === 'approvals.technicalDetails');
     expect(technical?.onPress).toBeTypeOf('function');
     technical?.onPress?.();
@@ -382,16 +392,22 @@ describe('executeTranscriptRollbackAction', () => {
     });
   });
 
-  it('alerts the owner refusal for a rewind that ran without the sheet', async () => {
+  it('alerts the owner refusal for a rewind that ran without the sheet, by its code alone', async () => {
     executeSpy.mockResolvedValueOnce({
       ok: true,
-      result: { ok: false, errorMessage: 'nope' },
+      result: { ok: false, errorCode: 'native_rollback_target_missing', errorMessage: 'nope' },
     });
     await run({
       target: { type: 'before_user_message', userMessageSeq: 7 },
       restoredDraftText: 'do not restore',
     });
-    expect(modal().alert).toHaveBeenCalledWith('common.error', 'nope');
+    const alert = modal().alert as ReturnType<typeof vi.fn<IModal['alert']>>;
+    const [title, body, buttons] = alert.mock.calls[0]!;
+    expect(title).toBe('session.rollback.rewind.refusedTitle');
+    expect(body).toBeUndefined();
+    buttons?.find((button) => button.text === 'approvals.technicalDetails')?.onPress?.();
+    expect(alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('native_rollback_target_missing'));
+    expect(alert.mock.calls.flat().join(' ')).not.toContain('nope');
     expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
   });
 
@@ -581,9 +597,36 @@ describe('executeTranscriptRollbackAction', () => {
       expect.objectContaining({ codeMode: 'code_only_without_stash' }),
       UI,
     );
+    // The checkpoint's status is the typed fact; its English diagnostic is not the person's reason.
     expect(seen.outcome).toEqual({
       kind: 'partial',
-      message: 'reverse patch did not apply cleanly',
+      checkpointStatus: 'conflict',
     });
   });
+
+  it.each(['conflict', 'aborted', 'unavailable'] as const)(
+    'refuses a code-only Git checkpoint rewind that ended %s with that status\'s own reason',
+    async (status) => {
+      executeSpy.mockResolvedValueOnce({
+        ok: true,
+        result: { status, diagnostics: ['git apply --check failed: patch does not apply'] },
+      });
+      const seen = pickInSheet('code_only_without_stash');
+      await run({ checkpointCodeRollback: { conversationRollbackSupported: false, ...CHECKPOINT } });
+      expect(seen.outcome).toEqual({ kind: 'refused', checkpointStatus: status });
+      if (seen.outcome?.kind !== 'refused') throw new Error('expected a refused rewind');
+      const { presentUnsettledTranscriptRewind } = await import('./transcriptRewindOutcome');
+      const reasons = { conflict: 'checkpointConflict', aborted: 'checkpointAborted', unavailable: 'checkpointUnavailable' };
+      // The refusal and the partial rewind say the same status the same way.
+      expect(presentUnsettledTranscriptRewind(seen.outcome)).toEqual([{
+        id: 'rewind',
+        title: 'session.rollback.rewind.refusedTitle',
+        reason: `session.rollback.rewind.${reasons[status]}`,
+        code: status,
+      }]);
+      expect(presentUnsettledTranscriptRewind({ kind: 'partial', checkpointStatus: status })).toEqual([
+        expect.objectContaining({ reason: `session.rollback.rewind.${reasons[status]}`, code: status }),
+      ]);
+    },
+  );
 });

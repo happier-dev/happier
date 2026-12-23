@@ -2,11 +2,11 @@ import type { HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1, VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 
 const targets = {
-    [`${VERCEL_DEPLOYMENT_PLUGIN_ID_V1}/vercel`]: {
-        origin: 'https://api.vercel.com', purpose: 'deploy.manage',
+    [VERCEL_DEPLOYMENT_TARGET_KEY_V1]: {
+        ...VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1,
         contributionId: 'runtime', inspectActionId: 'targets-inspect-v1',
         load: () => import('@happier-dev/plugins-deploy-vercel/hosted').then(module => ({
             run: module.runVercelHostedDeployment,

@@ -4,6 +4,7 @@ import {
     projectSessionBlockedSurfacePresentation,
     resolveSessionBlockedSurfaceState,
 } from './sessionBlockedSurfaceState';
+import { t } from '@/text';
 
 const AUTH = { message: 'restore this account' } as const;
 
@@ -81,6 +82,47 @@ describe('Session blocked surface presentation', () => {
         expect(presentation.action?.intent).toBe('account_encryption_setup');
         expect(presentation.testID).toBe('session-content-unavailable');
         expect(presentation.diagnosticCode).toBe('recipient_encryption_setup_required');
+    });
+
+    it('offers no setup while this device finishes the Account setup by itself', () => {
+        const presentation = projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'recipient_encryption_setup_required' },
+            { collaborationAvailable: true, selfEnrollment: { status: 'enrolling' } },
+        );
+
+        expect(presentation).toMatchObject({ action: null, secondaryAction: null,
+            reason: t('session.access.setupFinishingBody'), diagnosticCode: 'recipient_encryption_setup_required' });
+    });
+
+    it('brings the setup action back with the reason when this device could not finish the setup', () => {
+        expect(projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'recipient_encryption_setup_required' },
+            { collaborationAvailable: true, selfEnrollment: { status: 'failed' } },
+        )).toMatchObject({ kind: 'warning', action: { intent: 'account_encryption_setup' },
+            reason: t('settingsAccount.accountEncryptionSetupModuleLoadFailed') });
+    });
+
+    it('waits for the key once this device has finished the setup', () => {
+        const pending = projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'encrypted_access_pending' },
+            { collaborationAvailable: true },
+        );
+        expect(projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'recipient_encryption_setup_required' },
+            { collaborationAvailable: true, selfEnrollment: { status: 'enrolled' } },
+        )).toMatchObject({ title: pending.title, reason: pending.reason, action: pending.action });
+    });
+
+    it('shows the update requirement without offering an access repair', () => {
+        expect(projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'update_required' },
+            { collaborationAvailable: true },
+        )).toMatchObject({
+            kind: 'warning',
+            diagnosticCode: 'update_required',
+            action: null,
+            secondaryAction: null,
+        });
     });
 
     it('separates a local repair retry from asking a manager', () => {

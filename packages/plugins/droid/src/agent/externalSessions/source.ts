@@ -1,6 +1,6 @@
 import { opendir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { canonicalAbsolutePathsEqual, canonicalizePath, isCanonicalAbsolutePathInsideRoot,
+import { canonicalAbsolutePathsEqual, canonicalizePath, canonicalizePathSync, isCanonicalAbsolutePathInsideRoot,
   resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
@@ -12,6 +12,11 @@ export class DroidReadError extends Error {
 }
 export type DroidSource = { kind: 'droidFactoryDir'; factoryDir: string; sessionFilePath?: string };
 export type CanonicalDroidRoot = Readonly<{ native: string; physical: string }>;
+
+export function prepareOpenedDroidTranscriptSource(env: NodeJS.ProcessEnv) {
+  const factoryDir = canonicalizePathSync(join(resolveHomeDirFromEnvironment(env), '.factory'));
+  return () => ({ kind: 'droidFactoryDir', factoryDir } satisfies DroidSource);
+}
 
 export async function resolveDroidSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<DroidSource> {
   if (source.kind !== 'droidFactoryDir') throw new DroidReadError('source_invalid', 'Expected a Droid native session source.');

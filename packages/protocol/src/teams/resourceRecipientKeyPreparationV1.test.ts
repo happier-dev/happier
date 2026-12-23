@@ -1,9 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
+import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { ResourceAccessRecipientCensusV1Schema, ResourceRecipientKeyEnvelopeCommitInputV1Schema } from './resourceGrantAccessV1.js';
@@ -11,38 +15,40 @@ import { runResourceRecipientKeyPreparationV1, summarizeResourceRecipientReadine
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { TaskRecipientReadinessV1Schema } from '../todos/taskResourceV1.js';
 
-function fixture() {
-  const signingSecret = randomBytes(32), signingPublic = ed25519.getPublicKey(signingSecret);
-  const contentSecret = randomBytes(32), contentPublic = x25519.getPublicKey(contentSecret);
-  const dataKey = randomBytes(32);
-  const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
-  const recipient = { recipientAccountId: 'peer',
+const homeId = 'srv_resource-preparation';
+
+async function enrolled(accountId: string) {
+  const recoverySecret = randomBytes(32), signingPublic = ed25519.getPublicKey(recoverySecret);
+  const contentPublic = x25519.getPublicKey(randomBytes(32));
+  const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId, homeId, recoverySecret, randomBytes });
+  const row = { recipientAccountId: accountId, signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk,
     contentKey: { status: 'available' as const, accountSigningPublicKey: bytesToHex(signingPublic),
       contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-        accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic,
-      })) },
-    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublic),
+        accountSigningSecretKey: new Uint8Array([...recoverySecret, ...signingPublic]), contentPublicKey: contentPublic })) },
+    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(proof.binding)),
     encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
+  return { row, contentPublic, recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))) };
+}
+
+async function fixture() {
+  const [owner, peer] = await Promise.all([enrolled('owner'), enrolled('peer')]);
+  const dataKey = randomBytes(32);
+  const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey, recipientPublicKey: owner.contentPublic, randomBytes }));
   const census = { ...ResourceAccessRecipientCensusV1Schema.parse({ ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
-    dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope,
-    recipients: [{ ...recipient, recipientAccountId: 'owner' }, recipient],
+    dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [owner.row, peer.row],
   }), discussionId: 'discussion' };
-  return { dataKey, contentSecret, ownerEnvelope, census };
+  return { dataKey, peerRecipient: peer.recipient, ownerEnvelope, census };
 }
 
 describe('shared resource key-holder preparation', () => {
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  it('verifies no recipient key on an unchanged open and exactly the new recipient on a membership advance', async () => {
-    const { dataKey, ownerEnvelope, census } = fixture();
-    // Observe the third-party crypto boundary without replacing the binding owner.
-    const verification = vi.spyOn(ed25519, 'verify');
+  it('commits nothing on an unchanged open and exactly the new recipient on a membership advance', async () => {
+    const { dataKey, ownerEnvelope, census } = await fixture();
     const peer = census.recipients.find(recipient => recipient.recipientAccountId === 'peer')!;
     const current = Array.from({ length: 20 }, (_, index) => ({ ...peer, recipientAccountId: `current-${index}`,
       encryptedDataKey: ownerEnvelope, recipientContentPublicKeyFingerprint: peer.contentPublicKeyFingerprint }));
     const run = async (recipients: typeof census.recipients) => {
       const committed: string[] = [];
-      await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, randomBytes,
+      await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes,
         readCensus: async () => ({ ...census, recipients }), validateIdentity: () => {},
         commit: async input => {
           committed.push(...input.recipientKeyEnvelopes.map(row => row.recipientAccountId));
@@ -51,24 +57,23 @@ describe('shared resource key-holder preparation', () => {
       return committed;
     };
     await expect(run(current)).resolves.toEqual([]);
-    expect(verification).not.toHaveBeenCalled();
     await expect(run([...current, peer])).resolves.toEqual(['peer']);
-    expect(verification).toHaveBeenCalledTimes(1);
   });
 
   it('never seals to a recipient key whose binding does not verify', async () => {
-    const { dataKey, ownerEnvelope, census } = fixture();
+    const { dataKey, ownerEnvelope, census } = await fixture();
     const peer = census.recipients.find(recipient => recipient.recipientAccountId === 'peer')!;
-    if (peer.contentKey.status !== 'available') throw new Error('Expected an available key');
-    const forged = { ...peer, contentKey: { ...peer.contentKey, contentPublicKeySignature: encodeBase64(new Uint8Array(64)) } };
-    await expect(runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, randomBytes,
+    const proof = peer.signedXWingRecipient!;
+    const forged = { ...peer, signedXWingRecipient: { ...proof,
+      possessionSignature: encodeBase64(new Uint8Array(decodeBase64(proof.possessionSignature, 'base64url').length), 'base64url') } };
+    await expect(runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes,
       readCensus: async () => ({ ...census, recipients: [forged] }), validateIdentity: () => {},
       commit: async () => { throw new Error('A forged binding must not commit'); },
-    })).resolves.toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] });
+    })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
   });
 
-  it('summarizes projected recipient facts without collapsing mixed collective readiness', () => {
-    const { census, ownerEnvelope } = fixture();
+  it('summarizes projected recipient facts without collapsing mixed collective readiness', async () => {
+    const { census, ownerEnvelope } = await fixture();
     const peer = census.recipients.find(recipient => recipient.recipientAccountId === 'peer')!;
     const recipients = ResourceAccessRecipientCensusV1Schema.shape.recipients.parse([
       { ...peer, recipientAccountId: 'ready', encryptedDataKey: ownerEnvelope,
@@ -85,8 +90,9 @@ describe('shared resource key-holder preparation', () => {
       unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 } });
   });
   it('seals the exact Discussion key for verified grantees and commits the captured owner-key fence', async () => {
-    const { dataKey, contentSecret, ownerEnvelope, census } = fixture();
-    const result = await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, randomBytes,
+    const { dataKey, peerRecipient, ownerEnvelope, census } = await fixture();
+    const kem = await loadXWingDraft11();
+    const result = await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes,
       readCensus: async () => census,
       validateIdentity: current => { expect(current.discussionId).toBe('discussion'); },
       commit: async input => {
@@ -94,7 +100,7 @@ describe('shared resource key-holder preparation', () => {
         expect(input.expectedDataEncryptionKey).toBe(ownerEnvelope);
         expect(input.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['peer']);
         expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey),
-          recipientSecretKeyOrSeed: contentSecret })).toEqual(new Uint8Array(dataKey));
+          recipient: peerRecipient, purpose: 'discussion', kem })).toEqual(new Uint8Array(dataKey));
         return { appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [] };
       },
     });
@@ -102,9 +108,9 @@ describe('shared resource key-holder preparation', () => {
   });
 
   it('refuses stale caller custody and cancellation before any commit', async () => {
-    const { dataKey, ownerEnvelope, census } = fixture();
+    const { dataKey, ownerEnvelope, census } = await fixture();
     let committed = false;
-    const params = { purpose: 'discussion' as const, dataKey, openedDataEncryptionKey: ownerEnvelope, randomBytes,
+    const params = { purpose: 'discussion' as const, dataKey, openedDataEncryptionKey: ownerEnvelope, homeId, randomBytes,
       readCensus: async () => census, validateIdentity: () => {},
       commit: async () => { committed = true; return { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] }; } };
     await expect(runResourceRecipientKeyPreparationV1({ ...params, openedDataEncryptionKey: 'previous-envelope' }))

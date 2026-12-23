@@ -1,14 +1,8 @@
-import type {
-  ActionContextualDefaults,
-  ActionInputHints,
-  PluginJsonSchemaV2,
-  PluginActionContributionV2,
-} from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { ReadOnlyActionDefinitionV1 } from '@happier-dev/protocol/actions/actionReadOnlyProfile';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 
+import type { PluginToolCatalogDescriptor } from './toolCatalogDescriptor';
 import type { ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
 type PluginToolCatalogRuntimeRegistry = Pick<
@@ -16,24 +10,7 @@ type PluginToolCatalogRuntimeRegistry = Pick<
   'contributes' | 'targetActionInvocations' | 'readPluginOccurrenceId'
 >;
 
-export type ProjectedPluginToolCatalogEntry = Readonly<{
-  toolId: string;
-  actionId: string;
-  name: string;
-  title: string;
-  description: string;
-  inputSchema: PluginJsonSchemaV2;
-  contextualDefaults?: ActionContextualDefaults;
-  outputSchema?: NonNullable<PluginActionContributionV2['resultSchema']>;
-  inputHints?: ActionInputHints;
-  safety?: 'safe' | 'danger';
-  actionDefinition?: ReadOnlyActionDefinitionV1;
-  examples?: NonNullable<NonNullable<PluginActionContributionV2['tool']>['examples']>;
-  promptSnippet?: NonNullable<NonNullable<PluginActionContributionV2['tool']>['promptSnippet']>;
-  promptGuidelines?: readonly string[];
-  availability?: NonNullable<PluginActionContributionV2['availability']>;
-  toolExposure?: PluginActionContributionV2['toolExposure'];
-  surfaces: readonly ('agent' | 'mcp' | 'cli')[];
+export type ProjectedPluginToolCatalogEntry = PluginToolCatalogDescriptor & Readonly<{
   /**
    * Ephemeral admission fence. The executable catalog projection never
    * produces this field; a catalog snapshot owner binds the admitted Action

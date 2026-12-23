@@ -2,6 +2,7 @@ import type { CliActionDepsParams } from './types';
 import type { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRoleEngineModelRefV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
@@ -102,23 +103,29 @@ export function createCliAgentStartContext(
       if (!scopeOnly && !session.backendTarget) return { refusalReason: 'caller_agent_unavailable' } as const;
       const appliedSelectionHasDirectCustody = appliedChildSelection?.status === 'unavailable' && appliedChildSelection.reason === 'direct_custody';
       const directParentCustody = options?.purpose === 'attached_execution_run' && appliedSelectionHasDirectCustody;
-      // The admitted caller Agent still supplies the Role default when a fresh
-      // child explicitly chooses a different target and cannot inherit its launch.
+      // A fresh child with its own model or a different Agent does not need
+      // the caller's applied model. Role defaults still use the caller Agent.
       const useCallerAgentForRoles = !scopeOnly && !workflowStepRoleDefaultEngine && appliedChildSelection?.status !== 'applied'
         && !appliedSelectionHasDirectCustody && session.backendTarget != null && options?.freshSessionTarget !== undefined
-        && buildBackendTargetKeyV2(session.backendTarget) !== buildBackendTargetKeyV2(options.freshSessionTarget);
+        && (options.freshSessionHasAuthoredModel === true
+          || buildBackendTargetKeyV2(session.backendTarget) !== buildBackendTargetKeyV2(options.freshSessionTarget));
       const hasRoleBaseline = !scopeOnly && (appliedChildSelection?.status === 'applied'
         || Boolean(workflowStepRoleDefaultEngine) || useCallerAgentForRoles);
-      if (!scopeOnly && !hasRoleBaseline && !directParentCustody && needsAppliedParent) {
+      const attachedReviewRoleId = !scopeOnly && !hasRoleBaseline && !appliedSelectionHasDirectCustody
+        ? options?.attachedReviewRoleId : undefined;
+      if (!scopeOnly && !hasRoleBaseline && !directParentCustody && needsAppliedParent && !attachedReviewRoleId) {
         return {
           refusalReason: 'engine_unavailable',
           failureCause: appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined,
         } as const;
       }
+      const readsRoles = hasRoleBaseline || attachedReviewRoleId !== undefined;
       const [roleSourceResult, settingsResult, agentInventoryResult] = await Promise.allSettled([
-        hasRoleBaseline ? (async () => {
+        readsRoles ? (async () => {
           await measureActionStartPhaseV1(context, 'role_overrides', () => prepareAccountRoleOverrides(context.signal));
           // A live Session resolves Roles using its own installed Agent sources.
+          if (attachedReviewRoleId) return await measureActionStartPhaseV1(context, 'role_sources',
+            () => (sessionRoleContext?.readRoleSources ?? readRoleSources)(context.signal, { roleIds: [attachedReviewRoleId] }));
           return sessionRoleContext ? undefined
             : await measureActionStartPhaseV1(context, 'role_sources', () => readRoleSources(context.signal));
         })() : undefined,
@@ -133,7 +140,7 @@ export function createCliAgentStartContext(
           const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
           return (await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' })).settings;
         }) : null,
-        hasRoleBaseline ? measureActionStartPhaseV1(context, 'agent_inventory',
+        readsRoles ? measureActionStartPhaseV1(context, 'agent_inventory',
           async () => readEffectiveDeps().agentsBackendsList?.({ includeDisabled: false })) : undefined,
       ]);
       if (roleSourceResult.status === 'rejected') throw roleSourceResult.reason;
@@ -142,14 +149,14 @@ export function createCliAgentStartContext(
       const roleSources = roleSourceResult.value;
       const settings = settingsResult.value;
       const availableAgents = agentInventoryResult.value;
-      if (hasRoleBaseline && !availableAgents) return { refusalReason: 'agent_probe_failed' } as const;
+      if (readsRoles && !availableAgents) return { refusalReason: 'agent_probe_failed' } as const;
       // Only a complete child snapshot updates the live Role owner's resolution.
-      const roles = sessionRoleContext && session.backendTarget && availableAgents ? await measureActionStartPhaseV1(context, 'role_sources', () =>
+      const roles = hasRoleBaseline && sessionRoleContext && session.backendTarget && availableAgents ? await measureActionStartPhaseV1(context, 'role_sources', () =>
         sessionRoleContext.resolveRoles({
           defaultEngine: readCliSessionEngineBaselineV1({ backendTarget: session.backendTarget!, appliedChildSelection }).defaultEngine,
           availableAgentTargetKeys: availableAgents.items.filter(item => item.enabled).map(item => item.targetKey),
         }, context.signal)) : undefined;
-      return { roles, roleSources, settings, appliedChildSelection, availableAgents, hasRoleBaseline, directParentCustody, useCallerAgentForRoles };
+      return { roles, roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles };
     };
     const { resolveCliAgentStartContextV1 } = await import("../resolveCliAgentStartContextV1");
     let prepared: Awaited<ReturnType<typeof prepareStartReads>>;
@@ -160,7 +167,7 @@ export function createCliAgentStartContext(
     }
     context.signal?.throwIfAborted();
     if (prepared.refusalReason) return refuse(prepared.refusalReason, prepared.failureCause);
-    const { roles, roleSources, settings, appliedChildSelection, availableAgents, hasRoleBaseline, directParentCustody, useCallerAgentForRoles } = prepared;
+    const { roles, roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles } = prepared;
     if (!scopeOnly && params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
       return refuse('caller_session_unavailable');
     }
@@ -178,8 +185,9 @@ export function createCliAgentStartContext(
       workflowStepRoleDefaultEngine,
       turnDepth,
       callerPermissionMode: context.callerPermissionMode ?? null, settings,
-      accountRoleOverrides: hasRoleBaseline ? await readReadyAccountRoleOverrides(context.signal) : undefined,
-      roles: hasRoleBaseline ? roles : {},
+      accountRoleOverrides: readsRoles ? await readReadyAccountRoleOverrides(context.signal) : undefined,
+      roles: readsRoles ? roles : {},
+      attachedReviewRoleId,
       availableAgentTargetKeys: availableAgents?.items
         .filter((item) => item.enabled).map((item) => item.targetKey),
       roleSourceInventory: roleSources,
@@ -188,6 +196,15 @@ export function createCliAgentStartContext(
     // configuration. Never let its metadata-only observation stand in for an
     // admitted effective baseline in a later Role copy.
     if (!resolved || 'ok' in resolved) return resolved;
+    if (attachedReviewRoleId) {
+      // The named Role can supply its own Provider route. Omitted custody still
+      // needs the real parent's applied selection at the attached Run owner.
+      const role = resolved.roles[attachedReviewRoleId];
+      const modelSelection = role?.engine && readRoleEngineModelRefV1(role.engine);
+      if (role && executionRunChildSelectionNeedsAppliedParent({ lifecycle: 'attached', modelSelection })) {
+        return refuse('engine_unavailable', appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined);
+      }
+    }
     return { ...resolved, ...(settings && 'machineDriveReach' in settings ? { machineDriveReach: settings.machineDriveReach } : {}),
       botPausedAt: session.botPausedAt, ...(scopeOnly ? { baseline: {
       machineId: resolved.baseline.machineId, directory: resolved.baseline.directory,

@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.happier.homecertificate'
+version = '0.0.0'
+
+android {
+  namespace 'dev.happier.homecertificate'
+  defaultConfig {
+    versionCode 1
+    versionName version
+  }
+}
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  testImplementation 'junit:junit:4.13.2'
+}

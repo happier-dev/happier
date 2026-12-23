@@ -1,6 +1,7 @@
 import type { HttpExchange, HttpResponseBody } from './httpExchange.js';
+import type { HappierConnectOptions } from '../types.js';
 
-export function createHttpExchange(): HttpExchange {
+export function createHttpExchange(scopedFetch?: NonNullable<HappierConnectOptions['transport']>['fetch']): HttpExchange {
   // Finalizers may outlive the root request signal during its cleanup grace.
   // Closing the exchange must terminate them, like destroying Node's Agent.
   const controller = new AbortController();
@@ -8,7 +9,9 @@ export function createHttpExchange(): HttpExchange {
     async request(url, options) {
       const signal = options.signal === undefined
         ? controller.signal : AbortSignal.any([options.signal, controller.signal]);
-      const response = await fetch(url, { ...options, signal });
+      const response = scopedFetch
+        ? await scopedFetch(new URL(url.href), { ...options, redirect: 'manual', signal })
+        : await fetch(url, { ...options, signal });
       const headers: Record<string, string> = {};
       response.headers.forEach((value, name) => { headers[name] = value; });
       const reader = response.body?.getReader();

@@ -183,13 +183,31 @@ describe("resolveAccountPlan truth table", () => {
         }).limits.pinnedSessions).toBe(max);
     });
 
+    it("returns every Cloud allowance except history and pins to Free when Plus enters its grace", () => {
+        const cloud = resolveLimitTable({ HAPPIER_PLANS__CONFIG: "cloud" });
+        if (!cloud.ok) throw new Error("the Cloud catalog must resolve");
+        const paid = resolveAccountPlan({ account: { plan: "plus", planEndsAt: at(20) }, table: cloud, now: NOW }).limits;
+        const ended = resolveAccountPlan({ account: { plan: "plus", planEndsAt: at(-10) }, table: cloud, now: NOW }).limits;
+        const free = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: cloud, now: NOW }).limits;
+
+        // Stored files are what the two tiers and the grace could silently disagree on.
+        expect(paid.artifactStorageBytes).not.toBe(free.artifactStorageBytes);
+        expect(ended).toEqual({
+            ...free,
+            sessionRetentionDays: paid.sessionRetentionDays,
+            subagentRetentionDays: paid.subagentRetentionDays,
+            toolOutputRetentionDays: paid.toolOutputRetentionDays,
+            pinnedSessions: paid.pinnedSessions,
+        });
+    });
+
     it.each([
         { name: "no plan", plan: null, endsAt: null, limits: FREE_LIMITS, planId: null, graceEndsAt: null },
         { name: "plus active", plan: "plus", endsAt: at(20), limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
         { name: "plus manual grant without end", plan: "plus", endsAt: null, limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
         { name: "entry active", plan: "entry", endsAt: at(20), limits: ENTRY_RESOLVED_LIMITS, planId: "entry", graceEndsAt: null },
         {
-            name: "plus in grace keeps retention/history only and ends paid operational allowances immediately",
+            name: "plus in grace keeps history limits and pins only; stored files and every other allowance return to Free at once",
             plan: "plus",
             endsAt: at(-10),
             limits: {
@@ -198,7 +216,6 @@ describe("resolveAccountPlan truth table", () => {
                 subagentRetentionDays: PLUS.limits.subagentRetentionDays,
                 toolOutputRetentionDays: PLUS.limits.toolOutputRetentionDays,
                 pinnedSessions: PLUS.limits.pinnedSessions,
-                artifactStorageBytes: PLUS.limits.artifactStorageBytes,
             },
             planId: "plus",
             graceEndsAt: at(80),

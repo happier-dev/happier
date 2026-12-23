@@ -100,6 +100,7 @@ export {
   type HappierApprovalFieldsTextRender,
   type HappierApprovalFieldsTextRole,
 } from './interaction/ApprovalFields.js';
+export { HappierApprovalFirstFactContext } from './interaction/approvalFirstFact.js';
 export * from './interaction/companionPointerDragConfig.js';
 export * from './interaction/resolveCompanionDragVelocity.js';
 export * from './interaction/companionGeometry.js';
@@ -295,6 +296,7 @@ export type {
 export { HAPPIER_GESTURE_TIMING } from './media/inputGesture.js';
 export {
   HAPPIER_ICON_BUTTON_SIZE,
+  HAPPIER_ICON_BUTTON_HIT_PAD,
   HAPPIER_ICON_BUTTON_WELL_SIZE,
   resolveHappierIconButtonChrome,
   resolveHappierIconButtonRadius,
@@ -573,6 +575,8 @@ export {
   type HappierWidgetFrameSourceBinding,
   type HappierWidgetFrameSourceDescriptor,
   resolveHappierWidgetFrameInsetPx,
+  resolveHappierWidgetSummaryGeometry,
+  type HappierWidgetFrameSummary,
   type HappierWidgetFrameAnatomy,
   type HappierWidgetFramePlacement,
   type HappierWidgetFrameProps,
@@ -580,6 +584,12 @@ export {
   type HappierWidgetFrameTextRender,
   type HappierWidgetFrameTextRole,
 } from './layout/WidgetFrame.js';
+export {
+  HappierWidgetSummary,
+  resolveHappierWidgetSummaryContentGeometry,
+  resolveHappierWidgetSummaryHeightPx,
+  type HappierWidgetSummaryProps,
+} from './layout/WidgetSummary.js';
 export {
   packWidgetGroupBands,
   resolveWidgetGroupColumns,
@@ -872,6 +882,8 @@ export {
 } from './data/Heatmap.js';
 export { DotGrid, type DotGridProps } from './data/DotGrid.js';
 export { TickRibbon, type TickRibbonGuide, type TickRibbonProps, type TickRibbonTick } from './data/TickRibbon.js';
+export { ListeningMasts, type ListeningMast, type ListeningMastsProps } from './data/ListeningMasts.js';
+export { ReadingDots, type ReadingDot, type ReadingDotsProps } from './data/ReadingDots.js';
 export {
   IntervalTimeline,
   type IntervalTimelineProps,
@@ -1040,6 +1052,11 @@ export type {
   FindTextRange,
 } from './find/findTypes.js';
 export type { FindSurfaceRegistration } from './find/useFindSurfaceRegistration.js';
+export {
+  HAPPIER_DRAWN_TEXT_CHARACTERS,
+  readHappierTextHead,
+  resolveHappierLongTextDirection,
+} from './text/longText.js';
 export {
   HappierFindHighlightedText,
   sliceFindRanges,
@@ -1607,6 +1624,7 @@ export {
   type HappierShareAction,
   type HappierShareChoiceProps,
   type HappierShareHost,
+  type HappierShareLinkProps,
   type HappierShareTextProps,
   type HappierShareRowActionProps,
   type HappierShareLevelControlProps,

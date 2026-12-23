@@ -6,7 +6,7 @@ import type { ApiClient } from '@/api/api';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { resolveRegisteredMachineId, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { logger } from '@/ui/logger';
-import { isMachineIdConflictError, isMachineReplacedError, isMachineRevokedError } from './machineRegistrationErrors';
+import { isMachineIdConflictError, isMachineReplacedError, isMachineRevokedError, isMachineSignInRePairRequiredError } from './machineRegistrationErrors';
 
 type RecoveryLogger = Readonly<{
   info: (message: string, ...args: ReadonlyArray<unknown>) => void;
@@ -42,7 +42,7 @@ export async function rotateMachineIdForActiveServer(opts: Readonly<{
       }
     }
     return {
-      ...current, machineId: nextMachineId, confirmedByServer: undefined, replacementCandidates,
+      ...current, machineId: nextMachineId, confirmedByServer: undefined, signInRefusal: undefined, replacementCandidates,
       ...(accountId ? { machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: nextMachineId } } : {}),
     };
   });
@@ -59,7 +59,7 @@ async function adoptReplacementMachineIdForActiveServer(opts: Readonly<{
     const replacementCandidates = { ...current.replacementCandidates };
     if (accountId && replacementCandidates[accountId]?.machineId === opts.expectedCurrentMachineId) delete replacementCandidates[accountId];
     return {
-      ...current, machineId: opts.replacementMachineId, confirmedByServer: undefined, replacementCandidates,
+      ...current, machineId: opts.replacementMachineId, confirmedByServer: undefined, signInRefusal: undefined, replacementCandidates,
       ...(accountId ? { machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: opts.replacementMachineId } } : {}),
     };
   });
@@ -67,8 +67,14 @@ async function adoptReplacementMachineIdForActiveServer(opts: Readonly<{
 }
 
 async function markMachineIdConfirmedForActiveServer(machineId: string): Promise<void> {
-  await updateMachineRegistration(current => current.machineId?.trim() === machineId && current.confirmedByServer !== true
-    ? { ...current, confirmedByServer: true } : current);
+  await updateMachineRegistration(current => current.machineId?.trim() === machineId && (current.confirmedByServer !== true || current.signInRefusal !== undefined)
+    ? { ...current, confirmedByServer: true, signInRefusal: undefined } : current);
+}
+
+/** The Home knows this Machine but not for the stored sign-in: no surface may call it registered until it is paired again. */
+async function markMachineSignInRefusedForActiveServer(machineId: string, reason: string): Promise<void> {
+  await updateMachineRegistration(current => current.machineId?.trim() === machineId
+    ? { ...current, confirmedByServer: undefined, signInRefusal: reason } : current);
 }
 
 export async function ensureMachineRegistered(opts: Readonly<{
@@ -80,6 +86,8 @@ export async function ensureMachineRegistered(opts: Readonly<{
   caller?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   rePairInstallation?: MachineInstallationIdentityV1;
+  /** A just-approved pairing from the same Account: when the Home asks to pair this Machine again, this is that pairing. */
+  approvedRePairInstallation?: MachineInstallationIdentityV1;
   publishInstallationKeySelfBinding?: true;
   recoveryLogger?: RecoveryLogger;
   isShuttingDown?: () => boolean;
@@ -112,6 +120,19 @@ export async function ensureMachineRegistered(opts: Readonly<{
   } catch (error) {
     throwIfMachineRegistrationIsQuiescing(opts.isShuttingDown);
     if (opts.rePairInstallation) throw error;
+    if (isMachineSignInRePairRequiredError(error)) {
+      if (!opts.approvedRePairInstallation) {
+        await markMachineSignInRefusedForActiveServer(opts.machineId, error.code);
+        throw error;
+      }
+      const machine = await opts.api.getOrCreateMachine({
+        machineId: opts.machineId,
+        metadata: opts.metadata,
+        timeoutMs: opts.timeoutMs,
+        rePairInstallation: opts.approvedRePairInstallation,
+      });
+      return await completed(machine, opts.machineId, false);
+    }
 
     if (isMachineReplacedError(error)) {
       const caller = opts.caller ? ` (${opts.caller})` : '';

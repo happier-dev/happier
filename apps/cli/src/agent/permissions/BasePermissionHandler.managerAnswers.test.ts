@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 import type { AgentState } from '@/api/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -10,7 +11,6 @@ import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPer
 import type { QuestionSessionSnapshot } from './sessionQuestionManager';
 import { HAPPIER_ACTION_REQUEST_SOURCE } from './requestKind';
 import { AgentStateResponseTargetDispatcher, type AgentStateResponseTargetDispatch } from './agentStateRequestStore';
-import { toStructuredQuestionPermissionInput } from './structuredQuestionPermissionInput';
 
 class QuestionSession {
     sessionId = 'worker';

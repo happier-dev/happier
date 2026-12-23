@@ -15,14 +15,22 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import * as processCustody from '@/subprocess/supervision/processCustody';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import { createReviewRecordPortV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
-import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -305,9 +313,15 @@ it('issues one OpenCode server fork through the native Run adapter without prepa
 });
 
 async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-session') {
+  return await admitAsker(fixture, { accountId: guestAccountId, credentials: { token: guestToken, encryption: null } }, caller);
+}
+
+/** Signs in as the Session's own person unless another Account is given. */
+async function admitAsker(fixture: AdmittedSessionRunFixture, account: Pick<AdmittedSessionRunFixture, 'credentials'> & { accountId: string } = {
+  accountId: fixture.requesterWorkAttributionV1.accountId, credentials: fixture.credentials }, caller?: 'agent-session') {
   const attribution = fixture.requesterWorkAttributionV1;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-side-question', binding: {
-    accountId: guestAccountId, custodianAccountId: attribution.accountId, admittedMachineRole: caller === 'agent-session' ? 'manage' : 'use',
+    accountId: account.accountId, custodianAccountId: attribution.accountId, admittedMachineRole: caller === 'agent-session' ? 'manage' : 'use',
     authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
     serverIdentityId: 'fixture-home', machineId: attribution.machineId, installationId: attribution.installationId,
     actionId: 'execution.run.start', requestId: 'side-question', requestEnvelopeDigest: 'a'.repeat(43),
@@ -318,17 +332,21 @@ async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-se
       sessionActionSource: { machineId: attribution.machineId, installationId: attribution.installationId },
     } : {}),
   } });
-  const requester = await admitRequesterAccountActionContext({ authorization, credentials: { token: guestToken, encryption: null },
+  const requester = await admitRequesterAccountActionContext({ authorization, credentials: account.credentials,
     serverId: attribution.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
     isCurrent: async () => true });
   if (!requester) throw new Error('Guest requester custody was refused');
   return requester;
 }
 
-it.each(['person', 'agent-session'] as const)('retains the admitted attached Run requester (%s) and refuses a different person stopping the Side Question', async caller => {
+it.each(['person', 'agent-session'] as const)('retains the admitted attached Run requester (%s) and refuses that person’s Side Question', async caller => {
+  const usagePosts: { guest: boolean; body: unknown }[] = [];
+  const hostSessionReceipts: unknown[] = [];
   await withAdmittedSessionRun({
-    fork: true, resume: true, directOwner: true, parentMetadata: parentResume,
-    replayTranscript: { guestToken, rows: [] },
+    fork: true, resume: true, directOwner: true, agentNativeHome: true, parentMetadata: parentResume,
+    replayTranscript: { guestToken, rows: [], observeRead() {} },
+    observeUsagePost: (authorization, body) => usagePosts.push({ guest: authorization === `Bearer ${guestToken}`, body }),
+    observeSessionUsageEmit: body => hostSessionReceipts.push(body),
     run: async fixture => {
       const { sessionId } = fixture.session;
       const bridge = fixture.bridge!;
@@ -362,7 +380,9 @@ it.each(['person', 'agent-session'] as const)('retains the admitted attached Run
           executionAuthorization: guest.authorization });
         await Promise.race([delegateNative.waitForInputs(1), bridge.waitForTerminal(delegateId)]);
         expect(delegateNative.opens).toHaveLength(1);
-        await bridge.stop(delegateId);
+        delegateNative.complete(undefined, 'observed-model');
+        await bridge.waitForTerminal(delegateId);
+        expect(bridge.getPublic(delegateId)).toMatchObject({ status: 'succeeded' });
 
         const questionNative = createNativeSessionBoundary();
         fixture.nativeOpen.mockImplementation(questionNative.open);
@@ -375,27 +395,17 @@ it.each(['person', 'agent-session'] as const)('retains the admitted attached Run
           callerInputAuthorization: retainVerifiedExternalActionRequester({
             authorization: guest.authorization, isCurrent: guest.isCurrent,
           }) });
-        const question = await executor.execute('execution.run.start', questionInput, signedContext);
-        expect(question.ok, JSON.stringify(question)).toBe(true);
-        const { runId: questionId } = ExecutionRunStartResponseSchema.parse(question.ok && question.result);
-        await Promise.race([questionNative.waitForInputs(1), bridge.waitForTerminal(questionId)]);
-        expect(bridge.getPublic(questionId)).toMatchObject({ status: 'running', sideQuestionContextMode: 'native_fork' });
-        expect(bridge.get(questionId)).toMatchObject({
-          nativeRequester: { kind: 'isolated', requester: { accountId: guestAccountId }, separationRequired: true },
-        });
-        await expect(executor.execute('execution.run.stop', { sessionId, runId: questionId, sideQuestion: true }, {
-          defaultSessionId: sessionId, authority: 'present_user', surface: 'rpc',
-          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
-        })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
-        questionNative.complete('The current task is to answer the question.');
-        await bridge.waitForTerminal(questionId);
-        expect(bridge.getPublic(questionId)).toMatchObject({ status: 'succeeded' });
-        expect(await readRetainedExecutionRunRecord(questionId)).toMatchObject({ state: {
-          nativeRequester: { kind: 'isolated', requester: { accountId: guestAccountId }, separationRequired: true },
-        } });
+        expect(await executor.execute('execution.run.start', questionInput, signedContext))
+          .toMatchObject({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE' });
+        expect(questionNative.opens).toEqual([]);
         expect(doesExternalActionConsumeRequesterAccountContentV1({
           actionId: 'execution.run.start', input: questionInput, target: { kind: 'session', sessionId },
         })).toBe(true);
+        await vi.waitFor(() => expect(usagePosts).toEqual([{ guest: true, body: expect.objectContaining({
+          subject: { kind: 'account_runtime', v: 1 }, tokens: expect.objectContaining({ input: 8, output: 4 }),
+        }) }]));
+        expect(usagePosts[0]!.body).not.toHaveProperty('sessionId');
+        expect(hostSessionReceipts).toEqual([]);
       } finally {
         await guest.dispose();
       }
@@ -403,7 +413,7 @@ it.each(['person', 'agent-session'] as const)('retains the admitted attached Run
   });
 });
 
-it.each(['person', 'agent-session'] as const)('opens the admitted parent conversation once for a guest %s without reading Replay pages', async caller => {
+it('opens the parent conversation once for the Session’s own person without reading Replay pages', async () => {
   const replayPages: string[] = [];
   await withAdmittedSessionRun({
     fork: true, resume: true, directOwner: true,
@@ -412,14 +422,14 @@ it.each(['person', 'agent-session'] as const)('opens the admitted parent convers
       if (/\/messages\b/.test(path)) replayPages.push(path);
     } },
     run: async fixture => {
-      const guest = await admitGuest(fixture, caller === 'agent-session' ? caller : undefined);
+      const asker = await admitAsker(fixture);
       try {
         const native = createNativeSessionBoundary();
         fixture.nativeOpen.mockImplementation(native.open);
         const started = await fixture.start({
           intent: 'side_question', instructions: 'What is the current task?', retentionPolicy: 'ephemeral',
-          requesterExecutionAuthorization: guest.authorization,
-          requesterWorkAttributionV1: { ...fixture.requesterWorkAttributionV1, accountId: guestAccountId },
+          requesterExecutionAuthorization: asker.authorization,
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
           launchOrigin: { kind: 'session', sessionId: fixture.session.sessionId }, modelSelection: undefined, connectedServices: undefined,
           replay,
         });
@@ -440,7 +450,7 @@ it.each(['person', 'agent-session'] as const)('opens the admitted parent convers
           kind: 'side_question.v1', payload: { contextMode: 'native_fork', agentId: expect.any(String), modelId: 'provider-observed-model' },
         });
       } finally {
-        await guest.dispose();
+        await asker.dispose();
       }
     },
   });
@@ -545,6 +555,122 @@ it('publishes the child OpenCode managed service refusal while the parent servic
   });
 });
 
+it('reopens the attached Review after managed-service refusal and preserves its admitted terminal state', async () => {
+  const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } as const;
+  const managerMachineId = 'admitted-machine';
+  let records: ReviewRecordPortV1;
+  let refuseUpdatesFor: string | undefined;
+  const refusedUpdates: string[] = [];
+  await withAdmittedSessionRun({
+    directOwner: true, fork: true, prepareAccountRoleOverrides: true,
+    runtimePluginIds: ['happier.scm.backend.git'],
+    registerArtifactHome(home, owner) {
+      home.addHook('onRequest', async (request, reply) => {
+        if (refuseUpdatesFor && request.method === 'POST' && request.url === `/v1/artifacts/${refuseUpdatesFor}`) {
+          refusedUpdates.push(refuseUpdatesFor);
+          return reply.code(403).send({ error: 'access_denied' });
+        }
+      });
+      registerPlainArtifactRoutes(home, owner.accountId);
+    },
+    reviewComments: createReviewRunCommentService({ cwd: '/repo', scope: { workspace: { machineId: managerMachineId, path: '/repo' } },
+      reviewRecords: { start: input => records.start(input), settle: input => records.settle(input) },
+      execute: async () => { throw new Error('A Review refused before input must not publish findings'); },
+    }),
+    async run(fixture) {
+      const { sessionId } = fixture.session;
+      const owner = fixture.requesterWorkAttributionV1;
+      expect(owner.machineId).toBe(managerMachineId);
+      runGit(fixture.directory, ['init', '--initial-branch=main']);
+      const bridge = fixture.bridge!;
+      const openRecords = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createCredentialedAccountArtifactStore(fixture.credentials),
+      ));
+      await runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, async () => {
+        records = openRecords();
+        const { executionRunStart } = createExecutionRunRpcActionDeps({ manager: bridge,
+          context: { sessionId, cwd: fixture.directory, runtimeAccountId: owner.accountId,
+            serverId: owner.serverId, serverUrl: fixture.serverHttpBaseUrl, machineId: owner.machineId,
+            readPromptCredentials: async () => fixture.credentials },
+          policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true,
+        });
+        const engineId = `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}`;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          reviewRecords: () => records,
+          reviewEnginesList: async () => ({ items: [{ value: engineId, label: 'Fixture Agent' }] }),
+          executionRunStart,
+        });
+        const input = ReviewStartInputSchema.parse({ sessionId, scope: 'repository', instructions: 'Review the code.',
+          reviewers: [{ kind: 'engine', engineId }],
+        });
+        for (const priorState of ['running', 'completed', 'write refused'] as const) {
+          const refused = Promise.withResolvers<void>();
+          const serviceRequested = Promise.withResolvers<void>();
+          const native = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49214' });
+          vi.mocked(native.managedServices.supervise).mockImplementationOnce(async () => {
+            serviceRequested.resolve();
+            await refused.promise;
+            throw new PluginError({ code: 'plugin_managed_service_establishment_failed', failureCause });
+          });
+          fixture.nativeOpen.mockImplementationOnce(async () => {
+            const service = await createOpenCodeServerRuntimeAssembly({ ctx: native, directory: fixture.directory,
+              endpoint: { mode: 'managed-spawn' }, executionRunId: 'native-review',
+              request: { kind: 'create', runId: 'native-review', cwd: fixture.directory, input: { text: 'Review the code.' },
+                profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            });
+            await service.dispose();
+            throw new Error('The review service should have been refused');
+          });
+          const start = await executor.execute('review.start', input, { surface: 'cli', authority: 'present_user',
+            defaultSessionId: sessionId, serverId: owner.serverId, runtimeAccountId: owner.accountId,
+          });
+          const receipt = readReviewStartActionResultV1(start, input);
+          expect(receipt, JSON.stringify(start)).toMatchObject({ kind: 'native', runs: [expect.anything()],
+            reviewRound: { reviewId: expect.any(String), roundOrdinal: 1 },
+          });
+          if (receipt.kind !== 'native' || !receipt.reviewRound || !receipt.runs[0]) throw new Error('Missing attached Review admission');
+          const { reviewRound } = receipt;
+          const { runId } = receipt.runs[0];
+          const reread = async () => (await openRecords().read(reviewRound.reviewId))?.rounds[0];
+          try {
+            await Promise.race([serviceRequested.promise, bridge.waitForTerminal(runId)]);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'running' });
+            expect(await reread()).toMatchObject({ state: 'running' });
+            let prior: Awaited<ReturnType<typeof reread>>;
+            if (priorState === 'completed') {
+              await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(), runs: [],
+                reviewerOutcomes: [{ key: (await reread())!.reviewerIds[0]!, outcome: 'completed',
+                  reviewOutcome: 'complete', materialization: { kind: 'complete' } }],
+              });
+              prior = await reread();
+              expect(prior).toMatchObject({ state: 'completed' });
+            }
+            if (priorState === 'write refused') refuseUpdatesFor = reviewRound.reviewId;
+            refused.resolve();
+            await bridge.waitForTerminal(runId);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'failed',
+              error: { code: 'plugin_managed_service_establishment_failed', failureCause },
+            });
+            if (priorState === 'completed') expect(await reread()).toEqual(prior);
+            else if (priorState === 'write refused') {
+              expect(refusedUpdates).toContain(reviewRound.reviewId);
+              expect(await reread()).toMatchObject({ state: 'running' });
+            } else expect(await reread()).toMatchObject({ state: 'failed',
+              runs: [{ kind: 'execution', runId, sessionId, machineId: owner.machineId }],
+              reviewerOutcomes: [{ outcome: 'failed', runId, reason: {
+                errorCode: 'plugin_managed_service_establishment_failed', failureCause,
+              } }],
+            });
+          } finally {
+            refused.resolve();
+            await bridge.stop(runId);
+          }
+        }
+      });
+    },
+  });
+});
+
 it('opens one fresh conversation when native reports that it could not create a child', async () => {
   await withAdmittedSessionRun({
     fork: true, directOwner: true,
@@ -591,25 +717,25 @@ it.each(['provider-bound parent', 'ACP-only parent', 'changed account route'] as
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'This is parent conversation context.' } } } }],
       observeRead: (path, authorization) => reads.push({ path, authorization }) },
     run: async fixture => {
-      const guest = await admitGuest(fixture);
+      const asker = await admitAsker(fixture);
       try {
         const native = createNativeSessionBoundary();
         fixture.nativeOpen.mockImplementation(native.open);
-        const started = await fixture.start({ intent: 'side_question', requesterExecutionAuthorization: guest.authorization, replay });
+        const started = await fixture.start({ intent: 'side_question', requesterExecutionAuthorization: asker.authorization, replay });
         const bridge = fixture.bridge!;
         await Promise.race([native.waitForInputs(1), bridge.waitForTerminal(started.runId)]);
         expect(bridge.getPublic(started.runId)?.error).toBeUndefined();
         expect(native.opens.map(({ kind }) => kind)).toEqual(['create']);
         expect(JSON.stringify(native.inputs[0])).toContain('This is parent conversation context.');
         expect(reads.filter(({ path }) => /\/messages\b/.test(path))).toEqual([
-          { path: expect.any(String), authorization: `Bearer ${guestToken}` },
+          { path: expect.any(String), authorization: `Bearer ${fixture.credentials.token}` },
         ]);
         expect(bridge.getPublic(started.runId)).toMatchObject({ sideQuestionContextMode: 'replay' });
         native.complete('I answered with Replay.');
         await bridge.waitForTerminal(started.runId);
         expect(bridge.getStructuredMeta(started.runId)).toMatchObject({ kind: 'side_question.v1', payload: { contextMode: 'replay' } });
       } finally {
-        await guest.dispose();
+        await asker.dispose();
       }
     },
   });

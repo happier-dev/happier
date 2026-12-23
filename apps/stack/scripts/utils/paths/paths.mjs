@@ -26,11 +26,10 @@ const HAPPY_MONOREPO_COMPONENTS = new Set(['happier-ui', 'happier-cli', 'happier
 const HAPPY_MONOREPO_LAYOUTS = {
   apps: {
     id: 'apps',
-    // Minimum files that identify this layout.
+    // Minimum files that identify this layout. MIT artifact builds omit apps/server.
     markers: [
       ['apps', 'ui', 'package.json'],
       ['apps', 'cli', 'package.json'],
-      ['apps', 'server', 'package.json'],
     ],
     subdirByComponent: {
       'happier-ui': 'apps/ui',

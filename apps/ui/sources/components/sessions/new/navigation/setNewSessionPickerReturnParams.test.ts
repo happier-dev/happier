@@ -188,6 +188,16 @@ describe('setNewSessionPickerReturnParams', () => {
         expect(dispatch).not.toHaveBeenCalled();
         expect(replace).not.toHaveBeenCalled();
     });
+    it('returns through the route from a page opened in a workspace tab, which has no route stack', () => {
+        const replace = vi.fn();
+        expect(setNewSessionPickerReturnParams({
+            navigation: {},
+            router: { replace },
+            currentParams: { draftId: 'open-draft' },
+            routeParams: { profileId: 'saved-profile' },
+        })).toBe('replace');
+        expect(replace).toHaveBeenCalledWith({ pathname: '/new', params: { draftId: 'open-draft', profileId: 'saved-profile' } });
+    });
     it('retains the route fallback when the embedded draft is no longer hosted', () => {
         const replace = vi.fn();
         const returnToHost = vi.fn(() => false);

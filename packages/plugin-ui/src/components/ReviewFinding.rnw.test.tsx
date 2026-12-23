@@ -29,6 +29,21 @@ function byId(root: Element, id: string) {
 }
 
 describe('public Review finding presentation', () => {
+  it('shows the severity count beside the heading of a findings section sheet', () => {
+    const mounted = mountThroughReactNativeWeb(inSurface(<publicUi.List
+      sections={[{ key: 'blockers', title: 'Blockers', count: 2, data: ['a', 'b'] }]}
+      keyForItem={id => id} pageLayout={{ sectionSheets: { gap: 'large' } }}
+      renderItem={id => <publicUi.HappierReviewFinding rowId={id} finding={{ ...finding, title: id }}
+        severityLabel="Blocker" decision={null} expanded={false} onToggleExpanded={() => {}} />} />));
+    try {
+      const heading = mounted.container.querySelector('[role="heading"]');
+      expect(heading?.textContent).toBe('Blockers');
+      expect(heading?.parentElement?.textContent).toMatch(/Blockers\s*2/u);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('binds a custom finding to the List range, focus and select-all owner across severity sections', async () => {
     const store = publicUi.createListMultiSelectionStore({ scopeKey: 'review', visibleOrderedKeys: [] });
     const mounted = mountThroughReactNativeWeb(inSurface(<publicUi.List accessibilityLabel="Review findings"

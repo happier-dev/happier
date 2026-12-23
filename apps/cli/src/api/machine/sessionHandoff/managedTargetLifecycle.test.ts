@@ -242,6 +242,12 @@ describe('managed handoff target lifecycle', () => {
           expect(options?.expectedSpawnNonce).toBe('admitted-spawn-nonce');
           // The physical stop boundary must settle while its ordinary credential still exists.
           await access(requesterSessionCredentialPath(binding));
+          const aborting = await prepareJobStore.read(status.jobId);
+          expect(aborting).toMatchObject({ terminal: { status: 'aborting' } });
+          await expect(prepareJobStore.write({ jobId: status.jobId, handoffId: status.handoffId, createdAtMs: 1,
+            updatedAtMs: Date.now(), status: { ...status, status: 'pending' } }, 'prepare'))
+            .resolves.toEqual({ kind: 'refused', errorCode: 'not_ready' });
+          await expect(prepareJobStore.read(status.jobId)).resolves.toEqual(aborting);
           stopped = true;
           return stopResult === 'stopped' ? 'stopped' : 'failed';
         },

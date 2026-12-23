@@ -10,7 +10,7 @@ import { WelcomeActionList, type WelcomeActionAdmission } from '@/components/onb
 import { TeamSectionPageHeader } from '@/components/settings/teams/TeamSection';
 import { TeamReadFailureRows } from '@/components/settings/teams/TeamReadFailureRows';
 import { TeamNewMembersSourcesView } from '@/components/settings/teams/newMembers/TeamNewMembersSources';
-import { TeamInvitationJoinActions, TeamInvitationOffer, teamInvitationOfferTitle } from '@/components/teams/entry/TeamInvitationOffer';
+import { TeamInvitationOffer, teamInvitationOfferTitle, TeamInvitationUseAnotherAccount } from '@/components/teams/entry/TeamInvitationOffer';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { TeamSetupHeader, TeamSetupPageView } from '@/components/teams/setup/TeamSetupScreen';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -115,6 +115,8 @@ function InvitationFrame() {
       testID="team-setup-specimen-invitation"
       stepId="team-auth-entry:ready"
       title={teamInvitationOfferTitle(INVITATION.preview, TEAM.name)}
+      primary={{ label: t('teams.join.joinAction', { team: TEAM.name }), onPress: noop, iconName: null }}
+      secondary={{ label: t('teams.join.notNow'), onPress: noop }}
       onBack={noop}
     >
       <TeamInvitationOffer
@@ -122,17 +124,12 @@ function InvitationFrame() {
         previewState={INVITATION}
         homeLabel="Acme"
         signedIn
-        accountLabel="Leo Martin"
+        accountLine={t('teams.entry.signedInTo', { account: 'Leo Martin' })}
         statusLine={null}
         onRetryPreview={noop}
         actions={(
           <WelcomeActionList admission={IDLE_ADMISSION}>
-            <TeamInvitationJoinActions
-              joinTitle={t('teams.join.joinAction', { team: TEAM.name })}
-              onJoin={noop}
-              offered
-              onUseAnotherAccount={noop}
-            />
+            <TeamInvitationUseAnotherAccount onUseAnotherAccount={noop} />
           </WelcomeActionList>
         )}
       />

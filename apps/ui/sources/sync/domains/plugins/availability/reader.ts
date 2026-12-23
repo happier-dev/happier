@@ -96,6 +96,8 @@ export type PluginAccountInstalledPluginInstallation = Readonly<{
     declaration: PluginPortableReleaseManifestV1 | null;
     /** Full discovery facts; first-paint presentation manifests do not prove absent contributors. */
     contributorDeclaration: PluginPortableReleaseManifestV1 | null;
+    /** Exact placement facts from the complete manifest or its bundled discovery index. */
+    actionPlacements?: PluginHostBundledUiDeclaration['actionPlacements'];
     /** Unavailable source-bound content is settled, but does not prove absent capabilities. */
     declarationState: 'known' | 'preparing' | 'unavailable';
     /** Manifest knowledge alone does not prove projected renderer descriptors. */
@@ -1215,6 +1217,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         const contributorDeclaration = release?.normalizedManifest ?? materialization.declaredManifest
             ?? bundle?.normalizedManifest ?? null;
         const declaration = contributorDeclaration ?? bundle?.presentationManifest ?? null;
+        const actionPlacements = contributorDeclaration?.contributes.actions ?? bundle?.actionPlacements;
         let uiModel = incumbent && sameMaterializationRowUnclocked(incumbent.materialization, materialization) && incumbent.declaration === declaration
             && incumbent.release === release ? incumbent.uiModel : undefined;
         if (!uiModel) {
@@ -1266,6 +1269,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
             && incumbent.materialization === materialization
             && incumbent.declaration === declaration
             && incumbent.contributorDeclaration === contributorDeclaration
+            && incumbent.actionPlacements === actionPlacements
             && incumbent.declarationState === declarationState
             && incumbent.uiDeclarationState === uiDeclarationState
             && incumbent.release === release
@@ -1277,6 +1281,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
                 materialization,
                 declaration,
                 contributorDeclaration,
+                actionPlacements,
                 declarationState,
                 uiDeclarationState,
                 release,
@@ -2904,6 +2909,7 @@ function deriveAccountUiProjection(input: Readonly<{
     const dragSources: Record<string, PluginUiProjectionModel['dragSourcesById'][string]> = {};
     const dropTargets: Record<string, PluginUiProjectionModel['dropTargetsById'][string]> = {};
     const connectedAccountDescriptors: Record<string, NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string]> = {};
+    const accountProviderParsers: Record<string, NonNullable<PluginUiProjectionModel['accountProviderParsersById']>[string]> = {};
     let cachedAccountAgents: ReadonlyArray<{
         identity: { pluginId: string; localId: string };
         title: string;
@@ -2973,6 +2979,13 @@ function deriveAccountUiProjection(input: Readonly<{
                 nativeLoginRequiredBy: resolveConnectedAccountNativeLoginConstraintsV1({ pluginId: manifest.id, localId: definition.id }, readAccountAgents()),
             });
         }
+        for (const definition of manifest.contributes.providers ?? []) {
+            if (!definition.accountParsers) continue;
+            projectAccountArtifact(`providers/${definition.id}`, definition.accountParsers);
+            accountProviderParsers[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id })] = Object.freeze({
+                id: definition.id, pluginId: manifest.id, occurrenceId: custodyId, definition, hostAccountOrigin,
+            });
+        }
         const packageAssetsById = new Map(selected.release?.packageAssetArchive?.resources.map(resource => [resource.resourceId, resource]));
         for (const resource of manifest.contributes.resources ?? []) {
             if (resource.source !== 'dynamic') {
@@ -3014,10 +3027,12 @@ function deriveAccountUiProjection(input: Readonly<{
                 ...(action.description ? { description: action.description } : {}),
                 ...(action.icon ? { icon: action.icon } : {}),
                 ...projectAccountActionInputHints(action),
+                ...(action.secretInputPaths === undefined ? {} : { secretInputPaths: action.secretInputPaths }),
                 scopes: action.scopes, surfaces: action.surfaces, execution,
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
                 ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),
                 placementBindings: action.placementBindings, dangerLevel: action.dangerLevel,
+                ...(action.personOnly ? { personOnly: action.personOnly } : {}),
                 ...(action.approvalScope === undefined ? {} : { approvalScope: action.approvalScope }),
                 ...(action.confirmation ? { confirmation: action.confirmation } : {}),
                 ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
@@ -3062,6 +3077,7 @@ function deriveAccountUiProjection(input: Readonly<{
     // renderers. Keep its package rows when an update removes the last view.
     const model = bundles.length > 0 || Object.keys(entries).length > 0 || Object.keys(actions).length > 0 || Object.keys(resources).length > 0
         || Object.keys(connectedAccountDescriptors).length > 0 || Object.keys(workItems).length > 0
+        || Object.keys(accountProviderParsers).length > 0
         || Object.keys(dragSources).length > 0 || Object.keys(dropTargets).length > 0
         || Object.keys(machineRecipes).length > 0 || Object.keys(machineSetupPresets).length > 0 ? Object.freeze({ ...projection,
         actionsById: Object.freeze(actions),
@@ -3072,6 +3088,7 @@ function deriveAccountUiProjection(input: Readonly<{
         dragSourcesById: Object.freeze(dragSources),
         dropTargetsById: Object.freeze(dropTargets),
         connectedAccountDescriptorsById: Object.freeze(connectedAccountDescriptors),
+        accountProviderParsersById: Object.freeze(accountProviderParsers),
         resourcesById: Object.freeze(resources),
         searchProvidersById: Object.freeze(Object.fromEntries(Object.entries(projection.searchProvidersById).flatMap(([key, provider]) => {
             const action = actions[buildQualifiedPluginContributionKey(provider.action)];

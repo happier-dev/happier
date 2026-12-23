@@ -96,6 +96,7 @@ import {
 } from './useArtifactBrowserTree';
 import { presentArtifactFolderActionFailure } from './artifactFolderChoiceCreation';
 import { useArtifactOperations } from './useArtifactOperations';
+import { presentLockedArtifact } from './presentLockedArtifact';
 
 type Node = ArtifactBrowserTreeNode<DecryptedArtifact>;
 type FolderActions = ReturnType<typeof useArtifactFolderActions>;
@@ -605,7 +606,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
           expanded: node.expanded,
           title:
             node.kind === 'leaf' && node.row.artifact.isDecrypted === false
-              ? t('settingsAccount.restoreRequiredTitle')
+              ? presentLockedArtifact(node.row.artifact).title
               : node.title || t('artifacts.untitled'),
           mark: <NodeMark node={node} wide={wide} />,
         };

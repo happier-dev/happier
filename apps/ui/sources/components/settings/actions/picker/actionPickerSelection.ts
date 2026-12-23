@@ -9,7 +9,11 @@ import type { ActionPickerCatalog, ActionPickerItem } from './actionPickerCatalo
 export type ActionPickerSelection = Readonly<{
     families: readonly ActionIdFamilyV1[];
     ids: readonly string[];
+    /** What the person chose for a selected Action here. One without a choice keeps the host's answer (`resolveMode`). */
+    modes?: Readonly<Record<string, ActionPickerMode>>;
 }>;
+
+export type ActionPickerMode = 'ask_first' | 'allowed';
 
 export function isCoveredByFamily(selection: ActionPickerSelection, item: ActionPickerItem): boolean {
     return item.family !== null && selection.families.includes(item.family);

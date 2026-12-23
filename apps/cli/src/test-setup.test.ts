@@ -202,6 +202,25 @@ describe('CLI test global setup', () => {
         expect(goBuilds(runCommand)).toBe(1 + PROCESS_CUSTODY_TARGET_ARCHES.length);
     });
 
+    it('honors the skip-build override on Windows after host-only native preparation', async () => {
+        const { projectRoot, runCommand } = await createSetupFixture();
+        const { setup, prepareNativeCustody } = await importSetupModule();
+        await prepareNativeCustody(projectRoot, runCommand, { sessionTargets: false });
+        runCommand.mockClear();
+        process.env.HAPPIER_CLI_TEST_SKIP_BUILD = 'true';
+
+        await setup({
+            buildMode: 'none',
+            dependencies: {
+                platform: 'win32',
+                resolveProjectRoot: () => projectRoot,
+                runCommand,
+            },
+        });
+
+        expect(runCommand).not.toHaveBeenCalled();
+    });
+
     it.skipIf(process.platform === 'win32')('reuses prepared native custody on a later source setup', async () => {
         const { projectRoot, executablePath, runCommand } = await createSetupFixture();
         const { setup, prepareNativeCustody } = await importSetupModule();

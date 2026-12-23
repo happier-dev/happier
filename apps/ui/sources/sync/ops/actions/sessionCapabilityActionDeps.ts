@@ -17,9 +17,6 @@ import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCa
 import { readPromptLibraryCatalogProjectionInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readUiSkillLibraryCatalogV1 } from './pluginSkillActionDeps';
-import { resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
-import { projectManagedMcpSelectionV1, projectManagedMcpPreviewEntriesV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
-import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -35,7 +32,7 @@ function record(value: unknown): Record<string, unknown> | null {
 
 /** Bind the protocol selection writer and machine preview to the invocation's captured Home. */
 export function createUiSessionCapabilityActionDeps(account: LazyActionAccountContext | undefined): Pick<ActionExecutorDeps,
-    'sessionCapabilities' | 'sessionCapabilitiesGet' | 'spawnCapabilitiesPreview'> {
+    'sessionCapabilities' | 'sessionCapabilitiesGet' | 'spawnCapabilitiesPreview' | 'readPortableSpawnCapabilities'> {
     if (!account) return {};
     const assertCurrent = (context: ActionExecutorContext) => {
         account.assertCurrent(); context.signal?.throwIfAborted();
@@ -120,39 +117,23 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
             }
         },
     };
+    const readPortableSpawnCapabilities: NonNullable<ActionExecutorDeps['readPortableSpawnCapabilities']> = async ({ agentId }, context) => {
+        assertCurrent(context);
+        const [catalog, library, projection] = await Promise.all([
+            readMcpServerCatalogInContext(account, context.signal),
+            readUiSkillLibraryCatalogV1(account, context.signal, undefined, context),
+            readPromptLibraryCatalogProjectionInContext(account, context.signal),
+        ]);
+        assertCurrent(context);
+        const rules = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-rules' });
+        if (catalog.status !== 'ready' || rules.status !== 'ready' || rules.record.key !== 'skill-rules') return null;
+        return { mcp: catalog.catalog,
+            skills: { items: library.map(item => ({ skillId: item.id, name: item.name })), rules: rules.record.value.rules },
+            agentAcceptsUserMcp: agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery) };
+    };
     const preview: NonNullable<ActionExecutorDeps['spawnCapabilitiesPreview']> = async (input, context) => {
         assertCurrent(context);
         try {
-            if (input.machineId === EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1) {
-                const [catalog, library, projection] = await Promise.all([
-                    readMcpServerCatalogInContext(account, context.signal),
-                    readUiSkillLibraryCatalogV1(account, context.signal, undefined, context),
-                    readPromptLibraryCatalogProjectionInContext(account, context.signal),
-                ]);
-                assertCurrent(context);
-                const rules = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-rules' });
-                if (catalog.status !== 'ready' || rules.status !== 'ready' || rules.record.key !== 'skill-rules') {
-                    return { ok: false, reason: 'invalid_input' };
-                }
-                const settings = { ...catalog.catalog, strictMode: false };
-                const reachContext = { machineId: input.machineId, machinePlatform: null,
-                    directory: null, projectKey: null, agentId: input.agentId };
-                const selection = input.capabilitySelection ?? {};
-                const effective = resolveSessionCapabilitiesV1({ context: reachContext, mcp: settings,
-                    skills: { items: library.map(item => ({ skillId: item.id, name: item.name })), rules: rules.record.value.rules },
-                    selection, agentAcceptsUserMcp: agentReceivesUserMcpServersV1(getAgentCore(input.agentId)?.tools.delivery) });
-                const managed = projectManagedMcpPreviewEntriesV1(projectManagedMcpSelectionV1(effective, {
-                    settings, context: reachContext, selection: selection.mcp,
-                }));
-                const managedById = new Map(managed.map(item => [item.serverId, item]));
-                // Account selection is knowable before the runner exists; native scans and delivery are not.
-                return SpawnCapabilitiesPreviewOutputV1Schema.parse({ ok: true, machinePlatform: null,
-                    mcp: { strictMode: effective.mcp.strictMode, detected: [],
-                        items: effective.mcp.items.map(({ effectiveConfig: _config, ...item }) => ({ ...item, preview: managedById.get(item.id) })) },
-                    skills: { items: effective.skills.items, plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } },
-                    applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } },
-                });
-            }
             const raw = await withActionAccountRequestSignal(account, context.signal, signal => machineRpcWithServerScope({ machineId: input.machineId, serverId: account.serverId, accountId: account.accountId,
                 method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, payload: input, operationTimeoutMs: null, signal }));
             assertCurrent(context);
@@ -167,7 +148,7 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
             throw failure;
         }
     };
-    return { sessionCapabilities: port, spawnCapabilitiesPreview: preview,
+    return { sessionCapabilities: port, spawnCapabilitiesPreview: preview, readPortableSpawnCapabilities,
         sessionCapabilitiesGet: async (input, context) => {
             try {
                 const session = await readSession(input.sessionId, context);

@@ -3,7 +3,14 @@
   "channels.telegram.setup.description": "Selecione a conta conectada do bot do Telegram para verificá-la.",
   "channels.telegram.setup.submit": "Verificar bot",
   "channels.telegram.setup.credential": "Conta do bot do Telegram",
-  "channels.telegram.setup.credential.description": "Escolha a conta conectada existente do bot do Telegram; os tokens do bot nunca são inseridos aqui.",
+  "channels.telegram.setup.credential.description": "Escolha a conta conectada existente do bot do Telegram.",
+  "channels.telegram.setup.transport": "Receber mensagens",
+  "channels.telegram.setup.transport.poll": "Consultar o Telegram",
+  "channels.telegram.setup.transport.webhooks": "Receber webhooks",
+  "channels.telegram.setup.directChat": "ID do chat privado do Telegram",
+  "channels.telegram.setup.directChat.description": "Abra o chat privado do seu bot, envie /start e depois insira o ID numérico desse chat.",
+  "channels.telegram.setup.statusNoticeToken": "Token do bot do Telegram",
+  "channels.telegram.setup.statusNoticeToken.placeholder": "Cole o token do @BotFather",
   "channels.telegram.remediation.title": "Remover webhook do Telegram",
   "channels.telegram.remediation.description": "Selecione o bot do Telegram cujo webhook você deseja remover.",
   "channels.telegram.remediation.submit": "Continuar",
@@ -14,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "Usar este chat",
   "channels.telegram.automation.setup.credential": "Conta do bot do Telegram",
   "channels.telegram.automation.setup.chat": "ID do chat",
-  "channels.telegram.automation.setup.chat.description": "O ID numérico do chat do Telegram ou um @nomedeusuario de canal que o bot possa alcançar."
+  "channels.telegram.automation.setup.chat.description": "O ID numérico do chat do Telegram ou um @nomedeusuario de canal que o bot possa alcançar.",
+  "plugins.channel.telegram.actions.notifications.setup": "Escolher destino das notificações do Telegram",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "Configurar canais do Telegram",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "Remover webhook do Telegram",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "Testar conexão do canal do Telegram",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Identificar chat de destino no Telegram"
 }

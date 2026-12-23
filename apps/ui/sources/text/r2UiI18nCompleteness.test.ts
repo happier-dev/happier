@@ -42,6 +42,7 @@ describe('r2 UI 12-locale i18n completeness', () => {
         'session.externalRestricted',
         'localServices.runningPrograms',
         'browserSurface.targetSwitcher',
+        'homesJourneys.certificate',
     ] as const;
 
     it('covers all 12 supported locales with matching leaf types and non-English translations', () => {

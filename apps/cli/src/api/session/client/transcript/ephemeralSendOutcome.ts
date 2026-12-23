@@ -6,42 +6,13 @@ const ERROR_TEXT_MAX_BYTES = 4_096;
 const ERROR_NAME_MAX_CHARS = 160;
 const ERROR_CAUSE_MAX_DEPTH = 2;
 
-export type BoundedStructuredError = Readonly<{
-    name: string;
-    message: string;
-    stack?: string;
-    code?: string;
-    cause?: BoundedStructuredError;
-}>;
-
-export type EphemeralSendFailureReason =
-    | 'disconnected'
-    | 'prepare_failed'
-    | 'serialize_failed'
-    | 'observe_failed'
-    | 'emit_failed'
-    | 'transport_unavailable'
-    | 'connection_epoch_changed';
-
-export type EphemeralSendOutcome =
-    | Readonly<{ accepted: true; epoch: number }>
-    | Readonly<{
-        accepted: false;
-        epoch: number;
-        reason: EphemeralSendFailureReason;
-        error?: BoundedStructuredError;
-    }>;
-
-export type EphemeralSendResult = EphemeralSendOutcome | Promise<EphemeralSendOutcome>;
+import { hasAcceptedEphemeralSendOutcome, type BoundedStructuredError, type EphemeralSendFailureReason, type EphemeralSendOutcome } from '@happier-dev/agent-session-host/ephemeralSendOutcome';
+export type { BoundedStructuredError, EphemeralSendFailureReason, EphemeralSendOutcome, EphemeralSendResult } from '@happier-dev/agent-session-host/ephemeralSendOutcome';
 
 function normalizeEpoch(epoch: unknown): number {
     return typeof epoch === 'number' && Number.isFinite(epoch)
         ? Math.max(0, Math.trunc(epoch))
         : 0;
-}
-
-function isValidEpoch(epoch: unknown): epoch is number {
-    return typeof epoch === 'number' && Number.isFinite(epoch) && epoch >= 0;
 }
 
 function safeString(value: unknown): string {
@@ -147,7 +118,7 @@ export function normalizeEphemeralSendOutcome(value: unknown, fallbackEpoch: unk
     if (typeof value === 'object' && value !== null) {
         const record = value as Record<string, unknown>;
         const epoch = normalizeEpoch(record.epoch);
-        if (record.accepted === true && isValidEpoch(record.epoch)) return { accepted: true, epoch };
+        if (hasAcceptedEphemeralSendOutcome(value)) return { accepted: true, epoch };
         if (
             record.accepted === false
             && typeof record.reason === 'string'

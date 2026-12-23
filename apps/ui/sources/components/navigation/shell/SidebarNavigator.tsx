@@ -2,7 +2,7 @@ import { usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeo
 import { useShellColumnVisibility, writeShellColumnVisibility } from '@/sync/domains/state/shellColumnUiState';
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
-import { View, useWindowDimensions, Platform } from 'react-native';
+import { View, Platform } from 'react-native';
 import { useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
@@ -54,6 +54,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { NavigatorSafeAreaBleed, useHorizontalSafeArea } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
 import { DeferredMobileBottomChromeShellPortal } from '@/components/navigation/mobile/chrome/DeferredMobileBottomChromeShellPortal';
@@ -120,6 +121,7 @@ function selectWorkflowEditor(pathname: string | null): boolean | null {
     return route === 'workflows/new' || route === 'workflows/[id]' || route === 'workflows/edit';
 }
 const selectFocusedPage = (pathname: string | null) => pathname;
+const SELECT_IGNORED_PAGE = (): string | null => '';
 
 /** The column head moves between list owners; its shared navigation offset belongs to the shell. */
 function SidebarNavigationLead(props: Readonly<{
@@ -248,16 +250,17 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const accountScope = useActiveServerAccountScope();
     const { execute, isCurrent } = useMountedActionExecution(accountScope);
     const { catalog, location } = useAppShellLocation();
-    const pathname = usePathname();
-    const workspacePage = useWorkspaceFocusedPathnameSelector(selectFocusedPage);
-    const workflowEditor = selectWorkflowEditor(workspacePage ?? pathname) === true
+    const workspaceWorkflowEditor = useWorkspaceFocusedPathnameSelector(selectWorkflowEditor);
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for mounted shell chrome.
+    const expoPathname = workspaceWorkflowEditor === null ? usePathname() : null;
+    const workflowEditor = (workspaceWorkflowEditor ?? selectWorkflowEditor(expoPathname)) === true
         && catalog.some((destination) => destination.id === 'workflows');
     const column = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
     const resolvePeekColumn = React.useCallback((destinationId: string): AppShellShownColumn | null => {
         const destination = catalog.find((candidate) => candidate.id === destinationId);
         return destination ? resolveAppRailEntryColumn(destination) : null;
     }, [catalog]);
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const foldMetrics = useWindowFoldMetrics();
     const horizontalSafeArea = useHorizontalSafeArea();
     const sidebarVisible = useShellColumnVisibility('navigation');
@@ -285,8 +288,29 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
         || (state.archivedSessionListMembershipByServerId[accountServerId]?.length ?? 0) > 0
     ), [accountServerId, automaticRail]), hasSessionScope);
     useAccountInventoryDemand(['sessions'], automaticRail);
-    const ordinaryColumnVisible = useSidebarColumnVisible(sidebarCollapsed, railShown, hasSession,
-        workspacePage ?? pathname, accountScope ? `${accountScope.serverId}:${accountScope.accountId}` : '');
+    const accountKey = accountScope ? `${accountScope.serverId}:${accountScope.accountId}` : '';
+    const [trackedAutomaticAccount, setTrackedAutomaticAccount] = React.useState<{ account: string; opened: boolean }>(
+        () => ({ account: accountKey, opened: hasSession }),
+    );
+    let automaticOpened = trackedAutomaticAccount.opened;
+    if (trackedAutomaticAccount.account !== accountKey) {
+        automaticOpened = hasSession;
+        setTrackedAutomaticAccount({ account: accountKey, opened: hasSession });
+    }
+    const trackPageForAutomaticColumn = automaticRail && !automaticOpened;
+    const workspacePageForColumn = useWorkspaceFocusedPathnameSelector(
+        trackPageForAutomaticColumn ? selectFocusedPage : SELECT_IGNORED_PAGE,
+    );
+    const ordinaryColumnVisible = useSidebarColumnVisible(
+        sidebarCollapsed,
+        railShown,
+        hasSession,
+        workspacePageForColumn ?? expoPathname ?? '',
+        accountKey,
+    );
+    if (automaticRail && !automaticOpened && ordinaryColumnVisible) {
+        setTrackedAutomaticAccount({ account: accountKey, opened: true });
+    }
     const [navigationModelStore] = React.useState(createAppSidebarNavigationModelStore);
     // One scroll per column (owner 2026-12-10): the destination rows (`sidebarTop`) are offered to the open column, which
     // draws them above its title so they scroll away; a column that cannot leaves them here, above it.
@@ -541,7 +565,8 @@ const SidebarNavigatorShellFrame = React.memo(function SidebarNavigatorShellFram
     const routeStack = React.useMemo(() => (
         <View style={[{ flex: 1, minWidth: 0, minHeight: 0 }, !routeStackPresented && { display: 'none' }]}>
             {/* Expo keeps this stack mounted to own route state while the workspace presents its body. */}
-            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}>
+            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}
+                preserveParentForPortalSibling={Platform.OS === 'web'}>
                 <Stack screenOptions={ROUTE_STACK_OPTIONS} screenLayout={renderAppStackScreen} />
             </PluginSurfaceFocusEligibilityProvider>
         </View>

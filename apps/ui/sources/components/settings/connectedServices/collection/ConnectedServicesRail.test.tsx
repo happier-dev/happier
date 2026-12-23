@@ -195,6 +195,18 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         else expect(rollup).toBeNull();
     });
 
+    it('shows the collection empty state only when the inventory has no accounts', async () => {
+        const sheets = MODEL.sheets.filter(sheet => sheet.service.localId === GITHUB.localId);
+        const screen = await render({ model: { ...MODEL, sheets } });
+        const emptyState = t('connectedServicesCollection.railEmpty');
+        const drawn = () => JSON.stringify(screen.tree.toJSON());
+        expect(screen.findByTestId('connected-services-rail:account:happier.scm.forge.github/github-account:gh')).not.toBeNull();
+        expect(drawn()).not.toContain(emptyState);
+
+        const empty = await render({ model: { ...MODEL, sheets: [] } });
+        expect(JSON.stringify(empty.tree.toJSON())).toContain(emptyState);
+    });
+
     it('keeps an unclassified saved tool visible without presenting it as Agent sign-in', async () => {
         const model = { ...MODEL, sheets: MODEL.sheets.map(sheet => sheet.service.localId === GITHUB.localId
             ? { ...sheet, section: 'unknown' as const } : sheet) };

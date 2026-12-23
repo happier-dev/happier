@@ -25,7 +25,7 @@ function createMachineServiceAdoptionActionSpecs() {
   inputSchema: lazyZodSchema(() => MachineServiceAdoptInputV1Schema), outputSchema: lazyZodSchema(() => MachineServiceAdoptResultV1Schema),
   invocationServerIdForInput: actionInputServerId(MachineServiceAdoptInputV1Schema, input => input.serverId),
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'adopt'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Review a watched Compose project and create its Environment without changing the running project.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'serviceId', title: 'Watched service', widget: 'text', required: true },

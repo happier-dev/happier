@@ -14,7 +14,7 @@ it('shows a powered-off GPU in the existing accessible fact slot without a stale
     const extras = { gpu: [{ name: 'Discrete GPU', powerState: 'off' as const, busyPct: 72, memUsedBytes: 1024, memTotalBytes: 2048 }] };
     const fact = buildMachineMoreFromFacts(extras).find((entry) => entry.key === 'gpu');
     expect(fact).toMatchObject({ value: t('common.off'), detail: 'Discrete GPU' });
-    const screen = await renderScreen(<ItemList><MachineMoreFrom machineName="Studio" extras={extras} attention={null} /></ItemList>);
+    const screen = await renderScreen(<ItemList><MachineMoreFrom machineName="Studio" extras={extras} attention={null} expanded onExpandedChange={() => {}} /></ItemList>);
     expect(screen.findAll((node) => node.props.accessible === true && node.props.accessibilityLabel ===
         [fact!.label, fact!.value, fact!.detail].join(', ')).length).toBeGreaterThan(0);
 });

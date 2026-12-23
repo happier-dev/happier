@@ -8,10 +8,20 @@ import {
 import { Modal } from '@/modal';
 import { presentSharedReadersEncryptionNotice } from '@/components/settings/account/presentSharedReadersEncryptionNotice';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { t } from '@/text';
+import { confirmAccountKeyDiscard } from './confirmAccountKeyDiscard';
 import {
     FirstKeyRecoveryModal,
     type FirstKeyRecoveryActionResult,
 } from './FirstKeyRecoveryModal';
+
+/** The Home may be gone for good. */
+const confirmUnreachableHomeDiscard = (secret: string | undefined) => confirmAccountKeyDiscard({
+    recoveryKey: secret ? { secret } : undefined,
+    title: t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'),
+    message: t('settingsAccount.firstKeyRecovery.homeUnreachableWarning'),
+    confirmText: t('settingsAccount.firstKeyRecovery.abandon'),
+});
 
 export async function presentFirstKeyCredentialLifecycle(
     params: Readonly<{
@@ -42,10 +52,29 @@ export async function presentFirstKeyCredentialLifecycle(
             settled = true;
             resolve(nextOutcome);
         };
+        // Signing out closes this dialog while its own action is still running. That action's result decides then.
+        let running = false;
+        let closed = false;
+        const close = () => {
+            closed = true;
+            if (!running) settle('keep');
+        };
+        const decides = (choice: 'finish' | 'abandon', action: () => Promise<FirstKeyRecoveryActionResult>) => async () => {
+            running = true;
+            let completed = false;
+            try {
+                const answer = await action();
+                completed = answer.kind === 'completed';
+                return answer;
+            } finally {
+                running = false;
+                if (closed) settle(completed ? choice : 'keep');
+            }
+        };
         Modal.show({
             component: FirstKeyRecoveryModal,
             props: {
-                finish: params.finish ?? (async (): Promise<
+                finish: decides('finish', params.finish ?? (async (): Promise<
                     FirstKeyRecoveryActionResult
                 > => {
                     const targetServerId =
@@ -94,21 +123,19 @@ export async function presentFirstKeyCredentialLifecycle(
                     if (!replayed) return { kind: 'recovery_failed' };
                     if (replayed.sharedReadersAwaitingEncryption) presentSharedReadersEncryptionNotice();
                     return { kind: 'completed' };
-                }),
-                abandon: async (): Promise<
+                })),
+                abandon: decides('abandon', async (): Promise<
                     FirstKeyRecoveryActionResult
                 > => {
                     if (!exactCustodyAbandoned) {
-                        const abandoned =
+                        let abandoned =
                             await abandonAccountEncryptionFirstKeyExternalAuth(
                                 result.recovery,
                             );
-                        if (abandoned.kind !== 'abandoned') {
-                            return {
-                                kind:
-                                    'recovery_failed',
-                            };
+                        if (abandoned.kind === 'home_unreachable' && await confirmUnreachableHomeDiscard(result.recovery.pending.secret)) {
+                            abandoned = await abandonAccountEncryptionFirstKeyExternalAuth(result.recovery, { acceptUnreachableHome: true });
                         }
+                        if (abandoned.kind !== 'abandoned') return abandoned;
                         exactCustodyAbandoned = true;
                     }
                     const mutation = await (
@@ -119,17 +146,13 @@ export async function presentFirstKeyCredentialLifecycle(
                     return mutation.kind === 'completed'
                         ? { kind: 'completed' }
                         : { kind: 'recovery_failed' };
-                },
+                }),
                 onSettled: (outcome) => {
                     void settle(outcome);
                 },
             },
-            onRequestClose: () => {
-                void settle('keep');
-            },
-            onHostUnmount: () => {
-                settle('keep');
-            },
+            onRequestClose: close,
+            onHostUnmount: close,
         });
     });
     if (outcome === 'finish') {

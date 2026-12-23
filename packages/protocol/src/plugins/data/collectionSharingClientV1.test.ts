@@ -175,8 +175,9 @@ describe('Collection sharing client through authenticated transport', () => {
         },
         openKey: async (envelope: string) => {
           const recipient = recipients.find(({ row }) => row.recipientAccountId === accountId);
-          return recipient ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
+          const key = recipient ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
             purpose: 'collection', recipient: recipient.key, kem: await loadXWingDraft11() }) : null;
+          return key ? { dataKey: key } : null;
         } },
       request: async (path: string, body: unknown) => {
         if (accountId === 'peer' && revoked) return { status: 404, body: { error: 'collection_unavailable' } };

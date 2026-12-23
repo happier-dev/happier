@@ -24,8 +24,7 @@
 import * as React from 'react';
 import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
-import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
+import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
 import {
   Action,
   Badge,
@@ -91,6 +90,7 @@ import {
   TriageActivityTimeline,
   TriageDetailPanel,
   TriageDetailStory,
+  TriageHappierReviewSummary,
   TriageDetailChangeSummary,
   TriageDetailChecks,
   type TriageActivityEventV1,
@@ -360,6 +360,8 @@ function OverviewPanel({
           * already states what this pull request currently is. A tab of their own would put a
           * destructive control behind a click that says nothing about what is behind it.
           */}
+        <TriageHappierReviewSummary admittedReview={effectiveInput.admittedReview} reviewSkip={effectiveInput.reviewSkip}
+          observedHead={effectiveInput.observation.snapshot.reviewRevision?.headSha} />
         {withWrites ? <BitbucketMutationControls input={effectiveInput} overview={overview} /> : null}
         {story ? null : <Divider />}
         {story ? null : (

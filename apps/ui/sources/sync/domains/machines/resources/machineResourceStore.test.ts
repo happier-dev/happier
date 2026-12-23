@@ -1249,7 +1249,11 @@ describe('machine resources subscription owner', () => {
     h.store.reset();
   });
 
-  it.each([undefined, 'web'])('appends raw one-hour live data and refreshes only demanded daemon history at the minute frontier (service=%s)', async serviceId => {
+  it.each([
+    { serviceId: undefined, view: 'overview' },
+    { serviceId: 'web', view: 'overview' },
+    { serviceId: 'web', view: 'overview_details' },
+  ] as const)('refreshes demanded daemon history at the minute frontier ($view, service=$serviceId)', async ({ serviceId, view }) => {
     const h = harness();
     let rxBytes = 0;
     h.historyClient.mockImplementation(async (input) => ({
@@ -1261,7 +1265,7 @@ describe('machine resources subscription owner', () => {
         today: { rxBytes, txBytes: 0 },
       },
     }));
-    const overviewKey = { ...key, view: 'overview' as const };
+    const overviewKey = { ...key, view };
     const historyKey = { ...key, range: '24h' as const, serviceId };
     const releaseHistory = h.store.demandHistory(historyKey);
     const release = h.store.demand(overviewKey);

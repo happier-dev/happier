@@ -19,7 +19,7 @@ import type { PluginAccountStorageScope } from '../storage.js';
 import type { TargetedContributionsService } from '../services/targetedContributions.js';
 import type { Disposable } from '../lifecycle.js';
 import type { ScopedSettingsService } from '../services/core.js';
-import type { DecideCanvasEditProposalService, GrowthPlacementService } from '../services/index.js';
+import type { DecideCanvasEditProposalService, GrowthPlacementService, HomeMediaService } from '../services/index.js';
 import type { HttpService } from '../services/io.js';
 import type { MachineConnectorSecretsService, SecretsService } from '../secrets.js';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
@@ -107,6 +107,8 @@ export type PluginAccountActionContext = Readonly<{
     /** Present only when this invocation has ordinary client authoring capability. */
     ui?: PluginClientActionUi;
     services: Readonly<{
+        /** The invoking Account's admitted Home media service; never the Machine owner's. */
+        homeMedia?: HomeMediaService;
         /** The present person's keyholding Artifact host settles the committed proposal. */
         decideCanvasEditProposal?: DecideCanvasEditProposalService;
         /** Invocation-bound connector sink; the host captures the controller, receiver and operation. @realm cli */

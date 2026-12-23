@@ -146,22 +146,39 @@ test('disk advisory identifies a linked worktree by path and directory age', {
   assert.ok(post.includes(`- ${JSON.stringify(lane)} (directory mtime age 3 h)`), post);
 });
 
-test('continuing disk pressure processes an explicit release after the daily warning', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const repo = await mkdtemp(join(tmpdir(), 'disk-advisory-release-'));
-  t.after(() => rm(repo, { recursive: true, force: true }));
-  const env = { PATH: process.env.PATH, TMPDIR: repo, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
+async function createLaneRegistryFixture(t) {
+  const parent = await mkdtemp(join(tmpdir(), 'disk-advisory-lanes-'));
+  const originalPath = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = originalPath;
+    await rm(parent, { recursive: true, force: true });
+  });
+  const repo = join(parent, 'repo');
+  const bin = join(parent, 'bin');
+  await Promise.all([mkdir(repo), mkdir(bin)]);
+  // The advisory needs an idle lane. The lane owner's tests exercise real open handles.
+  await Promise.all([
+    writeFile(join(bin, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }),
+    writeFile(join(bin, 'sudo'), '#!/bin/sh\n[ "$1 $2 $3" = "-n -- lsof" ] || exit 2\nshift 2\nexec "$@"\n', { mode: 0o755 }),
+  ]);
+  process.env.PATH = `${bin}:${originalPath}`;
+  const env = { PATH: originalPath, TMPDIR: repo, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
   git('init', '-q');
   git('-c', 'user.name=Disk Fixture', '-c', 'user.email=disk-fixture@example.invalid', 'commit', '-qm', 'fixture', '--allow-empty');
-  const run = (...args) => runLaneWorktreeCommand({ args, repo, env, write() {} });
-  const lane = await run('create', 'P03-DISK-FIXTURE', '--allow-full-reason=empty disposable Git fixture');
+  return { repo, env, git };
+}
+
+test('continuing disk pressure processes an explicit release after the daily warning', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { repo, env } = await createLaneRegistryFixture(t);
+  const observe = () => ({ device: 'fixture', availableBytes: floor - 1 });
+  const lane = await runLaneWorktreeCommand({ args: ['create', 'P03-DISK-FIXTURE'], repo, env, observe, write() {} });
   const board = join(repo, BOARD_PATH);
   await mkdir(dirname(board), { recursive: true });
   await writeFile(board, '');
-  const options = { repo, home: repo, env, now: new Date(),
-    observe: () => ({ device: 'fixture', availableBytes: floor - 1 }), measure: async () => 0 };
+  const options = { repo, home: repo, env, now: new Date(), observe, measure: async () => 0 };
 
   await postCommitGateDiskAdvisory(options);
   assert.match(await readFile(board, 'utf8'), /P03-DISK-FIXTURE.*registered/u);
@@ -180,13 +197,9 @@ test('continuing disk pressure processes an explicit release after the daily war
 test('healthy disk advisories sweep released lanes even without a board', {
   skip: process.platform !== 'linux',
 }, async t => {
-  const repo = await mkdtemp(join(tmpdir(), 'disk-advisory-healthy-release-'));
-  t.after(() => rm(repo, { recursive: true, force: true }));
-  const env = { PATH: process.env.PATH, TMPDIR: repo, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
-  const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
-  git('init', '-q');
-  git('-c', 'user.name=Disk Fixture', '-c', 'user.email=disk-fixture@example.invalid', 'commit', '-qm', 'fixture', '--allow-empty');
-  const run = (...args) => runLaneWorktreeCommand({ args, repo, env, write() {}, isInUse: async () => true });
+  const { repo, env, git } = await createLaneRegistryFixture(t);
+  const observe = () => ({ device: 'fixture', availableBytes: 80 * 1024 ** 3 });
+  const run = (...args) => runLaneWorktreeCommand({ args, repo, env, observe, write() {}, isInUse: async () => true });
   const board = join(repo, BOARD_PATH);
   await mkdir(dirname(board), { recursive: true });
   await writeFile(board, '');
@@ -194,10 +207,10 @@ test('healthy disk advisories sweep released lanes even without a board', {
   git('worktree', 'add', '--detach', arbitrary);
   for (const withBoard of [true, false]) {
     if (!withBoard) await rm(board);
-    const lane = await run('create', `P03-HEALTHY-${withBoard}`, '--allow-full-reason=empty disposable Git fixture');
+    const lane = await run('create', `P03-HEALTHY-${withBoard}`);
     await run('release', lane.path);
     await postCommitGateDiskAdvisory({ repo, home: repo, env,
-      observe: () => ({ device: 'fixture', availableBytes: 80 * 1024 ** 3 }),
+      observe,
       measure: async () => { throw new Error('healthy disk must not scan producer sizes'); },
       writerSampling: { procRoot: repo, pause: async () => {} },
     });

@@ -1,7 +1,5 @@
-import { randomUUID } from 'crypto';
-import { mkdir, open, rm, stat } from 'fs/promises';
-import { tmpdir } from 'os';
-import { basename, join } from 'path';
+import { open, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 
 import { configuration } from '@/configuration';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
@@ -16,6 +14,7 @@ import {
 
 import type { DownloadTransferSource } from '@happier-dev/transfers/node';
 import { buildZipArchive } from '../download/buildZipArchive';
+import { createDownloadTransferTempPath } from '../download/createDownloadTransferTempPath';
 import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { copyWorkspaceTree, WorkspaceTreeCopyLimitError } from '@/workspaces/source/copyWorkspaceTree';
@@ -30,13 +29,8 @@ type WorkspaceFileDownloadSourceResult =
     | Readonly<{ success: true; source: WorkspaceFileDownloadSource }>
     | Readonly<{ success: false; error: string; errorCode?: 'not_found' }>;
 
-function createTempDownloadZipPath(): string {
-    return join(tmpdir(), 'happier', 'file-zips', `${randomUUID()}.zip`);
-}
-
 async function stageWorkspaceFileForDownload(workspace: WorkspaceSource, path: string): Promise<string> {
-    const stagedPath = join(tmpdir(), 'happier', 'file-downloads', randomUUID());
-    await mkdir(join(tmpdir(), 'happier', 'file-downloads'), { recursive: true });
+    const stagedPath = createDownloadTransferTempPath();
     const input = await workspace.open(path);
     const output = await open(stagedPath, 'wx', 0o600);
     try {
@@ -138,24 +132,22 @@ export async function resolveWorkspaceFileDownloadSource(input: Readonly<{
     }
     // A target folder is first copied into host staging through the port (same exclusions and
     // limits), then archived by the same ZIP owner as a local folder.
-    let archiveSource = resolvedPath;
-    let stagingRoot: string | null = null;
-    if (workspace.kind !== 'local') {
-        stagingRoot = join(tmpdir(), 'happier', 'file-zip-staging', randomUUID());
-        archiveSource = join(stagingRoot, basename(resolvedPath));
-        try {
-            await copyWorkspaceTree({ from: { source: workspace, path: resolvedPath }, to: { source: localWorkspaceSource, path: archiveSource },
-                limits: { excludedTopLevelDirs: configuration.filesZipExcludedTopLevelDirs,
-                    maxEntryCount: configuration.filesZipMaxEntryCount, maxTotalBytes: configuration.filesZipMaxTotalBytes } });
-        } catch (error) {
-            await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined);
-            if (error instanceof WorkspaceTreeCopyLimitError) return { success: false, error: 'Folder exceeds download size limit' };
-            throw error;
-        }
-    }
-
-    const zipPath = createTempDownloadZipPath();
+    const zipPath = createDownloadTransferTempPath();
+    const stagingRoot = workspace.kind === 'local' ? null : createDownloadTransferTempPath();
+    const archiveSource = stagingRoot ? join(stagingRoot, basename(resolvedPath)) : resolvedPath;
     try {
+        if (stagingRoot) {
+            await copyWorkspaceTree({
+                from: { source: workspace, path: resolvedPath },
+                to: { source: localWorkspaceSource, path: archiveSource },
+                limits: {
+                    excludedTopLevelDirs: configuration.filesZipExcludedTopLevelDirs,
+                    maxEntryCount: configuration.filesZipMaxEntryCount,
+                    maxTotalBytes: configuration.filesZipMaxTotalBytes,
+                },
+            });
+        }
+
         await buildZipArchive({
             sourcePath: archiveSource,
             zipPath,
@@ -186,6 +178,7 @@ export async function resolveWorkspaceFileDownloadSource(input: Readonly<{
         };
     } catch (error) {
         await rm(zipPath, { force: true }).catch(() => undefined);
+        if (error instanceof WorkspaceTreeCopyLimitError) return { success: false, error: 'Folder exceeds download size limit' };
         throw error;
     } finally {
         if (stagingRoot) await rm(stagingRoot, { recursive: true, force: true }).catch(() => undefined);

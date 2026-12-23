@@ -19,4 +19,4 @@ it('J6 self and Home-administrator erasure distinguish retryable refusal, retire
   } finally {
     await postgres.stop();
   }
-}, 0);
+});

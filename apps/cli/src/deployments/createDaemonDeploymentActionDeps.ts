@@ -1,3 +1,4 @@
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { readDeploymentDefinitionSourceKindV1, readDeploymentTargetSourceCheckV1 } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createEnvironmentTelemetrySetForHost } from './telemetry/setForHost';
@@ -13,7 +14,7 @@ import { projectDeploymentException, projectDeploymentFailure, stripDurableDeplo
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readExpectedDownDomainReferencesForHost, readTelemetryCollectorDomainForHost,
+import { readDeploymentDomainUrlFactsForHost, readExpectedDownDomainReferencesForHost, readTelemetryCollectorDomainForHost,
     readTelemetryCollectorPlacementForHost } from './targets/ownServer/domainRouteSelection';
 import { resolvePrivateServiceExportAdmissionForHost } from './targets/ownServer/privateServiceReference';
 import { resolveOwnServerDeploymentIdentityForHost } from './targets/ownServer/paths';
@@ -105,9 +106,8 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isDeploymentTelemetryCompareAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -155,7 +155,9 @@ import { readProjectAccountRows, createProjectAccountSnapshotMutation } from '@/
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import type { CliAdmittedProjectRowsReader } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { RepositoryFilesPullRequestHost } from '@/scm/actions/repositoryFilesPullRequest';
-import { deploymentMoveToRepositoryReviewedChildrenV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { deploymentMoveToRepositoryReviewedChildrenV1, type DeploymentNativePreviewLinkResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetFindPreviewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -174,6 +176,8 @@ import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploym
     type DeploymentLiveReferencesForHost } from './readReceiptForHost';
 import { readDeploymentCreationDefaultInputsForHost, prepareDeploymentCreationDefaultsForHost, prepareDeploymentEnvironmentDefaultsForHost,
     readDeploymentDefaultsAccountSnapshot, type DeploymentCreationDefaultRequestForHost } from './readCreationDefaultsForHost';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { prepareNativeDomainHealthEnrollment } from './healthChecks/domainHealthEnrollment';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
     resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { COPY_ENVIRONMENT_BINDINGS_ROLE, createEnvironmentWithCopyForHost } from './copyEnvironmentForHost';
@@ -205,7 +209,7 @@ import { createOwnServerDomainActions, createOwnServerDomainContentWriter,
 import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './targets/ownServer/ownServerDomainNative';
 import { createContributedDomainActionsForHost, createDeploymentProviderDomainSettlementForHost } from './targets/contributedDomainActionsForHost';
 import { resolveDeploymentDefinitionRoleForHost, admitUseDeploymentDefinition, assertDeploymentHttpAuthorityForHost,
-    assertDeploymentContentAuthorityForHost } from './deploymentDefinitionAdmission';
+    assertDeploymentContentAuthorityForHost, isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
 import { createDeploymentRestartActionForHost } from './actions/restart';
 import { createDeploymentDataSizeActionForHost } from './actions/dataSize';
 import { isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -451,6 +455,31 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const content = readDeploymentTargetLinkArtifactV1(targetLink, await open(targetLink.contentArtifactId, context));
         if (!content.ok) return refuse(failure(content.error, content));
         return { targetLink, content: content.content };
+    };
+    const readTargetLinks = async (targetLinks: readonly DeploymentTargetLinkHeaderV1[], context: ActionExecutorContext) => {
+        if (targetLinks.length === 0) return [];
+        if (targetLinks.length === 1 || context.externalActionExecutionAuthorization) {
+            return Promise.all(targetLinks.map(link => readTargetLink(link, context)));
+        }
+        const artifactIds = [...new Set(targetLinks.map(link => link.contentArtifactId))];
+        const documentsById = new Map<string, Awaited<ReturnType<typeof open>>>();
+        for (let offset = 0; offset < artifactIds.length; offset += ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) {
+            const pageIds = artifactIds.slice(offset, offset + ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
+            const opened = await openMany(pageIds, context);
+            context.signal?.throwIfAborted();
+            for (const [index, id] of pageIds.entries()) {
+                const result = opened[index];
+                if (!result) return refuse('deployment_content_unavailable');
+                if (result.status === 'rejected') throw result.reason;
+                documentsById.set(id, result.value);
+            }
+        }
+        await assertCurrent(context);
+        return targetLinks.map(targetLink => {
+            const content = readDeploymentTargetLinkArtifactV1(targetLink, documentsById.get(targetLink.contentArtifactId) ?? null);
+            if (!content.ok) return refuse(failure(content.error, content));
+            return { targetLink, content: content.content };
+        });
     };
     const assertEnvironmentContentOwnerCurrent = async (request: Readonly<{ environmentId: string; context: ActionExecutorContext }>,
         owner: DeploymentEnvironmentDetailV1['environment']['owner']) => {
@@ -1254,7 +1283,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const path = '/v1/deployments/targets/list';
                         const body = { serverId: host.serverId, scope: defaults.projectOwner, selection, ...(cursor ? { cursor } : {}) };
                         const requestHeaders = await artifactAuthorization(context)({ method: 'POST', path, body });
-                        const response = await axios.request({ method: 'POST', url: new URL(path, host.serverHttpBaseUrl).href,
+                        const response = await axios.request({ method: 'POST', url: `${normalizeServerHttpBaseUrl(host.serverHttpBaseUrl)}${path}`,
                             data: body, signal: context.signal, validateStatus: () => true, headers: requestHeaders });
                         // A Home refusal is not a list result; keep its typed authorization reason.
                         if (response.status === 401 || response.status === 403) {
@@ -1386,6 +1415,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const initial = result.pendingPlatformReceipt;
             const serverId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
                 ?? context.serverIdentityId ?? host.serverId;
+            const followerActive = new AbortController();
+            const observeReceipt = async (callerSignal?: AbortSignal) => {
+                const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
+                return await result.observePending(combinedSignal ? { ...context, signal: combinedSignal } : context);
+            };
             const releaseObservation = retainPlatformDeploymentObservationForHost([
                 { serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId },
                 ...(serverId === host.serverId ? [] : [{ serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId }]),
@@ -1399,14 +1433,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }, combinedSignal ? { ...context, signal: combinedSignal } : context);
                 },
                 observeReceipt: async callerSignal => {
-                    const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
-                    return await result.observePending(combinedSignal ? { ...context, signal: combinedSignal } : context);
+                    followerActive.abort();
+                    return await observeReceipt(callerSignal);
                 },
             });
             try {
-                return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events }, {
+                return await waitForPlatformDeploymentReceiptForHost({
+                    serverId, initial, context, events: result.events, statusIntervalMs: result.statusIntervalMs,
+                    followerActiveSignal: followerActive.signal,
+                }, {
                     readReceipt: async signal => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, { ...context, signal })).deployment,
                     readEnvironmentRevision: async () => (await readEnvironmentMetadata({ environmentId: initial.environmentId, context })).environment.revision,
+                    observeReceipt,
                 });
             } catch (error) {
                 return { ...projectDeploymentException(error, { signal: context.signal }), effectAttempted: true as const };
@@ -1680,6 +1718,40 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const hasControllerPreparationAdmission = (context: ActionExecutorContext, environment: DeploymentEnvironmentDetailV1) =>
         readRequesterAccountActionContext(context.externalActionExecutionAuthorization)?.deploymentChild?.kind === 'prepare'
         && context.externalActionExecutionAuthorization?.binding.machineId === environment.environment.controllerMachineId;
+    const prepareDeploymentUrlFacts = async (request: Readonly<{ environmentId: string; targetLinkId: string;
+        context: ActionExecutorContext; sourceIntent?: DeploymentSourceIntentV1 }>, content: OpenedDeploymentEnvironmentDetailV1['content']) => {
+        const selected = request.context.invocationServices;
+        const sources = content.bindings.map(binding => binding.source);
+        if (content.previewProvenance || selected?.deploymentPreviewDomain) {
+            const previewDomain = selected?.deploymentPreviewDomain ?? await preparePreviewDomainFactForHost({
+                serverId: host.serverId, provenance: content.previewProvenance, sources,
+            }, {
+                readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
+                readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
+            });
+            return previewDomain ? { previewDomain } : {};
+        }
+        const definition = request.sourceIntent ?? content.definition;
+        const primaryService = definition.kind === 'repository' || definition.kind === 'folder'
+            ? definition.compose?.primaryService : definition.primaryService;
+        const domainUrlFacts = selected?.deploymentDomainUrlFacts ?? await readDeploymentDomainUrlFactsForHost({
+            serverId: host.serverId, environmentId: request.environmentId, targetLinkId: request.targetLinkId,
+            sources, primaryService, signal: request.context.signal,
+            open: id => open(id, request.context),
+            ...(request.context.externalActionExecutionAuthorization ? {} : { openMany: (ids: readonly string[]) => openMany(ids, request.context) }),
+            list: async (query, signal) => {
+                const loaded = await storage('deployments.domains.list', query, { ...request.context, signal });
+                if (isActionExecuteFailure(loaded)) return refuse(loaded);
+                return DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(loaded);
+            },
+            get: async query => {
+                const loaded = await storage('deployments.domains.get', query, request.context);
+                if (isActionExecuteFailure(loaded)) return refuse(loaded);
+                return DeploymentActionOutputSchemasV1['deployments.domains.get'].parse(loaded);
+            },
+        });
+        return domainUrlFacts ? { domainUrlFacts } : {};
+    };
     const admitCandidateRequest = async (request: DaemonDeploymentCandidateRequest,
         observedEnvironment?: OpenedDeploymentEnvironmentDetailV1): Promise<OpenedDeploymentEnvironmentDetailV1 | undefined> => {
         let environment = observedEnvironment;
@@ -1719,16 +1791,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const link = selectedLink;
             const machineResults = link.members.map(pendingMemberResult);
             const assertCandidateCurrent = () => assertCurrent(request.context);
-            const previewDomain = request.context.invocationServices?.deploymentPreviewDomain
-                ?? await preparePreviewDomainFactForHost({ serverId: host.serverId,
-                    provenance: environment.content.previewProvenance,
-                    sources: environment.content.bindings.map(binding => binding.source) }, {
-                    readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
-                    readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
-                });
+            const urlFacts = await prepareDeploymentUrlFacts(request, environment.content);
             if (builder !== host.machineId) {
                 const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
-                    ...(previewDomain ? { previewDomain } : {}),
+                    ...urlFacts,
                     actionId: 'deployments.deploy', input: { serverId: host.serverId, environmentId: request.environmentId,
                         targetLinkId: request.targetLinkId,
                         ...(sourceIntent ? { sourceIntent } : {}), ...(request.sha ? { sha: request.sha } : {}),
@@ -1745,7 +1811,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (candidate.input.serverId !== host.serverId || candidate.input.environmentId !== request.environmentId
                     || candidate.input.targetLinkId !== link.id || candidate.input.expectedRevision !== environment.environment.revision
                     || candidate.input.expectedTargetLinkRevision !== link.revision || candidate.content.buildMachineId !== builder
-                    || !isDeepStrictEqual(candidate.content.previewDomain, previewDomain)
+                    || !isDeepStrictEqual(candidate.content.previewDomain, urlFacts.previewDomain)
+                    || !isDeepStrictEqual(candidate.content.domainUrlFacts, urlFacts.domainUrlFacts)
                     || !isDeepStrictEqual(candidate.content.machines, link.machines)
                     || !isDeepStrictEqual(candidate.content.machineResults, machineResults)) return failure('target_mismatch');
                 if (sourceIntent && !isDeepStrictEqual(candidate.content.sourceIntent, sourceIntent)
@@ -1763,14 +1830,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 return candidate;
             }
             const staging: { artifact?: Awaited<ReturnType<typeof artifacts.create>> } = {};
-            const candidateContext = previewDomain ? { ...request.context, invocationServices: {
-                ...request.context.invocationServices, deploymentPreviewDomain: previewDomain } } : request.context;
+            const candidateContext = urlFacts.previewDomain || urlFacts.domainUrlFacts ? { ...request.context, invocationServices: {
+                ...request.context.invocationServices, deploymentPreviewDomain: urlFacts.previewDomain,
+                deploymentDomainUrlFacts: urlFacts.domainUrlFacts } } : request.context;
             const content = await prepareOwnServerDeploymentCandidate({ ...request, context: candidateContext, sourceIntent, environment, runtime: host.runtime,
                 machineId: host.machineId, machineResults, readReferenceEnvironment: targetHostReaders.readEnvironment,
                 readPreviewDomain: targetHost.readPreviewDomain,
                 async stageContent(sourceIntent) {
                     const initial = DeploymentContentV1Schema.parse({ sourceIntent, machines: link.machines,
-                        ...(previewDomain ? { previewDomain } : {}),
+                        ...urlFacts,
                         ...(request.services ? { services: request.services } : {}),
                         buildMachineId: builder, ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}),
                         onFailure: request.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, images: [], machineResults, steps: [] });
@@ -2412,6 +2480,118 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 }
                 return contributedTarget.prepareObservation({ input: input.data, context: request.context });
             }
+            if (request.actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
+                const input = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].safeParse(request.input);
+                if (!input.success) return failure('invalid_parameters');
+                if (input.data.projection !== 'findPreview' || !input.data.previewRepository || !input.data.findPreview) return null;
+                if (input.data.serverId !== host.serverId) return failure('server_scope_mismatch');
+                const selectedRepository = normalizeScmHostingRepositoryIdentity(input.data.previewRepository);
+                if (!selectedRepository) return null;
+                try {
+                    const preparedLinks: Array<{
+                        environmentId: string;
+                        targetLinkId: string;
+                        child: HostReviewedChildrenPreparationV1['children'][number];
+                    }> = [];
+                    const needsGitAccessResults: DeploymentNativePreviewLinkResultV1[] = [];
+                    const seenCursors = new Set<string>();
+                    let cursor: string | null = null;
+                    while (true) {
+                        const rawList = await storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, {
+                            serverId: input.data.serverId,
+                            ...(input.data.projectSourceId ? { projectSourceId: input.data.projectSourceId } : {}),
+                            machineId: host.machineId,
+                            previewRepository: input.data.previewRepository,
+                            previewPullRequestIds: input.data.previewPullRequestIds,
+                            projection: 'findPreview',
+                            findPreview: input.data.findPreview,
+                            ...(cursor ? { cursor } : {}),
+                        }, request.context);
+                        if (isActionExecuteFailure(rawList)) return rawList;
+                        const machinePage = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].parse(rawList);
+                        if (!machinePage.ok) return failure(machinePage.error, machinePage);
+                        const runtimeLinkById = new Map((machinePage.runtimeTargetLinks ?? []).map(link => [link.id, link]));
+                        for (const envHeader of machinePage.items) {
+                            if (envHeader.purpose !== 'standard' || !envHeader.runtimeTargetLinkId) continue;
+                            if (input.data.findPreview.environmentId && envHeader.id !== input.data.findPreview.environmentId) continue;
+                            const linkHeader = runtimeLinkById.get(envHeader.runtimeTargetLinkId);
+                            if (!linkHeader || linkHeader.source.kind !== 'plugin') continue;
+                            const linkRow = await readTargetLink(linkHeader, request.context);
+                            if (!linkRow.content) continue;
+                            const access = linkRow.content.repositoryAccess;
+                            if (access && !sameScmHostingRepositoryIdentity(access.repository, selectedRepository)) continue;
+                            if (access?.status === 'needsGitAccess') {
+                                needsGitAccessResults.push({
+                                    environmentId: envHeader.id,
+                                    targetLinkId: linkHeader.id,
+                                    result: { v: 1, kind: 'needs_git_access' },
+                                });
+                                continue;
+                            }
+                            const prepared = await contributedTarget.prepareFindPreview({
+                                environment: { environment: envHeader, targetLinks: [linkRow] },
+                                targetLinkId: linkHeader.id,
+                                repository: selectedRepository,
+                                ...(input.data.findPreview.pullRequestNumber === undefined ? {} : { pullRequestNumber: input.data.findPreview.pullRequestNumber }),
+                                ...(input.data.findPreview.headBranch === undefined ? {} : { headBranch: input.data.findPreview.headBranch }),
+                                ...(input.data.findPreview.headSha === undefined ? {} : { headSha: input.data.findPreview.headSha }),
+                                ...(input.data.findPreview.pullRequests === undefined ? {} : { pullRequests: input.data.findPreview.pullRequests }),
+                                context: request.context,
+                            });
+                            if (prepared) {
+                                preparedLinks.push({ environmentId: envHeader.id, targetLinkId: linkHeader.id, child: prepared.child });
+                            }
+                        }
+                        if (!machinePage.nextCursor || seenCursors.has(machinePage.nextCursor)) break;
+                        seenCursors.add(machinePage.nextCursor);
+                        cursor = machinePage.nextCursor;
+                    }
+                    return {
+                        children: preparedLinks.map(entry => entry.child),
+                        executeAdmittedAction: async ({ context }) => {
+                            const rawPage = await storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, input.data, context);
+                            if (isActionExecuteFailure(rawPage)) return rawPage;
+                            const page = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].parse(rawPage);
+                            if (!page.ok) return failure(page.error, page);
+                            const merged = new Map<string, DeploymentNativePreviewLinkResultV1>(
+                                (page.nativePreviews ?? []).map(entry => [entry.targetLinkId, entry]),
+                            );
+                            for (const entry of needsGitAccessResults) {
+                                if (!merged.has(entry.targetLinkId)) merged.set(entry.targetLinkId, entry);
+                            }
+                            if (preparedLinks.length > 0 && context.hostReviewedChild) {
+                                for (const entry of preparedLinks) {
+                                    if (merged.has(entry.targetLinkId)) continue;
+                                    const outcome = await context.hostReviewedChild.invoke(entry.child);
+                                    if (outcome.ok) {
+                                        const parsed = DeploymentTargetFindPreviewResultV1Schema.safeParse(outcome.result);
+                                        if (parsed.success) {
+                                            merged.set(entry.targetLinkId, {
+                                                environmentId: entry.environmentId,
+                                                targetLinkId: entry.targetLinkId,
+                                                result: parsed.data,
+                                            });
+                                        } else {
+                                            merged.set(entry.targetLinkId, {
+                                                environmentId: entry.environmentId,
+                                                targetLinkId: entry.targetLinkId,
+                                                failure: failure('provider_response_invalid'),
+                                            });
+                                        }
+                                    } else {
+                                        merged.set(entry.targetLinkId, {
+                                            environmentId: entry.environmentId,
+                                            targetLinkId: entry.targetLinkId,
+                                            failure: outcome,
+                                        });
+                                    }
+                                }
+                            }
+                            return { ok: true, result: { ...page, nativePreviews: [...merged.values()] } };
+                        },
+                    };
+                } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
+            }
             if (request.actionId === 'deployments.logs.read') {
                 const input = DeploymentActionInputSchemasV1['deployments.logs.read'].safeParse(request.input);
                 if (!input.success) return failure('invalid_parameters');
@@ -2435,6 +2615,31 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     storage, open, dispatch: sendChild, readEnvironment: targetHostReaders.readEnvironment,
                     readReceipt: targetHostReaders.readReceipt, readInstallation, readTelemetryCollectorPlacement,
                     reviewNativeSetup: sendChild,
+                    prepareHealthEnrollment(domain, environment, context) {
+                        return prepareNativeDomainHealthEnrollment({ domain, environment, machineId: host.machineId,
+                            readAlerts: admitted => atHome(async () => {
+                                const { environment: header, targetLinks, secretScope } = environment;
+                                const preview = await prepareDeploymentEnvironmentDefaultsForHost({
+                                    input: { serverId: header.serverId, environmentId: header.id, expectedRevision: header.revision,
+                                        contentArtifactId: header.contentArtifactId, contentHeaderVersion: header.contentHeaderVersion,
+                                        contentBodyVersion: header.contentBodyVersion, mode: 'preview', defaultsFor: 'alerts' },
+                                    environment: { ok: true, environment: header, secretScope, targetLinks: targetLinks.map(row => row.targetLink) },
+                                    context: admitted,
+                                }, { ...creationDefaultsHost(admitted),
+                                    open: (id, current) => open(id, current, artifactAuthorization(current, 'deployments.environments.update')) });
+                                return { channels: preview.creationDefaults.values.alertChannels ?? [], phases: ['open', 'recovered'] as ('open' | 'recovered')[] };
+                            }),
+                            async resolveWatcher() {
+                                const lease = host.acquirePluginRuntimeRegistryLease
+                                    ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
+                                if (!lease) return null;
+                                try {
+                                    const resolve = lease.resolveCurrentPluginMaterializationRef ?? lease.registry.resolveCurrentPluginMaterializationRef;
+                                    return await resolve?.(HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) ?? null;
+                                } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.registry_lease.cleanup'); }
+                            },
+                        }, context);
+                    },
                 }, observed)); }
                 catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
@@ -2582,9 +2787,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         });
                     }
                     const binding = context.externalActionExecutionAuthorization?.binding;
-                    const admission = binding?.deploymentReadAdmission;
-                    const comparison = projection === 'investigation' && admission && 'telemetryCollector' in admission
-                        && formatQualifiedPluginActionId(admission.action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+                    const comparison = projection === 'investigation' && isDeploymentTelemetryCompareAdmissionV1(binding?.deploymentReadAdmission);
                     if (comparison && binding?.accountEncryptionMode && !context.externalActionExecutionAuthorization?.requesterAccountProjection) {
                         const mode = binding.accountEncryptionMode;
                         // The comparison has an exact signed Receipt read. Only the original Account's
@@ -2654,8 +2857,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (actionId === 'deployments.environments.update' || (actionId === 'deployments.environments.create'
                 && ('contentArtifactId' in input || !('mode' in input) || input.mode !== 'preview'))) {
-                try { await requireDefinitionManage(context,
-                    actionId === 'deployments.environments.create' ? 'deployment_access_denied' : 'action_forbidden'); }
+                try {
+                    if (await definitionRole(context) !== 'manage'
+                        && !(actionId === 'deployments.environments.update' && isAdmittedTelemetryFunnelUpdate(context, input))) {
+                        return refuse(actionId === 'deployments.environments.create' ? 'deployment_access_denied' : 'action_forbidden');
+                    }
+                }
                 catch (error) { return failure(errorCode(error), error); }
             }
             if (actionId === 'deployments.environments.update' && 'cloudflareWorkerBuilds' in input) {
@@ -2687,6 +2894,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (isDeploymentDomainChildActionIdV1(actionId)) {
+                if (actionId === 'deployments.domains.verify' && 'projection' in input
+                    && input.projection === 'certificateRenewal') return await domainActions(actionId, input, context);
                 const provider = await prepareContributedDomain.execute(actionId, input, context);
                 const result = provider ? provider.ok ? DeploymentActionOutputSchemasV1[actionId].parse(provider.result) : provider
                     : await domainActions(actionId, input, context);
@@ -2896,8 +3105,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const environment = await readDeploymentEnvironmentForHost({ environmentId: request.environmentId, context }, {
                             readMetadata: async () => detail, open, assertCurrent,
                         });
-                        const targetLinks = await Promise.all(environment.targetLinks.filter(isCurrentManagedDataLinkV1)
-                            .map(link => readTargetLink(link, context)));
+                        const targetLinks = await readTargetLinks(environment.targetLinks.filter(isCurrentManagedDataLinkV1), context);
                         return host.runtime.prepareBackupSourceChoices({ environment: { ...environment, targetLinks }, context });
                     }) : undefined;
                     return { ...preview,
@@ -3285,6 +3493,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     content = createStoredPromotionReceiptContentForHost(promotion, nativeCandidate.onFailure);
                     if (nativeCandidate.ownServer) {
                         if (nativeCandidate.previewDomain) content = { ...content, previewDomain: nativeCandidate.previewDomain };
+                        if (nativeCandidate.domainUrlFacts) content = { ...content, domainUrlFacts: nativeCandidate.domainUrlFacts };
                         if (!isDeepStrictEqual(unreviewed, content)) return failure('target_mismatch');
                         if (!isDeepStrictEqual(nativeCandidate.ownServer.imageArchives, sourceImageArchives)) return failure('target_mismatch');
                         if (capturedProduction) {
@@ -3313,15 +3522,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion } };
                     }
                 }
-                if (!content.previewDomain && !nativeCandidate.ownServer) {
-                    const effectiveEnvironment = candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content;
-                    const previewDomain = await preparePreviewDomainFactForHost({ serverId: host.serverId,
-                        provenance: effectiveEnvironment.previewProvenance,
-                        sources: effectiveEnvironment.bindings.map(binding => binding.source) }, {
-                        readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
-                        readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
-                    });
-                    if (previewDomain) content = { ...content, previewDomain };
+                if (!content.previewDomain && !content.domainUrlFacts && !nativeCandidate.ownServer) {
+                    const urlFacts = await prepareDeploymentUrlFacts({ environmentId: request.input.environmentId,
+                        targetLinkId: selectedLink.id, context: request.context, sourceIntent: content.sourceIntent },
+                    candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content);
+                    if (urlFacts.previewDomain || urlFacts.domainUrlFacts) content = { ...content, ...urlFacts };
                 }
                 if (!isDeepStrictEqual(content, candidate.content)) {
                     const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);

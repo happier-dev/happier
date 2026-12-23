@@ -45,7 +45,7 @@ import {
   serverAccountScopeKeySuffix,
   type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
@@ -112,7 +112,7 @@ export function LocalServiceCaptureView(
 ): React.ReactElement {
   const { lifetime, worktree, view, active, testID } = props;
   const styles = stylesheet;
-  const locale = getPreferredLanguage();
+  const locale = usePreferredLanguage();
   const { invoke: fixtureInvoke } = React.useContext(TelemetryCaptureTransportContext);
   const invoke = React.useMemo(() => fixtureInvoke ?? (lifetime ? createTelemetryCaptureTransport(
     createFrontDoorUiActionExecutor(undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }),
@@ -194,7 +194,11 @@ export function LocalServiceCaptureView(
         : Promise.reject(new Error('telemetry_unavailable')),
     [active, reads],
   );
-  // A held Turn on is the person's approval request: the shared approval owner shows it and re-reads once it runs.
+  const completeTurnOn = React.useCallback(async (): Promise<'consumed' | 'ignored'> => {
+    if (!lifetime?.isCurrent()) return 'ignored';
+    if (!(await restart()) && lifetime.isCurrent()) retry();
+    return 'consumed';
+  }, [lifetime, restart, retry]);
   const approval = useActionApprovalContinuation({
     scopeKey: lifetime ? serverAccountScopeKeySuffix(lifetime.scope) : '',
     serverId: lifetime?.scope.serverId ?? '',
@@ -208,16 +212,23 @@ export function LocalServiceCaptureView(
     try {
       const outcome = await reads.configure(true);
       if (!lifetime?.isCurrent()) return;
-      if (outcome.kind === 'approval_pending')
-        requestApproval(outcome.artifactId);
-      else if (!(await restart())) retry();
+      if (outcome.kind === 'approval_pending') {
+        requestApproval({
+          artifactId: outcome.artifactId,
+          scope: lifetime.scope,
+          refreshAfterExecution: false,
+          onExecuted: completeTurnOn,
+        });
+      } else {
+        await completeTurnOn();
+      }
     } catch (error) {
       if (lifetime?.isCurrent())
         alertCaptureFailure(error, t('deploymentTelemetry.local.turnOnFailed'));
     } finally {
       setTurningOn(false);
     }
-  }, [lifetime, reads, requestApproval, restart, retry, turningOn]);
+  }, [completeTurnOn, lifetime, reads, requestApproval, turningOn]);
 
   // Turning capture off and clearing it live here, in the view's "…": capture has one control owner on the page.
   const turnOff = React.useCallback(async () => {
@@ -266,7 +277,7 @@ export function LocalServiceCaptureView(
     : coverage?.reason ? '' : null;
   // One decision for what the view shows: the body draws it, and the time window and status follow it.
   const bodyKind: CaptureBodyKind = statusFailure
-    ? 'unavailable'
+    ? (status?.value && data?.items.length ? 'list' : 'unavailable')
     : !ready
       ? 'reading'
       : failed && data === null
@@ -280,10 +291,10 @@ export function LocalServiceCaptureView(
             : data
               ? 'list'
               : 'reading';
-  const stale = bodyKind === 'list' && failed;
+  const staleFailure = bodyKind === 'list' ? statusFailure ?? (failed ? state.failure : null) : null;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
   // The empty state takes the place of the capture status line.
-  const statusText = stale || gaps !== null || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
+  const statusText = staleFailure || gaps !== null || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
@@ -538,7 +549,7 @@ export function LocalServiceCaptureView(
             action={{ label: t('common.retry'), onPress: retry }}
           />
         ) : null}
-        {stale ? (
+        {staleFailure ? (
           <SurfaceFreshnessLine
             testID={`${testID}-stale`}
             tone="warning"
@@ -546,9 +557,9 @@ export function LocalServiceCaptureView(
             reason={t('deploymentTelemetry.local.stale')}
             actions={[
               { label: t('common.retry'), onPress: retry },
-              ...(state.failure ? [{ label: t('approvals.technicalDetails'),
-                onPress: () => { if (state.failure) showActionFailureDetails(state.failure); },
-                testID: `${testID}-failure-details` }] : []),
+              { label: t('approvals.technicalDetails'),
+                onPress: () => showActionFailureDetails(staleFailure),
+                testID: `${testID}-failure-details` },
             ]}
           />
         ) : null}
@@ -559,7 +570,7 @@ export function LocalServiceCaptureView(
         {view === 'logs' && bodyKind === 'list' && openedLogTrace === null ? <SelectionListFilterChips placement="inline"
           filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>
-      <CoreCollectionScope>
+      <CoreCollectionScope translationNamespace="plugins.telemetry">
         {openedLogTrace && reads ? (
           <TelemetryRequestDetail key={openedLogTrace.id} reads={reads} lifetime={lifetime} active={active} request={openedLogTrace}
             locale={locale} onBack={() => setLogTrace(null)} backLabel={t('deploymentTelemetry.tabs.logs')} />

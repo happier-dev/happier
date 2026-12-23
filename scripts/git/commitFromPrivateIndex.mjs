@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
-import { COMMIT_GATE_EXIT } from '../workspaces/commitGateStatus.mjs';
+import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from '../workspaces/commitGateStatus.mjs';
 
 function gitAt(cwd, env) {
   return (...args) => runGit(cwd, env, args);
@@ -26,9 +26,8 @@ function hunkDiff(git, name, ...trees) {
   return git('diff', ...diffOptions, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0', ...trees, '--', name);
 }
 
-async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPaths } = {}) {
-  // Load projection rules after the publication wait. A rolling compiler
-  // that landed during the wait can depend on newly exported rules.
+async function reconcileCheckout(cwd, env, commit, { exactTree, rollingGeneratedOutputs } = {}) {
+  // Load the current projection rules after the publication wait.
   const { isSdkActionDtoOutput, SDK_ROOT } = await import('../workspaces/actionDtoCommitInputs.mjs');
   const git = gitAt(cwd, env);
   const sharedEnv = { ...env };
@@ -41,29 +40,102 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
   const diff = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--unified=0', '--no-indent-heuristic',
     '--inter-hunk-context=0', from, to, '--', name], { encoding: 'buffer' }).toString('latin1');
   const apply = (input, ...flags) => runGit(cwd, env, ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn', ...flags], { input });
+  const headChanges = (...paths) => git('diff', ...diffOptions, '--name-only', '-z', commit, 'HEAD', '--', ...paths);
 
   const unresolved = [];
   const review = new Set();
+  const reconciled = new Set();
+  const advanceRegularPaths = () => {
+    // Attribute edits can change how paths later in the packet are checked out.
+    if (names.length < 2 || names.some(name => path.posix.basename(name) === '.gitattributes')) return;
+    const changes = git('diff', '--raw', '--no-renames', '--diff-filter=AMD', '-z', parent, commit).split('\0');
+    const candidates = [];
+    const present = [];
+    for (let i = 0; i < changes.length - 1; i += 2) {
+      const name = changes[i + 1];
+      if (isSdkActionDtoOutput(name) || !/^:(?:100644|100755|000000) (?:100644|100755|000000) /.test(changes[i])) continue;
+      const stat = fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false });
+      if (changes[i].endsWith(' A')) {
+        if (stat) continue;
+      } else {
+        if (!stat?.isFile()) continue;
+        present.push(name);
+      }
+      candidates.push(name);
+    }
+    if (candidates.length < 2) return;
+
+    git('read-tree', '--empty');
+    if (present.length) git('add', '--force', '--', ...present);
+    const differentFromIndex = (readGit, tree) => new Set(readGit('diff', '--cached', '--ita-invisible-in-index',
+      ...diffOptions, '--name-only', '-z', tree, '--', ...candidates).split('\0'));
+    const notLanded = differentFromIndex(git, commit);
+    for (const name of candidates) {
+      if (!notLanded.has(name)) reconciled.add(name);
+    }
+    const notParent = differentFromIndex(git, parent);
+    const staged = differentFromIndex(sharedGit, commit);
+    const pending = candidates.filter(name => notLanded.has(name) && !notParent.has(name) && !staged.has(name));
+    if (!pending.length) return;
+
+    const blobs = new Map(git('ls-files', '--stage', '-z').split('\0').filter(Boolean).map(entry => {
+      const tab = entry.indexOf('\t');
+      return [entry.slice(tab + 1), entry.slice(0, tab).split(' ')[1]];
+    }));
+    // Absent additions have no blob to hash. Git apply --index checks that
+    // they are still absent alongside the existing files' live preimages.
+    const existing = pending.filter(name => blobs.has(name));
+    const raw = existing.length ? git('hash-object', '--no-filters', '--', ...existing).trim().split('\n') : [];
+    const converted = new Set(existing.filter((name, index) => raw[index] !== blobs.get(name)));
+    const proven = pending.filter(name => !converted.has(name));
+    if (!proven.length || headChanges(...proven)) return;
+
+    // Read the live checkout conversion settings after the snapshot and HEAD check.
+    if (git('config', '--default', 'false', '--get', 'core.autocrlf').trim() !== 'false') return;
+    const attributes = runGit(cwd, env, ['check-attr', '--all', '-z', '--stdin'],
+      { input: proven.join('\0') + '\0' }).split('\0');
+    const attributed = new Set(attributes.filter((_, index) => index % 3 === 0));
+    const unconverted = proven.filter(name => !attributed.has(name));
+    if (!unconverted.length) return;
+    // --index validates the live preimages against the private snapshot.
+    apply(patch(parent, commit, ...unconverted), '--index');
+    for (const name of unconverted) reconciled.add(name);
+  };
+  if (exactTree) {
+    try { advanceRegularPaths(); }
+    catch {
+      // Re-snapshot individual paths for the existing apply and hold diagnostics.
+    }
+  }
   // SDK shards import shared types from the same render. Installing just the
   // clean half of a change can leave either side with dangling type names.
   const sdk = names.filter(isSdkActionDtoOutput);
-  const groups = names.filter(name => !isSdkActionDtoOutput(name)).map(name => [name]);
+  const groups = names.filter(name => !reconciled.has(name) && !isSdkActionDtoOutput(name)).map(name => [name]);
   if (sdk.length) groups.push(sdk);
   for (const paths of groups) {
     const [name] = paths;
     const sdkProjection = paths === sdk;
-    const scope = sdkProjection ? [`${SDK_ROOT}/src/actions`] : paths;
+    // A DTO-only render keeps the map's public bindings. Its unchanged
+    // consumer must not veto an update of the mutually dependent shards.
+    const actions = `${SDK_ROOT}/src/actions`;
+    const shards = `${actions}/dtos`;
+    const shardsOnly = sdkProjection && rollingGeneratedOutputs && paths.every(item => path.posix.dirname(item) === shards);
+    const scope = sdkProjection ? [shardsOnly ? shards : actions] : paths;
     const listPaths = output => output.split('\0').filter(item => item && (!sdkProjection || isSdkActionDtoOutput(item)));
     let before;
     let missingHunks = [];
     let missing;
     let dirty = '';
     let additions = [];
+    let affectedPaths = paths;
     const warn = (reason, detail, hunks = missingHunks, { genuineMissingAddition = false } = {}) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
-      for (const affected of genuineMissingAddition ? additions : [name]) {
-        unresolved.push({ name: affected, reason, count: hunks.length, hunks: ranges, detail, genuineMissingAddition, before });
-        console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
+      for (const affected of affectedPaths) {
+        if (exactTree && !genuineMissingAddition) review.add(affected);
+        unresolved.push({ name: affected, reason, count: hunks.length,
+          missingLines: missingHunks.some(hunk => hunk.newCount > 0),
+          genuineMissingAddition: genuineMissingAddition && additions.includes(affected), before });
+        console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, base: parent, hunks: ranges, detail })}`);
       }
     };
     try {
@@ -86,10 +158,9 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
         const blob = git('rev-parse', `${before}:${item}`).trim();
         return git('hash-object', '--no-filters', '--', item).trim() === blob;
       };
-      // An explicit frozen tree can update a whole file when the live checkout
-      // still has its exact pre-image and the shared index has the landed entry.
+      // Recheck the checkout preimage and the published path before installing any proven delta.
       const applyProvenUpdate = (update, target, pending = paths) => {
-        if (listPaths(git('diff', ...diffOptions, '--name-only', '-z', commit, 'HEAD', '--', ...scope)).length || before !== snapshot()) {
+        if (listPaths(headChanges(...scope)).length || before !== snapshot()) {
           warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: additions.length > 0 });
           return;
         }
@@ -121,7 +192,9 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       if (sdkProjection) {
         const differing = (tree, files) => listPaths(git('diff', ...diffOptions, '--name-only', '-z', tree, before, '--', ...files));
         const pending = differing(commit, scope);
-        if (!pending.length) continue;
+        const committedShards = new Set(paths);
+        affectedPaths = pending.filter(item => committedShards.has(item));
+        if (!affectedPaths.length) continue;
         const conflict = staged() || differing(parent, pending)[0];
         if (conflict) {
           warn('unproven-preimage', `Held SDK Action DTO projection with draft or staged changes in ${conflict}`);
@@ -131,11 +204,10 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
         const held = !exactTree && pending.find(item => {
           const landed = diff(parent, commit, item);
           return /^deleted file mode /m.test(landed)
-            || (!renderedPaths?.has(item) && textHunks(landed).some(hunk => !hunk.newCount));
+            || textHunks(landed).some(hunk => !hunk.newCount);
         });
         if (held) {
           warn('unproven-deletion', `Held SDK Action DTO projection at deletion in ${held}`);
-          if (patchPaths?.has(held)) review.add(held);
           continue;
         }
         additions = git('diff', ...diffOptions, '--name-only', '--diff-filter=A', '-z', parent, commit, '--', ...pending).split('\0').filter(Boolean);
@@ -145,25 +217,33 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       const checkout = diff(commit, before, name);
       if (!checkout) continue;
       const landed = diff(parent, commit, name);
+      const stagedPath = exactTree && staged();
       if (exactTree) {
         dirty = diff(parent, before, name);
-        if (dirty || staged()) {
-          warn('unproven-preimage', 'Checkout or staged content belongs to another change');
+        if (!stagedPath && !dirty) {
+          if (/^new file mode /m.test(landed)) additions.push(name);
+          applyProvenUpdate(patch(parent, commit, name), commit);
           continue;
         }
-        if (/^new file mode /m.test(landed)) additions.push(name);
-        applyProvenUpdate(patch(parent, commit, name), commit);
-        continue;
+        if (rollingGeneratedOutputs) {
+          warn('unproven-preimage', 'Generated output has draft or staged changes');
+          continue;
+        }
       }
+      // Publication and explicit recovery use the same proof for edits over drafts.
       const landedHunks = textHunks(landed);
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
       missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
+      if (stagedPath) {
+        warn('unproven-preimage', 'Staged content belongs to another change', landedHunks);
+        continue;
+      }
       if (/^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0)) additions.push(name);
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit => coversDeletion(edit, hunk)));
-      // Only a gate-rendered replacement can remove rows from an untouched
-      // projection. Never infer ownership from a generated-looking filename.
-      if (remainingDeletions.length && renderedPaths?.has(name) && !nonTextChange.test(landed)
+      // An exact parent can advance a mixed edit with a missing positive hunk.
+      // A packet's deletion-only reversal still requires its owner's judgment.
+      if (remainingDeletions.length && additions.length > 0 && !nonTextChange.test(landed)
         && !diff(parent, before, name) && !staged()) {
         applyProvenUpdate(patch(parent, commit, name), commit);
         continue;
@@ -173,22 +253,11 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
         warn('unproven-deletion', 'The checkout still has content at a landed deletion',
           [...new Set([...missingHunks, ...remainingDeletions])]);
-        // A separate draft can hide the same missing addition as a clean
-        // parent. Ask the patch owner without authorizing any checkout write.
-        if (patchPaths?.has(name) && additions.length && !nonTextChange.test(landed)) {
-          try {
-            if (!staged() && fs.lstatSync(file).isFile() && matchesRawCheckout(name)) {
-              review.add(name);
-            }
-          } catch (error) {
-            console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
-          }
-        }
         continue;
       }
       missing = missingHunk(landed, checkout);
       if (!missing) continue;
-      dirty = diff(parent, before, name);
+      dirty ||= diff(parent, before, name);
       apply(patch(parent, commit, name), '--cached', '--3way');
       const merged = git('write-tree').trim();
       const update = patch(before, merged, name);
@@ -221,9 +290,6 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
       }
       applyProvenUpdate(update, merged);
     } catch (error) {
-      // A three-way conflict leaves the patch unapplied. Include it in the
-      // author's existing notice while preserving the competing draft.
-      if (dirty && additions.length && patchPaths?.has(name)) review.add(name);
       const isGenuineAddition = !dirty && additions.length > 0;
       warn(isGenuineAddition ? 'missing-addition' : 'unproven-preimage',
         [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '),
@@ -236,19 +302,26 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
 async function reconcilePublishedCheckout(cwd, env, commit, options) {
   const { unresolved, review } = await reconcileCheckout(cwd, env, commit, options);
   if (!unresolved.length) return;
-  const urgent = unresolved.filter(item => item.genuineMissingAddition);
-  const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
-  if (localOnly.length) {
-    try {
-      const gitDir = gitAt(cwd, env)('rev-parse', '--path-format=absolute', '--git-common-dir').trim();
-      const timestamp = new Date().toISOString();
-      const lines = localOnly.map(({ name, reason, count, hunks, detail }) =>
-        `${JSON.stringify({ timestamp, commit, path: name, reason, count, hunks, detail })}\n`).join('');
-      fs.appendFileSync(path.join(gitDir, 'checkout-drift.jsonl'), lines, { mode: 0o600 });
-    } catch (error) {
-      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT_LOG_FAILED ${commit}: ${error.message}`);
+  reportCommitPublicationSegment('checkout-reconciliation', {
+    commit, verdict: 'landed-with-checkout-holds', paths: unresolved.map(({ name, reason }) => ({ path: name, reason })),
+  });
+  // Reuse the held text paths' hunk proof. Never scan unrelated drafts or
+  // use the timestamp to decide whether it is safe to overwrite a file.
+  try {
+    if (unresolved.some(item => item.missingLines)) {
+      const landedAt = Number(gitAt(cwd, env)('show', '-s', '--format=%ct', commit)) * 1000;
+      const paths = unresolved.filter(item => {
+        if (!item.missingLines) return false;
+        const stat = fs.lstatSync(path.join(cwd, item.name), { throwIfNoEntry: false });
+        return stat?.isFile() && stat.mtimeMs < landedAt;
+      }).map(item => item.name);
+      if (paths.length) console.error(`WARNING HSTACK_STALE_SHARED_CHECKOUT ${JSON.stringify({ commit, paths })}`);
     }
+  } catch (error) {
+    console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
   }
+  const urgent = unresolved.filter(item => item.genuineMissingAddition);
+  const localOnly = unresolved.filter(item => !item.genuineMissingAddition && !review.has(item.name));
   try {
     // Indexed declarations pack independent edits into one line. Report a
     // held database contract to the landing lane even on a dirty preimage.
@@ -271,34 +344,24 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
     }
     if (!urgent.length && !review.size) return;
     const lane = commitLane(args => runGit(cwd, env, args), commit);
-    if (!urgent.length && !lane) return;
+    const held = lane && review.size
+      ? `${lane}, reconcile held changes in ${JSON.stringify([...review])}. Preserve local edits when layering the landed changes.`
+      : '';
+    if (held) console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW ${commit} ${held}`);
+    if (!urgent.length && !(options?.exactTree && held)) return;
     const recipients = !urgent.length ? lane : lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
-    const stamp = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const board = path.join(cwd, BOARD_PATH);
     const entry = path.join(path.dirname(env.GIT_INDEX_FILE), 'checkout-drift.md');
     const files = urgent.map(({ name, reason, count }) =>
       `- ${JSON.stringify(name)} — ${count} missing hunk${count === 1 ? '' : 's'} (${reason})`);
-    const subject = urgent.length ? 'URGENT — Shared checkout needs landed hunks' : 'ASK — Review held checkout changes';
     fs.writeFileSync(entry, [
-      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — ${subject} from ${commit.slice(0, 11)}`,
+      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — ${urgent.length ? 'URGENT' : 'HOLD'} — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,
       '',
-      `Commit \`${commit}\` landed.`,
-      ...(urgent.length ? [
-        'The files below need reconciliation with the live checkout. Preserve the existing edits and apply only the landed hunks.',
-        '',
-        ...files,
-      ] : []),
-      ...(lane && review.size ? [
-        '',
-        `${lane}, reconcile your missing hunks in the live checkout and verify them against the landed commit.`,
-        "A file that still matches the commit's parent is missing those changes.",
-        'Preserve foreign edits and intentional origin-only reversals. Escalate conflicts without an owner to P03 ORCH.',
-        '`--sync-commit` realigns only the shared index.',
-        '',
-        'For held plugin declarations, reconcile the daemon database contract with the local source using the bundled plugin generator before restarting.',
-        '',
-        ...[...review].map(name => `- ${JSON.stringify(name)}`),
-      ] : []),
+      `Commit \`${commit}\` landed. Preserve existing edits and apply only the missing hunks.`,
+      '',
+      ...files,
+      held,
       '',
     ].join('\n'), { flag: 'wx', mode: 0o600 });
     const poster = fileURLToPath(new URL('../board/postBoardEntry.mjs', import.meta.url));
@@ -309,12 +372,12 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
   }
 }
 
-export async function reconcileExactTreeCheckout({ repo, commit }) {
+export async function reconcileExactTreeCheckout({ repo, commit, rollingGeneratedOutputs = false }) {
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
   const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   try {
-    await reconcilePublishedCheckout(repo, env, commit, { exactTree: true });
+    await reconcilePublishedCheckout(repo, env, commit, { exactTree: true, rollingGeneratedOutputs });
   } finally {
     removeScratch();
   }
@@ -342,12 +405,26 @@ function partialOptions([message, list, ...patches]) {
 }
 
 export async function commitFromPrivateIndex({
-  cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, laneBase = process.env.P03_CP_PACKET_BASE,
+  cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, queueFirst = false, laneBase = process.env.P03_CP_PACKET_BASE,
+  supersedeExact = [],
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   if (dry && syncCommit) throw new Error('--dry cannot be combined with --sync-commit');
+  let supersession;
+  if (supersedeExact.length) {
+    if (!patchFile || syncCommit || process.platform !== 'linux') {
+      throw new Error('--supersede-exact requires --patch-file on the Linux controller');
+    }
+    if (!supersedeExact.every(id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id))) {
+      throw new Error('--supersede-exact requires an exact request ID');
+    }
+    const { readExactSupersessionKey, supersedePublishedExactRequest } =
+      await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
+    const file = process.env.HAPPIER_EXACT_SUPERSESSION_KEY_FILE;
+    supersession = { key: readExactSupersessionKey(file && path.resolve(cwd, file)), supersedePublishedExactRequest };
+  }
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
-  const removeScratch = registerCommitIndexScratch(temp);
+  let removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   const git = (...args) => gitAt(cwd, env)(...args).trim();
   try {
@@ -422,18 +499,16 @@ export async function commitFromPrivateIndex({
     const packet = { base, tree: git('write-tree') };
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
-    // The gate consumes the candidate object. Reconciliation starts with an empty index.
-    try {
-      fs.unlinkSync(env.GIT_INDEX_FILE);
-    } catch (error) {
-      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
-    }
+    // The frozen candidate owns the packet from here. End ingress scratch
+    // custody before admission can wait for another publisher.
+    removeScratch();
+    removeScratch = undefined;
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
     let tooling;
     const revision = partial ? gitAt(fileURLToPath(new URL('../..', import.meta.url)), process.env)('rev-parse', 'HEAD').trim() : undefined;
     const result = await withCommittedCommitGate({ repo: cwd, ref, revision }, (loaded, verifyTooling, publication) => {
       tooling = loaded;
-      return tooling.finalizeFrozenCommit({ repo: cwd, ref, candidate, label: partial ? 'commit-partial' : 'commitFromPrivateIndex', dry, verifyTooling, publication });
+      return tooling.finalizeFrozenCommit({ repo: cwd, ref, candidate, label: partial ? 'commit-partial' : 'commitFromPrivateIndex', dry, queueFirst, verifyTooling, publication });
     }).catch(error => {
       if (partial) error.exitCode ??= COMMIT_GATE_EXIT.unavailable;
       throw error;
@@ -442,30 +517,44 @@ export async function commitFromPrivateIndex({
       throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
     }
     if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
-    const { commit } = result;
+    const { commit, tree } = result;
     if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
-    await reconcilePublishedCheckout(cwd, env, commit, {
-      exactTree: partial && process.env.P03_CP_EXACT_PREIMAGE === '1',
-      patchPaths: patchFile ? new Set(committed) : undefined,
-      renderedPaths: result.renderedPaths,
-    }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
-    // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
+    await reconcileExactTreeCheckout({ repo: cwd, commit }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
+    // The rolling HEAD typecheck covers the commit without waiting for its verdict (owner ruling 2026-11-15).
     try {
       if (partial && process.env.P03_COMMIT_KICK?.trim()) {
         const [command, ...args] = process.env.P03_COMMIT_KICK.trim().split(/\s+/);
         execFileSync(command, args, { cwd, stdio: 'inherit' });
       } else {
-        const { kickRollingHeadTypecheck } = await import('../workspaces/commitPackageTypecheck.mjs');
-        console.error(kickRollingHeadTypecheck({ repo: cwd }));
+        // A queued launcher can retain modules from before the tooling was updated.
+        const typecheck = fileURLToPath(new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url));
+        execFileSync(process.execPath, [typecheck, '--kick'], { cwd, stdio: ['ignore', 2, 'inherit'] });
       }
     } catch (error) {
       console.error(`rolling HEAD typecheck kick failed for ${commit}: ${error.message}`);
     }
+    // Finish local reconciliation even if an optional resident notice stalls.
+    if (supersession) {
+      try {
+        const primary = gitAt(cwd, process.env)('worktree', 'list', '--porcelain', '-z').split('\0', 1)[0].slice('worktree '.length);
+        const { key, supersedePublishedExactRequest } = supersession;
+        for (const requestId of new Set(supersedeExact)) {
+          try {
+            const state = await supersedePublishedExactRequest(primary, { requestId, key, tree, commit });
+            console.error(`[exact-tree] request=${requestId} supersession=${state} commit=${commit}`);
+          } catch (error) {
+            console.error(`ERROR HSTACK_EXACT_SUPERSESSION_UNAVAILABLE ${commit} request=${requestId}: ${error.message}`);
+          }
+        }
+      } catch (error) {
+        console.error(`ERROR HSTACK_EXACT_SUPERSESSION_UNAVAILABLE ${commit}: ${error.message}`);
+      }
+    }
     return commit;
   } finally {
-    removeScratch();
+    removeScratch?.();
   }
 }
 
@@ -480,17 +569,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const exactPreimage = process.env.P03_CP_EXACT_PREIMAGE === '1';
     await reconcilePublishedCheckout(cwd, env, commit, { exactTree: exactPreimage });
   } else {
-    const options = { paths: [] };
+    const options = { paths: [], supersedeExact: [] };
     const partial = args[0] === '--partial';
     if (partial) process.stdout.on('error', error => { if (error.code !== 'EPIPE') throw error; });
     else for (let i = 0; i < args.length; i += 1) {
       if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
+      else if (args[i] === '--supersede-exact') options.supersedeExact.push(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
-      else if (args[i] === '--dry') options.dry = true;
+      else if (args[i] === '--queue-first') options.queueFirst = true;
+      else if (args[i] === '--dry' || args[i] === '--dry-run') options.dry = true;
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry-run] [--queue-first] (--patch-file PATCH [--supersede-exact REQUEST] | -- <exact files>); recovery: --sync-commit SHA');
     }
     installCommitIndexExitSignals();
     try {

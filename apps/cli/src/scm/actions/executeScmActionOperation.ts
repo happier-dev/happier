@@ -6,7 +6,7 @@ import { runWithScmHostingActionExecutor } from '../hostingProviders/executionAu
 import { discoverScmRepositories } from '../repositoryDiscovery';
 import type { ScmRepositoryDiscoverRequest } from '@happier-dev/protocol/scm/repositoryDiscovery';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { FileReviewNoteV1, FileReviewNoteOperationV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { scmPathMatchesScopePath } from '@happier-dev/protocol/scm/pathScope';
@@ -56,6 +56,7 @@ import { readScmHostingRepository } from '@/scm/hostingProviders/readRepository'
 import type { ResolvedScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import type { ScmHostingRepositoryResolveAddressRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import type { ScmHostingRepositoryGetRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
+import { withRepositoryAccountSelection } from '@/scm/withRepositoryAccountSelection';
 import {
     runScmHostingRepositoryDescribePublishTargetsRoute,
     runScmHostingRepositoryPublishRoute,
@@ -370,7 +371,12 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 const code = error && typeof error === 'object' && 'code' in error
                     ? ScmDiffSummaryErrorCodeSchema.safeParse(error.code) : null;
                 return { success: false, errorCode: code?.success ? code.data : 'DIFF_UNAVAILABLE',
-                    error: error instanceof Error ? error.message : 'Comparison evidence is unavailable' };
+                    error: error instanceof Error ? error.message : 'Comparison evidence is unavailable',
+                    // The forge's own refusal reaches the caller unchanged beside this closed code.
+                    ...(isActionExecuteFailure(error) ? { failureCause: {
+                        ...projectActionFailureCauseV1(error, 'scm.comparison.source'),
+                        ...(readActionErrorCodeV1(error) ? { errorCode: readActionErrorCodeV1(error) } : {}),
+                    } } : {}) };
             }
         }
         case 'scm.backend.describe': {
@@ -1150,12 +1156,13 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
         }
         case 'scm.reviewWorkspace.materializePrepared': {
             const request = params.input as ScmReviewWorkspaceMaterializePreparedRequest;
-            return runMutation(async () => await runScmRoute<
+            const materialize = (registry = params.registry) => runScmRoute<
                 ScmReviewWorkspaceMaterializePreparedRequest,
                 ScmReviewWorkspaceMaterializePreparedResponse
             >({
                 request,
                 ...routeBase,
+                registry,
                 onNonRepository: async () => notRepositoryResponse<ScmReviewWorkspaceMaterializePreparedResponse>(),
                 runWithBackend: async ({ context, selection }) => {
                     if (request.verification !== undefined) {
@@ -1198,7 +1205,19 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     }
                     return await prepareReviewWorkspace({ context, request });
                 },
-            }));
+            });
+            return runMutation(async () => {
+                if (!request.connectedAccount || request.verification !== undefined) return await materialize();
+                return await withRepositoryAccountSelection({
+                    ...request.connectedAccount,
+                    operationId: params.actionContext?.actionRequestId ?? undefined,
+                    signal: params.signal,
+                }, materialize) ?? {
+                    success: false,
+                    errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+                    error: 'The selected connected account is unavailable for this repository.',
+                };
+            });
         }
         case 'scm.pullRequest.runStacked': {
             const request = params.input as ScmPullRequestRunStackedRequest;

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SOURCE_CONDITION } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { isPublicRuntimeImportDiagnostic } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 
@@ -15,6 +16,7 @@ const packageName = specifier => specifier.match(/^(@[^/]+\/[^/]+|[^/]+)/u)?.[1]
 let ts;
 
 export const COMMIT_SOURCE_PATH = /\.(?:[cm]?[jt]sx?)$/u;
+export const COMMIT_RESOLUTION_CONFIG = /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u;
 const EXPORT_PARSED = /\.(?:[cm]?ts|tsx|mjs)$/u;
 const SOURCE_GLOBS = ['*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs', '*.cjs'];
 
@@ -24,6 +26,7 @@ const nul = text => text.split('\0').filter(Boolean);
 // of the same target can coexist. Only the walker knows which callbacks run.
 function callbackOwner(node) {
   for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent)) return parent.name?.text;
     if (!ts.isArrowFunction(parent)) continue;
     const owner = parent.parent;
     if (ts.isCallExpression(owner) && ts.isIdentifier(owner.expression) && owner.arguments[0] === parent)
@@ -57,9 +60,16 @@ function readBlobs(git, oids) {
   const bytes = git(['cat-file', '--batch'], { input: Buffer.from(`${oids.join('\n')}\n`), encoding: 'buffer' });
   for (let offset = 0; offset < bytes.length;) {
     const end = bytes.indexOf(10, offset);
-    const [oid, , size] = bytes.subarray(offset, end).toString('utf8').split(' ');
-    contents.set(oid, bytes.subarray(end + 1, end + 1 + Number(size)).toString('utf8'));
-    offset = end + 2 + Number(size);
+    if (end < 0) break;
+    const [oid, type, size] = bytes.subarray(offset, end).toString('utf8').split(' ');
+    offset = end + 1;
+    // Missing objects have a header only. Leave them to the direct read.
+    if (type === 'missing') continue;
+    if (type !== 'blob' || !/^\d+$/u.test(size)) break;
+    const next = offset + Number(size);
+    if (bytes[next] !== 10) break;
+    contents.set(oid, bytes.subarray(offset, next).toString('utf8'));
+    offset = next + 1;
   }
   return contents;
 }
@@ -84,19 +94,22 @@ function observeWorkingSource(observe, file, digest) {
 }
 
 /** Share Git-tree files, resolutions and export tables for one gate attempt. */
-export function createRevisionViewReader(repo, { trackedOnly = false, observe } = {}) {
+export function createRevisionViewReader(repo, { trackedOnly = false, observe, deferExports } = {}) {
   const git = gitIn(repo);
   const views = new Map();
+  // Blob contents are immutable across revisions. Paths, resolution and
+  // export tables depend on the enclosing tree and stay in each view.
+  const contents = new Map();
   let checkoutChanges;
   const changedOnDisk = file => (checkoutChanges ??= workingTreeChanges(git)).has(file);
   return rev => {
     const tree = git(['rev-parse', '--verify', `${rev}^{tree}`]).trim();
-    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk, observe));
+    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, contents, trackedOnly, changedOnDisk, observe, deferExports));
     return views.get(tree);
   };
 }
 
-function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) {
+function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk, observe, deferExports) {
   ts ??= require('typescript');
   const entries = new Map();
   const collectEntries = (args, consume) => {
@@ -125,7 +138,6 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       for (const [file, { oid }] of entries) yield [file, oid];
     },
   };
-  const contents = new Map();
   const hasFile = file => {
     observe?.files.add(file);
     return blobs.has(file);
@@ -261,12 +273,20 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   // Default imports need not spell the export name or a filename. Include exact
   // tsconfig aliases and the owning workspace's public package spelling.
   let exactAliases;
+  // Match a module stem at a path boundary, not a keyword such as "new"
+  // throughout every function body. Include extensions, index paths, escaped
+  // characters and any suffix a TypeScript wildcard alias appends.
+  const moduleEndings = new Set(["'", '"', '.', '/', '\\']);
   const moduleSearchTerms = file => {
     if (!exactAliases) {
       exactAliases = new Map();
       for (const config of configPaths) {
         for (const alias of Object.keys(optionsFor(config).paths ?? {})) {
-          if (alias.includes('*')) continue;
+          if (alias.includes('*')) {
+            const suffix = alias.slice(alias.indexOf('*') + 1);
+            if (suffix) moduleEndings.add(suffix);
+            continue;
+          }
           const target = resolveImport(config, alias);
           if (target.kind !== 'file') continue;
           if (!exactAliases.has(target.path)) exactAliases.set(target.path, new Set());
@@ -274,7 +294,9 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
         }
       }
     }
-    const terms = [stemOf(file), ...(exactAliases.get(file) ?? [])];
+    const stem = stemOf(file);
+    const terms = [...moduleEndings].map(ending => stem + ending);
+    terms.push(...exactAliases.get(file) ?? []);
     let owner;
     for (const [name, dir] of workspaces) {
       if (file.startsWith(`${dir}/`) && (!owner || dir.length > owner.dir.length)) owner = { name, dir };
@@ -390,10 +412,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   };
   // true, false, or undefined when an unparsed module could supply it. A file whose text never
   // spells the name and has no star re-export cannot export it, so most barrel members are never parsed.
-  const findExportName = (file, name, seen) => {
+  const findExportName = (file, name, seen, visit) => {
     if (seen.has(file)) return false;
     seen.add(file);
-    if (!EXPORT_PARSED.test(file)) return undefined;
+    visit?.(file);
+    if (deferExports?.(file) || !EXPORT_PARSED.test(file)) return undefined;
     const text = read(file);
     if (!text.includes(name) && !/export\s*\*/u.test(text)) return false;
     const own = ownExports(file);
@@ -401,11 +424,35 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     let result = own.unknown ? undefined : false;
     if (name === 'default') return result;
     for (const star of own.stars) {
-      const inner = findExportName(star, name, seen);
+      const inner = findExportName(star, name, seen, visit);
       if (inner === true) return true;
       if (inner === undefined) result = undefined;
     }
     return result;
+  };
+  const generatedImportTargets = (file, specifier, name, { owns, packageOutput }) => {
+    const target = resolveImport(file, specifier);
+    if (target.kind === 'file') {
+      const generated = [];
+      if (name) findExportName(target.path, name, new Set(), path => {
+        if (owns(path)) generated.push(path);
+      });
+      return generated;
+    }
+    if (target.kind !== 'missing') return [];
+    const workspace = packageName(specifier);
+    const root = workspaces.get(workspace);
+    const projected = root && packageOutput?.({ root, subpath: '.' + specifier.slice(workspace.length), read });
+    if (projected) return [projected];
+    // A missing module has no target in this revision. Let the same resolver
+    // consider registered output paths without treating them as real imports.
+    const generated = ts.resolveModuleName(specifier, resolve(repo, file), optionsFor(file), {
+      ...host,
+      fileExists: value => host.fileExists(value) || owns(repoPath(value)),
+      directoryExists: () => true,
+    }).resolvedModule;
+    const path = generated && repoPath(generated.resolvedFileName);
+    return path && owns(path) ? [path] : [];
   };
   // The committed tree is immutable for this view. Only memoize complete
   // traversals, since a nested lookup may have skipped a barrel on a cycle.
@@ -427,16 +474,23 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     return matchPackageExport(exports, subpath);
   };
   // Imports that must resolve, with the named bindings they read from their module.
-  const importsOf = (file, warnOnParseError) => {
-    const source = sourceFile(file, read(file), true);
+  const importsOf = (file, warnOnParseError, withParents = true) => {
+    const source = sourceFile(file, read(file), withParents);
     if (warnOnParseError && source.parseDiagnostics.length) {
       warnOnParseError(file);
       return null;
     }
     const imports = [];
+    // The dependency graph usually needs only forward edges. Attach the
+    // parser's parent links when an import needs its enclosing callback or scope.
+    const ensureParents = () => {
+      if (withParents) return;
+      ts.setParentRecursive(source, false);
+      withParents = true;
+    };
     // A locally bound require (notably createRequire(new URL(...))) has its own base.
     // Only Node's implicit module require resolves from this file.
-    const requireScopes = new Set();
+    let requireScopes;
     const isRequire = name => name && ts.isIdentifier(name) && name.text === 'require';
     const collectRequireBindings = node => {
       if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent) && isRequire(node.name)) {
@@ -453,8 +507,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
         || ts.isNamespaceImport(node) && isRequire(node.name)) requireScopes.add(source);
       ts.forEachChild(node, collectRequireBindings);
     };
-    collectRequireBindings(source);
     const isModuleRequire = node => {
+      if (!requireScopes) {
+        ensureParents();
+        requireScopes = new Set();
+        collectRequireBindings(source);
+      }
       for (let scope = node; scope; scope = scope.parent) if (requireScopes.has(scope)) return false;
       return true;
     };
@@ -479,11 +537,14 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
         const typeNames = node.isTypeOnly ? names : elements.filter(element => element.isTypeOnly).map(name);
         imports.push({ specifier: node.moduleSpecifier.text, names,
           typeNames: node.isTypeOnly || typeNames.length ? typeNames : null });
-      } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
-        || ts.isIdentifier(node.expression) && node.expression.text === 'require' && isModuleRequire(node))
-        && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
-        imports.push({ specifier: node.arguments[0].text, names: [],
-          callback: node.expression.kind === ts.SyntaxKind.ImportKeyword ? callbackOwner(node) : undefined });
+      } else if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
+        const { text: specifier } = node.arguments[0];
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          ensureParents();
+          imports.push({ specifier, names: [], callback: callbackOwner(node) });
+        } else if (isRequire(node.expression) && isModuleRequire(node)) {
+          imports.push({ specifier, names: [], callback: undefined });
+        }
       } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
         let qualifier = node.qualifier;
         while (qualifier && ts.isQualifiedName(qualifier)) qualifier = qualifier.left;
@@ -549,25 +610,35 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     const files = new Set([source.fileName]);
     const dirty = new Map();
     const seen = new Set();
-    const follow = (file, name) => {
+    let pending = [];
+    const enqueue = (file, name) => {
       const key = `${file}\0${name}`;
       if (seen.has(key) || !EXPORT_PARSED.test(file)) return;
       seen.add(key);
       files.add(file);
-      const text = dirtyText(file);
-      if (text !== undefined) dirty.set(file, text);
-      if (!name) return;
-      const table = ownExports(file);
-      const forwarded = table.reexports.get(name);
-      if (forwarded) follow(...forwarded);
-      else if (!table.names.has(name) && name !== 'default') {
-        for (const star of table.stars) if (exportsName(star, name) === true) follow(star, name);
-      }
+      pending.push([file, name]);
     };
     for (const { target, names } of imports) {
       if (target.kind !== 'file') continue;
-      if (!names.length) follow(target.path, '');
-      for (const name of names) follow(target.path, name);
+      if (!names.length) enqueue(target.path, '');
+      for (const name of names) enqueue(target.path, name);
+    }
+    // Batch only the named edges in use. A barrel can expose thousands more.
+    while (pending.length) {
+      const level = pending;
+      pending = [];
+      for (const [file, name] of level) {
+        const text = dirtyText(file);
+        if (text !== undefined) dirty.set(file, text);
+        if (!name) continue;
+        const table = ownExports(file);
+        const forwarded = table.reexports.get(name);
+        if (forwarded) enqueue(...forwarded);
+        else if (!table.names.has(name) && name !== 'default') {
+          for (const star of table.stars) if (exportsName(star, name) === true) enqueue(star, name);
+        }
+      }
+      if (pending.length) prefetchExportClosure([...new Set(pending.map(([file]) => file))]);
     }
     if (!dirty.size) return;
     const propertyName = node => ts.isPropertyAccessExpression(node) ? node.name
@@ -592,15 +663,16 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     return { file: source.fileName, files, dirty, probes, found, options: optionsFor(source.fileName) };
   };
 
-  const compileMemberProbes = (plans, overlays, namespaced) => {
+  // Retain syntax only from the preceding probe within one options group.
+  // Each program still resolves its own closed imports and types.
+  const memberSources = new Map();
+  const compileMemberProbes = (plans, overlay, share) => {
     const options = { ...plans[0].options, noResolve: true, noLib: true, types: [], strict: true };
     const roots = new Map();
-    const fileName = (file, view) => namespaced ? resolve(repo, `.gate-member-view-${view}`, file) : resolve(repo, file);
-    for (const [view, overlay] of overlays.entries()) {
-      for (const plan of plans) for (const file of plan.files) {
-        roots.set(fileName(file, view), { file, view, text: overlay.get(file) ?? read(file) });
-      }
+    for (const plan of plans) for (const file of plan.files) {
+      roots.set(resolve(repo, file), { file, text: overlay?.get(file) ?? read(file) });
     }
+    for (const name of memberSources.keys()) if (!roots.has(name)) memberSources.delete(name);
     const consumers = new Map(plans.map(plan => [plan.file, plan]));
     let sharedScopeChanged = false;
     const containsAmbientModule = node => (ts.isModuleDeclaration(node)
@@ -608,13 +680,18 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       || ts.forEachChild(node, containsAmbientModule);
     const host = ts.createCompilerHost(options);
     host.getCurrentDirectory = () => repo;
-    host.getSourceFile = name => {
+    host.getSourceFile = (name, _languageVersion, _onError, fresh) => {
       const entry = roots.get(name);
       if (!entry) return undefined;
-      const source = sourceFile(name, entry.text, true);
+      // The compiler binder sets parent links before the checker visits members.
+      let source = memberSources.get(name);
+      if (fresh || !source || source.text !== entry.text) {
+        source = sourceFile(name, entry.text);
+        memberSources.set(name, source);
+      }
       // Script globals, ambient modules, and explicit references require the
       // original per-consumer scope. Invalidate the combined program before use.
-      if (namespaced && (!ts.isExternalModule(source) || source.referencedFiles.length
+      if (share && (!ts.isExternalModule(source) || source.referencedFiles.length
         || source.typeReferenceDirectives.length || source.libReferenceDirectives.length || containsAmbientModule(source))) sharedScopeChanged = true;
       return source;
     };
@@ -622,10 +699,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       const entry = roots.get(name);
       if (!entry) return undefined;
       const target = resolveImport(entry.file, specifier);
+      plans[0].resolvedEdges?.push([entry.file, specifier, target]);
       if (target.kind !== 'file') return undefined;
-      const resolvedFileName = fileName(target.path, entry.view);
+      const resolvedFileName = resolve(repo, target.path);
       if (!roots.has(resolvedFileName)) return undefined;
-      if (namespaced && consumers.has(target.path)) {
+      if (share && consumers.has(target.path)) {
         const consumer = consumers.get(entry.file);
         if (!consumer?.files.has(target.path)) sharedScopeChanged = true;
       }
@@ -635,7 +713,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     if (sharedScopeChanged) return;
     const checker = program.getTypeChecker();
     return {
-      visit(plan, view, probes, visit) {
+      visit(plan, probes, visit) {
         const walk = node => {
           const key = probeKey(node);
           const name = probes.get(key);
@@ -649,27 +727,38 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
           }
           ts.forEachChild(node, walk);
         };
-        walk(program.getSourceFile(fileName(plan.file, view)));
+        walk(program.getSourceFile(resolve(repo, plan.file)));
       },
       originalFile: name => roots.get(name)?.file,
     };
   };
 
-  const findStrandedMembers = (plans, share) => {
-    const dirty = plans[0].dirty;
-    const committed = compileMemberProbes(plans, share ? [new Map(), dirty] : [new Map()], share);
-    if (!committed) return false;
-    let working = share ? committed : undefined;
-    const findings = [];
+  const findMissingMembers = (plans, share) => {
+    const committed = compileMemberProbes(plans, undefined, share);
+    if (!committed) return;
+    const missingPlans = new Map();
     for (const plan of plans) {
       const missing = new Map();
-      committed.visit(plan, 0, plan.probes, (key, type, member) => {
+      committed.visit(plan, plan.probes, (key, type, member) => {
         if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member
           && matchesDirtyMemberDemand(plan.probes.get(key), plan.dirty)) missing.set(key, plan.probes.get(key));
       });
-      if (!missing.size) continue;
-      working ??= compileMemberProbes(plans, [dirty], false);
-      working.visit(plan, share ? 1 : 0, missing, (key, _type, member) => {
+      if (missing.size) missingPlans.set(plan, missing);
+    }
+    return missingPlans;
+  };
+
+  const findStrandedMembers = (plans, share) => {
+    // Return only missing member keys so the committed compiler graph can be
+    // collected before constructing the dirty graph for those consumers.
+    const missingPlans = findMissingMembers(plans, share);
+    if (!missingPlans) return false;
+    if (!missingPlans.size) return true;
+    const working = compileMemberProbes([...missingPlans.keys()], plans[0].dirty, share);
+    if (!working) return false;
+    const findings = [];
+    for (const [plan, missing] of missingPlans) {
+      working.visit(plan, missing, (key, _type, member) => {
         const producer = member?.declarations?.map(node => working.originalFile(node.getSourceFile().fileName))
           .find(file => plan.dirty.has(file));
         if (!producer) return;
@@ -683,6 +772,24 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     return true;
   };
 
+  // A moved parent can invalidate one consumer without changing another's
+  // closed compiler program. Re-plan every probe, including checkout reads.
+  // Replay only a clean individual result, never a checker or a bound AST.
+  const checkIndividual = plan => {
+    const cache = observe?.memberProbes;
+    if (!cache) return findStrandedMembers([plan], false);
+    const inputs = {
+      options: plan.options,
+      roots: [...plan.files].map(file => [file, blobOf(file), plan.dirty.has(file) ? observe.workingSources.get(file) : null]),
+    };
+    const previous = cache.get(plan.file);
+    if (previous && isDeepStrictEqual(previous.inputs, inputs)
+      && previous.edges.every(([file, specifier, target]) => isDeepStrictEqual(resolveImport(file, specifier), target))) return;
+    plan.resolvedEdges = [];
+    if (findStrandedMembers([plan], false) && !plan.found.size)
+      cache.set(plan.file, { inputs, edges: plan.resolvedEdges });
+  };
+
   const runMemberProbes = (plans, onFailure) => {
     const byOptions = new Map();
     for (const plan of plans) {
@@ -692,21 +799,24 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(plan);
     }
-    for (const groups of byOptions.values()) for (const batch of groups.values()) {
-      if (batch.length > 1 && batch.every(({ file, dirty }) => !dirty.has(file))) {
-        try {
-          if (findStrandedMembers(batch, true)) continue;
-        } catch (error) {
-          console.warn(`[commit-producer-closure] retrying compiler member checks individually: ${error.message}`);
+    for (const groups of byOptions.values()) {
+      for (const batch of groups.values()) {
+        if (batch.length > 1 && batch.every(({ file, dirty }) => !dirty.has(file))) {
+          try {
+            if (findStrandedMembers(batch, true)) continue;
+          } catch (error) {
+            console.warn(`[commit-producer-closure] retrying compiler member checks individually: ${error.message}`);
+          }
+        }
+        for (const plan of batch) {
+          try {
+            checkIndividual(plan);
+          } catch (error) {
+            onFailure(plan, error);
+          }
         }
       }
-      for (const plan of batch) {
-        try {
-          findStrandedMembers([plan], false);
-        } catch (error) {
-          onFailure(plan, error);
-        }
-      }
+      memberSources.clear();
     }
   };
 
@@ -754,7 +864,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     visit(source);
   };
   // Findings keyed per missing name, so an inherited break never masks a new one in the same import.
-  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, reverse } = {}) => {
+  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, generatedModuleTables, reverse } = {}) => {
     const found = new Map();
     prefetch(roots);
     const memberPlans = [];
@@ -767,6 +877,9 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       if (!parsed) return [file, []];
       const { source, imports } = parsed;
       const resolved = [];
+      // A verified module table has no authored producer bindings or member
+      // uses. Still resolve every edge and check exports on both revisions.
+      const table = generatedModuleTables?.has(file);
       const additionalProbes = [];
       for (const { specifier, names } of imports) {
         if (reverse) {
@@ -788,12 +901,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
           }
           // Declaration-only exports still need the compiler and generated outputs.
           if (!match || !hasSource(match.declaration)) {
-            if (checkUncommitted) additionalProbes.push({ specifier, names });
+            if (checkUncommitted && !table) additionalProbes.push({ specifier, names });
             continue;
           }
         }
         resolved.push({ specifier, names, target: resolveImport(file, specifier) });
       }
+      if (table || deferExports) return [file, resolved];
       if (checkUncommitted) {
         try {
           const diagnostic = source.parseDiagnostics[0];
@@ -826,6 +940,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     for (const [file, imports] of planned) {
       for (const { specifier, names, target } of imports) {
         if (target.kind === 'missing') {
+          if (deferExports) continue;
           found.set(`${file}\0${specifier}\0`, `missing module: ${label(`${file} -> ${specifier}`)}`);
           continue;
         }
@@ -843,7 +958,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   const importTargets = (file, runtimeOnly) => {
     if (runtimeOnly && runtimeTargets.has(file)) return runtimeTargets.get(file);
     const targets = [];
-    for (const { specifier, names, typeNames, callback } of importsOf(file).imports) {
+    for (const { specifier, names, typeNames, callback } of importsOf(file, undefined, false).imports) {
       if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
       const target = resolveImport(file, specifier);
       if (target.kind === 'file' || target.kind === 'asset') targets.push(callback ? { ...target, callback } : target);
@@ -851,7 +966,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     if (runtimeOnly) runtimeTargets.set(file, targets);
     return targets;
   };
-  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings, importsOf, importTargets, sourceExports, configPaths };
+  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, generatedImportTargets, moduleSearchTerms, findings, importsOf, importTargets, sourceExports, configPaths };
 }
 
 export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
@@ -861,7 +976,7 @@ export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
   return paths;
 }
 
-export function rootsDependingOnSources({ roots, changed, view, follow = () => true, matched, runtimeOnly }) {
+export function rootsDependingOnSources({ roots, changed, view, follow = () => true, ignoreEdge, matched, runtimeOnly }) {
   if (!roots.length || !changed.length) return [];
   const parents = new Map();
   let frontier = roots.filter(path => COMMIT_SOURCE_PATH.test(path));
@@ -871,6 +986,9 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
     const next = [];
     for (const file of frontier) {
       for (const target of view.importTargets(file, runtimeOnly)) {
+        // A terminal dependency can still make its importer stale. An import
+        // unreachable in this writer's mode is absent from both directions.
+        if (ignoreEdge?.(target.path, file, target.callback)) continue;
         const readers = parents.get(target.path);
         if (readers) readers.add(file);
         else parents.set(target.path, new Set([file]));
@@ -893,10 +1011,23 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
 }
 
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */
-export function commitLocalImportClosure({ repo, base, tree, observe, roots, checkUncommitted = true,
+export function commitLocalImportClosure({ repo, base, tree, observe, roots, generatedModuleTables, registeredOutput, checkUncommitted = true,
   readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const paths = commitChangedPaths({ repo, base, tree });
-  const faults = localImportFaults({ repo, base, tree, readView, paths, roots, checkUncommitted });
+  const faults = localImportFaults({ repo, base, tree, readView, paths, roots, generatedModuleTables, checkUncommitted });
+  const generatedImports = new Set();
+  if (registeredOutput && faults.keys.size) {
+    const before = readView(base);
+    const after = readView(tree);
+    const sourceImports = new Map();
+    for (const key of faults.keys.keys()) {
+      const [file, specifier, name, detail] = key.split('\0');
+      if (name === undefined || detail !== undefined || !faults.options.changed.has(file)) continue;
+      if (!sourceImports.has(file)) sourceImports.set(file, before.blobs.has(file) ? before.importsOf(file).imports : []);
+      if (sourceImports.get(file).some(edge => edge.specifier === specifier && (!name || edge.names.includes(name)))) continue;
+      for (const path of after.generatedImportTargets(file, specifier, name, registeredOutput)) generatedImports.add(path);
+    }
+  }
   const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
   if (sources.length) {
     const warned = new Set();
@@ -912,11 +1043,79 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, che
     for (const [key, finding] of after.findings(roots, { reverse: { ...reverse, before, warn } }))
       faults.keys.set(key, finding);
   }
-  return { findings: [...faults.keys.values()].sort() };
+  const packageRoots = new Set(paths.filter(({ path, status }) => status !== 'A' && posix.basename(path) === 'package.json')
+    .map(({ path }) => posix.dirname(path)));
+  if (packageRoots.size) {
+    const before = readView(base);
+    const after = readView(tree);
+    const terms = changedWorkspaceExportTerms(packageRoots, before, after);
+    const roots = reverseImportCandidates({ repo, after, terms, observe });
+    if (roots.length) {
+      const options = { localOnly: true };
+      const findings = after.findings(roots, options);
+      removeInheritedFindings(findings, before, options);
+      for (const [key, finding] of findings) faults.keys.set(key, finding);
+    }
+  }
+  return { findings: [...faults.keys.values()].sort(), generatedImports };
 }
 
-const observedRevisionInput = (observe, { path, status }) => observe.files.has(path)
-  || /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u.test(path)
+/** Imports of registered generated outputs that the outputs in this tree do not export. */
+export function generatedOutputImportFindings({ repo, tree, generated, manifests = [] }) {
+  // Outputs may import build files that Git ignores, so no committed tree contains them.
+  const view = createRevisionViewReader(repo)(tree);
+  const outputs = new Set(nul(gitIn(repo)(['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree]))
+    .filter(path => COMMIT_SOURCE_PATH.test(path) && generated(path)));
+  // A specifier ends in the output's own name, or is a package export that points at it. Barrels that
+  // forward an output are its importers. Their consumers are judged when an output drops a name.
+  const terms = new Set();
+  const addSpecifier = specifier => { for (const quote of ["'", '"']) terms.add(specifier + quote); };
+  for (const path of outputs) for (const ending of ['', '.js', '.mjs', '.cjs', '.jsx', posix.extname(path)]) {
+    addSpecifier(`/${stemOf(path)}${ending}`);
+  }
+  for (const [name, dir] of view.workspaces) {
+    const owned = [...outputs].find(path => path.startsWith(`${dir}/`));
+    if (!owned) continue;
+    for (const key of Object.keys(view.sourceExports.get(name) ?? {})) {
+      if (!key.startsWith('.') || key.includes('*')) continue;
+      const specifier = name + key.slice(1);
+      if (outputs.has(view.resolveImport(owned, specifier).path)) addSpecifier(specifier);
+    }
+  }
+  const importers = reverseImportCandidates({ repo, after: view, terms });
+  view.prefetch(importers);
+  const findings = new Set();
+  for (const file of importers) {
+    for (const { specifier, names } of view.importsOf(file)?.imports ?? []) {
+      const target = view.resolveImport(file, specifier);
+      if (target.kind !== 'file' || !outputs.has(target.path)) continue;
+      for (const name of names) if (view.exportsName(target.path, name) === false)
+        findings.add(`missing export: ${label(`${file} imports { ${name} } from ${specifier}`)}`);
+    }
+  }
+  // A generated package manifest owns its subpaths. Resolve each distinct one before parsing any importer.
+  for (const [name, dir] of view.workspaces) {
+    if (!manifests.includes(`${dir}/package.json`)) continue;
+    let matches = '';
+    try {
+      matches = gitIn(repo)(['grep', '-z', '-h', '-o', '-I', '-E', `['"]${name}/[^'"[:space:]]+['"]`, view.tree, '--', ...SOURCE_GLOBS]);
+    } catch (error) {
+      if (error.status !== 1) throw error; // 1: no match
+    }
+    // A wildcard can still match a removed subpath, so its target has to exist as well.
+    const missing = new Set([...new Set(matches.split(/[\0\n]/u).filter(Boolean))]
+      .filter(match => view.resolveImport(`${dir}/package.json`, match.slice(1, -1)).kind === 'missing'));
+    const importers = reverseImportCandidates({ repo, after: view, terms: missing });
+    for (const [key, finding] of view.findings(importers, { localOnly: true })) {
+      const [, specifier, missingName] = key.split('\0');
+      if (missingName === '' && specifier.startsWith(`${name}/`)) findings.add(finding);
+    }
+  }
+  return [...findings].sort();
+}
+
+export const observedRevisionInputChanged = (observe, { path, status }) => observe.files.has(path)
+  || COMMIT_RESOLUTION_CONFIG.test(path)
   || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/')));
 
 function changedSourcesMayImportRemovedExports(git, tree, terms, changed) {
@@ -938,7 +1137,7 @@ export function recordedCommitImportInputsUnchanged({ repo, observe, prior, base
   if (observe.unstable) return false;
   moved ??= [...commitChangedPaths({ repo, base: prior.base, tree: base }),
     ...commitChangedPaths({ repo, base: prior.tree, tree })];
-  if (moved.some(row => observedRevisionInput(observe, row))) return false;
+  if (moved.some(row => observedRevisionInputChanged(observe, row))) return false;
   if (!intervening && changedSourcesMayImportRemovedExports(gitIn(repo), tree, observe.reverseTerms, moved)) return false;
   // The fast writer turn judges the new committed tree. Dirty producer reads
   // already guarded the initial preflight and cannot invalidate its Git inputs.
@@ -969,11 +1168,20 @@ function removeInheritedFindings(findings, before, options) {
   for (const key of before.findings([...consumers], options).keys()) findings.delete(key);
 }
 
-function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, checkUncommitted = false }) {
+// Only a resolved, authored export can be judged before rendering. Defer
+// unresolved modules and generated exports, including those behind barrels.
+export function authoredExportFindings({ repo, base, tree, generated }) {
+  const paths = commitChangedPaths({ repo, base, tree }).filter(({ path }) => !generated(path));
+  const readView = createRevisionViewReader(repo, { trackedOnly: true, deferExports: generated });
+  const { keys } = localImportFaults({ repo, base, tree, paths, readView });
+  return [...keys.values()].sort();
+}
+
+function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, generatedModuleTables, checkUncommitted = false }) {
   const packetRoots = paths
     .filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
   roots ??= packetRoots;
-  const options = { localOnly: true, changed: new Set(packetRoots), checkUncommitted };
+  const options = { localOnly: true, changed: new Set(packetRoots), generatedModuleTables, checkUncommitted };
   const keys = roots.length ? readView(tree).findings(roots, options) : new Map();
   if (keys.size) removeInheritedFindings(keys, readView(base), options);
   return { roots, options, keys };
@@ -1018,6 +1226,28 @@ function removedImportTargets({ sources, before, after, warn, observe }) {
     }
   }
   return { terms, names, deleted };
+}
+
+// Resolution can change while the target module and every importer stay byte-identical.
+function changedWorkspaceExportTerms(packageRoots, before, after) {
+  const terms = new Set();
+  for (const [name, root] of before.workspaces) {
+    if (!packageRoots.has(root)) continue;
+    const previous = before.sourceExports.get(name);
+    const current = after.sourceExports.get(name);
+    const keys = new Set(['.', ...Object.keys(previous ?? {}), ...Object.keys(current ?? {})]);
+    for (const key of keys) {
+      if (!key.startsWith('.')) continue;
+      const star = key.indexOf('*');
+      const oldTarget = star < 0 ? matchPackageExport(previous, key) : previous?.[key];
+      const newTarget = star < 0 ? matchPackageExport(current, key) : current?.[key];
+      if (JSON.stringify(oldTarget) === JSON.stringify(newTarget)) continue;
+      const specifier = name + (star < 0 ? key.slice(1) : key.slice(1, star));
+      if (star >= 0) terms.add(specifier);
+      else for (const quote of ['"', "'"]) terms.add(specifier + quote);
+    }
+  }
+  return terms;
 }
 
 function reverseImportCandidates({ repo, after, terms, observe }) {

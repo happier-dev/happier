@@ -14,8 +14,10 @@ export const MachineVitalsHistoryGetInputV1Schema = lazyZodSchema(() => z.strict
     ...target(), range: z.enum(['1h', '24h', '7d']), serviceId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type MachineVitalsHistoryGetInputV1 = z.infer<typeof MachineVitalsHistoryGetInputV1Schema>;
+export const MACHINE_VITALS_WATCH_VIEWS = ['summary', 'overview', 'overview_details'] as const;
+export type MachineVitalsWatchView = typeof MACHINE_VITALS_WATCH_VIEWS[number];
 export const MachineVitalsWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
-    ...target(), view: z.enum(['summary', 'overview']), sinceSampledAt: z.optional(z.number().check(z.minimum(0))),
+    ...target(), view: z.enum(MACHINE_VITALS_WATCH_VIEWS), sinceSampledAt: z.optional(z.number().check(z.minimum(0))),
 }));
 export type MachineVitalsWatchInputV1 = z.infer<typeof MachineVitalsWatchInputV1Schema>;
 
@@ -35,7 +37,9 @@ export const MachineVitalsWatchResultV1Schema = lazyZodSchema(() => z.discrimina
 export type MachineVitalsWatchResultV1 = z.infer<typeof MachineVitalsWatchResultV1Schema>;
 
 export const MACHINE_VITALS_STREAM_FAMILY = 'machine.vitals';
-export const MACHINE_VITALS_STREAM_SOURCES = { summary: 'vitals.summary', overview: 'vitals.overview' } as const;
+export const MACHINE_VITALS_STREAM_SOURCES = {
+    summary: 'vitals.summary', overview: 'vitals.overview', overview_details: 'vitals.overview_details',
+} as const satisfies Record<MachineVitalsWatchView, string>;
 
 /** Versioned content of a protected live-stream metadata frame. */
 export const MachineVitalsStreamUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

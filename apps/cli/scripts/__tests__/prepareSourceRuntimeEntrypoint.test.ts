@@ -22,7 +22,7 @@ it('prepares current daemon source after a Protocol export is removed without lo
     writeFileSync(path, content);
   };
   try {
-    for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs',
+    for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs',
       'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs', 'cliSourceLoader.mjs']) {
       mkdirSync(common, { recursive: true });
       cpSync(join(repoRoot, 'packages/cli-common', name), join(common, name));

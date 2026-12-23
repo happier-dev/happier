@@ -1,12 +1,11 @@
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { McpServer, CallToolResult } from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from 'vitest';
 
 import { registerHostedMcpHandlers } from './handlers';
 
 type RegisteredHandler = (
     args: unknown,
-    extra?: Readonly<{ signal?: AbortSignal }>,
+    extra?: Readonly<{ mcpReq: Readonly<{ signal: AbortSignal }> }>,
 ) => Promise<CallToolResult>;
 
 function captureHostedHandler(params: Readonly<{
@@ -64,7 +63,7 @@ describe('registerHostedMcpHandlers JSON Schema safety', () => {
         });
         const request = new AbortController();
 
-        await hostedHandler({}, { signal: request.signal });
+        await hostedHandler({}, { mcpReq: { signal: request.signal } });
         request.abort();
 
         expect(contextSignals[0]?.aborted).toBe(true);

@@ -6,12 +6,14 @@ export function resolveHappierBarFit<T extends Readonly<{ id: string; group?: st
   options: Readonly<{
     availableSize: number | null; itemSize: number; separatorSize?: number; reserveOverflowSlot?: boolean;
     overflowBehavior?: 'more' | 'scroll';
+    /** Each pinned item's own extent, gap included, when items differ in width (verbs with words). */
+    itemSizes?: readonly number[];
     /** Natural whole-bar widths, when labels may give way to glyphs before scrolling. */
     presentation?: Readonly<{ labeledSize: number; glyphSize: number; canHideLabels: boolean }>;
   }>,
 ): Readonly<{ shown: readonly T[]; overflow: readonly T[]; mode: 'fit' | 'more' | 'scroll'; labels: 'shown' | 'hidden' }> {
   const sizes = [0];
-  pinned.forEach((item, index) => sizes.push(sizes[index]! + options.itemSize
+  pinned.forEach((item, index) => sizes.push(sizes[index]! + (options.itemSizes?.[index] ?? options.itemSize)
     + (index > 0 && item.group !== undefined && pinned[index - 1]!.group !== item.group ? options.separatorSize ?? 0 : 0)));
   const presentation = options.presentation;
   const measured = options.availableSize !== null && options.availableSize > 0;
@@ -24,8 +26,12 @@ export function resolveHappierBarFit<T extends Readonly<{ id: string; group?: st
     || naturalSize < options.availableSize + (presentation ? -0.5 : 0) || (!presentation && naturalSize === options.availableSize);
   if (fits || pinned.length === 0) return { shown: pinned, overflow: explicitOverflow, mode: 'fit', labels };
   if (options.overflowBehavior === 'scroll') return { shown: pinned, overflow: explicitOverflow, mode: 'scroll', labels };
+  // Around the items: the ⋯, and what a measured bar draws beside them (its ⋯ is already in its natural width when it had one).
+  const around = presentation
+    ? naturalSize - sizes[pinned.length]! + (explicitOverflow.length > 0 ? 0 : options.itemSize)
+    : options.itemSize;
   let count = pinned.length;
-  while (count > 0 && sizes[count]! + options.itemSize > options.availableSize!) count--;
+  while (count > 0 && sizes[count]! + around > options.availableSize!) count--;
   return { shown: pinned.slice(0, count), overflow: [...pinned.slice(count), ...explicitOverflow], mode: 'more', labels };
 }
 

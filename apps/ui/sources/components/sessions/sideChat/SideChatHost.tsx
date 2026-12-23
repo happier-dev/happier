@@ -4,6 +4,7 @@ import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_ICON_BUTTON_SIZE, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
 import { captureSideChatCurrentUiRoute, claimSideChatCurrentUiRoute, readSideChatRendererId,
     subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
@@ -12,7 +13,7 @@ import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiC
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
 import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
-import { ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+import { ReportComposerBandHeightContext, ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -50,7 +51,7 @@ import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/wor
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { placeSideChatDraft } from './sideChatDraftPlacement';
-import { SideChatContext, type SideChatTarget } from './SideChatProvider';
+import { SideChatContext, type SideChatPluginDraftSource, type SideChatTarget } from './SideChatProvider';
 import {
     SideChatDockedContext,
     SideChatInFlowLauncherContext,
@@ -61,7 +62,8 @@ import {
 } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatAgentEditStrip } from './SideChatAgentEditStrip';
-import { SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
+import { resolveSideChatFloatingMinHeight } from './sideChatFloatingMinHeight';
+import { SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
 import { SIDE_CHAT_SHEET_LARGE as SHEET_LARGE, SIDE_CHAT_SHEET_MEDIUM as SHEET_MEDIUM, type SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
@@ -389,26 +391,44 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }
         return result;
     }, [closeSwitcher, coverDraft, lifetime, presentation]);
-    const openNew = React.useCallback((recordRef?: CurrentUiContextRecordRef) => {
-        if (!presentation || !lifetime?.isCurrent()) return;
-        if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
-            focusOrigin.current = switcherOrigin.current?.target ?? null;
-        }
-        const params = placeSideChatDraft(lifetime.scope, uiContext?.readCurrentSessionAddress?.() ?? null);
-        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef), seed: { params }, frame: presentation.createFrame() });
-        closeSwitcher();
-    }, [closeSwitcher, lifetime, presentation, uiContext]);
     const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
         if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
         if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
-            focusOrigin.current = typeof document === 'undefined'
-                ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document);
+            focusOrigin.current = (switcherOrigin.current?.owner === presentation ? switcherOrigin.current.target : null)
+                ?? (typeof document === 'undefined'
+                    ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document));
         }
         const params = placeSideChatDraft(scope, uiContext?.readCurrentSessionAddress?.() ?? null, seed.params);
         setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed: { ...seed, params }, frame: presentation.createFrame() });
         closeSwitcher();
         return true;
     }, [closeSwitcher, lifetime, presentation, uiContext]);
+    const openNew = React.useCallback((recordRef?: CurrentUiContextRecordRef) => {
+        if (lifetime) openDraft(lifetime.scope, { params: {}, recordRef });
+    }, [lifetime, openDraft]);
+    const restoreDraft = React.useCallback((current: ActiveSideChatDraft) => {
+        const { owner, frame } = current;
+        const raised = frame.placement === 'floating' ? owner.raiseFrame(frame) : frame;
+        setDraft(draft => draft?.owner === owner && draft.frame.stagger === frame.stagger
+            && (draft.collapsed || draft.coveredBy !== undefined || draft.frame.zOrder !== raised.zOrder) ? {
+                ...draft, collapsed: false, coveredBy: undefined,
+                frame: raised === frame ? draft.frame : { ...draft.frame, zOrder: raised.zOrder },
+            } : draft);
+    }, []);
+    const resumePluginDraft = React.useCallback((scope: ServerAccountScope, record: CurrentUiContextRecordRef, source: SideChatPluginDraftSource) => {
+        const current = draftPresented.current;
+        if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)
+            || !current || current.owner !== presentation) return null;
+        const seed = current.seed;
+        if (current.route.recordPin?.kind !== record.kind || current.route.recordPin.id !== record.id
+            || seed?.pluginSource?.contribution !== source.contribution
+            || !pluginJsonValuesEqual(seed.pluginSource.seed, source.seed)) return null;
+        const { draftId, dataId } = seed.params;
+        if (typeof draftId !== 'string') return null;
+        restoreDraft(current);
+        closeSwitcher();
+        return { draftId, dataId: typeof dataId === 'string' ? dataId : null };
+    }, [closeSwitcher, lifetime, presentation, restoreDraft]);
     const closeNew = React.useCallback(() => {
         setDraft(null);
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
@@ -429,11 +449,15 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         setDraft(null);
         current.seed?.onCreated?.(target);
     }, [draftWindowId, lifetime, presentation]);
-    const placeDraft = React.useCallback((placement: SideChatPlacement) => {
-        presentation?.choosePlacement(placement);
+    const placeDraft = useEventCallback((placement: SideChatPlacement, options?: { remember: boolean }) => {
+        if (!desktopRef.current || !draftVisible) return false;
+        if (options?.remember !== false) presentation?.choosePlacement(placement);
         setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
             ? { ...current, frame: { ...current.frame, placement } } : current);
-    }, [draftWindowId, presentation]);
+        return true;
+    });
+    const placeActionDraft = React.useCallback((placement: SideChatPlacement) =>
+        placeDraft(placement, { remember: false }), [placeDraft]);
     const commitDraftRect = React.useCallback((rect: FrameRect) => {
         setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
             ? { ...current, frame: { ...current.frame, rect } } : current);
@@ -463,9 +487,22 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     useKeyboardShortcutHandlers(React.useMemo(() => presentation && desktop
         ? { 'sideChat.window.togglePlacement': toggleFrontPlacement } : NO_SHORTCUTS, [desktop, presentation, toggleFrontPlacement]));
     const setDraftCollapsed = React.useCallback((collapsed: boolean) => {
-        setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
-            && (current.collapsed === true) !== collapsed ? { ...current, collapsed } : current);
-    }, [draftWindowId, presentation]);
+        const current = draftPresented.current;
+        if (!desktopRef.current || !current || current.owner !== presentation) return false;
+        if (!collapsed) {
+            restoreDraft(current);
+        } else {
+            setDraft(draft => draft && draft.owner === presentation && draft.frame.stagger === current.frame.stagger
+                && !draft.collapsed ? { ...draft, collapsed: true } : draft);
+            restoreOpener();
+        }
+        return true;
+    }, [presentation, restoreDraft, restoreOpener]);
+    const minimizeChat = React.useCallback((sessionId: string) => {
+        presentation?.collapse(sessionId);
+        if (!desktopRef.current) Keyboard.dismiss();
+        restoreOpener();
+    }, [presentation, restoreOpener]);
     const close = React.useCallback((sessionId: string) => {
         if (!presentation || !lifetime?.isCurrent()) return;
         presentation.close(sessionId);
@@ -486,19 +523,19 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }
     });
     const value = React.useMemo(() => lifetime && presentation ? {
-        serverId: lifetime.scope.serverId, presentation, open, openDraft, toggleSwitcher,
-    } : null, [lifetime, presentation, open, openDraft, toggleSwitcher]);
-    const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; prompt?: string }>) => (
+        serverId: lifetime.scope.serverId, presentation, open, openDraft, resumePluginDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, open, openDraft, resumePluginDraft, toggleSwitcher]);
+    const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
-            params: {
-                draftId: options.draftId,
-                ...(options.prompt ? { prompt: options.prompt } : {}),
-            },
+            params: { draftId: options.draftId },
+            recordRef: options.recordRef,
         }) : false
     ), [lifetime, openDraft]);
     React.useLayoutEffect(() => lifetime && presentation
-        ? registerSideChatActionOwner({ lifetime, presentation: { ...presentation, place: placeChat, focus: focusWindow }, open, openDraft: openActionDraft, close, isWindowPresented }) : undefined,
-    [lifetime, presentation, open, openActionDraft, close, isWindowPresented, placeChat, focusWindow]);
+        ? registerSideChatActionOwner({ lifetime,
+            presentation: { ...presentation, place: placeChat, focus: focusWindow, collapse: minimizeChat },
+            open, openDraft: openActionDraft, placeDraft: placeActionDraft, setDraftCollapsed, close, isWindowPresented }) : undefined,
+    [lifetime, presentation, open, openActionDraft, placeActionDraft, setDraftCollapsed, close, isWindowPresented, placeChat, focusWindow, minimizeChat]);
     const pointer = resolveOverlayPointerEvents('box-none');
     const pressLauncher = React.useCallback(
         (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(launcher, readPressFocusReturnTarget(event)),
@@ -565,7 +602,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                         barHost={barHost}
                         desktop={desktop}
                         toggleSwitcher={toggleSwitcher}
-                        restoreOpener={restoreOpener}
+                        minimizeChat={minimizeChat}
                         placeChat={placeChat}
                         openChat={open}
                         closeChat={close}
@@ -727,6 +764,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
     chatRect: FrameRect | undefined;
     staggerSlot: number;
     headerHeight: number;
+    minHeight: number;
     order: number;
     focused: boolean;
     withdrawn?: boolean;
@@ -751,7 +789,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
         };
     }, [expandedHeaderHeight, staggerSlot, theme.space.s8, theme.space.s12, theme.space.s16, theme.space.s24, viewport.height, viewport.width, viewport.x, viewport.y]);
     return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} withdrawn={props.withdrawn}
-        minWidth={DEFAULT_SESSION_MIN_PX} minHeight={expandedHeaderHeight * 4} headerHeight={headerHeight}
+        minWidth={DEFAULT_SESSION_MIN_PX} minHeight={props.minHeight} headerHeight={headerHeight}
         dragRegionRef={props.dragRegionRef} onFocus={props.onFocus} onCommit={props.onCommit}>
         <SideChatWindowSurface shape="window" focused={props.focused} testID="side-chat-window">
             {props.children}
@@ -781,7 +819,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     barHost: HTMLElement | null;
     desktop: boolean;
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
-    restoreOpener: () => void;
+    minimizeChat: (sessionId: string) => void;
     placeChat: SideChatPresentation['place'];
     openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
     closeChat: (sessionId: string) => void;
@@ -803,7 +841,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
         return <SideChatWindow key={stagger} sessionId={sessionId} presentation={props.presentation} scope={props.scope}
                 desktop={props.desktop}
                 docked={docked} dockHost={props.dockHost} barHost={props.barHost}
-                toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
+                toggleSwitcher={props.toggleSwitcher} minimizeChat={props.minimizeChat}
                 placeChat={props.placeChat} openChat={props.openChat} closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim}
                 withdrawn={props.desktop ? docked && props.draftDocked : props.withdrawPhoneSession} />;
     });
@@ -811,7 +849,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     if (draft && !layout.windows.some(window => window.stagger === draft.frame.stagger)) {
         windows.push(<SideChatWindow key={draft.frame.stagger} sessionId={null} presentation={props.presentation} scope={props.scope}
             desktop={props.desktop} docked={props.desktop && draft.frame.placement === 'docked'} dockHost={props.dockHost} barHost={props.barHost}
-            toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
+            toggleSwitcher={props.toggleSwitcher} minimizeChat={props.minimizeChat}
             placeChat={props.placeChat} openChat={props.openChat} closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
             draft={{ frame: draft.frame, recordPin: draft.route.recordPin, identity: draft.identity, content: props.draftContent,
                 collapsed: draft.collapsed === true, setCollapsed: props.setDraftCollapsed,
@@ -959,7 +997,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     dockHost: HTMLElement | null;
     barHost: HTMLElement | null;
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
-    restoreOpener: () => void;
+    minimizeChat: (sessionId: string) => void;
     placeChat: SideChatPresentation['place'];
     openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
     closeChat: (sessionId: string) => void;
@@ -979,7 +1017,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     }>;
 }>) {
     const { theme } = useUnistyles();
-    const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, placeChat, openChat, closeChat, focusWindow, reclaim: reclaimProp } = props;
+    const { sessionId, presentation, desktop, toggleSwitcher, minimizeChat, placeChat, openChat, closeChat, focusWindow, reclaim: reclaimProp } = props;
     const slice = useSideChatWindowSlice(presentation, sessionId, Boolean(props.docked));
     const chat = slice?.chat ?? null;
     const chatRef = React.useRef(chat);
@@ -997,10 +1035,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const setDraftCollapsed = props.draft?.setCollapsed;
     const collapse = React.useCallback(() => {
         if (sessionId === null) setDraftCollapsed?.(true);
-        else presentation.collapse(sessionId);
-        if (!desktop) Keyboard.dismiss();
-        restoreOpener();
-    }, [desktop, presentation, restoreOpener, sessionId, setDraftCollapsed]);
+        else minimizeChat(sessionId);
+    }, [minimizeChat, sessionId, setDraftCollapsed]);
     const closeDraft = props.draft?.close;
     const close = React.useCallback(() => {
         if (sessionId === null) closeDraft?.();
@@ -1040,6 +1076,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         focus();
         return false;
     }, [focus]);
+    const [composerBandHeight, setComposerBandHeight] = React.useState(0);
     const [composerBottomSheetHeight, setComposerBottomSheetHeight] = React.useState(0);
     const [draftBodyHost, setDraftBodyHost] = React.useState<HTMLElement | null>(null);
     const attachDraftBody = React.useCallback((node: unknown) => setDraftBodyHost(node as HTMLElement | null), []);
@@ -1103,8 +1140,14 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         const hidden = Boolean(props.withdrawn) || collapsed;
         let frameWindow: React.ReactNode = null;
         if (framed && floating) {
+            // The smallest window holds its header, the chip row, the composer band the body measured (its notice
+            // included) and, for a draft, the foot padding its composer stands on.
+            const minHeight = resolveSideChatFloatingMinHeight({
+                headerHeight, chipHeight: SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, chipRowGap: theme.space.s8,
+                composerBandHeight, footPadding: isDraft ? theme.space.s12 : 0, sessionBody: !isDraft,
+            });
             frameWindow = <SideChatFloatingWindowFrame chatRect={frame.rect} staggerSlot={frame.stagger}
-                headerHeight={headerHeight} order={frame.zOrder} focused={focused}
+                headerHeight={headerHeight} minHeight={minHeight} order={frame.zOrder} focused={focused}
                 dragRegionRef={anchor} onFocus={focus} onCommit={commit} withdrawn={hidden}>
                 {inBar ? null : header}{contextChip}{body}
             </SideChatFloatingWindowFrame>;
@@ -1119,12 +1162,14 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         }
         window = <>{bar}{frameWindow}</>;
     }
-    return <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
+    return <ReportComposerBandHeightContext.Provider value={floating ? setComposerBandHeight : null}>
+    <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
         {window}
         {portalDraft ? <EntityDragDropLayerProvider layer={floating ? sideChatFloatingDragLayer(frame.zOrder) : 0}>
             <AppShellTailSlot host={draftBodyHost}>{props.draft?.content}</AppShellTailSlot>
         </EntityDragDropLayerProvider> : null}
-    </ReportComposerBottomSheetHeightContext.Provider>;
+    </ReportComposerBottomSheetHeightContext.Provider>
+    </ReportComposerBandHeightContext.Provider>;
 });
 
 const SideChatReclaimButton = React.memo(function SideChatReclaimButton({ address, reclaim }: { address: SideChatTarget; reclaim: () => void | Promise<void> }) {

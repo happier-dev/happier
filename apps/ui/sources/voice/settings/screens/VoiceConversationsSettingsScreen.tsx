@@ -14,6 +14,7 @@ import { VoiceConversationStartSection } from '@/voice/settings/panels/VoiceConv
 import { VoiceExecutionMachineSection } from '@/voice/settings/panels/VoiceExecutionMachineSection';
 import { VoiceConversationLanguageSection } from '@/voice/settings/panels/VoiceConversationLanguageSection';
 import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
+import { VoiceVisualSettingsSection } from '@/voice/settings/panels/VoiceVisualSettingsSection';
 import { VoiceDuringConversationSection, VoiceProviderSection } from '@/voice/settings/panels/VoiceProviderSection';
 import {
   resolveVoiceSettingsRecoveryTarget,
@@ -33,12 +34,14 @@ export function VoiceConversationsSettingsScreen() {
     animated: false,
     once: true,
   });
+  const providerSectionRef = React.useRef<View>(null);
   const onProviderSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('provider'),
+    () => focusRegistry.registerItemLayout('provider', providerSectionRef),
     [focusRegistry.registerItemLayout],
   );
+  const localSectionRef = React.useRef<View>(null);
   const onLocalSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('local'),
+    () => focusRegistry.registerItemLayout('local', localSectionRef),
     [focusRegistry.registerItemLayout],
   );
   const [voice, setVoice] = useVoiceSettingsMutable();
@@ -74,6 +77,7 @@ export function VoiceConversationsSettingsScreen() {
           <SettingsPageHeader description={t('settingsVoice.pages.conversations.description')} />
           <View
             testID="settings.voice.section.provider"
+            ref={providerSectionRef}
             onLayout={onProviderSectionLayout}
           >
             <VoiceProviderSection
@@ -89,7 +93,7 @@ export function VoiceConversationsSettingsScreen() {
               onRecoveryAction={focusRecovery}
               // Your own stack opens inside its mode row (lab v12); the focus registry still finds it as "local".
               localStack={(
-                <View testID="settings.voice.section.local" onLayout={onLocalSectionLayout}>
+                <View testID="settings.voice.section.local" ref={localSectionRef} onLayout={onLocalSectionLayout}>
                   <LocalConversationSection
                     voice={voice}
                     setVoice={setVoice}
@@ -115,6 +119,7 @@ export function VoiceConversationsSettingsScreen() {
           {/* Lab C1/C2: Language follows the service (and a realtime service's own fields), before Hear. */}
           <VoiceConversationLanguageSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           <VoiceDuringConversationSection voice={voice} setVoice={setVoice} />
+          <VoiceVisualSettingsSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
         </ItemList>
       </DaemonVoiceModelCatalogProvider>
     </View>

@@ -11,7 +11,7 @@ import type {
   MaterializeNextPendingOptions,
   MaterializeNextPendingResult,
 } from '@/api/session/sessionClientPort';
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import {

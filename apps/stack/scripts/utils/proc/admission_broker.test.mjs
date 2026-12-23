@@ -11,15 +11,18 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } from './admission_broker.mjs';
-import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples } from './admission_client.mjs';
+import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples, setCommitAdmissionDiskIdle } from './admission_client.mjs';
+import { revisionInstallDir, revisionInstallDiskDemand } from '../../build/source_revision_install.mjs';
 import * as admissionMemory from './admission_memory.mjs';
 import { slotAddress } from './admission_socket.mjs';
+import { focusedIdleDirectories, focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, publishFocusedWorktree } from '../dev_targets/focused_worktree_pool.mjs';
 import { tryWorkspaceBuildResources, withWorkspaceBuildResources } from './workspace_build_admission.mjs';
 import { callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope, observeWorkspaceBundleLockPriority } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { HEAVYWEIGHT_COMMAND_RESOURCES, resolveAdmissionCpuCost, resolveColdAdmissionCpuCost } from '../dev_targets/command_resources.mjs';
 import { createLoadSentinel } from '../../perf/load-sentinel.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { postBoardEntry } from '../../../../../scripts/board/postBoardEntry.mjs';
 
@@ -165,27 +168,29 @@ test('a producer past its learned duration beyond achievable memory does not ser
   await producerSlot.release();
 });
 
+const emergencyKiB = 10_000_000_000 / 1024;
+
 test('an overdue web export yields until its host floor fits and keeps its turn', { ...linux, timeout: 6000 }, async t => {
   const gib = 1024 * 1024;
   const clock = captureRecoveryClock(t);
   const holderPid = 23000;
   let holderResidentKiB = 0;
-  let hostAvailableMemoryKiB = 60 * gib;
+  let hostAvailableMemoryKiB = emergencyKiB + 5 * gib;
   const { root } = await fixture(t, { cpuCores: 3, readCpuPressure: () => 0,
     readSlotWorkingSetKiB: pid => pid === holderPid ? holderResidentKiB : null,
     readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib,
       hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * gib }) });
-  const running = await (await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 1, pid: holderPid })).admit();
-  holderResidentKiB = 10 * gib;
+  const running = await (await acquire(root, 2 * gib, t, { className: 'validation', cpuCost: 1, pid: holderPid })).start();
+  holderResidentKiB = 2 * gib;
   const webExport = await acquire(root, 32 * gib, t, { className: 'source-web-export', cpuCost: 2,
     entry: 'node apps/stack/scripts/build/build_source_web_ui.mjs',
     autoHostMemoryFloorKiB: 70 * gib, arrivedAt: Date.now() - headReservationDelayMs });
   await clock.tick();
   const blocked = await requestAdmissionSample(root);
-  assert.equal(blocked.achievableHostAvailableMemoryKiB, 70 * gib);
-  assert.equal(blocked.head, null, 'the achievable host floor still needs real free pages');
-  const fitting = await (await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2, noWait: true })).admit();
-  const newer = await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2 });
+  assert.equal(blocked.achievableHostAvailableMemoryKiB, emergencyKiB + 7 * gib);
+  assert.equal(blocked.head, null, 'even draining the active holder cannot fund a serial export');
+  const fitting = await (await acquire(root, 2 * gib, t, { className: 'validation', cpuCost: 2, noWait: true })).admit();
+  const newer = await acquire(root, 2 * gib, t, { className: 'validation', cpuCost: 2 });
   const waiting = await requestAdmissionSample(root);
   assert.equal(waiting.activeCount, 2, 'fitting work can run below the producer threshold');
   assert.equal(waiting.waitingCount, 2);
@@ -381,6 +386,46 @@ test('reports idle admitted jobs without flagging slow busy jobs or releasing sl
   await idle.release();
 });
 
+test('idle reporting uses a job’s own history without shortening stall settlement', linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const minute = 60_000;
+  let cpuUsec = 0;
+  const { root } = await fixture(t, { readSlotCpuUsageUsec: () => cpuUsec });
+  const resourceClass = 'focused-validation';
+  const projects = ['packages/tests'];
+  const entry = 'vitest';
+  const knownIdentity = JSON.stringify([resourceClass, '.', entry, projects]);
+  const unrelatedIdentity = JSON.stringify([resourceClass, '.', entry, ['apps/ui']]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({
+    [knownIdentity]: [12 * minute, 20 * minute],
+    [unrelatedIdentity]: [24 * 60 * minute],
+  }));
+  const terminalSignals = [];
+  const write = Socket.prototype.write;
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (typeof chunk === 'string' && chunk.includes('"kind":"slot-stalled"')) terminalSignals.push(JSON.parse(chunk));
+    return write.call(this, chunk, ...args);
+  });
+  const known = await (await acquire(root, 1, t, { resourceClass, component: '.', entry, projects, pid: 101 })).start();
+  await known.report({ kind: 'slot-started', canSettleStall: true });
+  const unknown = await (await acquire(root, 1, t, { resourceClass, component: '.', entry, projects: ['apps/cli'], pid: 102 })).start();
+  for (let elapsed = 0; elapsed < 41; elapsed++) {
+    now += minute;
+    cpuUsec += 1_000;
+    t.mock.timers.tick(minute);
+  }
+  const snapshot = await requestAdmissionSample(root);
+  assert.deepEqual(snapshot.stalledJobs.map(({ slotId, learnedMaxMs }) => ({ slotId, learnedMaxMs })), [
+    { slotId: known.admitted.slotId, learnedMaxMs: 20 * minute },
+  ]);
+  assert.equal(snapshot.activeCount, 2);
+  assert.deepEqual(terminalSignals, []);
+  await known.release();
+  await unknown.release();
+});
+
 for (const { className, learnedHistory } of [
   { className: 'validation', learnedHistory: true },
   { className: 'validation', learnedHistory: false },
@@ -449,16 +494,8 @@ setInterval(() => {}, 1e6);
     advance(29);
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
     advance(2);
-    let timer;
-    try {
-      const closed = await Promise.race([
-        exited,
-        new Promise(resolve => { timer = setTimeout(resolve, 2000, null); }),
-      ]);
-      assert.deepEqual(closed, [124, null], 'the idle job settles and releases its worktree lease');
-    } finally {
-      clearTimeout(timer);
-    }
+    const closed = await once(child, 'close', { signal: t.signal });
+    assert.deepEqual(closed, [124, null], 'the idle job settles and releases its worktree lease');
     assert.match(stderr, /HSTACK_ADMISSION_STALLED/);
     await waiter.admit();
     await assert.rejects(lstat(lock), { code: 'ENOENT' });
@@ -473,7 +510,7 @@ for (const heldPhase of ['launch', 'output credit', 'delayed stall verdict', nul
   test(heldPhase === 'delayed stall verdict' ? 'exact validation discards a delayed stall verdict after output resumes'
     : heldPhase ? `exact validation waits for ${heldPhase} without spending its idle window`
     : 'exact validation still settles a launched quiet payload', { ...linux, timeout: 12_000 }, async t => {
-    const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
+    const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, processCensusEnv } =
       await import('../../testkit/core/native_admission_fixture.mjs');
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
@@ -490,7 +527,7 @@ for (const heldPhase of ['launch', 'output credit', 'delayed stall verdict', nul
     const driver = join(cwd, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
     await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
     const attemptId = 'stall-fixture';
-    const env = { ...buildNativeAdmissionFixtureEnv(), HOME: home,
+    const env = { ...processCensusEnv(root, [process.pid], buildNativeAdmissionFixtureEnv()), HOME: home,
       HAPPIER_STACK_HOME_DIR: home, HAPPIER_STACK_STORAGE_DIR: join(home, 'storage') };
     const blockedPipe = join(home, 'blocked-pipe');
     const delayStall = heldPhase === 'delayed stall verdict';
@@ -1079,7 +1116,7 @@ test('compilation grants reach parallel and explicit single-threaded payloads', 
   }
 });
 
-test('worker CLI admission requires an enforced job scope and enough headroom for its cap', linux, async t => {
+test('worker compiler admission reserves CLI and Home headroom without capping their dedicated scopes', linux, async t => {
   const gib = 1024 * 1024;
   let hostAvailable = 100 * gib;
   const { root } = await fixture(t, { readMemory: () => ({
@@ -1111,16 +1148,27 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     env: { HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(30 * gib),
       NODE_OPTIONS: '--enable-source-maps --max_old_space_size=65536',
       PATH: `${root}:/usr/bin:/bin` } };
-  const mustNotLaunch = () => assert.fail('compiler ran without a safe bounded scope');
+  const mustNotLaunch = () => assert.fail('compiler ran without a dedicated scope or available memory');
   await assert.rejects(runAdmittedTask(options, mustNotLaunch), { code: 'HSTACK_COMPILER_MEMORY_LIMIT' });
   ownScope = scope;
-  hostAvailable = 44 * gib;
+  hostAvailable = admissionMemory.HOST_MEMORY_EMERGENCY_KIB + 18 * gib - 1;
   await assert.rejects(runAdmittedTask({ ...options, noWait: true }, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
   hostAvailable = 49 * gib;
   assert.equal(await runAdmittedTask(options, async env => {
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 18 * gib * 1024);
-    assert.match(env.NODE_OPTIONS, /(?:^| )--enable-source-maps(?: |$)/u);
-    assert.match(env.NODE_OPTIONS, / --max-old-space-size=11520$/u);
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
+    assert.equal(env.NODE_OPTIONS, options.env.NODE_OPTIONS);
+    return 0;
+  }), 0);
+  // Retained launchers can send the previous 16 GiB Home floor. U11
+  // hit the resulting 19.5 GiB scope limit before returning a verdict.
+  await writeFile(limitFile, 'max');
+  const home = { ...options, className: 'compilation-server', floorKiB: 16 * gib, noWait: true };
+  hostAvailable = admissionMemory.HOST_MEMORY_EMERGENCY_KIB + 24 * gib - 1;
+  await assert.rejects(runAdmittedTask(home, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
+  hostAvailable += 1;
+  assert.equal(await runAdmittedTask(home, async () => {
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 24 * gib);
     return 0;
   }), 0);
   await writeFile(limitFile, String(10 * gib * 1024));
@@ -1202,6 +1250,46 @@ test('memory-fitting CPU-heavy waiters admit up to cores minus runnable pressure
   assert.equal(broker.status().reservedCpuCores, 12);
 });
 
+test('load relief alone wakes a parked UI offer without any slot release', { ...linux, timeout: 6000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let hostLoad = 13;
+  const { root } = await fixture(t, {
+    cpuCores: 12, readCpuPressure: () => 0, readHostLoad: () => hostLoad,
+    readMemory: () => ({ availableMemoryKiB: 100 * 1024 * 1024, totalMemoryKiB: 100 * 1024 * 1024 }),
+  });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const ui = { resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'pnpm exec vitest' };
+  const declined = await acquire(root, 1, t, { ...ui, noWait: true, capacityWatchId });
+  const refusal = await declined.next();
+  assert.equal(refusal.reason, 'HSTACK_CPU_BUSY');
+  assert.equal(refusal.capacityWatchArmed, true);
+  hostLoad = 12;
+  await clock.tick();
+  const edge = await watch.next();
+  assert.equal(edge.capacityChanged, true);
+  assert.equal(edge.capacityReason, refusal.capacityReason);
+  await (await acquire(root, 1, t, ui)).admit();
+});
+
+test('host load defers UI Vitest without blocking other validation', { ...linux, timeout: 6000 }, async t => {
+  let hostLoad = 13;
+  const { root } = await fixture(t, {
+    cpuCores: 12, readCpuPressure: () => 0, readHostLoad: () => hostLoad,
+    readMemory: () => ({ availableMemoryKiB: 100 * 1024 * 1024, totalMemoryKiB: 100 * 1024 * 1024 }),
+  });
+  const ui = { resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'pnpm exec vitest' };
+  const declined = await acquire(root, 1, t, { ...ui, noWait: true });
+  assert.equal((await declined.next()).reason, 'HSTACK_CPU_BUSY');
+  const queued = await acquire(root, 1, t, ui);
+  const other = await acquire(root, 1, t, { resourceClass: 'focused-validation', component: 'apps/cli', entry: 'pnpm exec vitest' });
+  const grant = await other.admit();
+  hostLoad = 12;
+  await grant.release();
+  await queued.admit();
+});
+
 test('an idle host starts only its memory-fitting head under outside CPU pressure', { ...linux, timeout: 6000 }, async t => {
   const clock = captureRecoveryClock(t);
   let availableMemoryKiB = 20;
@@ -1240,7 +1328,7 @@ test('a protected compilation can use its CPU-pressure exception behind an unach
     cpuCores: 12,
     readCpuPressure: () => 2,
     readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 18 * gib,
-      hostAvailableMemoryKiB: 18 * gib, hostTotalMemoryKiB: 26 * gib }),
+      hostAvailableMemoryKiB: emergencyKiB + availableMemoryKiB, hostTotalMemoryKiB: 26 * gib }),
   });
   const entry = 'node windows2-cpu-head.mjs';
   const cpuKey = JSON.stringify(['cpu-millicores/compilation', '.', entry, []]);
@@ -1444,7 +1532,7 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   const key = JSON.stringify(['cpu-millicores/validation', '.', entry, []]);
   if (learned) await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [1500] }));
   for (const pid of pids) {
-    const active = await (await acquire(root, 10, t, { className, component: '.', entry, pid })).admit();
+    const active = await (await acquire(root, 10, t, { className, component: '.', entry, pid })).start();
     assert.equal(active.admitted.workers, 3);
     cpu.setBusy(pid, 3);
   }
@@ -1466,28 +1554,17 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   hostBusy = 4;
   cpu.advance(cpuWindowMs);
   const checkCapacity = () => checkCpu(root, { className: 'source-bundle' });
-  if (!learned) {
-    await clock.tick();
-    assert.equal((await checkCapacity()).reason, 'HSTACK_CPU_BUSY', 'cold grants hold before the wait bound');
-    assert.equal(clock.active.size, 1, 'the existing catch-up stays armed while capacity is unavailable');
-    cpu.advance(headReservationDelayMs);
-  }
   const ready = await checkCapacity();
-  if (learned) {
-    assert.equal(ready.kind, 'admitted', `observed CPU should be available; broker says ${ready.reason}`);
-  } else {
-    assert.equal(ready.reservedCpuCores, 6, 'the quiet observed scopes have released CPU headroom');
-    assert.equal(ready.kind, 'refused');
-    assert.equal(ready.reason, 'HSTACK_CPU_BUSY', 'fresh work cannot take the overdue bundle’s turn');
-  }
+  assert.equal(ready.reservedCpuCores, 6, 'each measured scope charges one busy core and the missing scope keeps three');
+  assert.equal(ready.kind, 'admitted');
   await clock.tick();
   const started = await bundle.admit();
   assert.equal(started.admitted.workers, 2);
   const quieter = await requestAdmissionSample(root);
   assert.equal(quieter.activeCount, 5, 'no incumbent finished');
   assert.equal(quieter.waitingCount, 0);
-  assert.equal(quieter.reservedCpuCores, 3 + 3 * (learned ? 2 : 3) + 2,
-    'the missing scope keeps its grant and cold scopes stop lending once the overdue bundle starts');
+  assert.equal(quieter.reservedCpuCores, 3 + 3 + 2,
+    'only the missing scope and pending launch retain their grants');
   assert.equal(quieter.cpuPressureCores, 1, 'unattributable work stays charged as host use');
   assert.equal(clock.active.size, 0, 'admission withdraws the catch-up when no waiter remains');
 
@@ -1497,7 +1574,7 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
     cpu.advance(cpuWindowMs);
     const busy = await checkCapacity();
     assert.equal(busy.reason, 'HSTACK_CPU_BUSY');
-    assert.equal(busy.reservedCpuCores, 13, 'a burst of busy cores must be counted even above the original grant');
+    assert.equal(busy.reservedCpuCores, 11, 'a burst of busy cores must be counted even above the original grant');
   }
 });
 
@@ -1509,7 +1586,7 @@ test('overrun compilation grants make room for a fifth compile when their scopes
   const classes = ['compilation-ui-tsrs', 'compilation-ui-tsrs', 'compilation-ui', 'compilation'];
   for (const [index, className] of classes.entries()) {
     await (await acquire(root, 10, t, { className, pid: pids[index],
-      p99DurationMs: 1000, durationClass: 'compilation' })).admit();
+      p99DurationMs: 1000, durationClass: 'compilation' })).start();
   }
   const fifth = await acquire(root, 10, t, { className: 'compilation' });
   const before = await requestAdmissionSample(root);
@@ -1525,13 +1602,13 @@ test('overrun compilation grants make room for a fifth compile when their scopes
   assert.equal(after.waitingCount, 0, 'both waiters must fit once the incumbent scopes are quiet');
   assert.equal((await fifth.admit()).admitted.cpuCores, 6);
   await trigger.admit();
-  assert.equal((await requestAdmissionSample(root)).reservedCpuCores, 16);
+  assert.equal((await requestAdmissionSample(root)).reservedCpuCores, 12);
 
   cpu.setBusy(pids[0], 32);
   hostBusy = 32;
   cpu.advance(cpuWindowMs);
   const busy = await checkCpu(root, { className: 'compilation' });
-  assert.equal(busy.reservedCpuCores, 47);
+  assert.equal(busy.reservedCpuCores, 44);
   assert.equal(busy.reason, 'HSTACK_CPU_BUSY', 'the observed burst must consume the available CPU budget');
 });
 
@@ -1702,7 +1779,8 @@ test('completed CPU usage sizes a queued identity and survives broker succession
 });
 
 test('the admission client reports payload-only CPU use from its dedicated cgroup', linux, async t => {
-  const { root } = await fixture(t);
+  let availableMemoryKiB = 100;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
   const uid = process.getuid();
   const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${process.pid}-fixture.scope`;
   let usageUsec = 100_000_000;
@@ -1728,8 +1806,10 @@ test('the admission client reports payload-only CPU use from its dedicated cgrou
     return 0;
   });
   await started.promise;
+  availableMemoryKiB = 40;
   const queued = await acquire(root, 60, t, identity);
-  await requestAdmissionSample(root);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  availableMemoryKiB = 100;
   finish.resolve();
   assert.equal(await running, 0);
   assert.equal((await queued.admit()).admitted.cpuCores, 2, '1.2 payload cores with 50% headroom round up to two');
@@ -1870,7 +1950,8 @@ async function acquire(root, floorKiB, t, extra = {}) {
     cpuCost: HEAVYWEIGHT_COMMAND_RESOURCES[extra.commandClass ?? extra.className ?? 'native-source-test']?.cpuCores ?? 'host', floorKiB,
     pid: process.pid, repoDir: root, cacheBaseDir: root, locks: [], env: {}, ...extra });
   t.after(() => client.socket.destroy());
-  return { ...client, admit: async (beforeReady, expectedKind = 'admitted', startPayload = true, reportsPayloadStart = true) => {
+  // A grant models a delayed launcher until a test explicitly starts its payload.
+  const admit = async (beforeReady, expectedKind = 'admitted', startPayload = false, reportsPayloadStart = true) => {
     const reserved = await client.next();
     assert.equal(reserved.kind, 'reserved');
     await beforeReady?.();
@@ -1894,24 +1975,25 @@ async function acquire(root, floorKiB, t, extra = {}) {
     assert.equal(admitted.kind, expectedKind);
     // A slot line from the client (as runAdmittedTask writes working-set and completion metadata).
     const report = line => Promise.all([...peers].map(peer => new Promise(done => peer.write(JSON.stringify(line) + '\n', done))));
+    if (admitted.kind === 'admitted' && !peers.size) await once(server, 'connection');
     if (startPayload && admitted.kind === 'admitted') {
-      if (!peers.size) await once(server, 'connection');
       await report({ kind: 'slot-started' });
       // Give the broker an I/O turn before advancing the synthetic clock.
       // The next offer or measured credit is the evidence of consumption.
       await requestAdmissionSample(root);
     }
     return { admitted, reserved, release, report, slotAddress: reserved.slotAddress };
-  } };
+  };
+  return { ...client, admit, start: () => admit(undefined, 'admitted', true) };
 }
 
-test('a measured launcher keeps the grant until payload start on its own slot', linux, async t => {
+test('a measured launcher keeps the grant through payload start on its own slot', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 88, totalMemoryKiB: 100 }),
     readSlotWorkingSetKiB: () => 12, readSlotMemoryPeakBytes: () => 16 * 1024,
   });
-  const held = await (await acquire(root, 60, t, { pid: 23001 })).admit(undefined, 'admitted', false);
-  const probe = () => acquire(root, 80, t, { noWait: true, pid: 23002 });
+  const held = await (await acquire(root, 60, t, { pid: 23001 })).admit();
+  const probe = () => acquire(root, 40, t, { noWait: true, pid: 23002 });
   assert.equal((await (await probe()).next()).reason, 'HSTACK_MEMORY_BUSY', 'READY alone is not payload start');
   await held.report({ kind: 'slot-started' });
   await (await (await probe()).admit()).release();
@@ -1919,8 +2001,8 @@ test('a measured launcher keeps the grant until payload start on its own slot', 
 });
 
 for (const reportsStart of [false, true]) test(reportsStart
-  ? 'a current client retains the launch bound through launcher CPU work until payload start'
-  : 'a legacy client releases the launch bound only after its scope shows sustained work', linux, async t => {
+  ? 'a current client retains the launch bound through launcher CPU work and payload start'
+  : 'a legacy client credits resident pages only after its scope shows sustained work', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   t.mock.timers.enable({ apis: ['setInterval'] });
@@ -1935,70 +2017,96 @@ for (const reportsStart of [false, true]) test(reportsStart
     t.mock.timers.tick(60_000);
     const measured = progress && !reportsStart;
     await sampleHolderWorkingSet(root, t, measured ? 12 : 0);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, measured ? 12 : 60);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 60);
   }
   if (reportsStart) {
     await held.report({ kind: 'slot-started' });
     await sampleHolderWorkingSet(root, t, 12);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 60);
   }
   await held.release();
 });
 
-test('the admitted task opens measured capacity from inside its real payload', linux, async t => {
+test('the admitted task credits resident pages from inside its real payload', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 88, totalMemoryKiB: 100 }),
     readSlotWorkingSetKiB: () => 12, readSlotMemoryPeakBytes: () => 16 * 1024,
   });
   const result = await runAdmittedTask({ root, floorKiB: 60, repoDir: root, env: {},
     className: 'validation', component: '.', entry: 'node measured-worker.mjs' }, async () => {
-    const next = await acquire(root, 80, t, { noWait: true, pid: 23002 });
-    const holder = await next.admit(undefined, 'admitted', false);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 92,
-      'charge the measured payload without file cache plus the entire pending launch');
+    const next = await acquire(root, 40, t, { noWait: true, pid: 23002 });
+    const holder = await next.admit();
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 100,
+      'the running grant and the pending launch fill the host');
     await holder.release();
     return 0;
   });
   assert.equal(result, 0);
 });
 
-test('focused setup keeps the measured scope peak for concurrent esbuild growth and releases it after use', linux, async t => {
+test('Playwright reserves the largest successful class peak and falls back until the first success', linux, async t => {
   const gib = 1024 * 1024;
-  const peak = 5.25 * gib;
-  let free = 100;
-  const usage = new Map();
-  const { root } = await fixture(t, {
-    readMemory: () => ({ availableMemoryKiB: free * gib, totalMemoryKiB: 100 * gib,
-      hostAvailableMemoryKiB: free * gib, hostTotalMemoryKiB: 125 * gib }),
-    readSlotWorkingSetKiB: pid => usage.get(pid) ?? null,
+  const peak = 107005496;
+  const { root, broker, memoryReaders } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 185 * gib, totalMemoryKiB: 185 * gib }),
+    readSlotWorkingSetKiB: () => 4 * gib,
   });
-  const identity = { resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'vitest', projects: ['.'] };
-  const key = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
-  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [peak] }));
-  const holders = [];
-  for (const pid of [23101, 23102]) {
-    usage.set(pid, peak / 2);
-    holders.push(await (await acquire(root, 3 * gib, t, { ...identity, pid, cpuCost: 1 })).admit());
-  }
-  // Two scopes can each grow another 2.625 GiB together, as on nl1.
-  // Leave 12.5 GiB host margin and exactly 1.5 GiB for a new job.
-  free = 19.25;
-  const probe = (pid, size) => acquire(root, size * gib, t, { pid, noWait: true, cpuCost: 1 });
-  assert.equal((await (await probe(23103, 2)).next()).reason, 'HSTACK_MEMORY_BUSY');
-  await (await (await probe(23104, 1.5)).admit()).release();
+  const resourceClass = 'playwright-ui';
+  const identity = { className: resourceClass, resourceClass, component: 'packages/tests', projects: ['.'] };
+  const entry = 'node playwright ui.mjs';
+  const key = command => JSON.stringify([resourceClass, identity.component, command, identity.projects]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [key(entry)]: [peak, 77596240],
+    [key('node playwright voice.mjs')]: [9 * gib],
+    [JSON.stringify(['package-dist', identity.component, entry, identity.projects])]: [160 * gib],
+  }));
 
-  // Reaching the recorded peak suffices even below the rounded 5.5 GiB
-  // grant. On a subsequent dip protect one rebound, not both.
-  free = 60;
-  for (const pid of usage.keys()) usage.set(pid, peak);
-  await sampleHolderWorkingSet(root, t, 2 * peak, 2);
-  for (const pid of usage.keys()) usage.set(pid, peak / 2);
-  free = 17.125;
-  await (await (await probe(23105, 2)).admit()).release();
-  for (const holder of holders) await holder.release();
+  const first = await (await acquire(root, 8 * gib, t, { ...identity, entry, pid: 23111 })).admit();
+  assert.equal(first.reserved.floorKiB, 102.5 * gib);
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, first.reserved.floorKiB);
+  const second = await acquire(root, 8 * gib, t, {
+    ...identity, entry: 'node playwright voice.mjs', pid: 23112, noWait: true,
+  });
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY');
+  await first.report({ kind: 'slot-started' });
+  await sampleHolderWorkingSet(root, t, 4 * gib);
+  await first.release();
+  const success = await (await acquire(root, 8 * gib, t, { ...identity, entry, pid: 23114 })).admit();
+  await success.report({ kind: 'slot-working-set', ...identity, entry, peakKiB: 11571440 });
+  await success.report({ kind: 'slot-completed', status: 0 });
+  await success.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  const ready = await (await acquire(root, 8 * gib, t, {
+    ...identity, entry: 'node playwright fresh.mjs', pid: 23113,
+  })).admit();
+  assert.equal(ready.reserved.floorKiB, 11.5 * gib);
+  await ready.report({ kind: 'slot-working-set', ...identity, entry: 'node playwright fresh.mjs', peakKiB: peak });
+  await ready.report({ kind: 'slot-completed', status: 1 });
+  await ready.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  await broker.close();
+  const successor = createAdmissionBroker({ root, ...memoryReaders });
+  assert.equal(successor.recordedIdentityFloorKiB({ ...identity, entry, floorKiB: 8 * gib }), 11.5 * gib);
+  assert.match(await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8'), /"exitCode":1/);
 });
 
-test('exact Vitest releases unused focused demand only when the last group enters a real test', linux, async t => {
+test('legacy Playwright history prices only completed successes across entry points', linux, async t => {
+  const { root, broker } = await fixture(t);
+  const identity = { className: 'validation', resourceClass: 'playwright-ui', component: 'packages/tests', projects: ['.'] };
+  const key = command => JSON.stringify([identity.resourceClass, identity.component, command, identity.projects]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [key('node heartbeat.mjs')]: [107005496],
+    [key('playwright')]: [77596240, 11571440],
+  }));
+  await writeFile(join(root, 'completed-slot-memory.jsonl'), [
+    { ...identity, peakWorkingSetKiB: 107005496, exitCode: 1 },
+    { ...identity, peakWorkingSetKiB: 77596240 },
+    { ...identity, peakWorkingSetKiB: 11571440, exitCode: 0 },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  assert.equal(broker.recordedIdentityFloorKiB({ ...identity, entry: 'playwright' }), 11.5 * 1024 * 1024);
+});
+
+test('exact Vitest uses live host memory during setup, setup failure and the last test group', linux, async t => {
   const { runTest } = await import('../../../../../scripts/testing/runExactTree.mjs');
   captureRecoveryClock(t);
   const gib = 1024 * 1024;
@@ -2024,7 +2132,7 @@ test('exact Vitest releases unused focused demand only when the last group enter
       const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
         "import { requestAdmissionSample } from '${new URL('./admission_client.mjs', import.meta.url).href}';" +
         "console.log((await requestAdmissionSample(process.cwd())).reservedMemoryKiB);"]);
-      expect(Number(stdout)).toBe(${2 * gib});
+      expect(Number(stdout)).toBe(${5.5 * gib});
     });
   `);
   const result = await runAdmittedTask({ root, repoDir: root, env: { ...process.env }, floorKiB: 2 * gib,
@@ -2033,33 +2141,19 @@ test('exact Vitest releases unused focused demand only when the last group enter
       command: [process.execPath, vitest, 'run', ...tests], tests, env: { ...env, FAIL_SETUP: fail } });
     // The unit group ran a body, but the integration group failed in setup.
     await assert.rejects(run('1'), { code: 'exact-tree-test-setup-failed' });
-    // A status read alone still reports the rounded, pre-payload grant.
     await sampleHolderWorkingSet(root, t, 2 * gib);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, peak);
-    // At 16 GiB free with a 10 GiB margin, holding the unused 3.25 GiB
-    // keeps this 4 GiB caller parked off-worker. No local waiter or clock
-    // tick can announce the recovery on behalf of the body-start edge.
-    const watch = await request(root, { kind: 'watch', capacity: true });
-    t.after(() => watch.socket.destroy());
-    const { capacityWatchId } = await watch.next();
-    const probe = () => acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1, capacityWatchId });
-    const refusal = await (await probe()).next();
-    assert.equal(refusal.capacityReason, 'memory');
-    assert.equal(refusal.capacityWatchArmed, true);
-    assert.equal((await requestAdmissionSample(root)).waitingCount, 0);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 5.5 * gib);
+    const duringSetup = await acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1 });
+    assert.equal((await duringSetup.next()).reason, 'HSTACK_MEMORY_BUSY');
     await run('');
-    // A sample on this socket follows any pending edge and ends the watch.
-    watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
-    assert.equal((await watch.next()).capacityReason, 'memory');
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 2 * gib);
     const resumed = await acquire(root, 4 * gib, t, { pid: 23166, noWait: true, cpuCost: 1 });
-    await (await resumed.admit()).release();
+    assert.equal((await resumed.next()).reason, 'HSTACK_MEMORY_BUSY');
     return 0;
   });
   assert.equal(result, 0);
 });
 
-test('a live focused setup keeps its measured demand when the broker adopts its slot', linux, async t => {
+test('a live focused setup retains its keyed peak when the broker adopts its slot', linux, async t => {
   const gib = 1024 * 1024;
   const peak = 5.25 * gib;
   const identity = { className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
@@ -2081,60 +2175,11 @@ test('a live focused setup keeps its measured demand when the broker adopts its 
   const successor = createAdmissionBroker({ root, ...memoryReaders, readSlotWorkingSetKiB, readCpuCapacity: () => 128 });
   t.after(() => successor.close());
   await successor.start();
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, peak);
+  await sampleHolderWorkingSet(root, t, peak / 2);
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 5.5 * gib);
 });
 
-test('focused validations cannot spend one another’s pending growth during setup', linux, async t => {
-  const gib = 1024 * 1024;
-  // nl1 admitted 23 jobs from 42.86 GiB available. Nineteen stayed below
-  // 0.4 GiB for three minutes, then nine exceeded 3.5 GiB. Keep a subset
-  // of the observed focused-test estimates, with a small setup footprint.
-  let free = 100;
-  const usage = new Map();
-  const { root } = await fixture(t, {
-    readMemory: () => ({ availableMemoryKiB: Math.round(free * gib), totalMemoryKiB: 100 * gib,
-      hostAvailableMemoryKiB: Math.round(free * gib), hostTotalMemoryKiB: 125 * gib }),
-    readSlotWorkingSetKiB: pid => usage.has(pid) ? usage.get(pid) * gib : null,
-  });
-  const holders = [];
-  for (const [resourceClass, floors] of [
-    ['focused-validation-ui', [3.5, 7.5, 7.5, 7.5, 7.5, 7.5, 7.5, 7.5]],
-    ['focused-validation-cli', [4.5, 4.5, 4.5]],
-    ['focused-validation', [2, 4]],
-  ]) {
-    for (const floor of floors) {
-      const pid = 23100 + holders.length;
-      usage.set(pid, 0.25);
-      holders.push(await (await acquire(root, floor * gib, t, { pid, resourceClass, cpuCost: 1 })).admit());
-    }
-  }
-  // A transient setup peak followed by a dip is not the test payload.
-  for (const pid of usage.keys()) usage.set(pid, 0.75);
-  await sampleHolderWorkingSet(root, t, 0.75 * holders.length * gib, holders.length);
-  for (const pid of usage.keys()) usage.set(pid, 0.25);
-  // 12.5 GiB margin and 28.75 GiB still to grow (32 GiB cold demand
-  // less 13 measured scopes). Holding all the historical prices would
-  // refuse even the fitting 1 GiB job.
-  free = 42.86;
-  const refill = await acquire(root, 2 * gib, t, { pid: 23003, noWait: true });
-  const refused = await refill.next();
-  assert.equal(refused.kind, 'refused');
-  assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
-  const fitting = await (await acquire(root, gib, t, { pid: 23004, noWait: true })).admit();
-  await fitting.release();
-  // After the payloads have reached their cold demand, only the largest
-  // observed return to peak is outstanding when their memory falls.
-  free = 60;
-  for (const pid of usage.keys()) usage.set(pid, 3.5);
-  await sampleHolderWorkingSet(root, t, 3.5 * holders.length * gib, holders.length);
-  for (const pid of usage.keys()) usage.set(pid, 1);
-  free = 17;
-  const next = await (await acquire(root, 2 * gib, t, { pid: 23005, noWait: true })).admit();
-  await next.release();
-  for (const holder of holders) await holder.release();
-});
-
-test('three measured jobs on nl1 leave a 4.5 GiB start free while protecting the largest rebound', linux, async t => {
+test('three measured jobs on nl1 retain growth room after a dip', linux, async t => {
   const gib = 1024 * 1024;
   // The three outer classes are from nl1. Their 49.5 GiB grants have
   // distinct working-set peaks and 10 GiB of current resident memory.
@@ -2148,7 +2193,7 @@ test('three measured jobs on nl1 leave a 4.5 GiB start free while protecting the
   });
   const holders = [];
   for (const [pid, floor, className] of [[23001, 17, 'compilation'], [23002, 12, 'compilation-ui-tsrs'], [23003, 20.5, 'validation']]) {
-    holders.push(await (await acquire(root, floor * gib, t, { pid, className })).admit());
+    holders.push(await (await acquire(root, floor * gib, t, { pid, className })).start());
   }
   for (const [pid, peak] of [[23001, 9], [23002, 8], [23003, 13]]) {
     const current = usage.get(pid);
@@ -2156,23 +2201,322 @@ test('three measured jobs on nl1 leave a 4.5 GiB start free while protecting the
     await sampleHolderWorkingSet(root, t, (10 - current + peak) * gib, holders.length);
     usage.set(pid, current);
   }
-  free = 27; // 12.5 GiB host margin + 10 GiB rebound + 4.5 GiB start.
-  const start = await (await acquire(root, 4.5 * gib, t, { pid: 23005, queueFirst: true, noWait: true })).admit();
-  assert.equal(broker.status().reservedMemoryKiB, 24.5 * gib, '10 resident, 10 for regrowth and 4.5 for launch');
+  free = emergencyKiB / gib + 14.5;
+  const start = await acquire(root, 14.5 * gib, t, { pid: 23005, queueFirst: true, noWait: true });
+  assert.equal((await start.next()).reason, 'HSTACK_MEMORY_BUSY');
+  assert.equal(broker.status().unreservedMemoryKiB, 0);
   const late = await acquire(root, 4 * gib, t, { pid: 23006, noWait: true });
-  assert.equal((await late.next()).reason, 'HSTACK_MEMORY_BUSY', 'leave room for the largest late rebound');
+  assert.equal((await late.next()).reason, 'HSTACK_MEMORY_BUSY', 'the running workload still owns the available memory');
   await holders.pop().release();
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 17 * gib,
-    'the next largest rebound replaces the departed job’s allowance');
-  await start.release();
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, 0);
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
   for (const holder of holders) await holder.release();
 });
 
-test('installed memory margin preserves an older turn without blocking fitting work during outside growth', linux, async t => {
+test('linux1 keeps growth room across six focused CLI starts in four seconds', linux, async t => {
+  const gib = 1024 * 1024;
+  const peak = Math.ceil(6.4 * gib);
+  const identity = { className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
+  const key = JSON.stringify([identity.className, identity.component, identity.entry, identity.projects]);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 29 * gib, totalMemoryKiB: 30 * gib,
+      hostAvailableMemoryKiB: 29 * gib, hostTotalMemoryKiB: 30 * gib }),
+    readSlotWorkingSetKiB: () => 1024,
+  });
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [peak] }));
+  const holders = [];
+  for (let i = 0; i < 6; i++) {
+    now += 650;
+    const offer = await acquire(root, gib, t, { ...identity, noWait: true, pid: 42000 + i });
+    if (i >= 3) {
+      assert.equal((await offer.next()).reason, 'HSTACK_MEMORY_BUSY');
+    } else {
+      const holder = await offer.start();
+      assert.equal(holder.reserved.floorKiB, 6.5 * gib);
+      holders.push(holder);
+    }
+  }
+  await holders.pop().release();
+  const replacement = await (await acquire(root, gib, t, { ...identity, noWait: true, pid: 42006 })).start();
+  await replacement.release();
+  for (const holder of holders) await holder.release();
+});
+
+// nl3 2026-12-23: idle browsers held about 0.3 GiB each and reserved their 8 GiB
+// class peak, so a 21.5 GiB compile waited beside 79 GB of free memory.
+async function browserHost(t, { roomGiB, browsers }) {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const cpuUsec = new Map();
+  const busy = new Set();
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: Math.ceil(emergencyKiB) + roomGiB * gib, totalMemoryKiB: 256 * gib,
+      hostAvailableMemoryKiB: Math.ceil(emergencyKiB) + roomGiB * gib, hostTotalMemoryKiB: 256 * gib }),
+    readSlotCpuUsageUsec: pid => cpuUsec.get(pid) ?? null,
+    readSlotWorkingSetKiB: pid => cpuUsec.has(pid) ? gib : null,
+  });
+  const start = async (pid, floorGiB, extra) => {
+    cpuUsec.set(pid, 0);
+    return (await acquire(root, floorGiB * gib, t, { pid, cpuCost: 1, ...extra })).start();
+  };
+  const running = [];
+  for (let i = 0; i < browsers; i++) running.push(await start(52000 + i, 8, { resourceClass: 'qa-browser' }));
+  return { root, gib, busy, running, start,
+    minutes: async count => {
+      for (let i = 0; i < count; i++) {
+        now += 60_000;
+        for (const pid of busy) cpuUsec.set(pid, cpuUsec.get(pid) + 30_000_000);
+        t.mock.timers.tick(60_000);
+      }
+      await requestAdmissionSample(root);
+    },
+    offer: (floorGiB, extra) => acquire(root, floorGiB * gib, t, { cpuCost: 1, noWait: true, ...extra }) };
+}
+
+test('idle QA browsers leave their unused memory to a job that fits', linux, async t => {
+  const host = await browserHost(t, { roomGiB: 25, browsers: 3 });
+  assert.equal((await (await host.offer(21)).next()).reason, 'HSTACK_MEMORY_BUSY', 'a browser that just started may still grow');
+  await host.minutes(2);
+  assert.equal((await (await host.offer(26)).next()).reason, 'HSTACK_MEMORY_BUSY', 'the 10 GB emergency level stays free');
+  const [first, second] = await Promise.all([host.offer(21), host.offer(21)]);
+  const compile = await first.admit();
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY', 'two starting jobs cannot take the same free memory');
+  await compile.release();
+  host.busy.add(52000);
+  await host.minutes(1);
+  assert.equal((await (await host.offer(21)).next()).reason, 'HSTACK_MEMORY_BUSY', 'a browser in use may grow to its peak again');
+});
+
+test('an idle QA browser still counts with its measured use after a broker handover', { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const readers = { readSlotCpuUsageUsec: () => 0, readSlotWorkingSetKiB: () => gib };
+  const { root, broker, memoryReaders } = await fixture(t, { ...readers,
+    readMemory: () => ({ availableMemoryKiB: 20 * gib, totalMemoryKiB: 256 * gib }) });
+  const opened = Promise.withResolvers();
+  const close = Promise.withResolvers();
+  const browser = runAdmittedTask({ root, className: 'qa-browser', floorKiB: 8 * gib, repoDir: root, env: {} }, async () => {
+    opened.resolve();
+    await close.promise;
+    return 0;
+  });
+  browser.catch(opened.reject);
+  let successor;
+  try {
+    await opened.promise;
+    await broker.close();
+    successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+      ...memoryReaders, ...readers, readCpuCapacity: () => 128 });
+    await successor.start();
+    await sampleHolderWorkingSet(root, t, gib);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 8 * gib);
+    for (let i = 0; i < 2; i++) { now += 60_000; t.mock.timers.tick(60_000); }
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, gib);
+  } finally {
+    close.resolve();
+    await browser;
+    await successor?.close();
+  }
+});
+
+test('an idle compiler keeps room for its peak', linux, async t => {
+  const host = await browserHost(t, { roomGiB: 25, browsers: 0 });
+  await host.start(52100, 20, { className: 'compilation' });
+  await host.minutes(3);
+  assert.equal((await (await host.offer(7)).next()).reason, 'HSTACK_MEMORY_BUSY');
+});
+
+for (const queueFirst of [true, false]) test(`jobs that end before a ${queueFirst ? 'protected' : 'younger'} memory head starts may pass it, and never delay it`, linux, async t => {
+  const host = await browserHost(t, { roomGiB: 30, browsers: 0 });
+  const timed = p99DurationMs => ({ durationClass: 'validation', p99DurationMs });
+  const holder = await host.start(52200, 20, timed(10 * 60_000));
+  const head = await acquire(host.root, 25 * host.gib, t, { cpuCost: 1, queueFirst });
+  const short = await (await host.offer(5, timed(5 * 60_000))).admit();
+  assert.equal((await (await host.offer(5, timed(11 * 60_000))).next()).reason, 'HSTACK_MEMORY_BUSY', 'it would delay the head');
+  assert.equal((await (await host.offer(5)).next()).reason, 'HSTACK_MEMORY_BUSY', 'an unknown duration would risk delaying the head');
+  await short.release();
+  await host.minutes(6);
+  assert.equal((await (await host.offer(5, timed(5 * 60_000))).next()).reason, 'HSTACK_MEMORY_BUSY',
+    'a stream of short jobs stops as the head approaches its start');
+  await holder.release();
+  await (await head.admit()).release();
+});
+
+test('a browser in use does not make a protected head hold memory it cannot use yet', linux, async t => {
+  const host = await browserHost(t, { roomGiB: 30, browsers: 1 });
+  host.busy.add(52000);
+  await host.minutes(2);
+  const head = await acquire(host.root, 25 * host.gib, t, { cpuCost: 1, queueFirst: true });
+  await (await (await host.offer(8, { durationClass: 'validation', p99DurationMs: 60_000 })).admit()).release();
+  await host.running[0].release();
+  await (await head.admit()).release();
+});
+
+test('live emergency credits only resident pages after payload start', linux, async t => {
+  const gib = 1024 * 1024;
+  let resident = 0;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: emergencyKiB + 12 * gib - resident,
+      hostAvailableMemoryKiB: emergencyKiB + 12 * gib - resident, totalMemoryKiB: 256 * gib, hostTotalMemoryKiB: 256 * gib }),
+    readProcesses: () => new Map([[33001, { pid: 33001, parentPid: 1, pssKiB: resident }]]),
+  });
+  const retained = { noWait: true, autoHostMemoryFloorKiB: 25 * gib };
+  const first = await (await acquire(root, 8 * gib, t, { ...retained, pid: 33001 })).admit();
+  assert.equal((await (await acquire(root, 4 * gib + 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
+  const second = await (await acquire(root, 4 * gib, t, { noWait: true })).admit();
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, 0);
+  resident = 3 * gib;
+  await first.report({ kind: 'slot-started' });
+  assert.equal((await (await acquire(root, 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
+  await second.release();
+  const third = await (await acquire(root, 4 * gib, t, { noWait: true })).admit();
+  await third.release();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+  await first.release();
+});
+
+for (const [resourceClass, component, other] of [
+  ['focused-validation', 'packages/protocol', 'packages/tests'],
+  ['focused-validation-ui', 'apps/ui', 'apps/ui'],
+  ['focused-validation-cli', 'apps/cli', 'apps/cli'],
+]) test(`${resourceClass} keeps a slow command's kernel peak off measured unit runs without shrinking cold offers`, linux, async t => {
+  let peakKiB = 4583516;
+  const { root, broker, memoryReaders } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 14_000_000, totalMemoryKiB: 22_547_208 }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const identity = { className: 'validation', resourceClass, component, entry: 'vitest', projects: ['.'] };
+  const heavy = { ...identity, component: other, entry: other === component ? 'node scripts/runVitestShards.mjs' : 'vitest' };
+  async function complete(request) {
+    const slot = await (await acquire(root, 1048576, t, request)).admit();
+    await slot.report({ kind: 'slot-completed', status: 0 });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  }
+  await complete(heavy);
+  peakKiB = 1069844;
+  await complete(identity);
+  await broker.close();
+  const successor = createAdmissionBroker({ root, ...memoryReaders, readCpuCapacity: () => 128, readCpuPressure: () => 0 });
+  await successor.start();
+  t.after(() => successor.close());
+  for (const [command, expected] of [[identity, 1069844], [heavy, 4583516], [{ ...identity, entry: 'node unknown.mjs' }, 4583516]]) {
+    const request = { ...command, floorKiB: 1048576 };
+    const sample = await requestAdmissionSample(root, { kind: 'sample', identity: request });
+    assert.equal(sample.identityFloorKiB, expected, component);
+    const slot = await (await acquire(root, request.floorKiB, t, { ...request, noWait: true })).admit();
+    assert.equal(slot.reserved.floorKiB, expected);
+    await slot.release();
+  }
+});
+
+for (const sampled of [true, false]) test(sampled
+  ? 'a closely sampled job is priced without its page cache'
+  : 'a job with a gap in its samples keeps its kernel peak', linux, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 48 * gib, totalMemoryKiB: 64 * gib }),
+    readSlotWorkingSetKiB: () => 3 * gib, readSlotMemoryPeakBytes: () => 5 * gib * 1024,
+  });
+  const identity = { className: 'source-bundle', component: '.', entry: 'node build.mjs', projects: ['.'] };
+  const job = await (await acquire(root, 8 * gib, t, identity)).start();
+  for (const elapsedMs of [1_000, sampled ? 1_000 : 10_000, 1_000]) {
+    now += elapsedMs;
+    await sampleHolderWorkingSet(root, t, 3 * gib);
+  }
+  await job.report({ kind: 'slot-completed', status: 0 });
+  await job.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  const next = await requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...identity, resourceClass: identity.className, floorKiB: 8 * gib } });
+  assert.equal(next.identityFloorKiB, (sampled ? 3 : 5) * gib);
+});
+
+test('job-scope kernel peak sizes the next command in its class, across a broker restart', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root, broker, memoryReaders } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 48 * gib, totalMemoryKiB: 64 * gib }),
+    readSlotMemoryPeakBytes: () => 3 * gib * 1024 + 1,
+  });
+  const identity = { className: 'source-bundle', component: '.', entry: 'node build.mjs', projects: ['.'] };
+  const first = await (await acquire(root, 8 * gib, t, identity)).admit();
+  assert.equal(first.reserved.floorKiB, 8 * gib);
+  await first.report({ kind: 'slot-working-set', ...identity, peakKiB: gib });
+  await first.report({ kind: 'slot-completed', status: 0 });
+  await first.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  await broker.close();
+  const successor = createAdmissionBroker({ root, ...memoryReaders, readCpuCapacity: () => 128, readCpuPressure: () => 0 });
+  await successor.start();
+  t.after(() => successor.close());
+  const next = { ...identity, entry: 'node build-other.mjs', resourceClass: identity.className, floorKiB: 8 * gib };
+  const sample = await requestAdmissionSample(root, { kind: 'sample', identity: next });
+  assert.equal(sample.identityFloorKiB, 3 * gib + 1);
+  const grant = await (await acquire(root, next.floorKiB, t, { ...next, noWait: true })).admit();
+  assert.equal(grant.reserved.floorKiB, sample.identityFloorKiB);
+  await grant.release();
+});
+
+test('full coherence sizes the admitted project set independently of smaller comparisons', linux, async t => {
+  const gib = 1024 * 1024;
+  let peakKiB = 15507496;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const small = ['apps/cli', 'apps/server'];
+  const large = [...small, 'apps/ui', 'packages/plugin-sdk', 'packages/plugins/design', 'packages/protocol'];
+  const identity = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    component: '.', entry: 'node checkCommitTypeCoherence.mjs' };
+  const complete = async projects => {
+    const slot = await (await acquire(root, 36 * gib, t, { ...identity, projects })).admit();
+    await slot.report({ kind: 'slot-completed', status: 0 });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+    return slot.reserved.floorKiB;
+  };
+  await complete(small);
+  peakKiB = 32749384;
+  assert.equal(await complete(large), 36 * gib, 'the two-project peak cannot size six projects');
+  assert.equal(await complete([...large].reverse()), peakKiB);
+  const sample = await requestAdmissionSample(root, { kind: 'sample', identity: { ...identity, projects: small, floorKiB: 36 * gib } });
+  assert.equal(sample.identityFloorKiB, 15507496);
+});
+
+test('a scoped coherence peak cannot shrink a full comparison or its independent measurement', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => 4 * gib * 1024,
+  });
+  const identity = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    component: '.', entry: 'node checkCommitTypeCoherence.mjs', projects: ['@scoped', 'apps/server'] };
+  const first = await (await acquire(root, 36 * gib, t, identity)).admit();
+  await first.report({ kind: 'slot-completed', status: 0 });
+  await first.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  const probe = projects => requestAdmissionSample(root, { kind: 'sample', identity: { ...identity, projects, floorKiB: 36 * gib } });
+  assert.equal((await probe(identity.projects)).identityFloorKiB, 4 * gib);
+  assert.equal((await probe(['apps/server'])).identityFloorKiB, 36 * gib);
+  const measured = await (await acquire(root, 56 * gib, t, { ...identity, projects: ['apps/server'],
+    compilerMemoryMeasurement: true, noWait: true })).admit();
+  assert.equal(measured.reserved.floorKiB, 56 * gib);
+  await measured.release();
+});
+
+test('the live emergency level preserves an older turn without blocking fitting work during outside growth', linux, async t => {
   const clock = captureRecoveryClock(t);
-  let hostAvailableMemoryKiB = 21;
+  let hostAvailableMemoryKiB = emergencyKiB + 10;
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,
-    hostAvailableMemoryKiB, hostTotalMemoryKiB: 101 }) });
+    hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024 }) });
   const older = await acquire(root, 11, t, { arrivedAt: Date.now() - headReservationDelayMs });
   const blocked = await requestAdmissionSample(root);
   assert.equal(blocked.activeCount, 0);
@@ -2181,15 +2525,53 @@ test('installed memory margin preserves an older turn without blocking fitting w
   const fitting = await (await acquire(root, 10, t, { noWait: true })).admit();
   assert.equal((await (await acquire(root, 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
   await fitting.release();
-  hostAvailableMemoryKiB = 22;
+  hostAvailableMemoryKiB = emergencyKiB + 11;
   await clock.tick();
   await (await older.admit()).release();
+});
+
+test('live emergency ignores the jobs slice ceiling but retains pressure and host exhaustion stops', linux, async t => {
+  const jobs = `/sys/fs/cgroup/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice`;
+  const realRead = fs.readFileSync;
+  const gib = 1024 * 1024;
+  let hostAvailableKiB = 104 * gib;
+  let jobsPressure = 0;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === '/proc/meminfo') return `MemTotal: ${251 * gib} kB\nMemAvailable: ${hostAvailableKiB} kB\n`;
+    if (path === '/proc/pressure/memory') return 'full avg10=49.00 avg60=49.00 avg300=49.00 total=9000\n';
+    if (path === `${jobs}/memory.high`) return String(54 * gib * 1024);
+    if (path === `${jobs}/memory.max`) return 'max';
+    if (path === `${jobs}/memory.current`) return String(54 * gib * 1024);
+    if (path === `${jobs}/memory.stat`) return 'inactive_file 0\n';
+    if (path === `${jobs}/memory.pressure`) {
+      if (jobsPressure === undefined) throw Object.assign(new Error('PSI unavailable'), { code: 'ENOENT' });
+      return `full avg10=${jobsPressure} avg60=0.00 avg300=0.00 total=0\n`;
+    }
+    return realRead(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const { root } = await fixture(t, { readMemory: admissionMemory.readLinuxAdmissionMemory,
+    readHostMemory: admissionMemory.readLinuxHostMemory });
+  const acquireOne = () => acquire(root, gib, t, { noWait: true });
+  const expectBusy = async () => assert.equal((await (await acquireOne()).next()).reason, 'HSTACK_MEMORY_BUSY');
+
+  await (await (await acquireOne()).admit()).release();
+  jobsPressure = 10.01;
+  await expectBusy();
+  jobsPressure = undefined;
+  await expectBusy();
+  jobsPressure = 0;
+  hostAvailableKiB = emergencyKiB + gib - 1;
+  await expectBusy();
+  hostAvailableKiB = 104 * gib;
+  await (await (await acquireOne()).admit()).release();
 });
 
 test('full memory pressure above ten percent stops new offers and clears at the boundary', linux, async t => {
   let memoryFullPressureAvg10 = 10.01;
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,
-    hostAvailableMemoryKiB: 30, hostTotalMemoryKiB: 100, memoryFullPressureAvg10 }) });
+    hostAvailableMemoryKiB: emergencyKiB + 20, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }) });
   assert.equal((await (await acquire(root, 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
   memoryFullPressureAvg10 = 10;
   await (await (await acquire(root, 1, t, { noWait: true })).admit()).release();
@@ -2198,55 +2580,53 @@ test('full memory pressure above ten percent stops new offers and clears at the 
 for (const cause of ['outside growth', 'full stall']) {
   test('an ordinary reserved job rechecks the host before READY after ' + cause, linux, async t => {
     const clock = captureRecoveryClock(t);
-    let hostAvailableMemoryKiB = 20;
+    let hostAvailableMemoryKiB = emergencyKiB + 10;
     let memoryFullPressureAvg10 = 0;
     const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,
-      hostAvailableMemoryKiB, hostTotalMemoryKiB: 100, memoryFullPressureAvg10 }) });
+      hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }) });
     const pending = await acquire(root, 10, t);
     const { admitted: released } = await pending.admit(() => {
-      if (cause === 'outside growth') hostAvailableMemoryKiB = 19;
+      if (cause === 'outside growth') hostAvailableMemoryKiB = emergencyKiB + 9;
       else memoryFullPressureAvg10 = 11;
     }, 'capacity-wait');
     assert.equal(released.releasedReservation, true);
     const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
     assert.equal(snapshot.activeCount, 0);
-    const check = cause === 'outside growth' ? 'host-growth' : 'psi';
+    const check = cause === 'outside growth' ? 'memory-budget' : 'psi';
     assert.equal(snapshot.headWait.check, check);
     assert.deepEqual(snapshot.queue.waiting.map(row => row.waitCheck), [check]);
-    hostAvailableMemoryKiB = 20;
+    hostAvailableMemoryKiB = emergencyKiB + 10;
     memoryFullPressureAvg10 = 0;
     await clock.tick();
     await (await pending.admit()).release();
   });
 }
 
-for (const cause of ['outside growth', 'full stall', 'holder rebound', 'unscoped holder']) {
+for (const cause of ['outside growth', 'full stall']) {
   test('a no-wait READY refusal arms the memory watch after ' + cause, linux, async t => {
     const clock = captureRecoveryClock(t);
-    let hostAvailableMemoryKiB = 30;
+    // The running holder has no resident reading, so its full growth is outstanding.
+    const holderKiB = 16;
+    let hostAvailableMemoryKiB = emergencyKiB + holderKiB + 20;
     let memoryFullPressureAvg10 = 0;
-    let holderKiB = 16;
     const { root } = await fixture(t, {
-      readSlotWorkingSetKiB: () => cause === 'unscoped holder' ? null : holderKiB,
-      readProcesses: () => new Map([[23001, { pid: 23001, pssKiB: holderKiB }]]),
       readMemory: () => ({ availableMemoryKiB: 60, totalMemoryKiB: 80,
-        hostAvailableMemoryKiB, hostTotalMemoryKiB: 100, memoryFullPressureAvg10 }),
+        hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }),
     });
-    const holder = await (await acquire(root, 16, t, { pid: 23001 })).admit();
+    const holder = await (await acquire(root, holderKiB, t, { pid: 23001 })).start();
     const watch = await request(root, { kind: 'watch', capacity: true });
     t.after(() => watch.socket.destroy());
     const { capacityWatchId } = await watch.next();
     const pending = await acquire(root, 10, t, { noWait: true, capacityWatchId, pid: 23002 });
     const { admitted } = await pending.admit(() => {
-      if (cause === 'holder rebound' || cause === 'unscoped holder') holderKiB = 5;
-      else if (cause === 'full stall') memoryFullPressureAvg10 = 11;
-      else hostAvailableMemoryKiB = 19;
+      if (cause === 'full stall') memoryFullPressureAvg10 = 11;
+      else hostAvailableMemoryKiB = emergencyKiB + holderKiB + 9;
     }, 'refused');
     assert.equal(admitted.reason, 'HSTACK_MEMORY_BUSY');
     assert.equal(admitted.capacityWatchArmed, true);
     assert.equal(admitted.capacityReason, 'memory');
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
-    hostAvailableMemoryKiB = 31;
+    hostAvailableMemoryKiB = emergencyKiB + holderKiB + 21;
     memoryFullPressureAvg10 = 0;
     await clock.tick();
     assert.equal((await watch.next()).capacityReason, 'memory');
@@ -2279,21 +2659,14 @@ test('the broker rechecks pressure between fitting offers in one recovery burst'
   await active.release();
 });
 
-test('records admission queue wait by class at the broker grant', async (t) => {
-  const { root } = await fixture(t);
+test('broker shutdown finishes recording the final grant and its queue wait', async (t) => {
+  const { root, broker } = await fixture(t);
   const enqueuedAt = Date.now() - 100;
   const client = await acquire(root, 1, t, { arrivedAt: enqueuedAt });
   const { admitted } = await client.admit();
   const path = join(root, 'dev-target-command-load-native', 'provenance.jsonl');
-  const deadline = Date.now() + 1000;
-  let rows = '';
-  while (!rows.trim() && Date.now() < deadline) {
-    rows = await readFile(path, 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return '';
-      throw error;
-    });
-    if (!rows.trim()) await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await broker.close();
+  const rows = await readFile(path, 'utf8');
   assert.ok(rows.trim(), 'broker grant must emit an execution provenance record');
   const record = JSON.parse(rows.trim());
   assert.equal(record.executionId, admitted.slotId);
@@ -2315,19 +2688,19 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad = () => 0, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
-    readCpuCapacity: () => cpuCores, readCpuPressure, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
+    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
   // A successor must observe the same simulated host at offer and READY.
-  return { root, broker, memoryReaders: { sampleResources, readHostMemory } };
+  return { root, broker, memoryReaders: { sampleResources, readHostMemory, readHostLoad } };
 }
 
 // Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations.
@@ -2505,6 +2878,262 @@ test('head priority: the rolling HEAD typecheck and focused test runs share a ra
   const started = await rolling.admit();
   await started.release();
   await focused.admit();
+});
+
+test('worktree focus publishes the same next turn on a confirmed grant and its placement watch until aged service', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const watch = await request(root, { kind: 'watch', capacity: true, placement: true });
+  t.after(() => watch.socket.destroy());
+  const baseline = await watch.next();
+  assert.equal(baseline.nextServiceClass, 'focused');
+  assert.equal(baseline.placement.nextServiceClass, 'focused');
+  const { capacityWatchId } = baseline;
+  const offer = options => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), noWait: true, capacityWatchId, ...options,
+  });
+  const focused = await (await offer({ focusedWorktree: true })).admit(async () => {
+    const pending = await watch.next();
+    assert.equal(pending.placement.nextServiceClass, 'focused');
+  });
+  const edge = await watch.next();
+  assert.equal(edge.placement.nextServiceClass, 'aged');
+  assert.equal(focused.admitted.nextServiceClass, 'aged');
+  assert.ok(edge.capacityWatchSequence > baseline.capacityWatchSequence);
+  assert.equal(focused.admitted.capacityWatchSequence, edge.capacityWatchSequence);
+  assert.equal((await (await offer({})).next()).kind, 'refused');
+  await focused.release();
+  const other = await (await offer({})).admit();
+  assert.equal(other.admitted.nextServiceClass, 'aged');
+  await other.release();
+  const aged = await (await offer({ arrivedAt: Date.now() - 2 * headReservationDelayMs })).admit();
+  assert.equal(aged.admitted.nextServiceClass, 'focused');
+  assert.ok(aged.admitted.capacityWatchSequence > edge.capacityWatchSequence);
+  await aged.release();
+});
+
+test('worktree focus takes the first fitting grant and alternates with an aged watch across controllers', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const now = Date.now();
+  const exact = () => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), arrivedAt: now - 2 * headReservationDelayMs,
+    noWait: true, capacityWatchId, capacityHeadId: 'old', capacityOfferId: 'old',
+  });
+  assert.equal((await (await exact()).next()).capacityHeadHeld, true);
+  const pending = new Map();
+  for (const [name, arrivedAt] of [['new', now], ['first', now - 1]]) {
+    const client = await acquire(root, priorityMemory(60), t, {
+      ...priorityIdentity(root, 'focused'), focusedWorktree: true, arrivedAt,
+      resourceClass: name === 'first' ? 'validation' : 'focused-validation',
+    });
+    pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  pending.set('aged', watch.next().then(edge => ({ name: 'aged', edge })));
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+  await holder.release();
+  for (const expected of ['first', 'aged', 'new']) {
+    const { name, slot, edge } = await Promise.race(pending.values());
+    assert.equal(name, expected);
+    pending.delete(name);
+    if (edge) {
+      assert.deepEqual(edge.capacityOfferIds, ['old']);
+      await (await (await exact()).admit()).release();
+    } else await slot.release();
+  }
+});
+
+test('worktree focus on a nominated watch respects queue-first, then keeps its ready turn through reacquisition', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const now = Date.now();
+  const offer = (id, arrivedAt, focusedWorktree) => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), arrivedAt, focusedWorktree, noWait: true,
+    capacityWatchId, capacityHeadId: id, capacityOfferId: id,
+  });
+  const exact = () => offer('old', now - 2 * headReservationDelayMs);
+  const focused = () => offer('focused', now, true);
+  for (const submit of [exact, focused]) assert.equal((await (await submit()).next()).capacityHeadHeld, true);
+  const first = await acquire(root, priorityMemory(60), t, { queueFirst: true });
+  const edge = watch.next();
+  await holder.release();
+  const slot = await first.admit();
+  await slot.release();
+  assert.deepEqual((await edge).capacityOfferIds, ['focused']);
+  assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+  const delayed = await acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), focusedWorktree: true, arrivedAt: now - 1,
+  });
+  await (await (await focused()).admit()).release();
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['old']);
+  await (await (await exact()).admit()).release();
+  await (await delayed.admit()).release();
+});
+
+test('worktree focus skips a larger non-fitting request without reserving the smaller job’s capacity', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(40), t)).admit();
+  const gate = await (await acquire(root, priorityMemory(60), t)).admit();
+  const now = Date.now();
+  const pending = new Map();
+  for (const [name, units, arrivedAt, focusedWorktree] of [
+    ['legacy', 60, now - 3, undefined], ['large', 80, now - 2, true], ['small', 60, now - 1, true],
+  ]) {
+    const client = await acquire(root, priorityMemory(units), t, {
+      ...priorityIdentity(root, 'focused'), focusedWorktree, arrivedAt,
+    });
+    pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+  await gate.release();
+  for (const expected of ['small', 'legacy', 'large']) {
+    const { name, slot } = await Promise.race(pending.values());
+    assert.equal(name, expected);
+    pending.delete(name);
+    await slot.release();
+    if (name === 'legacy') await holder.release();
+  }
+});
+
+test('worktree focus cannot displace an aged watch between its ready edge and reacquisition', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+  const exact = () => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), arrivedAt, noWait: true, capacityWatchId, capacityHeadId: 'old',
+  });
+  assert.equal((await (await exact()).next()).capacityHeadHeld, true);
+  await holder.release();
+  assert.equal((await watch.next()).capacityChanged, true);
+  const later = await acquire(root, priorityMemory(60), t, { ...priorityIdentity(root, 'focused'), focusedWorktree: true });
+  const granted = await (await exact()).admit();
+  await granted.release();
+  await (await later.admit()).release();
+});
+
+test('worktree focus placement and a real no-wait grant agree while a larger aged test waits', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 4, readCpuPressure: () => 0 });
+  const held = await (await acquire(root, 65, t, { cpuCost: 2 })).admit();
+  const old = await acquire(root, 80, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1,
+    arrivedAt: Date.now() - 2 * headReservationDelayMs });
+  const identity = { resourceClass: 'focused-validation', component: '.', entry: 'vitest',
+    projects: ['.'], floorKiB: 30, autoHostMemoryFloorKiB: 0 };
+  const probe = focusedWorktree => requestAdmissionSample(root, { kind: 'sample', identity: { ...identity, focusedWorktree } });
+  assert.equal((await probe(undefined)).placementFit, 'waiting');
+  assert.equal((await probe(true)).placementFit, 'ready');
+  const offer = options => acquire(root, 30, t, { ...identity, cpuCost: 1, focusedWorktree: true, noWait: true, ...options });
+  const hungry = await offer({ cpuCost: 3, resourceClass: 'validation' });
+  assert.equal((await hungry.next()).kind, 'refused');
+  const started = await (await offer()).admit();
+  await started.release();
+  assert.equal((await probe(true)).placementFit, 'waiting', 'an aged waiter gets its protected turn');
+  await held.release();
+  await (await old.admit()).release();
+});
+
+test('worktree focus with no disk space leaves an independent fitting worktree ahead of an aged waiter', linux, async t => {
+  const minimumFreeBytes = 20_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: path => ({ device: basename(path), totalBytes: 40_000_000_000,
+      availableBytes: basename(path) === 'full' ? minimumFreeBytes : 40_000_000_000 }),
+  });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk, readCpuPressure: () => 0 });
+  const full = join(root, 'full');
+  await mkdir(full);
+  const holder = await (await acquire(root, 100, t)).admit();
+  const now = Date.now();
+  const pending = new Map();
+  for (const [name, arrivedAt, focusedWorktree, repoDir] of [
+    ['aged', now - 2 * headReservationDelayMs, undefined, root], ['blocked', now - 1, true, full], ['fitting', now, true, root],
+  ]) {
+    const client = await acquire(root, 60, t, {
+      ...priorityIdentity(root, 'focused'), cpuCost: 1, focusedWorktree, arrivedAt, repoDir, minimumFreeBytes,
+    });
+    if (name !== 'blocked') pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+  await holder.release();
+  for (const expected of ['fitting', 'aged']) {
+    const { name, slot } = await Promise.race(pending.values());
+    assert.equal(name, expected);
+    pending.delete(name);
+    await slot.release();
+  }
+});
+
+test('a focused exact refusal gets one ready edge between aged grants and must reacquire', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const aged = Date.now() - 2 * headReservationDelayMs;
+  const offer = (id, arrivedAt, kind) => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, kind), arrivedAt, noWait: true, capacityWatchId,
+    capacityHeadId: id, capacityOfferId: id,
+  });
+  const old = () => offer('old', aged, 'ordinary');
+  const next = () => offer('next', aged + 1, 'ordinary');
+  const now = Date.now();
+  const fresh = () => offer('fresh', now, 'focused');
+  for (const submit of [old, next, fresh]) assert.equal((await (await submit()).next()).capacityHeadHeld, true);
+  await holder.release();
+  for (const [id, submit] of [['old', old], ['fresh', fresh], ['next', next]]) {
+    assert.deepEqual((await watch.next()).capacityOfferIds, [id]);
+    assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+    await (await (await submit()).admit()).release();
+  }
+});
+
+test('a focused turn leaves an aged grant available when the test cannot fit', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(40), t, { cpuCost: 1 })).admit();
+  const first = await (await acquire(root, priorityMemory(60), t, {
+    arrivedAt: Date.now() - 2 * headReservationDelayMs, cpuCost: 1,
+  })).admit();
+  const old = await acquire(root, priorityMemory(60), t, {
+    arrivedAt: Date.now() - headReservationDelayMs, cpuCost: 1,
+  });
+  const focused = await acquire(root, priorityMemory(80), t, priorityIdentity(root, 'focused'));
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+  await first.release();
+  await (await old.admit()).release();
+  await holder.release();
+  await (await focused.admit()).release();
+});
+
+test('a sustained overdue backlog alternates with fresh focused work after queue-first preparation', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const aged = Date.now() - headReservationDelayMs - 100;
+  const pending = new Map();
+  for (const [name, kind, extra] of [
+    ['old1', 'ordinary', { arrivedAt: aged }],
+    ['old2', 'ordinary', { arrivedAt: aged + 1 }],
+    ['old3', 'ordinary', { arrivedAt: aged + 2 }],
+    ['new1', 'focused', {}],
+    ['new2', 'focused', {}],
+    ['prep', 'preparation', { queueFirst: true }],
+  ]) {
+    const client = await acquire(root, priorityMemory(60), t, { ...priorityIdentity(root, kind), ...extra });
+    pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  assert.equal((await requestAdmissionSample(root)).waitingCount, pending.size);
+  await holder.release();
+  for (const expected of ['prep', 'old1', 'new1', 'old2', 'new2', 'old3']) {
+    const { name, slot } = await Promise.race(pending.values());
+    pending.delete(name);
+    await slot.release();
+    assert.equal(name, expected);
+  }
 });
 
 test('a waiter past the reservation bound heads the queue ahead of later priority waiters', linux, async t => {
@@ -3106,7 +3735,8 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   assert.deepEqual(audited.headWait, snapshot.headWait);
   assert.deepEqual(audited.waitingByClassAndFloor, snapshot.waitingByClassAndFloor);
   assert.equal(audited.unreservedMemoryKiB, snapshot.unreservedMemoryKiB);
-  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'memory-budget' });
+  assert.deepEqual(audited.queue.waiting[0], { ...judgment, arrivedAt, waitCheck: 'memory-budget',
+    resourceClass: 'compilation', queuePosition: 1, expectedStartMs: null });
   assert.deepEqual(audited.queue.waiting.slice(1).map(row => row.waitCheck), ['later-turn', 'later-turn', 'later-turn']);
   const before = reads;
   broker.status(); broker.status();
@@ -3114,27 +3744,27 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   await held.release();
 });
 
-test('a job that fits the worker budget reports the tighter host room after active growth', linux, async t => {
+test('a job reports the remaining live host room after pending grants', linux, async t => {
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 90, totalMemoryKiB: 100,
-    hostAvailableMemoryKiB: 90, hostTotalMemoryKiB: 100 }) });
+    hostAvailableMemoryKiB: emergencyKiB + 80, hostTotalMemoryKiB: 100 * 1024 * 1024 }) });
   const held = await (await acquire(root, 40, t)).admit();
   await acquire(root, 45, t);
   const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
-  assert.equal(snapshot.headWait.check, 'host-growth');
+  assert.equal(snapshot.headWait.check, 'memory-budget');
   assert.equal(snapshot.headWait.availableKiB, 40);
-  assert.deepEqual(snapshot.queue.waiting.map(row => row.waitCheck), ['host-growth']);
+  assert.deepEqual(snapshot.queue.waiting.map(row => row.waitCheck), ['memory-budget']);
   await held.release();
 });
 
 test('a head outside achievable host memory still reports its host threshold and available memory', linux, async t => {
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 50, totalMemoryKiB: 100,
-    hostAvailableMemoryKiB: 38, hostTotalMemoryKiB: 100 }) });
+    hostAvailableMemoryKiB: emergencyKiB + 19, hostTotalMemoryKiB: 100 * 1024 * 1024 }) });
   await acquire(root, 20, t, { className: 'compilation', autoHostMemoryFloorKiB: 43 });
   const snapshot = await requestAdmissionSample(root);
   assert.equal(snapshot.head, null);
-  assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'host-floor', requiredKiB: 43, availableKiB: 38 });
+  assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'memory-budget', requiredKiB: 20, availableKiB: 19 });
   const audited = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
-  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['host-floor']);
+  assert.deepEqual(audited.queue.waiting.map(row => row.waitCheck), ['memory-budget']);
 });
 
 test('completed slots retain sampled RSS peaks by class without extra process walks or status disclosure', linux, async t => {
@@ -3155,7 +3785,7 @@ test('completed slots retain sampled RSS peaks by class without extra process wa
     },
   });
   const first = await acquire(root, 20, t, { className: 'source-bundle', component: '.', entry: 'node sampled-completion.mjs' });
-  const held = await first.admit();
+  const held = await first.start();
   const second = await acquire(root, 1, t, { pid: 999999 });
   await second.admit();
   rssKiB = 41;
@@ -3182,7 +3812,7 @@ test('completed slots retain sampled RSS peaks by class without extra process wa
   assert.equal(rows[0].className, 'source-bundle');
   assert.equal(rows[0].peakRssKiB, 41);
   assert.equal(rows[0].cgroupMemoryPeakBytes, 67 * 1024);
-  assert.equal(rows[0].samples, 4, 'each later offer and its READY sample the unscoped holder once');
+  assert.equal(rows[0].samples, 2, 'each later offer samples the unscoped holder once and READY needs no process walk');
   assert.equal(rows[0].method, 'broker-event-sampled-tree-rss');
   assert.ok(rows[0].maxGapMs >= 0);
   assert.ok(reads <= before + 1, 'completion reuses samples; only the existing release observation may walk processes');
@@ -3277,7 +3907,7 @@ test('commit coherence compiles share one memory-budgeted slot across checkouts 
   const secondRepo = await mkdtemp(join(root, 'second-checkout-'));
   await assert.rejects(runAdmittedTask({ ...base, repoDir: secondRepo, projects: ['apps/server'], noWait: true },
     () => assert.fail('a second coherence compile started before the first finished')), { code: 'HSTACK_WORKSPACE_RESOURCE_BUSY' });
-  assert.equal(broker.status().reservedMemoryKiB, 36 * gib, 'the gate reserves the measured native high-water envelope');
+  assert.equal(Number(inherited.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB), 36 * gib, 'the gate acquires the measured native high-water envelope');
   const second = runAdmittedTask({ ...base, repoDir: secondRepo, projects: ['apps/server'] }, () => 0);
   const ordinary = await (await acquire(root, gib, t)).admit();
   hold.resolve(0);
@@ -3286,7 +3916,28 @@ test('commit coherence compiles share one memory-budgeted slot across checkouts 
   await ordinary.release();
 });
 
-test('a running coherence comparison keeps its observed peak as its working set falls', linux, async t => {
+test('a full coherence compiler keeps its launch commitment until payload start', linux, async t => {
+  const gib = 1024 * 1024;
+  const clock = captureRecoveryClock(t);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 65 * gib, totalMemoryKiB: 80 * gib,
+      hostAvailableMemoryKiB: 114 * gib, hostTotalMemoryKiB: 251 * gib }),
+    readSlotWorkingSetKiB: pid => pid === 23000 ? 2 * gib : null,
+  });
+  const request = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    durationClass: 'compilation', p99DurationMs: 1000, autoHostMemoryFloorKiB: 62 * gib };
+  const holder = await (await acquire(root, 36 * gib, t, { ...request, pid: 23000 })).admit();
+  await clock.tick();
+  const second = await acquire(root, 36 * gib, t, { ...request, noWait: true });
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const small = await (await acquire(root, gib, t, { noWait: true })).admit();
+  await small.release();
+  await holder.release();
+  const next = await (await acquire(root, 36 * gib, t, request)).admit();
+  await next.release();
+});
+
+test('a running coherence comparison preserves growth room when its working set falls', linux, async t => {
   const gib = 1024 * 1024;
   const floorKiB = 36 * gib;
   let now = Date.now();
@@ -3301,7 +3952,7 @@ test('a running coherence comparison keeps its observed peak as its working set 
   });
   const request = { className: 'compilation', resourceClass: 'gate-type-coherence',
     durationClass: 'compilation', p99DurationMs: 1000, autoHostMemoryFloorKiB: 61 * gib };
-  const holder = await (await acquire(root, floorKiB, t, { ...request, pid: 23000 })).admit();
+  const holder = await (await acquire(root, floorKiB, t, { ...request, pid: 23000 })).start();
   holderResidentKiB = floorKiB;
   await clock.tick();
   assert.equal((await requestAdmissionSample(root)).creditedResidentMemoryKiB, floorKiB);
@@ -3309,9 +3960,9 @@ test('a running coherence comparison keeps its observed peak as its working set 
   now += 1001;
   hostAvailableMemoryKiB = 62 * gib;
   const second = await acquire(root, floorKiB, t, { ...request, noWait: true });
-  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY',
-    'the observed peak leaves 28 GiB outstanding, beyond the 25 GiB included in the host threshold');
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY');
   assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, floorKiB);
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
   hostAvailableMemoryKiB = 88 * gib;
   const withHeadroom = await (await acquire(root, floorKiB, t, { ...request, noWait: true })).admit();
   await withHeadroom.release();
@@ -3342,6 +3993,71 @@ test('a routed command is identified by its own argv, not the remote wrapper scr
   assert.equal(process.exitCode, 0);
   process.exitCode = previous;
   assert.equal(Number(await readFile(floorFile, 'utf8')), 1.5 * gib, 'the run reserves its own recorded identity peak');
+});
+
+test('a memory watch respects the inherited disk floor and leaves capacity intact on an observation error', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: gib / 2, totalMemoryKiB: 8 * gib }),
+    checkDisk: request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'fixture', totalBytes: 32 * gib * 1024, availableBytes: 16 * gib * 1024 }) }) });
+  withPatchedProcessEnv(t, { HAPPIER_STACK_PM_CACHE_BASE_DIR: root, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+    HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(32 * gib * 1024) });
+  const admission = await projectExactAdmission({ repoDir: root, phase: 'GREEN', request: {
+    green: 'a'.repeat(40), command: ['node', '--test', 'test.mjs'], tests: [], component: '.', resourceClass: 'focused-validation' } });
+  let send;
+  const watch = watchAdmissionSamples(root, { signal: t.signal, capacity: true, placement: true,
+    onCapacityMemoryOffer: offer => { send = offer; } });
+  t.after(() => watch.return());
+  const { capacityWatchId, placement } = (await watch.next()).value;
+  const offer = async (attemptId, hostDiskFloorBytes) => {
+    assert.ok(send({ admission, attemptId, arrivedAt: Date.now(), capacityOfferId: attemptId, capacityWatchId,
+      hostDiskFloorBytes }, placement));
+    return (await watch.next()).value;
+  };
+  assert.equal((await offer('inherited')).capacityWatchArmed, undefined);
+  assert.equal((await offer('override', 0)).capacityWatchArmed, true);
+  await writeFile(join(root, 'host-disk-floor-bytes'), 'invalid');
+  assert.equal((await offer('unknown', 0)).capacityWatchArmed, undefined);
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, placement.unreservedMemoryKiB);
+});
+
+test('a memory watch uses learned identity prices and releases an aged nomination on withdrawal', linux, async t => {
+  const gib = 1024 * 1024;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'fixture', totalBytes: 32 * gib * 1024, availableBytes: 16 * gib * 1024 }) });
+  const { root } = await fixture(t, { checkDisk: inspectDisk, admitDisk: inspectDisk, readMemory: () => ({ availableMemoryKiB: 4 * gib,
+    totalMemoryKiB: 4 * gib }), readCpuPressure: () => 0 });
+  const resourceClass = 'focused-validation-ui';
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [JSON.stringify([resourceClass, 'apps/ui', 'vitest', ['.']])]: [gib / 2],
+    [JSON.stringify([resourceClass, 'apps/ui', 'node big.mjs', ['.']])]: [2 * gib],
+  }));
+  const holder = await (await acquire(root, 3 * gib, t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true, placement: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const offer = (entry, id, minimumFreeBytes) => {
+    watch.socket.write(JSON.stringify({ kind: 'watch-memory', capacityWatchId, capacityHeadId: id, capacityOfferId: id,
+      className: 'validation', resourceClass, entry, component: 'apps/ui', projects: ['.'], cpuCost: 1, floorKiB: 3 * gib,
+      arrivedAt: Date.now() - 2 * headReservationDelayMs, repoDir: root, cacheBaseDir: root, diskScratch: root, minimumFreeBytes }) + '\n');
+    return watch.next();
+  };
+  assert.equal((await offer('vitest', 'fits')).capacityWatchArmed, undefined);
+  const minimumFreeBytes = 32 * gib * 1024;
+  assert.equal((await offer('node big.mjs', 'both', minimumFreeBytes)).capacityWatchArmed, undefined,
+    'an impossible disk floor must reach the native refusal even when memory is short');
+  const native = await acquire(root, 3 * gib, t, { resourceClass, component: 'apps/ui', entry: 'node big.mjs',
+    projects: ['.'], noWait: true, cpuCost: 1, minimumFreeBytes, diskScratch: root });
+  assert.equal((await native.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 0);
+  assert.equal((await offer('node big.mjs', 'heavy')).capacityHeadHeld, true);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  watch.socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId: 'heavy' }) + '\n');
+  await offer('vitest', 'after-drop');
+  const status = await requestAdmissionSample(root);
+  assert.equal(status.waitingCount, 0);
+  assert.equal(status.activeCount, 1);
+  await holder.release();
 });
 
 // P03-SPLIT-AUDIT-A P1-4: placement sized commands by the class floor while the
@@ -3469,8 +4185,8 @@ for (const [resource, peakGiB] of [['disk', 1.5], ['memory', 4.5]]) test(`an off
   let diskBusy = false;
   let readyFree = 8 * gib;
   const { root } = await fixture(t, {
-    readHostMemory: () => ({ hostAvailableMemoryKiB: readyFree }),
-    readMemory: () => ({ availableMemoryKiB: 8 * gib, totalMemoryKiB: 8 * gib, hostAvailableMemoryKiB: 8 * gib }),
+    readHostMemory: () => ({ hostAvailableMemoryKiB: emergencyKiB + readyFree }),
+    readMemory: () => ({ availableMemoryKiB: 8 * gib, totalMemoryKiB: 8 * gib, hostAvailableMemoryKiB: emergencyKiB + 8 * gib }),
     admitDisk: () => ({ admitted: true }),
     checkDisk: () => {
       if (!diskBusy) return { admitted: true };
@@ -3487,7 +4203,7 @@ for (const [resource, peakGiB] of [['disk', 1.5], ['memory', 4.5]]) test(`an off
   assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 3 * gib, 'the outstanding offer stays intact');
 
   if (resource === 'disk') diskBusy = true;
-  else readyFree = 4 * gib;
+  else readyFree = 3 * gib - 1;
   pending.socket.write(JSON.stringify({ kind: 'ready', recheckHostMemoryFloor: true }) + '\n');
   assert.equal((await pending.next('capacity-wait')).releasedReservation, true);
   readyFree = 8 * gib;
@@ -3532,7 +4248,7 @@ test('twenty simultaneous requests preserve five unmeasured reservations through
   for (const holder of holders) await holder.release();
 });
 
-test('a recovered slot keeps its working-set peak without the lifetime file cache', linux, async t => {
+test('a recovered running slot uses live memory after a working-set dip', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   let availableMemoryKiB = 100;
@@ -3552,31 +4268,32 @@ test('a recovered slot keeps its working-set peak without the lifetime file cach
   t.after(async () => { finished.resolve(); await task; });
   await started.promise;
 
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 60, 'an unmeasured holder retains its bound');
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, 40, 'an unmeasured payload keeps the entire grant');
   await broker.close();
 
   availableMemoryKiB = 88;
   workingSetKiB = 12;
   now += 100;
   const replacement = createAdmissionBroker({ root, ...memoryReaders, readSlotWorkingSetKiB,
-    readHostMemory: () => ({ hostTotalMemoryKiB: 100, hostAvailableMemoryKiB: 94 }),
+    readHostMemory: () => ({ hostTotalMemoryKiB: 100 * 1024 * 1024, hostAvailableMemoryKiB: emergencyKiB + 84 }),
     readSlotMemoryPeakBytes: () => 16 * 1024, readCpuCapacity: () => 128 });
   t.after(() => replacement.close());
   await replacement.start();
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12,
-    'the successor charges the working set rather than the cache-inclusive peak');
+  await sampleHolderWorkingSet(root, t, 12);
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 60,
+    'the successor keeps the original grant and credits current usage');
   workingSetKiB = 8;
   await sampleHolderWorkingSet(root, t, 8);
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12, 'a late rebound is still covered');
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 60);
 
   // The same process requests another slot. Its existing pages belong
   // to the recovered holder alone, even at the READY recheck.
-  const next = await acquire(root, 80, t, { noWait: true, pid: process.pid });
+  const next = await acquire(root, 32, t, { noWait: true, pid: process.pid });
   const result = await next.admit(async () => {
     assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 92);
     workingSetKiB = 7;
-  }, 'refused');
-  assert.equal(result.admitted.reason, 'HSTACK_MEMORY_BUSY', 'the recovered holder can still return to its peak');
+  });
+  await result.release();
 });
 
 for (const status of [0, 1]) {
@@ -3638,12 +4355,12 @@ test('a retained legacy holder reports an exit without inventing its admission t
   assert.ok(!Object.hasOwn(record, 'executionId'));
 });
 
-test('working-set reads use anon, shmem and kernel and ignore the file cache and lifetime peak', linux, () => {
+test('working-set reads count only memory the kernel cannot simply give back', linux, () => {
   const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/happier-jobs-123-fixture.scope`;
   const files = new Map([
     ['/proc/123/cgroup', `0::${scope}\n`],
     ['/proc/self/cgroup', '0::/\n'],
-    [`/sys/fs/cgroup${scope}/memory.stat`, 'anon 1048576\nfile 104857600\nshmem 65536\nkernel 32768\n'],
+    [`/sys/fs/cgroup${scope}/memory.stat`, 'anon 1048576\nfile 104857600\nshmem 65536\nkernel 49152\nslab_reclaimable 16384\n'],
   ]);
   const read = file => {
     assert.ok(files.has(file), `unexpected read: ${file}`);
@@ -3671,7 +4388,8 @@ test('recent working sets replace a historical outlier and survive succession', 
   const key = JSON.stringify(['compilation', identity.component, identity.entry, identity.projects]);
   const legacyKey = JSON.stringify(['compilation', '.', 'node previous.mjs', ['.']]);
   const target = join(root, 'identity-kernel-peaks.json');
-  await writeFile(target, JSON.stringify({ [key]: [39 * gib, ...Array(18).fill(6 * gib)], [legacyKey]: 45 * gib }));
+  await writeFile(target, JSON.stringify({ successfulWorkingSets: ['compilation'],
+    [key]: [39 * gib, ...Array(18).fill(6 * gib)], [legacyKey]: 45 * gib }));
   assert.equal(broker.recordedIdentityFloorKiB({ ...identity, floorKiB: 38 * gib }), 39 * gib);
   const run = async peakKiB => {
     await runAdmittedTask({ root, ...identity, floorKiB: 38 * gib, machine: 'fixture', repoDir: root,
@@ -4212,7 +4930,7 @@ test('a missing slot settles its own request even when the following memory obse
   });
   let fail = false;
   const { root, broker } = await fixture(t, {
-    readHostMemory: () => ({ hostTotalMemoryKiB: 200, hostAvailableMemoryKiB: 111 }),
+    readHostMemory: () => ({ hostTotalMemoryKiB: 100 * 1024 * 1024, hostAvailableMemoryKiB: emergencyKiB + 91 }),
     readMemory: () => {
       if (fail) throw Object.assign(new Error('Memory read failed'), { code: 'EIO' });
       return { availableMemoryKiB: 100, totalMemoryKiB: 100 };
@@ -4480,16 +5198,14 @@ test('the head floor survives a stream of small jobs, holding spare memory with 
   await admittedSmall.release();
 });
 
-for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lends a timed window only when its memory fits`, linux, async t => {
+for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lends its window only to jobs that end before it starts`, linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0 });
   const identity = { resourceClass: 'focused-validation', component: '.', entry: 'node short.test.mjs',
     projects: ['.'], floorKiB: 10, autoHostMemoryFloorKiB: 0 };
-  if (resource === 'CPU') {
-    const durationKey = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
-    await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [durationKey]: [500] }));
-  }
+  const durationKey = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [durationKey]: [500] }));
   const timed = p99DurationMs => ({ durationClass: 'targeted-validation', p99DurationMs });
   const cpuBlocked = resource === 'CPU';
   await (await acquire(root, 40, t, { ...timed(100_000), cpuCost: 2 })).admit();
@@ -4501,16 +5217,12 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lend
   const reason = cpuBlocked ? 'HSTACK_CPU_BUSY' : 'HSTACK_MEMORY_BUSY';
   const long = await acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true });
   assert.equal((await long.next()).reason, reason, 'a job outliving the head window must wait');
-  const placement = cpuBlocked ? await requestAdmissionSample(root, { kind: 'sample', identity }) : undefined;
+  const placement = await requestAdmissionSample(root, { kind: 'sample', identity });
   const short = await acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true,
-    ...(cpuBlocked ? { ...identity, className: identity.resourceClass } : {}) });
-  if (cpuBlocked) {
-    const shortSlot = await short.admit();
-    assert.equal(shortSlot.reserved.backfill.headStartInMs, 1_000);
-    assert.equal(placement.expectedStartMs, 0, 'a named sample should recognize the same timed fit as the real grant');
-  } else {
-    assert.equal((await short.next()).reason, reason, 'duration cannot release pledged memory');
-  }
+    ...identity, className: identity.resourceClass });
+  const shortSlot = await short.admit();
+  assert.equal(shortSlot.reserved.backfill.headStartInMs, 1_000);
+  assert.equal(placement.expectedStartMs, 0, 'a named sample should recognize the same timed fit as the real grant');
 
   now += 1_000;
   const late = await acquire(root, 1, t, { ...timed(1), cpuCost: 1, noWait: true });
@@ -4548,8 +5260,8 @@ for (const [mode, title, timed = false] of [
   ['priority', 'a nominated capacity watch protects an achievable head of 7 GiB on queue-first refusal'],
   ['aged', 'a nominated capacity watch protects an achievable head of 7 GiB when its waiting age elapses'],
   ['ordinary', 'an ordinary package-dist head of 7 GiB starts before younger 1 GiB refills'],
-  ['priority', 'a nominated 7 GiB memory head keeps released capacity despite a projected short refill', true],
-  ['ordinary', 'an overdue 7 GiB memory head keeps released capacity despite a projected short refill', true],
+  ['priority', 'a nominated 7 GiB memory head keeps released capacity from a refill that would outlast its projected start', true],
+  ['ordinary', 'an overdue 7 GiB memory head keeps released capacity from a refill that would outlast its projected start', true],
 ]) {
   test(title, linux, async t => {
     const gib = 1024 * 1024;
@@ -4558,7 +5270,7 @@ for (const [mode, title, timed = false] of [
       readMemory: () => ({ availableMemoryKiB: headMemoryKiB, totalMemoryKiB: headMemoryKiB }),
       admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }) });
     const timing = p99DurationMs => timed ? { durationClass: 'validation', p99DurationMs } : {};
-    const acquireRefill = () => acquire(root, gib, t, { noWait: true, cpuCost: 1, ...timing(1_000) });
+    const acquireRefill = () => acquire(root, gib, t, { noWait: true, cpuCost: 1, ...timing(90_000) });
     const holders = [];
     for (let index = 0; index < 7; index += 1) {
       holders.push(await (await acquire(root, gib, t, { cpuCost: 1, ...timing(60_000) })).admit());
@@ -4680,7 +5392,8 @@ test('named watch retains an actual no-wait refusal behind a protected ordinary 
   const { capacityWatchId } = await watch.next();
   let earlyEdge = false;
   const edge = watch.next().then(value => { earlyEdge = true; return value; });
-  const attempt = () => acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true, capacityWatchId });
+  const attempt = () => acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true, capacityWatchId,
+    className: 'validation', resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'vitest' });
   const initial = await requestAdmissionSample(root);
   assert.equal(initial.availableMemoryKiB, 100);
   const refusal = await (await attempt()).next();
@@ -4700,7 +5413,7 @@ test('named watch retains an actual no-wait refusal behind a protected ordinary 
   await long.release();
 });
 
-test('windows2-linux: a known long holder cannot lend an overdue head’s memory pledge', linux, async t => {
+test('windows2-linux: an overdue head behind a known long holder lends memory only to jobs that end first', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 40 }) });
@@ -4723,8 +5436,7 @@ test('windows2-linux: a known long holder cannot lend an overdue head’s memory
   const outliving = await acquire(root, 2, t, { ...timed(3 * hours), noWait: true });
   assert.equal((await outliving.next()).reason, 'HSTACK_MEMORY_BUSY');
   for (const floorKiB of [2, 6, 10]) {
-    const backfill = await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true });
-    assert.equal((await backfill.next()).reason, 'HSTACK_MEMORY_BUSY');
+    await (await (await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true })).admit()).release();
   }
   now += 1_200_000;
   await holder.report({ kind: 'slot-completed', status: 0 });
@@ -4757,20 +5469,13 @@ for (const [resource, learnedMs] of [
   await sibling.report({ kind: 'slot-completed', status: 0 });
   await sibling.release();
   const after = await requestAdmissionSample(root);
-  if (cpuOnly) {
-    assert.equal(after.backfillCount, 1, 'only the 500 ms job can finish within the remaining second');
-    assert.equal(after.reservedMemoryKiB, 60 + (outlivesHead ? 20 : 10));
-    const short = await (outlivesHead ? explicit : retained).admit();
-    assert.equal(short.reserved.backfill.headStartInMs, 1_000);
-    await short.release();
-  } else {
-    assert.equal(after.backfillCount, 0, 'neither learned nor explicit estimates spend the protected slice');
-    assert.equal(after.waitingCount, 3);
-    assert.equal(after.reservedMemoryKiB, 60);
-  }
+  assert.equal(after.backfillCount, 1, 'only the 500 ms job can finish within the remaining second');
+  assert.equal(after.reservedMemoryKiB, 60 + (outlivesHead ? 20 : 10));
+  const short = await (outlivesHead ? explicit : retained).admit();
+  assert.equal(short.reserved.backfill.headStartInMs, 1_000);
+  await short.release();
   await holder.release();
   await (await head.admit()).release();
-  if (!cpuOnly) await (await (outlivesHead ? explicit : retained).admit()).release();
   await (await (outlivesHead ? retained : explicit).admit()).release();
 });
 
@@ -4814,6 +5519,58 @@ test('without projected run times the aged head pledge stays exclusive', linux, 
   await pledger.release();
   const short = await acquire(root, 20, t, { durationClass: 'targeted-validation', p99DurationMs: 1, noWait: true });
   assert.equal((await short.next()).reason, 'HSTACK_MEMORY_BUSY', 'unknown holder end times give no head projection to backfill against');
+});
+
+test('the legacy cutover flock applies only to its directory owner', linux, async t => {
+  const parent = await mkdtemp('/tmp/ha-cutover-');
+  const legacyRoot = join(parent, 'legacy');
+  const legacyLock = join(legacyRoot, 'lock');
+  const ownerRoot = join(parent, 'owner');
+  const foreignRoot = join(parent, 'foreign');
+  const lstatSync = fs.lstatSync;
+  const owner = createAdmissionBroker({ root: ownerRoot, legacyRoot });
+  const foreign = createAdmissionBroker({ root: foreignRoot, legacyRoot });
+  t.after(async () => {
+    await foreign.close();
+    await owner.close();
+    await rm(parent, { recursive: true, force: true });
+  });
+
+  await owner.start();
+  assert.equal(spawnSync('flock', ['-n', legacyLock, '/usr/bin/true']).status, 1);
+  await owner.close();
+
+  // Model the other account's private directory without needing root or
+  // touching the host's real cutover lock. Opening its fixture lock fails
+  // even when the suite runs as root.
+  await rm(legacyLock);
+  await mkdir(legacyLock);
+  const ownership = t.mock.method(fs, 'lstatSync', (path, options) => {
+    const info = lstatSync(path, options);
+    if (path === legacyRoot) info.uid++;
+    return info;
+  });
+  syncBuiltinESMExports();
+  try {
+    await foreign.start();
+  } finally {
+    ownership.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await requestAdmissionSample(foreignRoot)).activeCount, 0);
+});
+
+test('broker CLI reports the startup cause code and path', linux, async t => {
+  const root = await mkdtemp('/tmp/ha-startup-error-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const oldLockPath = join(root, 'old-admission.lock');
+  await mkdir(oldLockPath);
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./admission_broker.mjs', import.meta.url)),
+    '--serve', root, `--old-lock-path=${oldLockPath}`], { encoding: 'utf8' });
+  assert.equal(result.status, 76);
+  const prefix = 'HSTACK_ADMISSION_BROKER_UNAVAILABLE ';
+  assert.ok(result.stderr.startsWith(prefix), result.stderr);
+  assert.deepEqual(JSON.parse(result.stderr.slice(prefix.length)), { code: 'EISDIR', path: oldLockPath });
 });
 
 test('late old launchers cannot acquire their existing flock while the broker runs or after its restart', linux, async t => {
@@ -4999,11 +5756,19 @@ test('the projected start serializes waiters whose floors cannot run together (w
   const { root } = await fixture(t);
   const durationClass = 'targeted-validation';
   const held = await (await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 })).admit();
-  await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
-  await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
+  const first = await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
+  const second = await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
   // Capacity 100: each 80-unit job runs alone. The second waiter starts when the first
   // ends (2000); a new arrival starts after that, when the second releases (3000).
   assert.equal((await requestAdmissionSample(root)).expectedStartMs, 3_000);
+  const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(snapshot.queue.waiting.map(({ queuePosition, expectedStartMs, resourceClass }) =>
+    ({ queuePosition, expectedStartMs, resourceClass })), [
+    { queuePosition: 1, expectedStartMs: 1_000, resourceClass: 'validation' },
+    { queuePosition: 2, expectedStartMs: 2_000, resourceClass: 'validation' },
+  ]);
+  assert.equal((await first.next('queued')).expectedStartMs, 1_000);
+  assert.equal((await second.next('queued')).expectedStartMs, 2_000);
   await held.release();
 });
 
@@ -5040,7 +5805,7 @@ async function samplePlacement(root, identity, env) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-test('S1b does not forecast an immediate compiler grant below the combined host floor', { ...linux, timeout: 10_000 }, async t => {
+test('S1b does not forecast an immediate compiler grant below the live emergency level', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
     projects: ['.'], floorKiB: 17 * gib };
@@ -5048,8 +5813,8 @@ test('S1b does not forecast an immediate compiler grant below the combined host 
     readMemory: () => ({ availableMemoryKiB: availableGiB * gib, totalMemoryKiB: 80 * gib,
       hostAvailableMemoryKiB: availableGiB * gib, hostTotalMemoryKiB: 80 * gib }),
   });
-  const blocked = await host(30);
-  const fitting = await host(50);
+  const blocked = await host(29);
+  const fitting = await host(30);
   const probe = root => samplePlacement(root, identity, { HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: String(25 * gib) });
   const offer = root => acquire(root, identity.floorKiB, t, { ...identity, className: 'compilation',
     noWait: true, compilerBudget: { reserveKiB: 25 * gib } });
@@ -5058,27 +5823,27 @@ test('S1b does not forecast an immediate compiler grant below the combined host 
   const fittingAnswer = await probe(fitting.root);
   assert.equal(tightAnswer.identityFloorKiB, 20.5 * gib);
   assert.equal(tightAnswer.identityMemoryCapacityFits, true);
-  assert.equal(tightAnswer.hostAvailableMemoryKiB, 30 * gib);
-  assert.ok(tightAnswer.unreservedMemoryKiB >= tightAnswer.identityFloorKiB);
+  assert.equal(tightAnswer.hostAvailableMemoryKiB, 29 * gib);
+  assert.ok(tightAnswer.unreservedMemoryKiB < tightAnswer.identityFloorKiB);
   const refused = await (await offer(blocked.root)).next();
   assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
   const granted = await (await offer(fitting.root)).admit();
   assert.equal(granted.reserved.floorKiB, 20.5 * gib);
   await granted.release();
   assert.equal(fittingAnswer.expectedStartMs, 0);
-  assert.equal(tightAnswer.expectedStartMs, null, '30 GiB cannot grant 20.5 GiB plus 25 GiB reserve and no admitted slot can release it');
+  assert.equal(tightAnswer.expectedStartMs, null, '29 GiB cannot grant 20.5 GiB plus the emergency level and no admitted slot can release it');
   assert.equal(fittingAnswer.placementFit, 'ready');
   assert.equal(tightAnswer.placementFit, 'waiting');
 });
 
 
-test('S1b forecasts the release that makes a combined compiler floor fit', { ...linux, timeout: 10_000 }, async t => {
+test('S1b forecasts the release that makes a compiler reservation fit', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const holderPid = 23000;
   let residentKiB = 0;
-  let freeKiB = 50 * gib;
+  let freeKiB = 49 * gib;
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: freeKiB, totalMemoryKiB: 100 * gib,
       hostAvailableMemoryKiB: freeKiB, hostTotalMemoryKiB: 125 * gib }),
@@ -5086,21 +5851,21 @@ test('S1b forecasts the release that makes a combined compiler floor fit', { ...
     readCpuPressure: () => 0,
   });
   const held = await (await acquire(root, 20 * gib, t, { className: 'validation', durationClass: 'validation',
-    pid: holderPid, p99DurationMs: 2_000 })).admit();
+    pid: holderPid, p99DurationMs: 2_000 })).start();
   residentKiB = 20 * gib;
-  freeKiB = 30 * gib;
+  freeKiB = 29 * gib;
   now += 1_000;
   const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
     projects: ['.'], floorKiB: 17 * gib, compilerBudget: { reserveKiB: 25 * gib } };
   const probe = () => requestAdmissionSample(root, { kind: 'sample', identity });
   const waiting = await probe();
-  assert.equal(waiting.hostAvailableMemoryKiB, 30 * gib);
-  assert.equal(waiting.achievableHostAvailableMemoryKiB, 50 * gib);
+  assert.equal(waiting.hostAvailableMemoryKiB, 29 * gib);
+  assert.equal(waiting.achievableHostAvailableMemoryKiB, 49 * gib);
   assert.equal(waiting.expectedStartMs, 1_000);
   assert.equal(waiting.placementFit, 'waiting');
 
   residentKiB = 0;
-  freeKiB = 50 * gib;
+  freeKiB = 49 * gib;
   await held.release();
   const ready = await probe();
   assert.equal(ready.expectedStartMs, 0);
@@ -5111,7 +5876,7 @@ test('S1b refreshes a quiet worker before reporting a named start', { ...linux, 
   const gib = 1024 * 1024;
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  let freeKiB = 50 * gib;
+  let freeKiB = 49 * gib;
   const { root } = await fixture(t, { readCpuPressure: () => 0,
     readMemory: () => ({ availableMemoryKiB: freeKiB, totalMemoryKiB: 100 * gib,
       hostAvailableMemoryKiB: freeKiB, hostTotalMemoryKiB: 125 * gib }),
@@ -5121,10 +5886,10 @@ test('S1b refreshes a quiet worker before reporting a named start', { ...linux, 
   const probe = () => requestAdmissionSample(root, { kind: 'sample', identity });
   assert.equal((await probe()).expectedStartMs, 0);
   // A non-admitted process takes memory while the broker has no resource events.
-  freeKiB = 30 * gib;
+  freeKiB = 29 * gib;
   now += 1_000;
   const reduced = await probe();
-  assert.equal(reduced.hostAvailableMemoryKiB, 30 * gib);
+  assert.equal(reduced.hostAvailableMemoryKiB, 29 * gib);
   assert.equal(reduced.expectedStartMs, null);
   assert.equal(reduced.placementFit, 'waiting');
 });
@@ -5738,13 +6503,210 @@ test('discounts only disk blocks already written in the running job scratch', li
   await holder.release();
 });
 
+test('exact admission reserves a cold revision install before checkout, only once through preparation', linux, async t => {
+  const floor = 8_600_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  let availableBytes = floor + checkout;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: String(fs.statSync(request.repoDir).dev), availableBytes }),
+  });
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk, readRotationalDisk: () => false });
+  const scratch = join(root, 'scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const env = { HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root, TMPDIR: scratch,
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
+  const treesRoot = join(root, 'source-revision-trees');
+  const demand = revisionInstallDiskDemand(treesRoot, env);
+  const installIdentity = 'b'.repeat(64);
+  const tree = 'a'.repeat(40);
+  const request = { green: tree, command: ['node', '--test', 'test.mjs'], tests: [], component: '.',
+    resourceClass: 'focused-validation', revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } };
+  const exactAdmission = await projectExactAdmission({ repoDir: root, phase: 'GREEN', request });
+  const options = { root, className: request.resourceClass, floorKiB: 10, machine: 'fixture', repoDir: root,
+    env, cacheBaseDir: root, noWait: true, exactAdmission };
+  const source = join(scratch, 'GREEN');
+  const install = (env, overrides) => runAdmittedTask({ root, repoDir: source, machine: 'fixture', env,
+    className: 'dependency-install', floorKiB: 10, ...demand, ...overrides }, () => 'installed');
+  const shortage = { code: 'HSTACK_DISK_UNAVAILABLE' };
+  const beforeCheckout = () => assert.rejects(runAdmittedTask(options, () => assert.fail('checkout started')), shortage);
+  await beforeCheckout();
+  // An older controller can retain an offer across a native client upgrade.
+  const { revisionInstall, ...parked } = exactAdmission;
+  await assert.rejects(runAdmittedTask({ ...options, exactAdmission: parked },
+    () => assert.fail('unprojected checkout started')), shortage);
+  const dir = revisionInstallDir(treesRoot, installIdentity);
+  await mkdir(join(dir, 'node_modules'), { recursive: true });
+  const marker = join(dir, '.happier-revision-tree.json');
+  await writeFile(marker, JSON.stringify({ installIdentity, binPaths: ['node_modules/.bin/missing'] }));
+  await beforeCheckout();
+  availableBytes += demand.requiredAdditionalBytes;
+  await runAdmittedTask(options, async granted => {
+    await mkdir(source);
+    await assert.rejects(install(granted, { scratchRoot: join(root, 'other') }), shortage);
+    assert.equal(await install(granted), 'installed');
+    await setCommitAdmissionDiskIdle(granted, true);
+    assert.equal(await install(granted, { scratchRoot: join(root, 'other') }), 'installed',
+      'the install window must be free after preparation');
+  });
+  availableBytes = floor + checkout;
+  await writeFile(marker, JSON.stringify({ installIdentity, binPaths: [] }));
+  await assert.rejects(runAdmittedTask({ ...options, exactAdmission: { ...exactAdmission,
+    revisionInstall: { ...exactAdmission.revisionInstall, nodeAbi: 'other' } } }, () => assert.fail('wrong ABI reused')), shortage);
+  await runAdmittedTask(options, async granted => {
+    // A warm estimate does not authorize an install if the pin subsequently misses.
+    await assert.rejects(install(granted), shortage);
+  });
+});
+
+test('a focused primary refuses an unpublished install before checkout and again if it disappears at READY', linux, async t => {
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk, readRotationalDisk: () => true,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, cpuCores: 32, readHostLoad: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
+  const scratch = join(root, 'scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const env = { HOME: root, HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root, TMPDIR: scratch,
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch };
+  const identity = 'b'.repeat(64);
+  const tree = 'a'.repeat(40);
+  const input = { green: tree, command: ['node', '--test', 'test.mjs'], tests: [], component: 'apps/ui',
+    resourceClass: 'focused-validation-ui', focusedWorktree: true,
+    revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: identity } } };
+  const admission = await projectExactAdmission({ repoDir: root, phase: 'GREEN', request: input });
+  const options = { root, className: input.resourceClass, floorKiB: 10, machine: 'fixture', repoDir: root,
+    env, cacheBaseDir: root, noWait: true, exactAdmission: { ...admission, requiredFocusedSourceRepo: 'store' } };
+  const code = 'HSTACK_REVISION_INSTALL_UNAVAILABLE';
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./admission_client.mjs', import.meta.url)),
+    '--run', `--root=${root}`, `--class=${input.resourceClass}`, '--floor-kib=10', '--machine=fixture',
+    `--repo=${root}`, '--no-wait', '--failure-id=primary', `--exact-admission=${JSON.stringify(options.exactAdmission)}`,
+    '--', process.execPath, '-e', 'process.exit(42)'], {
+    env: { ...buildNativeAdmissionFixtureEnv(), ...env }, stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal,
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  assert.deepEqual(await once(child, 'close'), [75, null], stderr);
+  assert.ok(stderr.includes('HSTACK_ADMISSION_PRE_GRANT:primary:' + code), stderr);
+  assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+  assert.equal(await runAdmittedTask({ ...options, exactAdmission: admission }, () => 'fallback'), 'fallback');
+  for await (const sample of watchAdmissionSamples(root, { signal: t.signal })) {
+    if (!sample.activeCount) break;
+  }
+  const treesRoot = join(root, 'source-revision-trees');
+  const dir = revisionInstallDir(treesRoot, identity);
+  await mkdir(join(dir, 'node_modules'), { recursive: true });
+  const marker = join(dir, '.happier-revision-tree.json');
+  await writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const offer = await acquire(root, 10, t, { noWait: true, focusedWorktree: true, diskScratch: scratch,
+    resourceClass: input.resourceClass,
+    revisionInstall: { ...revisionInstallDiskDemand(treesRoot, env), identity, requirePublished: true } });
+  const lost = await offer.admit(() => rm(marker), 'refused');
+  assert.equal(lost.admitted.reason, code);
+  await writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const waiting = { ...options, capacityWatchId, arrivedAt: Date.now() - 1500,
+    exactAdmission: { ...options.exactAdmission, capacityOfferId: 'original' } };
+  await assert.rejects(runAdmittedTask(waiting, () => assert.fail('cold checkout started')),
+    { code: 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE', preGrant: true, capacityReason: 'checkout' });
+  const idle = await seedFocusedCheckout(root, join(root, 'seed'), join(root, 'store'), root);
+  const wake = await watch.next();
+  assert.equal(wake.capacityReason, 'checkout');
+  assert.equal(wake.capacityWatchId, capacityWatchId);
+  const inode = (await lstat(idle)).ino;
+  await runAdmittedTask(waiting, async grant => {
+    assert.equal(grant.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED, identity);
+    assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
+    const next = await (await acquire(root, 10, t, { noWait: true })).next();
+    assert.match(next.cause, /rotational disk already has an active writer/u);
+  });
+});
+
+test('exact installation checks store capacity separately and counts a shared staging device once', linux, async () => {
+  const floor = 8_600_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  const demand = revisionInstallDiskDemand('/fixture/staging', {});
+  const install = demand.requiredAdditionalBytes;
+  const options = { repoDir: '/fixture/checkout', diskScratch: '/fixture/checkout', minimumFreeBytes: floor,
+    commandClass: 'validation', revisionInstall: demand,
+    observeFilesystem: path => path === '/fixture/checkout'
+      ? { device: 'checkout', availableBytes: floor + checkout + install }
+      : { device: 'store', availableBytes: floor + install } };
+  assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
+  const refused = await inspectWorkerDiskBudget({ ...options, reservations: new Map([['store', 1]]) });
+  assert.deepEqual(refused.reservedCapacity, { device: 'store', requiredBytes: floor + install, availableBytes: floor + install - 1 });
+});
+
+test('paired exact disk wait fits after a sibling publishes the requested installation', linux, async t => {
+  const floor = 8_600_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  let declined;
+  const disk = request => {
+    declined = request;
+    return inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root', availableBytes: floor + checkout }) });
+  };
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk });
+  const tree = 'd'.repeat(40);
+  const installIdentity = 'e'.repeat(64);
+  const workerRequest = join(root, 'request.json');
+  await writeFile(workerRequest, JSON.stringify({ revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } }));
+  const env = { HAPPIER_STACK_STORAGE_DIR: root, TMPDIR: root, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+    HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
+  const entry = fileURLToPath(new URL('../../../../../scripts/testing/runExactTree.mjs', import.meta.url));
+  const offer = () => runAdmissionCommand({ root, repoDir: root, cacheBaseDir: root, machine: 'fixture', env,
+    noWait: true, className: 'focused-validation', floorKiB: 10, command: process.execPath,
+    args: [entry, '--admitted', 'GREEN', tree], treeIds: [tree] });
+  assert.equal(await offer(), 75);
+  const dir = revisionInstallDir(join(root, 'source-revision-trees'), installIdentity);
+  await mkdir(join(dir, 'node_modules'), { recursive: true });
+  await writeFile(join(dir, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
+  assert.equal((await disk(declined)).admitted, true, 'the waiting offer must not require a second cold installation');
+  await writeFile(workerRequest, '{}');
+  assert.equal(await offer(), 75, 'older paired launches have no proof of a reusable installation');
+});
+
+test('an inherited cold install uses measured checkout blocks before refusing the write window', linux, async t => {
+  const floor = 1_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  const install = 512 * 1024;
+  let availableBytes = floor + checkout + install;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: String(fs.statSync(request.repoDir).dev), availableBytes }),
+  });
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk });
+  const scratch = join(root, 'checkout');
+  await mkdir(scratch, { mode: 0o700 });
+  const parent = await (await acquire(root, 10, t, { resourceClass: 'focused-validation-ui',
+    minimumFreeBytes: floor, diskScratch: scratch })).admit();
+  const allocated = join(scratch, 'tree');
+  await writeFile(allocated, Buffer.alloc(128 * 1024));
+  availableBytes -= fs.statSync(allocated).blocks * 512;
+  const child = () => acquire(root, 10, t, { className: 'dependency-install', inheritedDiskSlot: process.pid,
+    minimumFreeBytes: floor, requiredAdditionalBytes: install });
+  const nested = await (await child()).admit();
+  assert.equal(nested.reserved.diskParentSlot, process.pid);
+  assert.equal(nested.reserved.floorKiB, 0);
+  assert.equal(nested.reserved.diskReservations[0].bytes, install);
+  await nested.release();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+  // The unwritten part of the checkout remains reserved, even after the scan.
+  availableBytes -= install;
+  const refused = await (await child()).next();
+  assert.equal(refused.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal(refused.cause, 'worker disk headroom reserved by live grants');
+  await parent.release();
+});
+
 test('a running disk scan leaves broker status responsive and wakes its disk waiter', { ...linux, timeout: 5000 }, async t => {
   const bytes = 128 * 1024;
+  const childObserved = Promise.withResolvers();
   const diskBudget = ({ reservations = new Map(), repoDir, className }) => {
     if (className === 'compilation') return { admitted: true, requiredAdditionalBytes: 0, filesystems: [] };
     const device = String(fs.statSync(repoDir).dev);
     const admitted = (reservations.get(device) ?? 0) < bytes / 2;
+    if (className === 'dependency-install') childObserved.resolve();
     return { admitted, waitingForReservations: !admitted, requiredAdditionalBytes: bytes,
+      ...(!admitted ? { reservedCapacity: { device, requiredBytes: bytes, availableBytes: 0 } } : {}),
       filesystems: [{ device, path: repoDir }] };
   };
   const { root } = await fixture(t, { admitDisk: () => ({ admitted: true }), checkDisk: diskBudget, readCpuPressure: () => 0 });
@@ -5772,8 +6734,12 @@ test('a running disk scan leaves broker status responsive and wakes its disk wai
     const sample = await requestAdmissionSample(root);
     const unrelated = await acquire(root, 10, t, { className: 'compilation', noWait: true });
     const running = await unrelated.admit();
+    const child = await acquire(root, 10, t, { className: 'dependency-install', inheritedDiskSlot: process.pid,
+      requiredAdditionalBytes: bytes });
+    await childObserved.promise;
     await running.release();
-    return sample;
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+    return { sample, child };
   };
   const observations = observe();
   try {
@@ -5787,7 +6753,9 @@ test('a running disk scan leaves broker status responsive and wakes its disk wai
       await writeFile(release, '');
     }
     await observations;
-    assert.equal(observed?.waitingCount, 1, 'status and new admission must answer while du is still held');
+    assert.equal(observed?.sample.waitingCount, 1, 'status and new admission must answer while du is still held');
+    assert.equal((await observed.child.next()).reason, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED',
+      'an orphaned install cannot take the newly measured capacity after its parent exits');
     await (await waiting.admit()).release();
   } finally {
     waiting.socket.destroy();
@@ -5874,7 +6842,8 @@ test('capacity subscribers receive only wake frames while legacy subscribers rec
   t.after(() => capacityWatch.socket.destroy());
   const baseline = await capacityWatch.next();
   assert.deepEqual(baseline, { kind: 'sample', capacityChanged: false,
-    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0, capacityHeadSupported: true });
+    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0, capacityHeadSupported: true,
+    nextServiceClass: 'focused' });
   assert.equal(typeof baseline.capacityWatchId, 'string');
   const legacyWatch = await request(root, { kind: 'watch' });
   t.after(() => legacyWatch.socket.destroy());
@@ -5946,6 +6915,458 @@ for (const stage of ['rejoining', 'offered', 'ready']) {
   });
 }
 
+const inspectIoTestDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+  observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 120_000_000_000, availableBytes: 90_000_000_000 }),
+});
+
+test('a live QA browser leaves the rotational writer for a checkout while explicit writes still wait', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readMemory: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }),
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const browser = { resourceClass: 'qa-browser', cpuCost: 3, floorKiB: HEAVYWEIGHT_COMMAND_RESOURCES['qa-browser'].memoryKiB, noWait: true };
+  const session = await (await acquire(root, 10, t, browser)).admit();
+  const checkout = await (await acquire(root, 10, t, { noWait: true })).admit();
+  const second = await (await acquire(root, 10, t, browser)).admit();
+  const legacy = await acquire(root, 10, t, { ...browser, className: 'qa-browser', resourceClass: undefined });
+  assert.equal((await legacy.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  const writing = await acquire(root, 10, t, { ...browser, requiredAdditionalBytes: 1024 });
+  assert.equal((await writing.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  await second.release();
+  await checkout.release();
+  await session.release();
+});
+
+test('a nominated worktree keeps the next rotational writer through reacquire before an aged install', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const writer = await (await acquire(root, 10, t)).admit();
+  const now = Date.now();
+  const install = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1, arrivedAt: now - headReservationDelayMs - 1 });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const focused = () => acquire(root, 10, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1,
+    arrivedAt: now, focusedWorktree: true, noWait: true, capacityWatchId, capacityHeadId: 'focus', capacityOfferId: 'offer' });
+  const refusal = await (await focused()).next();
+  assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+  const older = install.admit();
+  const first = Promise.race([watch.next(), older]);
+  await writer.release();
+  assert.deepEqual((await first).capacityOfferIds, ['offer']);
+  const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(sample.activeCount, 0);
+  assert.equal(sample.queue.waiting.find(row => row.waitCheck === 'awaiting-reacquire')?.arrivedAt, now);
+  const slot = await (await focused()).admit();
+  const later = await acquire(root, 10, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1, focusedWorktree: true });
+  const younger = later.admit();
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+  await slot.release();
+  assert.equal(await Promise.race([older.then(() => 'install'), younger.then(() => 'focus')]), 'install');
+  await (await older).release();
+  await (await younger).release();
+});
+
+test('a protected install holds only its writer and reports the disk wait to focused checkouts', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const writer = await (await acquire(root, 10, t)).admit();
+  const head = await acquire(root, 10, t, { className: 'dependency-install', arrivedAt: Date.now() - headReservationDelayMs - 1 });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
+  const compute = await (await acquire(root, 10, t, { className: 'compilation', cpuCost: 1, noWait: true })).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const checkout = await acquire(root, 10, t, { resourceClass: 'focused-validation', cpuCost: 1, noWait: true,
+    capacityWatchId, capacityHeadId: 'legacy' });
+  const refusal = await checkout.next();
+  assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.match(refusal.cause, /rotational disk/);
+  assert.equal(refusal.capacityWatchArmed, true);
+  assert.equal(refusal.capacityHeadHeld, undefined);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  await writer.release();
+  await (await head.admit()).release();
+  await compute.release();
+});
+
+test('full I/O pressure gates checkout, materialization and install while compute can start', linux, async t => {
+  let pressure = 52.11;
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => pressure, readRotationalDisk: () => false });
+  for (const className of ['validation', 'source-replica', 'dependency-install']) {
+    const write = await acquire(root, 10, t, { className, noWait: true });
+    const refusal = await write.next();
+    assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+    assert.match(refusal.cause, /full I\/O pressure/u);
+  }
+  const compute = await (await acquire(root, 10, t, { className: 'compilation' })).admit();
+  await compute.release();
+  pressure = 49.41;
+  await (await acquire(root, 10, t)).admit();
+});
+
+test('a ready exact head retains its tie break when two phases arrived in the same millisecond', linux, async t => {
+  const { root } = await fixture(t, { readCpuPressure: () => 0 });
+  const holder = await (await acquire(root, 70, t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+  const offer = capacityHeadId => acquire(root, 60, t, { noWait: true, capacityWatchId, capacityHeadId, arrivedAt });
+  for (const id of ['cli', 'ui']) assert.equal((await (await offer(id)).next()).capacityHeadHeld, true);
+  await holder.release();
+  assert.equal((await watch.next()).capacityChanged, true);
+  await (await (await offer('cli')).admit()).release();
+  assert.equal((await watch.next()).capacityChanged, true);
+  await (await (await offer('ui')).admit()).release();
+});
+
+for (const size of [12, 256]) test(`host emergency scales with MemTotal on a ${size} GiB host through READY`, linux, async t => {
+  const total = size * 1024 * 1024;
+  const available = total - 1024 * 1024;
+  const room = available - (size === 12 ? Math.ceil(total * 0.15) : emergencyKiB);
+  const host = { hostAvailableMemoryKiB: available, hostTotalMemoryKiB: total };
+  const { root } = await fixture(t, { readHostMemory: () => host, readCpuPressure: () => 0,
+    readMemory: () => ({ ...host, availableMemoryKiB: available, totalMemoryKiB: total }) });
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, room);
+  assert.equal((await (await acquire(root, room + 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
+  await (await (await acquire(root, room, t, { noWait: true })).admit()).release();
+});
+
+for (const rotational of [false, true]) test(
+  `a protected exact head leaves room for a warm checkout when its cold install no longer fits (rotational=${rotational})`,
+  { ...linux, timeout: 5000 }, async t => {
+    const clock = captureRecoveryClock(t);
+    const minimumFreeBytes = 8_600_000_000;
+    const warm = minimumFreeBytes + workerDiskAdditionalBytes('validation');
+    let availableBytes = warm;
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'worker', availableBytes }) });
+    const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk, readCpuPressure: () => 0,
+      readIoFullPressure: () => 0, readRotationalDisk: () => rotational });
+    const revisionInstall = revisionInstallDiskDemand(root, { HAPPIER_STACK_PM_CACHE_BASE_DIR: root });
+    availableBytes += revisionInstall.requiredAdditionalBytes;
+    const holder = await (await acquire(root, 70, t, { className: 'compilation' })).admit();
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+    const offer = id => acquire(root, 60, t, { resourceClass: 'focused-validation', noWait: true, minimumFreeBytes,
+      arrivedAt: id === 'cold' ? arrivedAt : arrivedAt + 1, queueFirst: true, diskScratch: root,
+      capacityWatchId, capacityHeadId: id, capacityOfferId: id, ...(id === 'cold' ? { revisionInstall } : {}) });
+    for (const id of ['cold', 'warm']) {
+      const refusal = await (await offer(id)).next();
+      assert.equal(refusal.reason, 'HSTACK_MEMORY_BUSY');
+      assert.equal(refusal.capacityHeadHeld, true);
+    }
+
+    availableBytes = warm;
+    await holder.release();
+    await clock.tick();
+    const waiting = async () => (await requestAdmissionSample(root, { kind: 'sample', includeQueue: true })).queue.waiting;
+    assert.deepEqual((await watch.next()).capacityOfferIds, ['warm']);
+    assert.equal((await waiting()).find(row => row.arrivedAt === arrivedAt)?.waitCheck, 'disk');
+    const checkout = await (await offer('warm')).admit();
+    availableBytes += revisionInstall.requiredAdditionalBytes;
+    await clock.tick();
+    const [contended] = await waiting();
+    assert.equal(contended.waitCheck, 'disk');
+    assert.equal(contended.diskGate, rotational ? 'rotational-writer' : undefined);
+    await checkout.release();
+    assert.deepEqual((await watch.next()).capacityOfferIds, ['cold']);
+    assert.deepEqual((await waiting()).map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'awaiting-reacquire']]);
+    await (await (await offer('cold')).admit()).release();
+  });
+
+test('a protected capacity head stays on its watch when memory gives way to disk pressure',
+  { ...linux, timeout: 5000 }, async t => {
+    const clock = captureRecoveryClock(t);
+    let pressure = 0;
+    const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+      readCpuPressure: () => 0, readIoFullPressure: () => pressure });
+    const holder = await (await acquire(root, 70, t, { className: 'compilation' })).admit();
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+    const offer = () => acquire(root, 50, t, { resourceClass: 'focused-validation', noWait: true,
+      queueFirst: true, capacityWatchId, capacityHeadId: 'original', arrivedAt });
+    const refused = await (await offer()).next();
+    assert.equal(refused.reason, 'HSTACK_MEMORY_BUSY');
+    assert.equal(refused.capacityHeadHeld, true);
+
+    pressure = 55;
+    await holder.release();
+    await clock.tick();
+    const held = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.equal(held.queue.waiting[0].arrivedAt, arrivedAt);
+    assert.equal(held.queue.waiting[0].diskGate, 'io-pressure');
+
+    pressure = 0;
+    await clock.tick();
+    const wake = await watch.next('capacity-wait');
+    assert.equal(wake.kind, 'sample', 'the capacity socket receives only capacity frames');
+    assert.equal(wake.capacityWatchId, capacityWatchId);
+    assert.equal(wake.capacityChanged, true);
+    const grant = await (await offer()).admit();
+    await grant.release();
+  });
+
+for (const rotational of [true, false]) {
+  test(`disk writer admission on a ${rotational ? 'rotational' : 'nonrotational'} host`, linux, async t => {
+    const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+      readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => rotational });
+    const checkout = await (await acquire(root, 10, t)).admit();
+    const install = () => acquire(root, 10, t, { className: 'dependency-install', commandClass: 'native-source-test',
+      noWait: true });
+    if (rotational) {
+      const refusal = await (await install()).next();
+      assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+      assert.match(refusal.cause, /rotational disk/u);
+    } else await (await install()).admit();
+    await checkout.release();
+    await (await install()).admit();
+    if (rotational) {
+      const secondCheckout = await acquire(root, 10, t, { noWait: true });
+      assert.match((await secondCheckout.next()).cause, /rotational disk/u);
+    }
+  });
+}
+
+test('a Home blocked on source publication leaves the rotational writer for an App and keeps its arrival', linux, async t => {
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const locks = [{ path: join(root, 'stack-state', 'source-bundles', 'build-producer.lock'), kind: 'workspace' }];
+  const producer = await tryWorkspaceBuildResources({ locks, env: {} });
+  assert.equal(producer.acquired, true);
+  t.after(() => producer.release());
+  const seat = { className: 'runtime-build', repoDir: join(root, 'app-seats'), requiredAdditionalBytes: 7_757_864_960 };
+  await mkdir(seat.repoDir);
+  const server = { ...seat, appSeatUnit: 'app-seat-home-server.service' };
+  const probe = await (await acquire(root, 10, t, { ...server, noWait: true })).next();
+  assert.deepEqual([probe.kind, probe.reason], ['refused', 'HSTACK_WORKSPACE_RESOURCE_BUSY']);
+  const arrivedAt = Date.now() - headReservationDelayMs - 1000;
+  const home = await acquire(root, 10, t, { ...server, arrivedAt });
+  const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.deepEqual(sample.queue.waiting.map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'publication-blocked']]);
+  const wait = await home.next('queued');
+  assert.deepEqual([wait.kind, wait.queuePosition, wait.countAhead, wait.waitCheck],
+    ['queued', 1, 0, 'publication-blocked']);
+  assert.deepEqual(wait.publicationHolders.map(holder => holder.pid), [process.pid]);
+  const metro = await (await acquire(root, 10, t, { ...seat, appSeatUnit: 'app-seat-app-metro.service', noWait: true })).admit();
+  await producer.release();
+  await metro.release();
+  const granted = await home.admit();
+  assert.equal(granted.reserved.diskReservations[0].bytes, seat.requiredAdditionalBytes);
+  assert.match((await (await acquire(root, 10, t, { noWait: true })).next()).cause, /rotational disk/u);
+  const source = await tryWorkspaceBuildResources({ locks, env: {} });
+  assert.equal(source.acquired, true, 'the detached source producer must be free to take its own lock');
+  await source.release();
+  await granted.release();
+});
+
+async function seedFocusedCheckout(root, scratch, repo, admissionRoot) {
+  const source = focusedSourceDirectory(scratch);
+  const scope = 'happier-jobs-1-2.scope';
+  await mkdir(scratch, { mode: 0o700 });
+  await mkdir(repo);
+  await mkdir(join(source, '.git/objects/info'), { recursive: true, mode: 0o700 });
+  await writeFile(join(source, '.git/objects/info/alternates'), join(repo, 'objects'));
+  await writeFile(focusedSourceIndexFile(scratch), '');
+  await writeFile(focusedSourceScopeFile(scratch), scope);
+  assert.equal(publishFocusedWorktree(scratch, scope, admissionRoot), true);
+  await rm(focusedSourceScopeFile(scratch));
+  return focusedIdleDirectories(root)[0];
+}
+
+test('only a warm source CLI READY claims the checkout beside a rotational writer and keeps its bytes', linux, async t => {
+  let pressure = 0;
+  const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => pressure, readRotationalDisk: () => true };
+  const { root, broker, memoryReaders } = await fixture(t, { ...diskReaders, cpuCores: 3 });
+  const scratch = join(root, 'scratch');
+  const repo = join(root, 'repo.git');
+  const idle = await seedFocusedCheckout(root, scratch, repo);
+  const identity = 'b'.repeat(64);
+  const install = revisionInstallDir(root, identity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  const marker = join(install, '.happier-revision-tree.json');
+  const publish = () => writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const inode = (await lstat(idle)).ino;
+  const writer = await (await acquire(root, 10, t)).admit();
+  const fields = { resourceClass: 'focused-validation-cli', component: 'apps/cli', focusedWorktree: true,
+    focusedSourceRepo: repo, revisionInstall: { ...revisionInstallDiskDemand(root, {}), identity },
+    diskScratch: scratch, noWait: true };
+  const offer = (extra, floor = 10) => acquire(root, floor, t, { ...fields, ...extra });
+  const blocked = async (extra, reason = 'HSTACK_DISK_UNAVAILABLE', floor) => {
+    const response = await (await offer(extra, floor)).next();
+    assert.equal(response.reason, reason, JSON.stringify(response));
+  };
+  await blocked();
+  await publish();
+  await blocked({ focusedSourceRepo: undefined });
+  await blocked({ revisionInstall: undefined });
+  await blocked({ component: 'apps/ui', resourceClass: 'focused-validation-ui' });
+  pressure = 60;
+  await blocked();
+  pressure = 0;
+  await blocked({}, 'HSTACK_MEMORY_BUSY', 95);
+  const compute = await (await acquire(root, 10, t, { cacheBaseDir: undefined })).admit();
+  const secondCompute = await (await acquire(root, 10, t, { cacheBaseDir: undefined })).admit();
+  await blocked({}, 'HSTACK_CPU_BUSY');
+  await compute.release();
+  await secondCompute.release();
+  await blocked({ minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') });
+  const missed = await (await offer()).admit(() => rm(marker), 'refused');
+  assert.equal(missed.admitted.reason, 'HSTACK_DISK_UNAVAILABLE');
+  await missed.release();
+  await publish();
+  const aged = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1,
+    arrivedAt: Date.now() - headReservationDelayMs - 1 });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
+  let nextWriter;
+  const holder = await (await offer()).admit(async () => {
+    await writer.release();
+    assert.equal((await requestAdmissionSample(root)).activeCount, 2, 'the provisional reader leaves the writer turn free');
+    nextWriter = await aged.admit();
+    assert.equal((await lstat(idle)).ino, inode);
+  });
+  assert.equal(holder.admitted.focusedSourceClaimed, true);
+  assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
+  const other = join(root, 'other');
+  await mkdir(other, { mode: 0o700 });
+  // The writer can finish while this provisional client binds its socket.
+  // That cannot turn a warm offer into a cold grant ahead of a queued writer.
+  const lost = await (await offer({ diskScratch: other })).admit(async () => {
+    await nextWriter.release();
+    assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  }, 'refused');
+  assert.equal(lost.admitted.waitingFor, 'disk');
+  await lost.release();
+  assert.equal(fs.existsSync(focusedSourceDirectory(other)), false);
+  await broker.close();
+  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
+  t.after(() => successor.close());
+  await successor.start();
+  await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations,
+    request: { repoDir: root, cacheBaseDir: root, className: 'validation', ...fields } });
+  const tight = await (await acquire(root, 10, t, { noWait: true,
+    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next();
+  assert.equal(tight.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.doesNotMatch(tight.cause, /rotational disk/u);
+  await (await acquire(root, 10, t, { noWait: true })).admit();
+});
+
+test('a source CLI client uses its own warm checkout without taking an aged writer’s next turn', linux, async t => {
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const scratch = join(root, 'claim');
+  const repo = join(root, 'store');
+  const idle = await seedFocusedCheckout(root, scratch, repo);
+  const identity = 'c'.repeat(64);
+  const install = revisionInstallDir(join(root, 'source-revision-trees'), identity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const inode = (await lstat(idle)).ino;
+  const writer = await (await acquire(root, 10, t, { focusedWorktree: true, resourceClass: 'focused-validation-ui' })).admit();
+  const aged = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1,
+    arrivedAt: Date.now() - headReservationDelayMs - 1 });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
+  const env = { HOME: root, HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root,
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
+  const options = { root, className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', floorKiB: 10,
+    machine: 'fixture', repoDir: root, env, cacheBaseDir: root, noWait: true, focusedWorktree: true };
+  const revisionInstall = { nodeAbi: process.versions.modules, [process.arch]: identity };
+  const run = facts => runAdmittedTask({ ...options, exactAdmission: { revisionInstall, ...facts } }, async granted => {
+    assert.equal(granted.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED, identity);
+    assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
+    await assert.rejects(setCommitAdmissionDiskIdle(granted, false), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  });
+  await assert.rejects(run({}), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  await assert.rejects(run({ focusedSourceRepo: 'store', revisionInstall: { ...revisionInstall, nodeAbi: 'old' } }),
+    { code: 'HSTACK_DISK_UNAVAILABLE' });
+  await run({ focusedSourceRepo: 'store', requiredFocusedSourceRepo: 'store' });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
+  await writer.release();
+  await (await aged.admit()).release();
+});
+
+test('an exact validation yields its rotational write turn while retaining checkout space and compute', linux, async t => {
+  const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true };
+  const { root, broker, memoryReaders } = await fixture(t, diskReaders);
+  const scratch = join(root, 'exact-scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const resourceClass = 'focused-validation';
+  const holder = await (await acquire(root, 10, t, { resourceClass, diskScratch: scratch })).admit();
+  const before = await (await acquire(root, 10, t, { noWait: true })).next();
+  assert.match(before.cause, /rotational disk/u);
+
+  assert.equal(holder.reserved.diskPhase, true);
+  const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
+  assert.equal((await phase.next()).kind, 'admitted');
+
+  const spaceLimited = await (await acquire(root, 10, t, { noWait: true,
+    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next();
+  assert.equal(spaceLimited.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.doesNotMatch(spaceLimited.cause, /rotational disk/u);
+  const next = await (await acquire(root, 10, t, { noWait: true })).admit();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  await next.release();
+
+  await broker.close();
+  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
+  t.after(() => successor.close());
+  await successor.start();
+  await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations,
+    request: { repoDir: root, cacheBaseDir: root, className: 'validation', resourceClass, diskScratch: scratch } });
+  const afterRestart = await (await acquire(root, 10, t, { noWait: true })).admit();
+  await afterRestart.release();
+  await holder.release();
+});
+
+test('an idle disk below build demand can run fitting validation and gives the recovered turn back to the build',
+  { ...linux, timeout: 5000 }, async t => {
+    const minimumFreeBytes = 20_000_000_000;
+    const validationBytes = workerDiskAdditionalBytes('validation');
+    const buildBytes = 8_000_000_000;
+    let availableBytes = minimumFreeBytes + 2 * validationBytes;
+    const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'shared-device', totalBytes: 40_000_000_000, availableBytes }),
+    });
+    const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk,
+      readRotationalDisk: () => true, readCpuPressure: () => 0 });
+    const scratch = join(root, 'retained-checkout');
+    await mkdir(scratch, { mode: 0o700 });
+    const arrivedAt = Date.now() - headReservationDelayMs - 1000;
+    const build = await acquire(root, 10, t, { className: 'runtime-build', minimumFreeBytes,
+      requiredAdditionalBytes: buildBytes, arrivedAt });
+    const sample = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.equal((await sample()).headWait.check, 'disk');
+    const holder = await (await acquire(root, 10, t, { resourceClass: 'focused-validation', diskScratch: scratch, noWait: true })).admit();
+    const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
+    assert.equal((await phase.next()).kind, 'admitted');
+    const tooLarge = await acquire(root, 10, t, { minimumFreeBytes, requiredAdditionalBytes: validationBytes + 1,
+      noWait: true });
+    assert.equal((await tooLarge.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+    const smaller = await acquire(root, 10, t, { minimumFreeBytes, noWait: true });
+    const validation = await smaller.admit();
+    assert.deepEqual((await sample()).queue.waiting.map(row => row.arrivedAt), [arrivedAt]);
+    const later = await acquire(root, 10, t, { minimumFreeBytes });
+    availableBytes = minimumFreeBytes + buildBytes;
+    await validation.release();
+    // The build now fits alone. Only the retained checkout prevents its
+    // admission, so it gets the first turn when the checkout is released.
+    assert.equal((await sample()).waitingCount, 2);
+    await holder.release();
+    const first = await build.admit();
+    assert.equal((await sample()).waitingCount, 1);
+    await first.release();
+    await (await later.admit()).release();
+  });
+
 test('an overdue physical disk waiter lets an independent write device start', { ...linux, timeout: 5000 }, async t => {
   const clock = captureRecoveryClock(t);
   const minimumFreeBytes = 20_000_000_000;
@@ -5992,6 +7413,29 @@ test('an overdue physical disk waiter lets an independent write device start', {
   await first.release();
   await (await laterOnShared.admit()).release();
   await secondDeviceGrant.release();
+});
+
+test('a queued writer observes a raised host disk floor without losing its arrival', linux, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableBytes = 8_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'nl2', totalBytes: 40_000_000_000, availableBytes }) });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk, readCpuPressure: () => 0 });
+  const arrivedAt = Date.now() - 10_000;
+  const options = { minimumFreeBytes: 8_600_000_000, arrivedAt };
+  const writer = await acquire(root, 10, t, options);
+  const arrivals = async () => (await requestAdmissionSample(root, { kind: 'sample', includeQueue: true }))
+    .queue.waiting.map(row => row.arrivedAt);
+  assert.deepEqual(await arrivals(), [arrivedAt]);
+  await writeFile(join(root, 'host-disk-floor-bytes'), '20000000000\n');
+  availableBytes = 15_900_000_000;
+  await clock.tick();
+  assert.deepEqual(await arrivals(), [arrivedAt], 'the old 8.6 GB floor must not let the pending write through');
+  const probe = await acquire(root, 10, t, { ...options, noWait: true });
+  assert.equal((await probe.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  availableBytes = 20_000_000_000 + workerDiskAdditionalBytes('validation');
+  await clock.tick();
+  await (await writer.admit()).release();
 });
 
 test('physical disk capacity refuses an impossible request and keeps a recoverable one queued',
@@ -6074,6 +7518,27 @@ test('a no-wait disk reservation refusal wakes when its holder idles without exi
   const next = await (await acquire(root, 10, t, { ...options, noWait: true })).admit();
   await next.release();
   await holder.release();
+});
+
+test('a shared disk watch wakes only the offers that fit and retains larger writes', linux, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableBytes = 18_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: 'validation',
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 60_000_000_000, availableBytes }) });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  for (const [capacityOfferId, minimumFreeBytes] of [['large', 30_000_000_000], ['small', 20_000_000_000]]) {
+    const refused = await (await acquire(root, 10, t, { noWait: true, capacityWatchId, capacityOfferId, minimumFreeBytes })).next();
+    assert.equal(refused.capacityReason, 'disk');
+  }
+  availableBytes = 29_000_000_000;
+  await clock.tick();
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['small']);
+  availableBytes = 40_000_000_000;
+  await clock.tick();
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['large']);
 });
 
 test('a disk watch pass observes each filesystem once across distinct retired scratch names', linux, async t => {
@@ -6406,22 +7871,23 @@ test('a mixed capacity wake retains live offers and cancels one even when arriva
   assert.equal(second.capacityWatchSequence, 2);
 });
 
-test('a typecheck declaring its own class cannot reserve more than half of host memory', linux, async t => {
+test('a typecheck can use over half of host memory up to the emergency level', linux, async t => {
   const gib = 1024 * 1024;
   const { root } = await fixture(t, {
     readMemory: () => ({
-      availableMemoryKiB: 24 * gib, totalMemoryKiB: 24 * gib,
+      availableMemoryKiB: 32 * gib, totalMemoryKiB: 32 * gib,
       hostAvailableMemoryKiB: 32 * gib, hostTotalMemoryKiB: 32 * gib,
     }),
   });
   const options = { className: 'compilation', resourceClass: 'compilation', component: '.',
     entry: 'node combined1-tests/typecheck-packages.mjs' };
-  const oversized = await acquire(root, 17 * gib, t, options);
+  const roomKiB = 32 * gib - Math.ceil(32 * gib * 0.15);
+  const oversized = await acquire(root, roomKiB + 1, t, options);
   const result = await oversized.next();
   assert.equal(result.kind, 'refused');
   assert.equal(result.reason, 'HSTACK_MEMORY_CAPACITY');
-  const boundary = await (await acquire(root, 16 * gib, t, options)).admit();
-  assert.equal(boundary.reserved.floorKiB, 16 * gib);
+  const boundary = await (await acquire(root, roomKiB, t, options)).admit();
+  assert.equal(boundary.reserved.floorKiB, roomKiB);
   await boundary.release();
   const validation = await (await acquire(root, 17 * gib, t)).admit();
   await validation.release();
@@ -6459,7 +7925,7 @@ test('a Git-dispatched gate without its ranked disk floor is refused', linux, as
 });
 
 test('a no-wait request refuses if its write filesystem becomes exhausted at ready', linux, async t => {
-  const totalBytes = 2 * 1024 ** 3;
+  const totalBytes = workerDiskAdditionalBytes('validation');
   let availableBytes = totalBytes;
   const diskOptions = request => ({ ...request, commandClass: request.className,
     observeFilesystem: () => ({ device: 'fixture', totalBytes, availableBytes }) });
@@ -6480,7 +7946,7 @@ test('a no-wait request refuses if its write filesystem becomes exhausted at rea
 test('arrival samples memory once after canonical disk reclamation settles', linux, async t => {
   // The recovered fixture filesystem must satisfy validation scratch demand
   // before this case can exercise the following memory admission decision.
-  const capacityBytes = 2 * 1024 * 1024 * 1024;
+  const capacityBytes = workerDiskAdditionalBytes('validation');
   let availableMemoryKiB = 100;
   let inspections = 0;
   const { root, broker } = await fixture(t, {
@@ -6625,21 +8091,11 @@ test('connections during startup wait for the recovered initial capacity observa
   client.socket.destroy();
 });
 
-test('scoped admission accounts for its cgroup and known waiter without a process census', async () => {
+test('scoped admission credits its working set without a process census or adding back waiters', async () => {
   const sample = await readAdmissionMemorySample({
     slots: [{ pid: 10, floorKiB: 80, scopeWorkingSetKiB: 55 }],
-    waiters: [{ pid: 20 }, { pid: 21 }],
     readProcesses: () => assert.fail('known admission scopes must not scan unrelated processes'),
-    readJobScope: pid => pid === 20 ? '/independent.scope' : '/held.scope',
-    readWaitingResidentKiB: pid => {
-      assert.equal(pid, 20);
-      return 10;
-    },
-    inJobsSlice: () => true,
-    readMemory: credit => {
-      assert.deepEqual(credit, { waitingResidentMemoryKiB: 10, waitingSliceResidentMemoryKiB: 10 });
-      return { availableMemoryKiB: 40, totalMemoryKiB: 200 };
-    },
+    readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 200 }),
   });
   assert.equal(sample.reservedMemoryKiB, 80);
   assert.equal(sample.residentMemoryKiB, 55);
@@ -6647,12 +8103,50 @@ test('scoped admission accounts for its cgroup and known waiter without a proces
   assert.equal(sample.unscopedCensusRoots, 0);
 });
 
+for (const unreadableScopeStat of [false, true]) test(unreadableScopeStat
+  ? 'an unreadable sibling scope sample cannot give the other package the whole resident credit'
+  : 'independent packages in the same worker scope cannot both spend its resident memory', linux, async t => {
+  const firstPid = 41001;
+  const secondPid = 41002;
+  const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/happier-jobs-41000-1.scope`;
+  const memoryStat = `/sys/fs/cgroup${scope}/memory.stat`;
+  function readCgroup(pid, path) {
+    if (path === `/proc/${firstPid}/cgroup` || path === `/proc/${secondPid}/cgroup`) return `0::${scope}\n`;
+    if (path === '/proc/self/cgroup') return '0::/\n';
+    assert.equal(path, memoryStat);
+    if (unreadableScopeStat && pid === secondPid) throw Object.assign(new Error('scope stat unavailable'), { code: 'ENOENT' });
+    return 'anon 20480\nshmem 3072\nkernel 2048\n';
+  }
+  let availableMemoryKiB = 100;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 200 }),
+    readProcesses: () => new Map([
+      [firstPid, { pid: firstPid, parentPid: 41000, pssKiB: 12 }],
+      [secondPid, { pid: secondPid, parentPid: 41000, pssKiB: 13 }],
+    ]),
+    readSlotWorkingSetKiB: (pid, _read, onScope) => admissionMemory.readProcessJobScopeWorkingSetKiB(pid, path => readCgroup(pid, path), onScope),
+  });
+  const first = await (await acquire(root, 40, t, { className: 'package-dist', cpuCost: 1, pid: firstPid })).start();
+  const second = await (await acquire(root, 40, t, { className: 'package-dist', cpuCost: 1, pid: secondPid })).start();
+  availableMemoryKiB = 61;
+  const oversized = await acquire(root, 7, t, { cpuCost: 1, noWait: true });
+  assert.equal((await oversized.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const budget = await requestAdmissionSample(root);
+  assert.equal(budget.residentMemoryKiB, 25);
+  assert.equal(budget.reservedMemoryKiB, 80);
+  assert.equal(budget.unreservedMemoryKiB, 6);
+  const fitting = await (await acquire(root, 6, t, { cpuCost: 1, noWait: true })).admit();
+  await fitting.release();
+  await second.release();
+  await first.release();
+});
+
 test('resident descendants offset floors once, including overlapping ancestor slots', async () => {
   const sample = await readAdmissionMemorySample({ slots: [{ pid: 10, floorKiB: 80 }, { pid: 11, floorKiB: 30 }],
     readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 200 }),
     readProcesses: () => new Map([[10, { pid: 10, parentPid: 1, pssKiB: 20 }],
       [11, { pid: 11, parentPid: 10, pssKiB: 30 }], [12, { pid: 12, parentPid: 11, pssKiB: 10 }]]) });
-  assert.equal(sample.reservedMemoryKiB, 110);
+  assert.equal(sample.reservedMemoryKiB, 120);
   assert.equal(sample.unscopedCensusRoots, 2);
   assert.equal(sample.unreservedMemoryKiB, 0);
   assert.equal(sample.achievableMemoryKiB, 100);
@@ -6669,9 +8163,8 @@ test('resident descendants offset floors once, including overlapping ancestor sl
 });
 
 
-test('host admission preserves room for swapped-out pages and publishes Shmem from the same observation', linux, async t => {
+test('host admission reports swapped-out pages and Shmem without charging them against live memory again', linux, async t => {
   const gib = 1024 * 1024;
-  const clock = captureRecoveryClock(t);
   let swapFree = 12 * gib;
   let swapCached = 0;
   let meminfoReads = 0;
@@ -6681,6 +8174,9 @@ test('host admission preserves room for swapped-out pages and publishes Shmem fr
       meminfoReads += 1;
       return `MemTotal: ${100 * gib} kB\nMemAvailable: ${30 * gib} kB\nShmem: ${35 * gib} kB\n`
         + `SwapTotal: ${12 * gib} kB\nSwapFree: ${swapFree} kB\nSwapCached: ${swapCached} kB\n`;
+    }
+    if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.pressure')) {
+      return 'full avg10=0.00 avg60=0.00 avg300=0.00 total=9000\n';
     }
     if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.high')) return 'max';
     if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.max')) return 'max';
@@ -6694,35 +8190,32 @@ test('host admission preserves room for swapped-out pages and publishes Shmem fr
 
   swapFree = 0;
   swapCached = gib;
-  const pressured = await acquire(root, 20 * gib, t, { noWait: true });
-  assert.equal((await pressured.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const healthyWithSwap = await (await acquire(root, 20 * gib, t, { noWait: true })).admit();
+  await healthyWithSwap.release();
+  await requestAdmissionSample(root);
   const beforeRead = meminfoReads;
   const sample = await requestAdmissionSample(root);
   assert.equal(sample.hostAvailableMemoryKiB, 30 * gib);
-  assert.equal(sample.unreservedMemoryKiB, 19 * gib);
+  assert.equal(sample.unreservedMemoryKiB, 30 * gib - emergencyKiB);
   assert.equal(sample.shmemKiB, 35 * gib);
   assert.equal(sample.swapUsedKiB, 12 * gib);
   assert.equal(meminfoReads, beforeRead, 'publishing status reuses the broker observation');
 
-  const waiter = await acquire(root, 20 * gib, t);
-  await requestAdmissionSample(root);
-  swapFree = 2 * gib;
-  const beforeRecovery = meminfoReads;
-  await clock.tick();
-  assert.equal(meminfoReads - beforeRecovery, 1, 'recovery samples meminfo once');
-  await waiter.admit();
 });
 
-test('severe full Linux memory stalls queue new work even with nominal headroom', linux, async t => {
+test('severe full Linux jobs-slice memory stalls queue new work even with nominal headroom', linux, async t => {
   const gib = 1024 * 1024;
   const clock = captureRecoveryClock(t);
   let fullPressure = 0.54;
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (path, ...args) => {
-    if (path === '/proc/meminfo') return `MemTotal: ${25 * gib} kB\nMemAvailable: ${9 * gib} kB\n`
+    if (path === '/proc/meminfo') return `MemTotal: ${25 * gib} kB\nMemAvailable: ${16 * gib} kB\n`
       + `SwapTotal: ${7 * gib} kB\nSwapFree: ${3 * gib} kB\nSwapCached: 0 kB\n`;
-    if (path === '/proc/pressure/memory') return `some avg10=95.00 avg60=65.00 avg300=10.00 total=99113\n`
-      + `full avg10=${fullPressure} avg60=50.10 avg300=8.20 total=89013\n`;
+    if (path === '/proc/pressure/memory') return 'full avg10=0.00 avg60=0.00 avg300=0.00 total=9000\n';
+    if (typeof path === 'string' && path.endsWith('/happier-jobs.slice/memory.pressure')) {
+      return `some avg10=95.00 avg60=65.00 avg300=10.00 total=99113\n`
+        + `full avg10=${fullPressure} avg60=50.10 avg300=8.20 total=89013\n`;
+    }
     if (typeof path === 'string' && /\/happier-jobs\.slice\/memory\.(?:high|max)$/.test(path)) return 'max';
     return read(path, ...args);
   });
@@ -6981,14 +8474,15 @@ test('an admitted slot without a scope sample keeps its bound until measured, ev
   availableMemoryKiB = 88;
   now += 100;
   const unmeasurable = await acquire(root, 80, t, { noWait: true });
-  assert.equal((await unmeasurable.next()).reason, 'HSTACK_MEMORY_BUSY', 'retain the floor without a trustworthy scope sample');
+  assert.equal((await unmeasurable.next()).reason, 'HSTACK_MEMORY_BUSY', 'retain the floor until the launcher signals payload start');
   assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 60);
   workingSetKiB = 12;
-  const small = await acquire(root, 80, t, { noWait: true });
+  await holder.report({ kind: 'slot-started' });
+  const small = await acquire(root, 40, t, { noWait: true });
   const newJob = await small.admit();
   const charged = await requestAdmissionSample(root);
   assert.equal(charged.activeCount, 2, 'the next job fits beside the admitted holder');
-  assert.equal(charged.reservedMemoryKiB, 92);
+  assert.equal(charged.reservedMemoryKiB, 100);
   assert.deepEqual(charged.overruns, [], 'memory accounting can use the live scope before an overrun is proven');
   await newJob.release();
   await holder.release();
@@ -7013,7 +8507,7 @@ test('an aged source bundle keeps its achievable memory pledge while overrun slo
     const pid = 902001 + index;
     const slot = await (await acquire(root, grantGiB * gib, t, {
       pid, className: 'validation', durationClass: 'validation', p99DurationMs: 1000,
-    })).admit();
+    })).start();
     processes.set(pid, { pid, parentPid: 1, pssKiB: residentGiB * gib });
     slots.push({ pid, slot });
   }
@@ -7048,6 +8542,41 @@ test('an aged source bundle keeps its achievable memory pledge while overrun slo
   const source = await head.admit();
   assert.equal(source.admitted.floorKiB, floorKiB);
   assert.equal((await requestAdmissionSample(root)).activeCount, 3, 'the source bundle starts beside the two long holders');
+});
+
+test('a parked focused offer wakes when the first matching peak fits, without waking an unrelated wrapper', linux, async t => {
+  const gib = 1024 * 1024;
+  let availableMemoryKiB = 10 * gib;
+  let peakKiB = 9 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 16 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const identity = { className: 'validation', resourceClass: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
+  const wrapper = await (await acquire(root, 9 * gib, t, { ...identity, entry: 'wrapper' })).admit();
+  await wrapper.report({ kind: 'slot-completed', status: 0 });
+  await wrapper.release();
+  while ((await requestAdmissionSample(root)).activeCount) t.signal.throwIfAborted();
+  peakKiB = 3 * gib;
+  const active = await (await acquire(root, 6 * gib, t, identity)).admit();
+  availableMemoryKiB = 6 * gib;
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const offer = entry => acquire(root, 9 * gib, t, {
+    ...identity, entry, noWait: true, capacityWatchId, capacityOfferId: entry,
+  });
+  for (const entry of ['vitest', 'wrapper']) {
+    assert.equal((await (await offer(entry)).next()).capacityWatchArmed, true);
+  }
+  await active.report({ kind: 'slot-completed', status: 0 });
+  await active.release();
+  while ((await requestAdmissionSample(root)).activeCount) t.signal.throwIfAborted();
+  watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['vitest']);
+  const granted = await (await acquire(root, 9 * gib, t, identity)).admit();
+  assert.equal(granted.reserved.floorKiB, 3 * gib);
+  await granted.release();
 });
 
 test('an already queued compilation uses its class history as soon as the first related sample arrives', linux, async t => {
@@ -7226,9 +8755,34 @@ test('normalizes ephemeral /tmp and .project/tmp paths in broker identityKey so 
   assert.equal(second, 0);
   await requestAdmissionSample(root);
   const recorded = JSON.parse(await readFile(join(root, 'identity-kernel-peaks.json'), 'utf8'));
-  const memoryKeys = Object.keys(recorded).filter(k => !k.startsWith('["cpu-millicores/'));
+  const memoryKeys = Object.keys(recorded).filter(k => k.startsWith('["package-dist",'));
   assert.equal(memoryKeys.length, 1, 'expected one normalized memory key, got: ' + JSON.stringify(memoryKeys));
   assert.doesNotMatch(memoryKeys[0], /w78-ephemeral-|LANE-A-1210|LANE-B-1210/);
+});
+
+test('cold placement probes reuse decoded history and preserve family sizing', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t);
+  const entry = 'node history-probe.mjs';
+  const family = JSON.stringify(['validation', 'apps/cli', entry, ['apps/cli']]);
+  const other = JSON.stringify(['package-dist', '.', 'node unrelated.mjs', ['.']]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [family]: [4 * gib], [other]: [8 * gib] }));
+  const parse = JSON.parse;
+  let historyDecodes = 0;
+  t.mock.method(JSON, 'parse', (value, ...args) => {
+    if (value === family || value === other) historyDecodes++;
+    return parse(value, ...args);
+  });
+  const probe = component => requestAdmissionSample(root, {
+    kind: 'sample',
+    identity: { resourceClass: 'validation', component, entry, projects: ['apps/cli/source'], floorKiB: gib },
+  });
+  assert.equal((await probe('apps/cli/one')).identityFloorKiB, 4 * gib);
+  const initialDecodes = historyDecodes;
+  assert.ok(initialDecodes > 0);
+  assert.equal((await probe('apps/cli/two')).identityFloorKiB, 4 * gib);
+  assert.equal((await probe('apps/cli/three')).identityFloorKiB, 4 * gib);
+  assert.equal(historyDecodes, initialDecodes, 'cold identities must not decode the history again');
 });
 
 test('collapses historical /tmp and .project/tmp keys when reading identity-kernel-peaks.json without evicting unrelated repo keys', linux, async t => {
@@ -7418,26 +8972,26 @@ test('an overdue head beyond achievable memory on an idle host does not hold sma
   unachievableHead.socket.destroy();
 });
 
-test('a retained compiler below its host floor leaves the 4.5 GiB QA start free and keeps its arrival', linux, async t => {
+test('a retained compiler below live capacity leaves the 4.5 GiB QA start free and keeps its arrival', linux, async t => {
   const gib = 1024 * 1024;
   let resident = 18 * gib;
   const { root } = await fixture(t, {
     cpuCores: 48, readCpuPressure: () => 0,
     readMemory: () => ({ availableMemoryKiB: 64 * gib - resident, totalMemoryKiB: 64 * gib,
-      hostAvailableMemoryKiB: 66 * gib - resident, hostTotalMemoryKiB: 128 * gib }),
+      hostAvailableMemoryKiB: 54 * gib - resident, hostTotalMemoryKiB: 128 * gib }),
     readSlotWorkingSetKiB: pid => pid === 20001 ? resident : null,
   });
-  const running = await (await acquire(root, 18 * gib, t, { pid: 20001 })).admit();
+  const running = await (await acquire(root, 18 * gib, t, { pid: 20001 })).start();
   const arrivedAt = Date.now() - headReservationDelayMs;
   const comparison = await acquire(root, 36 * gib, t, {
     className: 'compilation', resourceClass: 'gate-type-coherence', pid: 21000,
     autoHostMemoryFloorKiB: 61 * gib, arrivedAt,
   });
   const before = await requestAdmissionSample(root);
-  assert.equal(before.hostAvailableMemoryKiB, 48 * gib);
-  assert.equal(before.achievableHostAvailableMemoryKiB, 66 * gib);
-  assert.equal(before.headWait.check, 'host-floor');
-  assert.equal(before.head, null, 'a retained host-floor refusal cannot reserve the worker');
+  assert.equal(before.hostAvailableMemoryKiB, 36 * gib);
+  assert.equal(before.achievableHostAvailableMemoryKiB, 54 * gib);
+  assert.equal(before.headWait.check, 'memory-budget');
+  assert.equal(before.head, null, 'a retained compiler short of memory cannot reserve the worker');
   const start = { className: 'source-reload', floorKiB: 4.5 * gib, cpuCost: 2, autoHostMemoryFloorKiB: 25 * gib };
   assert.equal((await requestAdmissionSample(root, { kind: 'check', ...start })).kind, 'admitted');
   const qa = await (await acquire(root, start.floorKiB, t, { ...start, noWait: true })).admit();
@@ -7455,7 +9009,7 @@ test('a retained compiler below its host floor leaves the 4.5 GiB QA start free 
 for (const [label, floorGiB, options] of [
   ['retained', 36, {}],
   ['measurement', 56, { compilerMemoryMeasurement: true }],
-]) test(`a ${label} full comparison covers overlapping host reserve and protects the observed peak`, linux, async t => {
+]) test(`a ${label} full comparison uses the current host reading above live emergency`, linux, async t => {
   const gib = 1024 * 1024;
   const clock = captureRecoveryClock(t);
   let holderResidentKiB = null;
@@ -7467,17 +9021,16 @@ for (const [label, floorGiB, options] of [
   });
   const comparison = { className: 'compilation', resourceClass: 'gate-type-coherence',
     autoHostMemoryFloorKiB: 61 * gib };
-  const running = await (await acquire(root, 36 * gib, t, { ...comparison, pid: 23000 })).admit();
+  const running = await (await acquire(root, 36 * gib, t, { ...comparison, pid: 23000 })).start();
   holderResidentKiB = 36 * gib;
   await clock.tick();
   assert.equal((await requestAdmissionSample(root)).creditedResidentMemoryKiB, 36 * gib);
   holderResidentKiB = 7 * gib;
   const next = () => acquire(root, floorGiB * gib, t, { ...comparison, ...options, pid: 23001,
     autoHostMemoryFloorKiB: (floorGiB + 25) * gib, noWait: true });
-  // Its measured peak leaves 29 GiB outstanding against the 25 GiB reserve.
+  free = emergencyKiB + (floorGiB + 29) * gib - 1;
   assert.equal((await (await next()).next()).reason, 'HSTACK_MEMORY_BUSY');
-  // The host margin survives the 29 GiB rebound as well as the new start.
-  free += gib + Math.ceil(128 * gib / 10);
+  free += 1;
   const granted = await (await next()).admit();
   await granted.release();
   await running.release();
@@ -7488,26 +9041,28 @@ test('an overdue coherence comparison yields while short of physical host memory
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
   let holderResidentKiB = null;
+  let free = 62 * gib;
   const { root } = await fixture(t, {
     readCpuPressure: () => 0,
     readMemory: () => ({ availableMemoryKiB: 77 * gib, totalMemoryKiB: 200 * gib,
-      hostAvailableMemoryKiB: 62 * gib, hostTotalMemoryKiB: 256 * gib }),
+      hostAvailableMemoryKiB: free, hostTotalMemoryKiB: 256 * gib }),
     readSlotWorkingSetKiB: pid => pid === 23000 ? holderResidentKiB : null,
   });
   const comparison = { className: 'compilation', resourceClass: 'gate-type-coherence',
     durationClass: 'compilation', p99DurationMs: 1_000, autoHostMemoryFloorKiB: 61 * gib };
-  const holder = await (await acquire(root, 36 * gib, t, { ...comparison, pid: 23000 })).admit();
+  const holder = await (await acquire(root, 36 * gib, t, { ...comparison, pid: 23000 })).start();
   holderResidentKiB = 36 * gib;
   const earlier = await (await acquire(root, gib, t, { durationClass: 'validation', p99DurationMs: 200 })).admit();
   assert.equal(earlier.reserved.creditedResidentMemoryKiB, 36 * gib);
   holderResidentKiB = 8 * gib;
+  free = (34 + 28) * gib;
   const head = await acquire(root, 36 * gib, t, { ...comparison, arrivedAt: now - headReservationDelayMs });
   const placement = await requestAdmissionSample(root, { kind: 'sample',
     identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
   assert.equal(placement.head, null);
-  assert.equal(placement.headWait.check, 'host-floor');
-  assert.equal(placement.headWait.requiredKiB, 61 * gib);
-  assert.equal(placement.headWait.availableKiB, 59 * gib);
+  assert.equal(placement.headWait.check, 'memory-budget');
+  assert.equal(placement.headWait.requiredKiB, 36 * gib);
+  assert.equal(placement.headWait.availableKiB, 33 * gib - emergencyKiB);
   assert.equal(placement.expectedStartMs, 0, 'the unrelated validation fits while the comparison waits');
   const follower = p99DurationMs => acquire(root, gib, t, { durationClass: 'validation', p99DurationMs, noWait: true });
   for (const durationMs of [1_001, 500]) {
@@ -7515,6 +9070,7 @@ test('an overdue coherence comparison yields while short of physical host memory
     assert.equal(slot.reserved.backfill, undefined);
     await slot.release();
   }
+  free = 62 * gib;
   await earlier.release();
   await holder.release();
   await (await head.admit()).release();
@@ -7536,7 +9092,7 @@ test('AUTO placement charges each queued full comparison until its projected rel
   const holder = await (await acquire(root, 18 * gib, t, {
     className: 'compilation', compilerMemoryMeasurement: true, cpuCost: 6,
     pid: 23000, durationClass: 'compilation', p99DurationMs: 1_000,
-  })).admit();
+  })).start();
   await sampleHolderWorkingSet(root, t, 8 * gib);
   const first = await acquire(root, 36 * gib, t, { ...comparison, pid: 23001, p99DurationMs: 500 });
   const probe = () => requestAdmissionSample(root, { kind: 'sample',
@@ -7555,9 +9111,8 @@ test('AUTO placement charges each queued full comparison until its projected rel
   await (await second.admit()).release();
 });
 
-for (const [tier, queueFirst, aged, sliceGiB = 40] of [
+for (const [tier, queueFirst, aged, availableGiB = 40] of [
   ['overdue ordinary', false, true], ['recent queue-first', true, false], ['recent ordinary', false, false],
-  ['slice-blocked queue-first', true, false, 20],
 ]) test(`the ${tier} compiler leaves fitting work free to start while short of host memory`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const now = Date.now();
@@ -7566,28 +9121,28 @@ for (const [tier, queueFirst, aged, sliceGiB = 40] of [
   let residentKiB = 0;
   const { root } = await fixture(t, {
     cpuCores: 48, readCpuPressure: () => 0,
-    readMemory: () => ({ availableMemoryKiB: sliceGiB * gib - residentKiB, totalMemoryKiB: 64 * gib,
+    readMemory: () => ({ availableMemoryKiB: availableGiB * gib - residentKiB, totalMemoryKiB: 64 * gib,
       hostAvailableMemoryKiB: 44 * gib - residentKiB, hostTotalMemoryKiB: 128 * gib }),
     readSlotWorkingSetKiB: candidate => candidate === pid ? residentKiB : null,
   });
   const duration = p99DurationMs => ({ durationClass: 'validation', p99DurationMs });
-  const holder = await (await acquire(root, 18 * gib, t, { ...duration(1_000), cpuCost: 2, pid })).admit();
+  const holder = await (await acquire(root, 18 * gib, t, { ...duration(1_000), cpuCost: 2, pid })).start();
   residentKiB = 18 * gib;
   await requestAdmissionSample(root);
-  const head = await acquire(root, 3 * gib, t, { className: 'compilation', cpuCost: 2,
+  const head = await acquire(root, 17 * gib, t, { className: 'compilation', cpuCost: 2, compilerMemoryMeasurement: true,
     autoHostMemoryFloorKiB: 42 * gib, queueFirst, arrivedAt: aged ? now - headReservationDelayMs : now - 1 });
   const placement = await requestAdmissionSample(root, { kind: 'sample',
     identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
-  assert.equal(placement.expectedStartMs, 0, 'the validation placement is available before the host floor recovers');
+  assert.equal(placement.expectedStartMs, 0, 'the validation placement is available before live memory recovers');
   assert.equal(placement.head, null);
-  assert.equal(placement.headWait.check, 'host-floor');
+  assert.equal(placement.headWait.check, 'memory-budget');
   for (const durationMs of [2_000, 500]) {
     const fitting = await (await acquire(root, gib, t, { ...duration(durationMs), cpuCost: 1, noWait: true })).admit();
     assert.equal(fitting.reserved.backfill, undefined);
     await fitting.release();
   }
-  const tooBigForSlice = await acquire(root, (sliceGiB - 18 + 1) * gib, t, { cpuCost: 1, noWait: true });
-  assert.equal((await tooBigForSlice.next()).reason, 'HSTACK_MEMORY_BUSY', 'the live slice commitment still applies');
+  const tooBig = await acquire(root, (availableGiB - 18 + 1) * gib, t, { cpuCost: 1, noWait: true });
+  assert.equal((await tooBig.next()).reason, 'HSTACK_MEMORY_BUSY', 'the live commitment still applies');
   residentKiB = 0;
   await holder.release();
   await (await head.admit()).release();
@@ -7595,7 +9150,7 @@ for (const [tier, queueFirst, aged, sliceGiB = 40] of [
 
 test('named compiler placement uses the same hard capacity as acquire and keeps a transient wait eligible', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
-  let hostTotalMemoryKiB = 31_954_856;
+  let hostTotalMemoryKiB = 20 * gib - 1;
   let availableKiB = 20 * gib;
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: availableKiB, totalMemoryKiB: 24 * gib,
@@ -7609,11 +9164,13 @@ test('named compiler placement uses the same hard capacity as acquire and keeps 
     { ...input(reserveKiB), className: 'compilation', ...options });
 
   assert.equal((await (await ask(0)).next()).reason, 'HSTACK_MEMORY_CAPACITY');
-  assert.equal((await sample(0)).identityMemoryCapacityFits, false, '17 GiB exceeds half of linux1 physical RAM');
+  assert.equal((await sample(0)).identityMemoryCapacityFits, false, 'the cold compiler cannot fit above the emergency level');
 
   hostTotalMemoryKiB = 40 * gib;
-  assert.equal((await (await ask(25 * gib)).next()).reason, 'HSTACK_MEMORY_CAPACITY');
-  assert.equal((await sample(25 * gib)).identityMemoryCapacityFits, false, 'the physical host cannot hold the compiler and reserve');
+  availableKiB = 30 * gib;
+  const retained = await (await ask(25 * gib, { noWait: true })).admit();
+  assert.equal((await sample(25 * gib)).identityMemoryCapacityFits, true, 'retired host reserves cannot make the job impossible');
+  await retained.release();
 
   hostTotalMemoryKiB = 125 * gib;
   availableKiB = 10 * gib;
@@ -7629,7 +9186,7 @@ test('named compiler placement uses the same hard capacity as acquire and keeps 
   await grant.release();
 });
 
-test('a managed compiler shares reserve with active growth without dropping the late peak', linux, async t => {
+test('a managed compiler preserves concurrent launch commitments above the emergency level', linux, async t => {
   const gib = 1024 * 1024;
   const { root, broker } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib,
@@ -7663,7 +9220,7 @@ async function sampleHolderWorkingSet(root, t, expectedKiB, holders = 1) {
   }
 }
 
-for (const constraint of ['reserve', 'late peak', 'slice']) test(`a managed compiler yields to fitting work until its ${constraint} fits`, { ...linux, timeout: 10_000 }, async t => {
+for (const constraint of ['cold start', 'late peak']) test(`a managed compiler yields to fitting work until its ${constraint} fits`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const holderGiB = constraint === 'late peak' ? 36 : 18;
   let hostGiB = 80;
@@ -7682,14 +9239,12 @@ for (const constraint of ['reserve', 'late peak', 'slice']) test(`a managed comp
     className: 'compilation', resourceClass: pid === 23000 ? 'compilation' : 'compilation-cli',
     pid, cpuCost: 1, queueFirst: true, compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: floorGiB * gib },
   });
-  const holder = await (await compiler(23000, holderGiB)).admit();
+  const holder = await (await compiler(23000, holderGiB)).start();
   residentGiB = holderGiB;
   await sampleHolderWorkingSet(root, t, holderGiB * gib);
   residentGiB = 2;
-  // The late peak leaves exactly 3 GiB after 34 GiB rebound and the
-  // 12.5 GiB margin. The slice case has only 12 GiB unpledged.
-  hostGiB = constraint === 'reserve' ? 41 : constraint === 'late peak' ? 51.5 : 48;
-  if (constraint === 'slice') sliceGiB = 30;
+  // Exactly 3 GiB remain above emergency.
+  hostGiB = holderGiB + 3 + emergencyKiB / gib;
   const head = await compiler(23001, 15);
   const pending = await requestAdmissionSample(root);
   assert.equal(pending.waitingCount, 1);
@@ -7697,9 +9252,8 @@ for (const constraint of ['reserve', 'late peak', 'slice']) test(`a managed comp
   const follower = await (await acquire(root, 3 * gib, t,
     { cpuCost: 1, pid: 23002, queueFirst: true, noWait: true })).admit();
   assert.equal(broker.status().reservedMemoryKiB, (holderGiB + 3) * gib);
-  // At equality, unused commitments overlap the host reserve. Neither
-  // constraint can be ignored, and the original waiter must progress.
-  hostGiB = 15 + Math.max(25 + residentGiB, holderGiB + 12.5);
+  // Exactly the incoming commitment remains once the follower releases.
+  hostGiB = holderGiB + 15 + emergencyKiB / gib;
   sliceGiB = holderGiB + 15;
   await follower.release();
   const recovered = await head.admit();
@@ -7738,17 +9292,16 @@ for (const elapsed of [false, true]) test(`a host-blocked compiler yields withou
     ...(elapsed && pid === holderPid ? { durationClass: 'compilation', p99DurationMs: 1_000 } : {}),
     compilerMemoryMeasurement: true, autoHostMemoryFloorKiB: (25 + floorGiB) * gib,
   });
-  const holder = await (await compiler('compilation', 18, holderPid, 1)).admit();
+  const holder = await (await compiler('compilation', 18, holderPid, 1)).start();
   holderResident = 18 * gib;
   await sampleHolderWorkingSet(root, t, holderResident);
-  hostFreeWithoutJobs = 42 * gib;
-  holderResident = 2.5 * gib;
+  hostFreeWithoutJobs = 38 * gib;
   const head = await compiler('compilation-cli', 15, 23001, 3, true);
   const waiting = await requestAdmissionSample(root);
   assert.equal(waiting.durationHistoryUnavailableCount, elapsed ? 0 : 1);
-  assert.equal(waiting.achievableHostAvailableMemoryKiB, 42 * gib);
+  assert.equal(waiting.achievableHostAvailableMemoryKiB, 38 * gib);
   assert.equal(waiting.head, null);
-  assert.equal(waiting.headWait.check, 'host-floor');
+  assert.equal(waiting.headWait.check, 'memory-budget');
   assert.equal(waiting.waitingCount, 1);
 
   const follower = (floorGiB, cpuCost = 1, pid = 23003) => acquire(root, floorGiB * gib, t,
@@ -7788,6 +9341,7 @@ for (const elapsed of [false, true]) test(`a host-blocked compiler yields withou
   assert.equal((await (await follower(sliceGiB - 18)).next()).reason, 'HSTACK_MEMORY_BUSY',
     'the follower’s envelope is charged before it becomes resident');
 
+  await inside.report({ kind: 'slot-started' });
   followerResident = gib;
   outsideGrowth = 2 * gib;
   await clock.tick();
@@ -7802,7 +9356,26 @@ for (const elapsed of [false, true]) test(`a host-blocked compiler yields withou
   await inside.release();
 });
 
-test('a recovered exact duration informs placement without granting protected memory', { ...linux, timeout: 6000 }, async t => {
+test('a running validation leaves usable memory behind a protected head that requires its release', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    cpuCores: 12, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 15 * gib, totalMemoryKiB: 22 * gib }),
+  });
+  const holder = await (await acquire(root, 12 * gib, t, { cpuCost: 1, pid: 23111 })).start();
+  const head = await acquire(root, 9 * gib, t, { cpuCost: 3, queueFirst: true, pid: 23112 });
+  assert.equal((await requestAdmissionSample(root)).headWait.check, 'memory-budget');
+  const light = await (await acquire(root, 2 * gib, t,
+    { cpuCost: 1, className: 'focused-validation', noWait: true, pid: 23113 })).admit();
+  assert.equal((await (await acquire(root, 2 * gib, t, { cpuCost: 1, noWait: true })).next()).reason,
+    'HSTACK_MEMORY_BUSY', 'backfill must still cover the running payload growing to its peak');
+  await holder.release();
+  const granted = await head.admit();
+  await granted.release();
+  await light.release();
+});
+
+test('a recovered exact duration lets only jobs that end before the protected head pass', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root, broker, memoryReaders } = await fixture(t);
@@ -7832,11 +9405,11 @@ test('a recovered exact duration informs placement without granting protected me
     assert.equal(placement.expectedStartMs, 900, 'the shared start projection uses recovered holder history');
 
     const head = await acquire(root, 80, t, { className: 'validation', cpuCost: 1, queueFirst: true });
-    const follower = p99DurationMs => acquire(root, 10, t,
+    // 21 fits beside the 70 holder but would delay the 80 head after release.
+    const follower = p99DurationMs => acquire(root, 21, t,
       { durationClass: 'validation', p99DurationMs, cpuCost: 1, noWait: true });
     assert.equal((await (await follower(901)).next()).reason, 'HSTACK_MEMORY_BUSY');
-    assert.equal((await (await follower(500)).next()).reason, 'HSTACK_MEMORY_BUSY',
-      'even a job shorter than the recovered estimate must wait');
+    await (await (await follower(500)).admit()).release();
     now += 901;
     assert.equal((await (await follower(100)).next()).reason, 'HSTACK_MEMORY_BUSY',
       'an elapsed holder duration does not invent a fresh backfill window');
@@ -7850,25 +9423,24 @@ test('a recovered exact duration informs placement without granting protected me
   }
 });
 
-test('a host memory floor above physical RAM is a capacity refusal', linux, async t => {
+test('the emergency level bounds physical capacity independently of a legacy floor', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 45, totalMemoryKiB: 50,
-      hostAvailableMemoryKiB: 75, hostTotalMemoryKiB: 80 }),
+      hostAvailableMemoryKiB: 36, hostTotalMemoryKiB: 36 }),
     readCpuPressure: () => 0,
     admitDisk: () => ({ admitted: true }),
   });
 
-  // Even when the job fits the slice, this host can never meet its host floor.
-  const impossible = await acquire(root, 30, t, { autoHostMemoryFloorKiB: 81, noWait: true });
+  const impossible = await acquire(root, 31, t, { noWait: true });
   assert.equal((await impossible.next()).reason, 'HSTACK_MEMORY_CAPACITY');
-  const possible = await acquire(root, 30, t, { autoHostMemoryFloorKiB: 75, noWait: true });
+  const possible = await acquire(root, 30, t, { autoHostMemoryFloorKiB: emergencyKiB + 31, noWait: true });
   await (await possible.admit()).release();
 });
 
-test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable host memory does not block fitting small jobs', { ...linux, timeout: 10_000 }, async t => {
+test('a waiting compiler head whose reservation exceeds achievable host memory does not block fitting small jobs', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
-  // External non-admitted pressure leaves only 58 GiB even if all broker slots drain (< 61 GiB required).
-  let baseHostFreeKiB = 58 * gib;
+  // External pressure prevents a 36 GiB grant even after all admitted work drains.
+  let baseHostFreeKiB = emergencyKiB + 35 * gib;
   const residentByPid = new Map();
   const currentHostAvailable = () => baseHostFreeKiB - [...residentByPid.values()].reduce((sum, v) => sum + v, 0);
   const { root } = await fixture(t, {
@@ -7885,10 +9457,9 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
   const holder = await (await acquire(root, 4 * gib, t, {
     className: 'validation', pid: 23001, autoHostMemoryFloorKiB: 25 * gib,
     durationClass: 'validation', p99DurationMs: 10_000,
-  })).admit();
+  })).start();
   residentByPid.set(23001, 4 * gib);
 
-  // Compiler head requires 61 GiB hostAvailable, but achievable host memory is only 58 GiB (54 + 4).
   const unachievableCompiler = await acquire(root, 36 * gib, t, {
     className: 'compilation', resourceClass: 'gate-type-coherence', pid: 23002, autoHostMemoryFloorKiB: 61 * gib,
     queueFirst: true, arrivedAt: Date.now() - headReservationDelayMs,
@@ -7899,7 +9470,7 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
   const placement = await requestAdmissionSample(root, { kind: 'sample',
     identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: 27 * gib } });
   assert.equal(placement.expectedStartMs, 0,
-    'the runnable 27 GiB arrival must not wait behind the 36 GiB job whose 61 GiB threshold is unreachable');
+    'the runnable 27 GiB arrival must not wait behind the unreachable 36 GiB job');
 
   const probe = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
   assert.equal(probe.kind, 'admitted', 'unachievable compiler head must not block check probes');

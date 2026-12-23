@@ -337,7 +337,6 @@ describe('Voice composer through Sync HTTP custody', () => {
         const previous = apiSocket.getAccountEncryptionObservationBinding(account.credentials);
         expect(previous?.isCurrent()).toBe(true);
         await previous!.read();
-        const beforeTransition = currentnessHttpStatuses.length;
         if (transition === 'explicit-reconnect') {
             apiSocket.disconnect();
             expect(previous!.isCurrent()).toBe(false);
@@ -351,6 +350,8 @@ describe('Voice composer through Sync HTTP custody', () => {
         }
         await vi.waitFor(() => expect(apiSocket.getAccountEncryptionObservationBinding(account!.credentials)?.isCurrent()).toBe(true));
         if (transition !== 'healthy') expect(previous!.isCurrent()).toBe(false);
+        // A reconnect reads the Account once by itself; only reads made for the message count here.
+        const beforeSend = currentnessHttpStatuses.length;
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'voice-http-1',
             getAdapter: getVoiceAdapterRegistry().get,
         });
@@ -360,7 +361,7 @@ describe('Voice composer through Sync HTTP custody', () => {
         expect(pendingRows()).toEqual([]);
         // The bring-your-own runtime makes no Home request that reads the Account observation (hosted token minting was
         // the one that did); the replaced observation's HTTP read is asserted by the accepted-after-* cases.
-        expect(currentnessHttpStatuses.slice(beforeTransition)).toEqual([]);
+        expect(currentnessHttpStatuses.slice(beforeSend)).toEqual([]);
         expect(enqueued).toMatchObject({ localId: 'voice-http-1', deliveryMode: 'external_handoff', requestedAction: { v: 1, kind: 'send_now' },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hello' }, meta: {
                 happierProvenanceV1: { v: 1, kind: 'voice' },

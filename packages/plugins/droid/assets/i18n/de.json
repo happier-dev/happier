@@ -9,6 +9,7 @@
   "newSession.factoryCloud.computerId": "Factory-Computer-ID",
   "newSession.factoryCloud.workspaceRequired": "Gib eine Factory-Umgebungs- oder Computer-ID ein",
   "newSession.factoryCloud.consequence": "Factory führt diese Sitzung im gewählten Arbeitsbereich aus. Der Controller ruft Updates bei Bedarf ab.",
+  "newSession.factoryCloud.textOnly": "Factory Cloud unterstützt Textnachrichten. Entferne die Anhänge oder wähle einen anderen Ausführungsort.",
   "newSession.factoryCloud.open": "Factory öffnen",
   "newSession.factoryCloud.waiting": "Factory wartet auf eine Eingabe",
   "newSession.factoryCloud.paused": "Aktualisiere die Ansicht oder öffne Factory",

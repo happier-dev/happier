@@ -1,4 +1,5 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { isMachineStoppedAnsweringError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
@@ -28,7 +29,7 @@ export function readTransferFailureCode(error: unknown): string | undefined {
  */
 export type TransferFailureReason =
     | 'unreachable' | 'carrierUnavailable' | 'carrierInterrupted' | 'declined' | 'accessRefused' | 'teamSignIn'
-    | 'updateRequired' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable' | 'unconfirmed' | 'other';
+    | 'updateRequired' | 'withoutSignIn' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable' | 'unconfirmed' | 'other';
 
 const REACHABILITY_CODES: ReadonlySet<string> = new Set([MACHINE_RPC_TIMEOUT_ERROR_CODE, 'server_unreachable', 'home_unreachable']);
 // Happier refused this caller's access (its credential, grant or role), so only the owner can change it.
@@ -63,6 +64,7 @@ export function classifyTransferFailure(failure: Readonly<{ errorCode?: string |
     if (ACCESS_REFUSED_CODES.has(code)) return 'accessRefused';
     if (code === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED) return 'teamSignIn';
     if (code === RPC_ERROR_CODES.UPDATE_REQUIRED) return 'updateRequired';
+    if (code === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return 'withoutSignIn';
     if (code === 'agent_isolation_unavailable') return 'executionUnavailable';
     if (PERMISSION_CODES.has(code)) return 'permission';
     if (UNCONFIRMED_CODES.has(code)) return 'unconfirmed';

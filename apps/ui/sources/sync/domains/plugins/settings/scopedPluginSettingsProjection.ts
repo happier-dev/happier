@@ -168,7 +168,7 @@ export type UseScopedPluginSettingsProjectionParams = Readonly<{
     sourceLifetimeIdentity?: string;
     /**
      * Explicit portable Server binding supplied by Administration/UI. It is
-     * independent of the Account record target, which remains active-only.
+     * independent of the Account record target.
      */
     perActiveServerIdentityId: string | null;
     enabled: boolean;
@@ -692,6 +692,7 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
                     scope: params.scope,
                     target: params.target,
                     fields,
+                    ...(params.target.kind === 'account' && params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
                     signal: controller.signal,
                 });
             } catch {
@@ -871,6 +872,7 @@ function createScopedPluginSettingsRecordStore(params: Readonly<{
                 pluginId: params.pluginId,
                 scope: params.scope,
                 target: params.target,
+                ...(params.target.kind === 'account' && params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
                 onInvalidated: () => {
                     if (watchGeneration !== generation || subscribers.size === 0) return;
                     if (!isRecordCurrent()) {

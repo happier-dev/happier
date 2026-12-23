@@ -3,7 +3,14 @@
   "channels.telegram.setup.description": "選擇要驗證的 Telegram 機器人已連線帳戶。",
   "channels.telegram.setup.submit": "驗證機器人",
   "channels.telegram.setup.credential": "Telegram 機器人帳戶",
-  "channels.telegram.setup.credential.description": "選擇現有的 Telegram 機器人已連線帳戶；無需在此輸入機器人權杖。",
+  "channels.telegram.setup.credential.description": "選擇現有的 Telegram 機器人已連結帳戶。",
+  "channels.telegram.setup.transport": "接收訊息",
+  "channels.telegram.setup.transport.poll": "輪詢 Telegram",
+  "channels.telegram.setup.transport.webhooks": "接收 Webhook",
+  "channels.telegram.setup.directChat": "Telegram 私人聊天 ID",
+  "channels.telegram.setup.directChat.description": "開啟與機器人的私人聊天，傳送 /start，然後輸入該聊天的數字 ID。",
+  "channels.telegram.setup.statusNoticeToken": "Telegram 機器人權杖",
+  "channels.telegram.setup.statusNoticeToken.placeholder": "貼上來自 @BotFather 的權杖",
   "channels.telegram.remediation.title": "移除 Telegram Webhook",
   "channels.telegram.remediation.description": "選擇要移除 Webhook 的 Telegram 機器人。",
   "channels.telegram.remediation.submit": "繼續",
@@ -14,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "使用此聊天",
   "channels.telegram.automation.setup.credential": "Telegram 機器人帳戶",
   "channels.telegram.automation.setup.chat": "聊天 ID",
-  "channels.telegram.automation.setup.chat.description": "Telegram 聊天的數字 ID，或機器人可觸及的 @頻道使用者名稱。"
+  "channels.telegram.automation.setup.chat.description": "Telegram 聊天的數字 ID，或機器人可觸及的 @頻道使用者名稱。",
+  "plugins.channel.telegram.actions.notifications.setup": "選擇 Telegram 通知目標",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "設定 Telegram 通道",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "移除 Telegram Webhook",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "測試 Telegram 通道連線",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "尋找 Telegram 聊天目標"
 }

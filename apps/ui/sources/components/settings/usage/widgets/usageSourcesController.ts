@@ -1,3 +1,4 @@
+import { shallow } from 'zustand/vanilla/shallow';
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -27,7 +28,7 @@ export type UsageSourcesSnapshot = Readonly<{
     historyDeletion: (Readonly<{ sourceId: string; dateRange?: UsageSourceDateRangeV1 }> &
         (Readonly<{ deletedEventCount: number }> | Readonly<{ local: UsageSourceDeleteLocalSettlementV1; error: ActionExecuteFailure }>)) | null;
     /** The last whole-machine read failed: said once for the machine, while every source keeps its own status. */
-    machineReadFailed: boolean;
+    machineReadError: ActionExecuteFailure | null;
 }>;
 export type UsageSourcesController = Readonly<{
     disclosure: typeof USAGE_SOURCE_CONSENT_DISCLOSURE;
@@ -72,7 +73,7 @@ export type UsageSourcesControllerOptions = Readonly<{
 
 const retiredSnapshot: UsageSourcesSnapshot = {
     sources: [], dismissedSources: [], loaded: false, retired: true, pending: [], error: null, approval: null,
-    historyDeletion: null, machineReadFailed: false,
+    historyDeletion: null, machineReadError: null,
 };
 
 function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
@@ -81,7 +82,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
     });
     const lastKnown = readUsageSourcesLastKnown(options.lifetime, options.machineId);
     let snapshot: UsageSourcesSnapshot = { ...(lastKnown ?? { sources: [], dismissedSources: [] }),
-        loaded: lastKnown !== null, retired: false, pending: [], error: null, approval: null, historyDeletion: null, machineReadFailed: false };
+        loaded: lastKnown !== null, retired: false, pending: [], error: null, approval: null, historyDeletion: null, machineReadError: null };
     const listeners = new Set<() => void>();
     const activePlacements = new Set<{ invoke: UsageSourcesExecutor['execute'] }>();
     const notify = () => { for (const listener of listeners) listener(); };
@@ -89,7 +90,9 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
     let retirement: Readonly<{ dispose(): void }> | undefined;
     let unsubscribeWake: (() => void) | undefined;
     let refreshRequested = false;
+    let exactErrorSourceId: string | undefined;
     const publish = (next: UsageSourcesSnapshot) => {
+        if (shallow(snapshot, next)) return;
         snapshot = next;
         if (!next.retired && options.lifetime.isCurrent()) {
             const known = lastKnownSources.get(options.lifetime) ?? new Map<string, UsageSourcesInventory>();
@@ -146,20 +149,26 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
             ? { ...source, status: previous.status, ...(previous.errorCode === undefined ? {} : { errorCode: previous.errorCode }) }
             : source;
     });
+    const pendingOperations = () => [...operations.values()].filter(operation => operation.actionId !== USAGE_SOURCE_GET_ACTION_ID);
     const publishFailure = (actionId: UsageSourceActionId, sourceId: string | undefined, error: ActionExecuteFailure) => {
-        if (!isRead(actionId)) { publish({ ...snapshot, error }); return; }
+        const read = isRead(actionId);
+        const wholeMachine = read && sourceId === undefined;
+        const previous = wholeMachine ? snapshot.machineReadError : snapshot.error;
+        if (previous && sameStrictJsonValue(previous, error)) error = previous;
+        if (!wholeMachine) exactErrorSourceId = read ? sourceId : undefined;
+        if (!read) { publish({ ...snapshot, error }); return; }
         const retain = canRetainUsageReadFailure(error.errorCode);
-        // A whole-machine read that fails says nothing new about any one source: each keeps its last-known status
-        // until its own read answers, and the failure is the machine's, said once (R140).
-        if (sourceId === undefined && retain) { publish({ ...snapshot, error, machineReadFailed: true }); return; }
+        // A whole-machine outage leaves each source's last admitted status intact.
+        if (wholeMachine && retain) { publish({ ...snapshot, machineReadError: error }); return; }
         const sources = snapshot.sources.flatMap(source => sourceId !== undefined && source.sourceId !== sourceId ? [source]
             : !retain ? [] : [source.status === 'unavailable' ? source : { ...source, status: 'unavailable' as const }]);
         const dismissedSources = retain ? snapshot.dismissedSources : snapshot.dismissedSources.filter(source =>
             sourceId !== undefined && source.sourceId !== sourceId);
+        if (wholeMachine) exactErrorSourceId = undefined;
         publish({ ...snapshot, sources: reconcile(sources), dismissedSources,
-            loaded: retain ? snapshot.loaded : sources.length + dismissedSources.length > 0, error,
+            ...(wholeMachine ? { loaded: false, machineReadError: error, error: null } : { error }),
             ...(!retain ? { historyDeletion: null } : {}),
-            dismissalReadWarning: sourceId === undefined ? undefined : snapshot.dismissalReadWarning });
+            dismissalReadWarning: wholeMachine ? undefined : snapshot.dismissalReadWarning });
     };
 
     async function run<K extends UsageSourceActionId>(invoke: UsageSourcesExecutor['execute'], actionId: K,
@@ -175,7 +184,13 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
         const controller = new AbortController();
         const operation = { actionId, ...(sourceId === undefined ? {} : { sourceId }) };
         operations.set(controller, operation);
-        publish({ ...snapshot, pending: [...operations.values()], error: null, approval: null, machineReadFailed: false });
+        const isRefresh = actionId === USAGE_SOURCE_GET_ACTION_ID;
+        const started = snapshot;
+        // A metadata refresh keeps the admitted view and has no visible pending state.
+        if (!isRefresh) {
+            exactErrorSourceId = undefined;
+            publish({ ...snapshot, pending: pendingOperations(), error: null, approval: null });
+        }
         try {
             let discovered: UsageSourcesActionListV1 | undefined;
             const result = await invoke(actionId, input, {
@@ -217,10 +232,16 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
                     const index = snapshot.sources.findIndex(source => source.sourceId === sourceId);
                     sources.splice(index < 0 ? sources.length : index, 0, ...data.sources);
                 }
+                // A concurrent command can settle while a metadata read is outstanding.
+                const clearExactError = sourceId !== undefined && exactErrorSourceId === sourceId && snapshot.error === started.error;
+                if (clearExactError) exactErrorSourceId = undefined;
                 publish({ ...snapshot, sources: reconcile(sources), loaded: true,
                     dismissedSources: sourceId === undefined
                         ? reconcile(data.dismissedSources ?? [], snapshot.dismissedSources) : snapshot.dismissedSources,
-                    dismissalReadWarning: sourceId === undefined ? data.dismissalReadWarning : snapshot.dismissalReadWarning });
+                    dismissalReadWarning: sourceId === undefined ? data.dismissalReadWarning : snapshot.dismissalReadWarning,
+                    ...(sourceId === undefined ? { machineReadError: null } : {}),
+                    ...(clearExactError ? { error: null } : {}),
+                    ...(isRefresh && snapshot.approval === started.approval ? { approval: null } : {}) });
             } else if ('source' in data) {
                 // root.set may legitimately replace its opaque source identity.
                 const sources = snapshot.sources.filter(source => source.sourceId !== sourceId && source.sourceId !== data.source.sourceId);
@@ -251,7 +272,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
             if (operations.has(controller)) publishFailure(actionId, sourceId, error);
             return error;
         } finally {
-            if (operations.delete(controller)) publish({ ...snapshot, pending: [...operations.values()] });
+            if (operations.delete(controller) && !isRefresh) publish({ ...snapshot, pending: pendingOperations() });
             drainRefresh();
         }
     }

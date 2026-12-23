@@ -44,7 +44,207 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 - **Server card**: `GET <home-url>/.well-known/mcp/server-card.json`
 - **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
 
-The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. Without it, a call that would open encrypted content returns `e2ee_machine_required` for an assistant or `client_required` for an API token, and Actions that need no encrypted content still work. The external connector's request and result use its ordinary HTTPS connection to Home, just as API-token HTTP Actions do.
+The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. Without it, a call that would open encrypted content returns `e2ee_machine_required` for an assistant or `client_required` for an API token, and Actions that need no encrypted content still work. The external connector's request and result use its ordinary HTTPS connection to Home, just as API-token HTTP Actions do. Plugin Actions are unavailable to remote assistants on encrypted Accounts.
+
+To read Run summaries for saved Workflows on an unreleased 0.3 Home, call
+`action_execute` with `actionId: "workflow.run.summaries"` and
+`input: { sourceArtifactIds, recent: 3 }`. Omit `machineId`. Both stdio and
+remote MCP can read these summaries with an Account-scoped token that grants
+the Action, even on an end-to-end encrypted Account.
+
+To start a saved Workflow in a Project through remote HTTPS MCP, use the named
+Workflow start tool or `action_execute` with `actionId: "workflow.run.start"`.
+Pass `projectTarget: { machineId, directory, workspaceRefId? }` beside the named
+tool's Action fields, or beside `actionId` and `input` for `action_execute`.
+For a generic call, `projectTarget` supplies the Machine and workspace in place
+of the separate `machineId` selector. The selected Machine and Project still
+require the connection's ordinary Action grants and placement approvals.
+
+### Connect an assistant (0.3 development)
+
+Connect Claude, ChatGPT and other MCP assistants to your Home so they can
+find and run your Happier Actions. Nothing connects until you approve it in
+Happier, and you can narrow or revoke each connection later.
+
+Open **Settings → Account → Sign-in & security → API tokens** and choose
+**Connect an assistant**. The page shows the MCP address of the Home you have
+selected, read from that Home, with a copy button, and setup steps for each
+assistant below it. To connect another Home, switch to it first.
+
+Claude, ChatGPT and Grok Bot call your Home from their makers' servers, so they
+need an address they can reach over public HTTPS. If your Home's address works
+only on your network, doesn't start with `https`, or is a Tailscale address,
+the page says so before you start. Whoever runs the Home can give it a public
+address; see [Relay access](/apps/relay-access). Codex CLI, Claude Code and
+other assistants on your own computer only need to reach the Home from there.
+
+Each sign-in creates one connection in your API tokens list. A connection lasts
+30 days, and Home issues no refresh tokens, so the assistant asks you to sign in
+again after that.
+
+#### Claude.ai
+
+On the Connect page, choose **Open Claude**. Claude's **Add custom connector**
+form opens with Happier's name and address filled in. Add it, choose
+**Connect** beside Happier, and approve the request in Happier.
+
+To add it by hand, add a custom connector in Claude and paste your Home's
+public HTTPS `/mcp` address. Leave the OAuth client ID and secret blank, so
+Claude identifies itself with its own client metadata.
+[Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+
+#### ChatGPT
+
+On the Connect page, choose **Copy and open ChatGPT**. Add a custom connector,
+paste the address, name it Happier and choose OAuth. If ChatGPT asks for a
+registration method, choose **Client ID Metadata Document (CIMD)**. Connect and
+approve the request in Happier. Home checks the redirect URI against the client
+metadata document the connection uses.
+[ChatGPT authentication and client registration](https://developers.openai.com/plugins/build/auth#client-registration)
+
+#### Connect from Cursor, Grok Bot, Codex CLI, or Claude Code
+
+Open your client's recipe on the **Connect an assistant** page and use the address shown there.
+
+**Cursor.** Copy the entry into `mcp.json`. Open Cursor’s MCP settings, connect Happier, and approve the request in your browser. If your client needs bearer authentication, follow the [Cursor token setup](#cursor). See [Cursor MCP configuration](https://cursor.com/docs/mcp).
+
+**Grok Bot.** Add a remote connector using the public HTTPS address. Choose OAuth if the connector offers it, then sign in and approve the request in Happier. For bearer authentication, follow the [Grok Bot token setup](#grok-bot). See [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp).
+
+**Codex CLI.** Copy the commands from the recipe, or replace the example address with your Home’s address. If adding the server starts sign-in, finish it in Happier. Otherwise, run the second command to sign in.
+
+```sh
+codex mcp add happier --url https://api.your-home.example/mcp
+codex mcp login happier
+```
+
+**Claude Code.** Copy the commands from the recipe, or replace the example address with your Home’s address. Approve the request in Happier when it opens.
+
+```sh
+claude mcp add --transport http happier https://api.your-home.example/mcp
+claude mcp login happier
+```
+
+When either CLI needs to sign in again, repeat its login command. The terminal recipes also offer **Use a token instead**.
+
+#### Other assistants
+
+Paste the address into any app that adds an MCP server by its address. If it
+offers to sign in, approve the request in Happier. If it asks for a token,
+create one.
+
+Home signs in public OAuth clients: the app identifies itself with a Client ID
+Metadata Document, or registers itself with Home's dynamic client registration
+endpoint, and proves the sign-in with PKCE S256. Home issues no client secrets
+and no refresh tokens. An app that requires either can still connect with an
+API token.
+
+### Choose what an assistant can do
+
+When an assistant signs in, Happier opens in your browser. Sign in to the Home
+that issued the request if it asks you to. The sheet shows the app's name, your
+Account, the Home, and where Happier will return you. The name comes from the
+app itself and Happier doesn't verify it, so approve only a request you just
+started. A callback on your own computer is marked **on this device**.
+
+Then choose what the assistant can do:
+
+| Choice | What the assistant can do |
+| --- | --- |
+| **Read only** | Look things up through Actions that change nothing, but not Actions that return your files, clipboard, downloads or screen. This is selected first. |
+| **Limited** | The Actions, Sessions and models you choose. |
+| **Full access** | Every Action you can use, still limited by your Account settings. |
+
+**Read only** follows Happier's built-in profile, so read Actions Happier adds
+later join it, unless they return files, clipboard contents, downloads or
+screen captures. It also leaves out `tools.call`, which can run any tool of a
+connected MCP server. A plugin's read Action joins only when the plugin
+declares that the Action returns none of that content. To allow one of the left
+out Actions, use a profile that selects it by name.
+
+Under **Limited**, pick Actions for this connection or choose a saved profile.
+You can also limit the Sessions and models the assistant can use. Choose a saved
+profile that only you can edit and that nobody else has edited. To use the rules
+from a shared profile, make a copy and choose the copy.
+
+In **Settings → Actions**, search or filter the Account's Action list and open
+an Action to see its settings. To edit a saved profile, open it and use
+**Add Actions** or change the rules already listed. **Default for other Actions**
+sets whether unlisted Actions follow your Account settings or stay off, including
+Actions Happier adds later.
+
+Your Account settings still apply under every choice. An Action your Account
+turns off stays off for the assistant, and one that asks first still asks. An
+Action outside the connection's access returns `credential_scope_denied`. An
+Action that asks first returns `approval_required` once an approval is open.
+OAuth connections and personal access tokens receive the same response details,
+with `status: "open"` and the request ID under both `artifactId` and
+`approvalRequestId`. Open the [Inbox](/sessions/inbox-and-approvals) to decide and
+see the result.
+
+**Approve permission requests** is a separate choice and starts off. Turn it on
+to let the assistant answer permission requests in your sessions. With it off,
+you answer them in Happier. Either way, the assistant's own calls can still ask
+for your approval.
+
+Choose **Connect** to finish or **Don’t allow** to decline. Happier issues a connection when you choose **Connect**. If the request has expired, choose **Try again** to reopen it in
+Happier, or start again from the assistant.
+
+### Encrypted Accounts (0.3 development)
+
+On an end-to-end encrypted Account, a connected assistant can't read or change
+your encrypted content until you allow it. **Allow encrypted content** appears
+on the sheet under every access level and starts off, so you can connect without
+it. You can turn it on or off later on the connection's page in your API tokens
+list.
+
+The sheet and the connection's page say who runs your Home's server: Happier
+for Happier Cloud, otherwise whoever hosts that address.
+
+With it off, the assistant can still find every Action and run the ones that
+need no encrypted content. Plugin Actions don't run for it, and neither do
+Actions your open app answers, except command and file Actions.
+
+With it on:
+
+- One of your own Machines opens the content, so it must be online. If none is, the assistant gets `e2ee_machine_required`.
+- The assistant's requests and Happier's answers pass through your Home. Whoever runs the Home could read them on the way. Happier doesn't store or log them there.
+- It covers encrypted content other people shared with you, too.
+- A Machine someone shared with you still can't open your encrypted content. Everything else works there as before.
+- Your approval rules still apply. If you turn the setting off while an Action waits for approval, approving it does nothing.
+- Your app proves the choice with your encryption key, so your Home can't turn it on by itself. Replacing your recovery key disconnects the assistant: connect it again, then turn this on.
+- Embeds made from the connection never get encrypted content.
+
+Turning it off applies to the assistant's next request. Content it already
+received stays with it. Like revoking a token, turning it off relies on an
+honest Home: a dishonest Home could keep using the proof you gave it earlier.
+
+The switch doesn't cover your computer. Files, command output and source-control
+results pass through the Home readable whenever the connection may use those
+Actions, even with the switch off. An assistant that can run commands or read
+files on your computer can also reach what's stored there, including your
+Happier sign-in and transcripts.
+
+### Manage or revoke a connection
+
+Choose **Manage connections** from **Connect an assistant** to return to the
+API tokens list. Each connection appears under the name the app gave. Open it
+to see what it can do, change its access, or turn **Allow encrypted content**
+on or off. Changing a connection's access keeps the assistant signed
+in. Embeds made from it stop working and need new credentials from Embeds.
+
+When you change the rules of a profile an assistant uses, Happier stops that
+connection until it has the new rules. Calls in between return
+`credential_grant_updating`, and the assistant stays signed in. If one connection
+could not be updated, retry it from your API tokens. A profile changed by an agent
+or from the command line always needs that retry. If you delete the profile or
+let someone else edit it, calls return `credential_grant_unavailable` until you
+choose a profile for the connection. Embeds made from the connection stop working
+in both cases. Renaming a profile stops nothing.
+
+To disconnect an assistant, find **Disconnect** on its connection page and
+choose **Revoke** followed by the app's name. Its next call gets HTTP `401`.
+Signing in again creates a new connection. On an expired connection, choose
+**Reconnect** to return to the setup recipes.
 
 ### Authenticate with an Account API token
 
@@ -62,9 +262,34 @@ curl -X POST https://api.your-home.example/mcp \
 
 Create a scoped token in [API Tokens](/security/api-tokens). Revoking it refuses subsequent `/mcp` requests.
 
+On a 0.3 development Home, a scoped token can send a message to its Account's
+plaintext Session on a shared Machine. The token must grant the Send Action and
+the Session, and the Account must have permission to use the Machine. Reading
+the original input's reply progress requires the separate input-result Action
+grant.
+
+Home's `/mcp` accepts the ordinary `hap_v1` bearer. The development `hapc_v1`
+credential protects supported Action requests and results through the SDK and
+`happier mcp serve` over stdio. Home's `/mcp` relays readable tool arguments and
+results. It accepts no protected Action envelope. An encrypted content request
+can return `e2ee_machine_required` when it needs an eligible Machine, or
+`client_required` when the token lacks content access. Use the stdio server with
+[Encryption access](/security/api-tokens) for protected Action calls.
+On 0.3 development builds, if the standalone `session_list` tool returns
+`client_required` on an encrypted Account, list Sessions through a keyed
+Happier client such as the signed-in CLI or an Agent in a Session.
+
 #### Grok Bot
 
-Add a custom Remote HTTPS connector with the URL `https://api.your-home.example/mcp`. Set the `Authorization` header to `Bearer <your-api-token>` using the connector's credentials. Grok Bot must be able to reach your Home over public HTTPS. [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp)
+Create a token for Grok Bot, then add a custom Remote HTTPS connector with the
+URL `https://api.your-home.example/mcp`. Set its `Authorization` header to
+`Bearer <your-api-token>` using the connector's credentials. Grok Bot must be
+able to reach your Home over public HTTPS.
+[Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp)
+
+The [Happier session control Grok Bot](/extending/grok-bot-integration) is a
+different setup: it runs `happier mcp serve` on its own host and doesn't use
+this address.
 
 #### Cursor
 
@@ -85,9 +310,30 @@ Set `HAPPIER_MCP_TOKEN` in the environment that launches Cursor and add this ent
 
 [Cursor MCP configuration](https://cursor.com/docs/mcp)
 
+#### Claude Code
+
+Set `HAPPIER_MCP_TOKEN` where Claude Code runs and
+add the header. The single quotes keep the token out of your Claude Code
+configuration; Claude Code reads the variable when it connects.
+
+```bash
+claude mcp add --transport http happier https://api.your-home.example/mcp \
+  --header 'Authorization: Bearer ${HAPPIER_MCP_TOKEN}'
+```
+
+[Claude Code MCP](https://code.claude.com/docs/en/mcp)
+
 #### Codex CLI
 
-Set `HAPPIER_MCP_TOKEN` in the environment that launches Codex and add this entry to its `config.toml`.
+Set `HAPPIER_MCP_TOKEN` in the environment that
+launches Codex:
+
+```bash
+codex mcp add happier --url https://api.your-home.example/mcp \
+  --bearer-token-env-var HAPPIER_MCP_TOKEN
+```
+
+The same entry in Codex's `config.toml`:
 
 ```toml
 [mcp_servers.happier]
@@ -103,35 +349,28 @@ The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP 
 
 - `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`
 - `GET /.well-known/oauth-authorization-server`
+- `POST /oauth/mcp/register` (dynamic registration for public clients without a Client ID Metadata Document)
 - `POST /oauth/mcp/token` (PKCE S256 verification and Client ID Metadata Document validation, issuing revocable Account API token grants)
 
-When a connector opens Home's consent page, choose **Sign in to Happier** if prompted. Sign in to the Home that issued the request. Happier returns you to that Home to review the connector, requested scope, and redirect destination. Choose **Approve** to let the connector finish signing in or **Deny** to decline.
+Assistants that run on your computer can return to `localhost`, `127.0.0.1` or
+`[::1]` on any port. Everything else in the callback must match what the assistant
+registered.
 
-#### Encrypted Accounts (0.3 development)
+On a Plain Account, an OAuth connection can use SDK `apiTokens.createChild` to
+issue a narrower MCP credential. The child keeps the parent's Home audience and
+approval requirements. Home withdraws child credentials when the parent's access
+changes or the parent is revoked.
 
-On an end-to-end encrypted Account, a connected assistant can't read or change your encrypted content until you allow it. Turn on **Allow encrypted content** when you connect the assistant, or later in **Manage**. You can turn it off there at any time.
+A dynamic registration works only with the Home address that issued it. If Home says
+it doesn't recognize the app's registration, remove the connection in the assistant
+and add it again.
 
-With it off, the assistant can still find every Action and run the ones that need no encrypted content. Plugin Actions don't run for it, and neither do Actions your open app answers, except command and file Actions.
+For a custom web deployment, send `Content-Security-Policy: frame-ancestors 'none'`
+on the web app document. The bundled Home and first-party standalone web image
+already send it. The consent sheet requires a top-level browser window.
 
-With it on:
-
-- One of your own Machines opens the content, so it must be online. If none is, the assistant gets `e2ee_machine_required`.
-- The assistant's requests and Happier's answers pass through your Home. Whoever runs the Home could read them on the way. Happier doesn't store or log them there.
-- A Machine someone shared with you still can't open your encrypted content. Everything else works there as before.
-- Your approval rules still apply. If you turn the setting off while an Action waits for approval, approving it does nothing.
-- Your app proves the choice with your encryption key, so your Home can't turn it on by itself. If your Account's encryption key is rotated, turn it on again.
-
-Home uses public-client CIMD with token endpoint authentication method `none`. Home issues a revocable API token that expires after 30 days. Reauthorize the connector when the token expires.
-
-#### Claude.ai
-
-Add a custom remote connector and enter your Home's public HTTPS `/mcp` URL. Use OAuth discovery with Claude's client metadata and leave manually registered OAuth credentials blank. Connect and complete the Happier consent flow. [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-
-#### ChatGPT
-
-Add a custom MCP connection with your Home's public HTTPS `/mcp` URL and choose OAuth with **Client ID Metadata Document (CIMD)** if prompted for a registration method. Connect and complete the Happier consent flow. Home checks the redirect URI against the client metadata document used by the connection. [ChatGPT authentication and client registration](https://developers.openai.com/plugins/build/auth#client-registration)
-
-Live validation with public cloud connectors is pending.
+Live validation with hosted connectors (Claude.ai, ChatGPT and Grok Bot) is
+pending.
 
 ## Run the server
 
@@ -574,6 +813,19 @@ This is also the path to approval-queue actions such as:
 
 Those approval actions are available through the action catalog, but they are not advertised as separate named MCP tools. Use `action_execute` when you need them.
 
+### Open and arrange Side Chat (0.3 development)
+
+Use `ui.side_chat.open` on an eligible signed-in App. Send
+`{ fresh: true, serverId, record, prompt? }` to open an editable draft pinned
+to a record on that Home. The record carries a `kind` and an `id`.
+
+Use `ui.side_chat.switch` with `{ target, minimize: true }` to minimize a
+window or `{ target }` to restore it. On desktop, set `placement` to
+`"docked"` or `"floating"` to move the window. Action placement preserves
+the person’s saved Dock or Float preference. Identify a Session with
+`{ serverId, sessionId }` or the current desktop draft with
+`{ serverId, draft: true }`. These Actions use the usual approval flow.
+
 ## Approvals, enablement, and exposure
 
 Happier treats **actions** as a single catalog that can be enabled/disabled per “surface”, including:
@@ -593,7 +845,7 @@ For each action + surface, you can:
 - optionally require approval (approval-gated execution)
 - choose direct tool exposure for eligible tool-backed surfaces
 
-For replayable inputs, an approval-gated MCP tool call returns an `approval_request_created` payload (with an `artifactId`).
+For replayable inputs, an approval-gated tool call through `happier mcp serve` returns an `approval_request_created` payload with an `artifactId`.
 This applies both to generic `action_execute` calls and to built-in aliases such as `session_title_set`, because they share the same action + surface policy.
 Use the app's **Inbox** to approve/deny and view the final result:
 
@@ -668,6 +920,7 @@ If an action is discoverable-only on the MCP surface, it will not appear as a na
 
 ## Related
 
+- [API Tokens](/security/api-tokens) — review assistant connections and create tokens for clients that use them.
 - [Grok Bot integration](/extending/grok-bot-integration) — install and manage Happier sessions through a shareable Grok Bot.
 - [MCP servers](/extending/mcp-servers) — MCP servers you manage inside Happier.
 - [Happier tools and actions](/extending/happier-tools) — the action catalog that powers MCP tools.

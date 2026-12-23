@@ -13,12 +13,18 @@ export { findFirstWebFocusableElement } from './interaction/webFocusableElements
 export { isHappierTextEntryTarget, readHappierTextEntryKind } from './interaction/textEntryTarget.js';
 // Host-only: whether the enclosing field is read-only, for host controls drawn inside a HappierField (R4-2).
 export { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, useHappierFieldReadOnly } from './form/fieldReadOnly.js';
+// Host-only: the tray that shares its room between approval cards scrolls to a focused field by the cards' own rule.
+export { resolveHappierFactsRevealOffset } from './interaction/approvalFactsReveal.js';
 // Host-only: one node drawn by one owner and shown in another subtree (Collection's toolbar lends, Deploy an app's
 // Where row).
 export { createHappierNodeOutlet, HappierNodeOutletView, type HappierNodeOutlet } from './layout/nodeOutlet.js';
 // Host-only: fixed-height host rows grow by the same factor as the collection row's own lines.
-export { resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
+export { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
+// Host-only: core list rows draw their tree guides with the map's stroke, ink and corner.
+export { resolveHappierTreeConnector } from './collection/treeConnector.js';
 export * from './index.public.js';
+// Host-only: the one Store listing card the Publish preview and a creator's "Published in Store" draw.
+export { HappierStoreListingCard, type HappierStoreListingCardProps } from './capabilities/StoreListingCard.js';
 export {
   WorkflowWaitCard, WorkflowWaitSummary, projectWorkflowWaitV1, type WorkflowWaitCardProps,
   type WorkflowWaitSummaryProps, type WorkflowWaitPresentation,
@@ -82,7 +88,7 @@ export { HappierSurfaceStateFit } from './state/InfoState.js';
 export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
 // Host-only: the hover fill's timing (in at once, out over `hoverMs`) for core rows drawn on React Native's own
 // Pressable, and a control's press timing composed with it.
-export { happierHoverPaintTransitionStyle, happierInteractionTransitionStyle } from './interaction/pressFeedback.js';
+export { HAPPIER_PAINT_FADE_DURATION_CSS, happierHoverPaintTransitionStyle, happierInteractionTransitionStyle } from './interaction/pressFeedback.js';
 // Host-only: an icon button's unpainted press frame, shared per disabled state (core IconButton's press host).
 export { resolveHappierIconButtonFrame } from './interaction/iconButtonChrome.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and

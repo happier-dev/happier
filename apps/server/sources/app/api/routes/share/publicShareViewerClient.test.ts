@@ -4,6 +4,8 @@ import { createContext, runInContext, runInNewContext } from "node:vm";
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1,
     sealSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, frameSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, encodeBase64 } from "@happier-dev/protocol/sharing/public-viewer";
+import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyWriterInputV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash } from 'node:crypto';
 import { loadPublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
 import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
@@ -42,10 +44,20 @@ interface ElementBoundary {
 }
 // One browser HTTP signature avoids losing URL admission to merged Node overloads in vi.Mock.
 type BrowserFetchBoundary = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-interface RootBoundary { ownerDocument: DocumentBoundary; replaceChildren(...children: ElementBoundary[]): void; append(element: ElementBoundary): void; textContent: string; getAttribute(name: string): string | null }
+interface RootBoundary {
+    ownerDocument: DocumentBoundary;
+    childNodes: ElementBoundary[];
+    replaceChildren(...children: ElementBoundary[]): void;
+    insertBefore(child: ElementBoundary, next: ElementBoundary | null): void;
+    removeChild(child: ElementBoundary): void;
+    append(element: ElementBoundary): void;
+    textContent: string;
+    getAttribute(name: string): string | null;
+}
 interface DocumentBoundary { getElementById(): RootBoundary; createElement(tag: string): ElementBoundary }
 function createBrowserBoundary(delivery?: string) {
     const elements: ElementBoundary[] = [];
+    const detached: string[] = [];
     const document: DocumentBoundary = { getElementById: () => root, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
@@ -63,11 +75,26 @@ function createBrowserBoundary(delivery?: string) {
         removeAttribute(name) { delete this.attributes[name]; },
         addEventListener(_type, callback) { this.click = callback; },
     }) };
-    const root: RootBoundary = { ownerDocument: document, getAttribute: name => name === 'data-public-share-delivery' ? delivery ?? null : null,
-        replaceChildren: (...children: ElementBoundary[]) => { elements.splice(0, elements.length, ...children); },
+    const root: RootBoundary = { ownerDocument: document, childNodes: elements, getAttribute: name => name === 'data-public-share-delivery' ? delivery ?? null : null,
+        replaceChildren: (...children: ElementBoundary[]) => {
+            detached.push(...elements.splice(0, elements.length, ...children).flatMap(row => row.attributes["data-message-id"] ?? []));
+        },
+        insertBefore(child, next) {
+            if (elements.includes(child)) this.removeChild(child);
+            const index = next === null ? elements.length : elements.indexOf(next);
+            if (index < 0) throw new Error('Insertion reference is not attached');
+            elements.splice(index, 0, child);
+        },
+        removeChild(child) {
+            const index = elements.indexOf(child);
+            if (index < 0) throw new Error('Removed child is not attached');
+            elements.splice(index, 1);
+            const id = child.attributes['data-message-id'];
+            if (id) detached.push(id);
+        },
         append: (element: ElementBoundary) => elements.push(element),
         set textContent(value: string) { elements.splice(0, elements.length, { tag: "#text", textContent: value, ownerDocument: document, value: '', hidden: false, disabled: false, style: { cssText: '' }, attributes: {}, childNodes: [], append() {}, replaceChildren() {}, getBoundingClientRect: () => ({ height: 240 }), setAttribute() {}, hasAttribute: () => false, toggleAttribute: () => false, removeAttribute() {}, addEventListener() {} }); } };
-    return { elements, document, root };
+    return { elements, document, root, detached };
 }
 
 // Inspect the attached DOM, not just the root children or detached created nodes.
@@ -82,6 +109,32 @@ function openedTexts(elements: readonly ElementBoundary[]): string[] {
 }
 
 describe("isolated public viewer browser boundary", () => {
+    it('uses the saved title of a frozen Workflow in the guest page heading', async () => {
+        const title = 'Release Playbook';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const source = {
+            artifactId: 'original-workflow', ownerAccountId: 'publisher', revision,
+            encryptionMode: 'plain' as const, dataKey: null,
+            header: { kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, definitionId: 'original-workflow', revision, metadata: { title } },
+            body: JSON.stringify({
+                kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+                    kind: 'wait', id: 'check', name: 'Approve release',
+                    document: { text: 'Confirm the release.', references: [], attachments: [] },
+                }] },
+            }),
+        };
+        const copy = workflowPublicLinkCopyWriterInputV1(source, workflowPublicLinkCopyIdentityV1(source), undefined);
+        const payload = { ...plain, subject: { kind: 'artifact', id: copy.artifactId }, content: {
+            ...plain.content, header: encodePlainArtifactStoredContent(copy.header),
+            body: encodePlainArtifactStoredContent({ body: copy.body }),
+        } };
+        const result = await loadPublicShareViewerContent({ location, fetch: async () => new Response(JSON.stringify(payload)) });
+        const browser = createBrowserBoundary();
+        renderPublicShareViewer(browser.root as unknown as HTMLElement, result);
+        expect(attachedElements(browser.elements).find(element => element.tag === 'h1')?.textContent).toBe(title);
+    });
+
     it.each(['plain', 'e2ee'] as const)('applies the public-link network restriction to %s HTML without rewriting its bundle', async mode => {
         const key = new Uint8Array(32).fill(23);
         const encode = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
@@ -1285,20 +1338,23 @@ describe("isolated public viewer browser boundary", () => {
             spy.mockRestore();
         }
 
-        // Verify the bundled browser pagination flow merges pages cleanly in seq order without relying on text reconstruction.
-        const { elements, document } = createBrowserBoundary();
+        // Exercise the emitted viewer through a real pagination click.
+        const { elements, document, detached } = createBrowserBoundary();
         const browserFetch = vi.fn<BrowserFetchBoundary>()
             .mockResolvedValueOnce(new Response(JSON.stringify(page1)))
             .mockResolvedValueOnce(new Response(JSON.stringify(page2)));
         runInNewContext(viewerBrowserScript, { document, location, fetch: browserFetch, TextEncoder, TextDecoder,
             URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array, addEventListener() {} });
         await vi.waitFor(() => expect(openedTexts(elements)).toContain("Second message"));
+        const retainedRow = elements.find(el => el.attributes["data-message-id"] === "m2");
+        expect(Boolean(retainedRow)).toBe(true);
         elements.find(el => el.tag === "button")?.click?.();
         await vi.waitFor(() => expect(openedTexts(elements)).toContain("First message"));
         const renderedOrder = attachedElements(elements)
             .filter(el => el.tag === "section" && el.attributes["data-message-id"])
             .map(el => el.attributes["data-message-id"]);
         expect(renderedOrder).toEqual(["m1", "m2"]);
+        expect(detached.filter(id => id === "m2").length).toBe(0);
         expect(browserFetch).toHaveBeenCalledTimes(2);
     });
 });

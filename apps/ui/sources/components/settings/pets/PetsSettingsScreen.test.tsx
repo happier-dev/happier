@@ -555,10 +555,16 @@ describe('PetsSettingsScreen', () => {
             )).toBeGreaterThanOrEqual(112);
         }
         expect(screen.findByTestId('settings-pets-built-in-source-holly')).toBeNull();
-        expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityRole).toBe('checkbox');
-        expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityState).toEqual({
-            checked: true,
-        });
+        // The tile is a radio, so its selected state is announced as checked, and only the chosen pet is.
+        expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props.accessibilityRole).toBe('radio');
+        expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props.accessibilityState).toEqual({ checked: true });
+        expect(screen.findByTestId('settings-pets-built-in-source-fury')?.props.accessibilityState).toEqual({ checked: false });
+        // React Native Web drops accessibilityState; the DOM radio reads `aria-checked`.
+        expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props['aria-checked']).toBe(true);
+        expect(screen.findByTestId('settings-pets-built-in-source-fury')?.props['aria-checked']).toBe(false);
+        // The box inside the radio only draws its state: a second control there would announce the choice twice.
+        expect(screen.findByTestId('settings-pets-selection-control-blink')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityRole).toBeUndefined();
 
     });
 

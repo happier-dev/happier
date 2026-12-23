@@ -1,3 +1,7 @@
+import { getAgentCore } from '@happier-dev/agents';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
+import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { resolveSessionCapabilityItemIdentityV1, resolveSessionCapabilitiesGetFailureV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
@@ -7,6 +11,7 @@ import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/libra
 import { readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliActionDepsParams } from './types';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -22,15 +27,18 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 
-type CapabilityDeps = Pick<ActionExecutorDeps, 'sessionCapabilities' | 'sessionCapabilitiesGet' | 'spawnCapabilitiesPreview'>;
+type CapabilityReadActionId = 'session.capabilities.get' | typeof SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1;
+type CapabilityActionId = CapabilityReadActionId | 'session.capabilities.set';
+
+type CapabilityDeps = Pick<ActionExecutorDeps, 'sessionCapabilities' | 'sessionCapabilitiesGet' | 'spawnCapabilitiesPreview' | 'readPortableSpawnCapabilities'>;
 
 /** Account selection writes and exact-machine previews retain the invocation's captured Home. */
 export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string;
   resolveServerFeaturesSnapshot?: CliActionDepsParams['resolveServerFeaturesSnapshot'];
   operationContext?: SavedSecretOperationContextV1;
-  skillRulesForContext: (context: ActionExecutorContext) => SkillRulesActionPortV1;
-  resolveAuthorizationHeaders: (actionId: 'session.capabilities.set' | 'session.capabilities.get', context: ActionExecutorContext, request: Readonly<{
+  skillRulesForContext: (context: ActionExecutorContext, actionId: CapabilityActionId) => SkillRulesActionPortV1;
+  resolveAuthorizationHeaders: (actionId: CapabilityActionId, context: ActionExecutorContext, request: Readonly<{
     method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown;
   }>) => Readonly<Record<string, string>> | null;
   callMachineAction: (input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown;
@@ -55,6 +63,78 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
     if (!metadata) throw Object.assign(new Error('Session metadata is unavailable'), { code: 'session_unavailable' });
     return { transport, metadata };
   };
+  const readLocalCatalog = async (context: ActionExecutorContext, actionId: CapabilityActionId) => {
+    if (!params.operationContext) {
+      const { getActiveAccountSettingsSnapshot } = await import("@/settings/accountSettings/activeAccountSettingsSnapshot");
+      if (context.externalActionExecutionAuthorization || context.externalActionCredential) {
+        if (!getActiveAccountSettingsSnapshot()) throw new Error('mcp_catalog_unavailable');
+      } else {
+        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
+        await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
+      }
+    }
+    const { createCliMcpServerStoreForOperation, createCliMcpServerStore } = await import('@/settings/mcp/mcpServerStore');
+    const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) =>
+      params.resolveAuthorizationHeaders(actionId, context, request);
+    const store = params.operationContext ? createCliMcpServerStoreForOperation({ operationContext: params.operationContext,
+      serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders }) : createCliMcpServerStore({ credentials: params.credentials,
+      serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders });
+    return store.readCatalogForOperation();
+  };
+  const readPortableSpawnCapabilities: NonNullable<CapabilityDeps['readPortableSpawnCapabilities']> = async ({ agentId }, context) => {
+    context.signal?.throwIfAborted();
+    if (context.serverId && !await isServerProfileHomeIdentity(params.serverId, context.serverId)) {
+      return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+    }
+    const readSessionCatalog = (context as RpcActionExecutorContext).readSessionAccountCatalog;
+    const root = context.externalActionExecutionAuthorization;
+    const { readRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+    const requester = readRequesterAccountActionContext(root);
+    const session = await readSessionCatalog?.();
+    const refusal = () => {
+      const code = context.externalActionCredential ? 'credential_scope_denied' : 'requester_account_context_unavailable';
+      return { ok: false as const, errorCode: code, error: code };
+    };
+    try {
+      const scoped = session ?? (requester?.accountSettingsContext ? {
+        operation: requester.savedSecretOperationContext, serverIdentityId: requester.authorization.binding.serverIdentityId,
+        accountEncryptionMode: requester.accountEncryptionCurrentness.mode,
+      } : null);
+      if (!scoped && (readSessionCatalog || context.actionCaller?.kind === 'session' || root || context.externalActionCredential)) return refusal();
+      const actionId = SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1;
+      const operation = scoped?.operation;
+      const home = operation?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
+      return await runWithServerHttpBaseUrl(home, async () => {
+        const [mcp, approvals] = await Promise.all([
+          import('@/settings/mcp/mcpServerStore'),
+          import('@/session/actions/approvals/artifactStore'),
+        ]);
+        const catalog = operation ? mcp.createCliMcpServerStoreForOperation({
+          operationContext: operation, serverId: params.serverId, signal: context.signal,
+        }) : null;
+        const skillRules = scoped ? approvals.createCliApprovalsArtifactStore({
+          credentials: scoped.operation.credentials, serverId: params.serverId,
+          serverIdentityId: scoped.serverIdentityId, serverHttpBaseUrl: home,
+          operationContext: scoped.operation,
+          getAccountEncryptionMode: async () => scoped.accountEncryptionMode,
+        }).skillRules : params.skillRulesForContext(context, actionId);
+        const [snapshot, library, projection] = await Promise.all([
+          catalog ? catalog.readCatalogForOperation() : readLocalCatalog(context, actionId),
+          skillRules.listSkills(context.signal),
+          skillRules.readCatalog(context.signal, 'skill-rules'),
+        ]);
+        context.signal?.throwIfAborted();
+        const owner = session?.operation ?? requester ?? params.operationContext;
+        if (owner && !await owner.isCurrent()) return refusal();
+        const rules = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-rules' });
+        if (snapshot.status !== 'ready' || rules.status !== 'ready' || rules.record.key !== 'skill-rules') return null;
+        return { mcp: snapshot.catalog, skills: { items: library.map(item => ({ skillId: item.id, name: item.name })), rules: rules.record.value.rules },
+          agentAcceptsUserMcp: agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery) };
+      });
+    } finally {
+      session?.release?.();
+    }
+  };
   const preview = async (input: Parameters<NonNullable<ActionExecutorDeps['spawnCapabilitiesPreview']>>[0], context: ActionExecutorContext) => {
     context.signal?.throwIfAborted();
     try {
@@ -75,6 +155,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
   };
   return {
     spawnCapabilitiesPreview: preview,
+    readPortableSpawnCapabilities,
     sessionCapabilitiesGet: async (input, context) => {
       try {
         const session = await read(input.sessionId, context, 'session.capabilities.get');
@@ -119,7 +200,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
         // Native overlay ids are desired exact names, so saving Off stays Account-only while the Machine is offline.
         if (input.kind === 'native_skill') return input.id;
         if (input.kind === 'skill') {
-          const skillRules = params.skillRulesForContext(context);
+          const skillRules = params.skillRulesForContext(context, 'session.capabilities.set');
           // Opaque ids need only their addressed content. Names still require
           // the complete catalog to preserve duplicate-name refusal.
           const addressed = await skillRules.listSkills(context.signal, [input.id]).catch(() => {
@@ -131,22 +212,8 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
           if (addressed.some(item => item.id === input.id)) return input.id;
           return resolveSessionCapabilityItemIdentityV1(await skillRules.listSkills(context.signal), input.id);
         }
-        if (!params.operationContext) {
-          const { getActiveAccountSettingsSnapshot } = await import("@/settings/accountSettings/activeAccountSettingsSnapshot");
-          if (context.externalActionExecutionAuthorization || context.externalActionCredential) {
-            if (!getActiveAccountSettingsSnapshot()) throw new Error('mcp_catalog_unavailable');
-          } else {
-            const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-            await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
-          }
-        }
-        const [{ readPluginMcpServerMetadata }, { createCliMcpServerStoreForOperation, createCliMcpServerStore }] = await Promise.all([import("@/mcp/runtime/pluginMcpServerItems"), import("@/settings/mcp/mcpServerStore")]);
-        const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) =>
-          params.resolveAuthorizationHeaders('session.capabilities.set', context, request);
-        const store = params.operationContext ? createCliMcpServerStoreForOperation({ operationContext: params.operationContext,
-          serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders }) : createCliMcpServerStore({ credentials: params.credentials,
-          serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders });
-        const catalog = await store.readCatalogForOperation();
+        const { readPluginMcpServerMetadata } = await import('@/mcp/runtime/pluginMcpServerItems');
+        const catalog = await readLocalCatalog(context, 'session.capabilities.set');
         if (catalog.status !== 'ready') throw new Error('mcp_catalog_unavailable');
         return resolveSessionCapabilityItemIdentityV1([...catalog.catalog.servers, ...await readPluginMcpServerMetadata()], input.id);
       }),

@@ -4,19 +4,14 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { WorkflowBlock, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
-import {
-  resolveSessionAuthoringAgentId,
-  type SessionAuthoringControlFacts,
-} from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
-import { resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
 import {
   workflowBlockCardSubtitle,
-  workflowBlockReferenceLabel,
-  workflowPromptFirstLine,
+  workflowBlockCardName,
 } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
@@ -24,7 +19,7 @@ import { t } from '@/text';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockConditionContext } from './WorkflowBlockHeading';
-import { useWorkflowStepEngineSummary, WorkflowRetryPill } from './WorkflowBlockSummary';
+import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from './WorkflowBlockSummary';
 import type { WorkflowStepRowPresentation } from './workflowActionRowPresentation';
 import { useWorkflowDocumentGridStyles, WORKFLOW_STEP_CARD_MARK_PX, workflowEditorStyles } from './workflowEditorStyles';
 
@@ -66,11 +61,7 @@ export function WorkflowStepListCard(props: Readonly<{
   }, [registerPromptRef, block.id, open]);
 
   const rowPrefix = `${props.testIDPrefix}-${block.kind}-${block.id}`;
-  const named = (block.name?.trim() ?? '') !== '';
-  const identity = workflowBlockReferenceLabel({ ...block, name: undefined });
-  // With no prompt beside it, an unnamed step is told apart by what it asks for.
-  const name = named ? workflowBlockReferenceLabel(block)
-    : (block.kind === 'step' || block.kind === 'wait' ? workflowPromptFirstLine(block.document.text) : null) ?? identity;
+  const name = workflowBlockCardName(block);
   const subtitle = workflowBlockCardSubtitle(block, name);
   return (
     <View ref={anchorRef} collapsable={false} testID={`${rowPrefix}-card`}
@@ -135,9 +126,8 @@ type StepFacts = Readonly<{
 
 function WorkflowStepAgentMark(props: StepFacts): React.ReactElement {
   const defaults = props.draft?.defaults ?? props.stepPresentation?.defaults ?? {};
-  const { agentTarget } = resolveEffectiveWorkflowStepExecution({ defaults }, props.step);
   return <ExecutionRunAgentMark size={WORKFLOW_STEP_CARD_MARK_PX} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step}
-    agentId={resolveSessionAuthoringAgentId({ agentTarget, facts: props.authoringFacts })} />;
+    agentId={resolveWorkflowStepAgentId(defaults, props.step, props.authoringFacts)} />;
 }
 
 function WorkflowStepEngineLine(props: StepFacts & Readonly<{ testID: string }>): React.ReactElement {

@@ -10,17 +10,26 @@ import { EnvironmentVariableBindingV1Schema, type EnvironmentVariableBindingV1, 
 import { areDeploymentSourceLabelsEqualV1 as canonicalCompareSourceLabels } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
 import { readDeploymentFailureRecoveryV1 as canonicalReadFailureRecovery } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { formatSharedSavedSecretRefV1 as canonicalFormatSavedSecretRef, parseSavedSecretRefV1 as canonicalParseSavedSecretRef } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentPreviewProvenanceV1ProtocolSchema as canonicalProvenance, type DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DeploymentControllerAvailabilityV1ProtocolSchema as canonicalControllerAvailability, type DeploymentControllerAvailabilityV1 } from '@happier-dev/protocol/deployments/deploymentControllerAvailabilityV1';
 import { readDeploymentArtifactJsonBodyV1 as canonicalReadArtifact } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
-    readDeploymentReceiptArtifactV1 as canonicalReadReceipt,
+    readDeploymentReceiptArtifactV1 as canonicalReadReceipt, DeploymentV1Schema, type DeploymentV1,
 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { readDeploymentTargetLinkArtifactV1 as canonicalReadTargetLink } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { DeploymentEnvironmentContentStoredReadV1Schema, readDeploymentEnvironmentArtifactHeaderV1 as canonicalReadEnvironmentHeader,
+    readDeploymentEnvironmentArtifactV1 as canonicalReadEnvironment,
+    DeploymentEnvironmentV1Schema, type DeploymentEnvironmentContentV1, type DeploymentEnvironmentV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+import {
+    classifyAcceptedDeploymentObservationFailureV1 as canonicalClassifyAcceptedDeploymentObservationFailure,
+    type AcceptedDeploymentObservationFailureDispositionV1,
+    type AcceptedDeploymentObservationFailureInputV1,
+} from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 
 import { projectProtocolValue } from './projectProtocolValue.js';
-import { readDeploymentDomainServingUrlV1 as canonicalReadDomainServingUrl,
+import { readDeploymentDomainArtifactV1 as canonicalReadDomain, readDeploymentDomainServingUrlV1 as canonicalReadDomainServingUrl,
     selectPublicTelemetryCollectorDomainV1 as canonicalSelectPublicTelemetryCollectorDomain } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
@@ -30,7 +39,8 @@ export type { DeploymentPreviewProvenanceV1, DeploymentSourceIntentV1 };
 export type { DeploymentArtifactContentReferenceV1, DeploymentArtifactReadFailureV1, OpenedDeploymentArtifactV1 }
     from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 
-export { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 };
+export { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 };
 
 /** Protected correlation stays with the canonical deployment schema, never caller-authored policy. */
 export const ProtocolDeploymentPreviewProvenanceV1Schema: ProtocolComposableSchema<DeploymentPreviewProvenanceV1> = canonicalProvenance;
@@ -45,6 +55,18 @@ export const ProtocolDeploymentControllerAvailabilityV1Schema: ProtocolComposabl
 export const readDeploymentArtifactJsonBodyV1: (
     ...args: Parameters<typeof canonicalReadArtifact>
 ) => ReturnType<typeof canonicalReadArtifact> = projectProtocolValue(canonicalReadArtifact);
+
+export const readDeploymentDomainArtifactV1: typeof canonicalReadDomain = projectProtocolValue(canonicalReadDomain);
+export const readDeploymentEnvironmentArtifactHeaderV1: typeof canonicalReadEnvironmentHeader = projectProtocolValue(canonicalReadEnvironmentHeader);
+export const readDeploymentEnvironmentArtifactV1: typeof canonicalReadEnvironment = projectProtocolValue(canonicalReadEnvironment);
+export const ProtocolDeploymentEnvironmentContentStoredReadV1Schema: ProtocolComposableSchema<unknown, DeploymentEnvironmentContentV1> =
+    projectZodProtocolSchema(DeploymentEnvironmentContentStoredReadV1Schema);
+export const ProtocolDeploymentEnvironmentV1Schema: ProtocolComposableSchema<unknown, DeploymentEnvironmentV1> =
+    projectZodProtocolSchema(DeploymentEnvironmentV1Schema);
+export const ProtocolDeploymentV1Schema: ProtocolComposableSchema<unknown, DeploymentV1> =
+    projectZodProtocolSchema(DeploymentV1Schema);
+export type { DeploymentEnvironmentContentV1, DeploymentEnvironmentV1, DeploymentV1 };
+export type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 /** Exact receipt content is read by the canonical Receipt content validator. */
 export const readDeploymentReceiptArtifactV1: (
@@ -77,6 +99,9 @@ export const ProtocolDeploymentSecretBindingSourceV1Schema: ProtocolComposableSc
 export const areDeploymentSourceLabelsEqualV1: typeof canonicalCompareSourceLabels = projectProtocolValue(canonicalCompareSourceLabels);
 export const deploymentRevisionShortLabelV1: typeof canonicalRevisionLabel = projectProtocolValue(canonicalRevisionLabel);
 export const readDeploymentFailureRecoveryV1: typeof canonicalReadFailureRecovery = projectProtocolValue(canonicalReadFailureRecovery);
+export const classifyAcceptedDeploymentObservationFailureV1: typeof canonicalClassifyAcceptedDeploymentObservationFailure =
+    projectProtocolValue(canonicalClassifyAcceptedDeploymentObservationFailure);
+export type { AcceptedDeploymentObservationFailureDispositionV1, AcceptedDeploymentObservationFailureInputV1 };
 
 /** Formats the shared opaque resource reference; it never accesses the secret itself. */
 export const formatSharedSavedSecretRefV1: typeof canonicalFormatSavedSecretRef = projectProtocolValue(canonicalFormatSavedSecretRef);

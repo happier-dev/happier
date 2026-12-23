@@ -17,6 +17,7 @@ import {
 } from '@/utils/navigation/runGuardedNavigation';
 
 import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -237,9 +238,17 @@ describe('SettingsSidebar', () => {
         expect(flattenStyle(scroller.props.style).backgroundColor).toBe('transparent');
     });
 
-    it('fades the rail into its plane once it overflows, with no caret over its last row', async () => {
+    it('updates the scroll fades without rendering the settings header or catalog again', async () => {
         const { SettingsSidebar } = await import('./SettingsSidebar');
-        const screen = await renderScreen(React.createElement(SettingsSidebar));
+        const counts = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const screen = await renderScreen(
+            <React.Profiler id="settings" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+                <SettingsSidebar />
+            </React.Profiler>,
+        );
+        readRoot = readTestRendererRoot(screen.tree.root);
+        counts.start();
 
         const scroller: any = screen.findAllByType('ScrollView')[0];
         expect(scroller.props.onLayout).toBeTypeOf('function');
@@ -259,6 +268,10 @@ describe('SettingsSidebar', () => {
         expect(fade.props.colors).toContain(lightTheme.colors.background.canvas);
         // A caret centred over a navigation list's last row reads as that row's disclosure.
         expect(collectIconNames(screen)).not.toContain('caret-down');
+        counts.stop();
+        expect(counts.read().commits).toBeGreaterThan(0);
+        expect(counts.read().rendersFor(SettingsSidebar)).toBe(0);
+        expect(counts.read().renders.get('CollectionList') ?? 0).toBe(0);
     });
 
     it('marks the active row with a raised chip and a weight change, not colour alone', async () => {

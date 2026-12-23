@@ -23,6 +23,7 @@ import {
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
+  OpenCodeExternalSessionResponseBudgetError,
   type OpenCodeExternalSessionClient,
   type OpenCodeExternalSessionSource,
 } from './client.js';
@@ -391,9 +392,9 @@ function sortCandidates(
  * (`packages/protocol/src/groups/session.ts`, `packages/core/src/session.ts`):
  *
  * - the token resumes strictly *after* the page it came from, so this walk never
- *   stops mid-page. It requests exactly `limit` sessions, scans all of them, and
- *   continues from the page boundary — which is also why no anchor needs
- *   re-reading and no `offsetWithinTimestamp` exists here;
+ *   stops mid-page. It scans the complete vendor page and continues from its
+ *   boundary, so no anchor needs re-reading and no `offsetWithinTimestamp`
+ *   exists here;
  * - V2 enumerates by `time.created`, not `time.updated`. The descending-update
  *   order V1 guarantees therefore does not hold and is not asserted; candidates
  *   are still sorted for the host by the shared precedence comparator, and the
@@ -420,14 +421,27 @@ async function listOpenCodeSessionCandidatesFromSourceCursor(params: Readonly<{
   scanned: number;
   searchIncomplete?: boolean;
 }>> {
-  const page = await params.client.sessionList({
-    limit: params.limit,
-    ...(params.serverSearch ? { search: params.serverSearch } : {}),
-    ...(params.cursor
-      ? { cursor: { kind: 'sourceToken' as const, token: params.cursor.sourceCursor } }
-      : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  let limit = params.limit;
+  let page: Awaited<ReturnType<OpenCodeExternalSessionClient['sessionList']>>;
+  for (;;) {
+    try {
+      page = await params.client.sessionList({
+        limit,
+        ...(params.serverSearch ? { search: params.serverSearch } : {}),
+        ...(params.cursor
+          ? { cursor: { kind: 'sourceToken' as const, token: params.cursor.sourceCursor } }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      break;
+    } catch (error) {
+      // V2 pages can carry large native metadata that Browse never exposes.
+      // Shrink the same source request so the vendor can mint a usable continuation.
+      if (!(error instanceof OpenCodeExternalSessionResponseBudgetError)
+        || !error.isSuccessfulResponse || limit === 1) throw error;
+      limit = Math.floor(limit / 2);
+    }
+  }
 
   const sourceCandidates: OpenCodeExternalSessionCandidate[] = [];
   for (const raw of page.items) {
@@ -439,7 +453,7 @@ async function listOpenCodeSessionCandidatesFromSourceCursor(params: Readonly<{
     ? sourceCandidates.filter(candidate => params.matchesMetadata(candidate.remoteSessionId, candidate.title))
     : sourceCandidates;
   const scanned = (params.cursor?.scanned ?? 0) + sourceCandidates.length;
-  const exhausted = page.items.length < params.limit || page.nextCursor === null;
+  const exhausted = page.items.length < limit || page.nextCursor === null;
   const nextCursor = exhausted || page.nextCursor === null
     ? null
     : encodeOpenCodeCandidateCursor({
@@ -461,8 +475,8 @@ async function listOpenCodeSessionCandidatesFromSourceCursor(params: Readonly<{
 }
 
 /**
- * One bounded source chunk per public call: each invocation reads at most one
- * `sessionList` page. A full search whose chunk holds fewer matches than the
+ * One accepted source chunk per public call. V2 can request a smaller page
+ * after the response body reaches the byte budget. A full search whose chunk holds fewer matches than the
  * page while the source continues returns a deterministic partial page marked
  * `searchIncomplete` with a query-bound continuation; later calls resume the
  * walk without draining the remaining chunks in the first call.

@@ -57,7 +57,8 @@ export function ReviewPeopleEditor(props: Readonly<{
         });
         const result: SelectionListSectionDescriptor[] = [{ kind: 'static', id: 'requested', title: t('reviewWalkthrough.detail.people'), options: current }];
         for (const source of directory.sections) {
-            result.push(buildDirectorySelectionSection({ loadingLabel: t('common.loading'), source, id: `people:${source.kind}`,
+            result.push(buildDirectorySelectionSection({ loadingLabel: t('common.loading'),
+                incompleteLabel: t('shareSheet.searchIncomplete'), source, id: `people:${source.kind}`,
                 title: source.title, resolverKey: JSON.stringify([source.resolverKey, source.candidates.map(row => row.principal.key), [...selected], busy]),
                 showSkeletonsOnFirstLoad: true, options: rows => rows.filter(row => !selected.has(row.principal.key)).map(row => ({
                     id: row.principal.key, label: row.principal.displayName, subtitle: row.principal.secondaryLabel,

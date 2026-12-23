@@ -65,6 +65,14 @@ function usesDaemonBrandResource(source: PluginProjectionInstalledPackageV2['sou
     return source.kind === 'path' || source.kind === 'localPath';
 }
 
+/**
+ * A package the App itself ships: the Machine reports it `bundled`; the Account catalog reports the same package
+ * `bundledFirstParty` while the Machine is away. Either way its mark is the App's own artwork.
+ */
+function usesAppBundledArtwork(source: PluginProjectionInstalledPackageV2['source'] | undefined): boolean {
+    return source?.kind === 'bundled' || source?.kind === 'bundledFirstParty';
+}
+
 function readRequiredString(value: string | null | undefined): string | null {
     const normalized = value?.trim();
     return normalized ? normalized : null;
@@ -281,7 +289,7 @@ async function loadInstalledBundledBrandPresentation(
 
 /** Whether a package names artwork this client can still be reading; without any, its letter is already the answer. */
 function declaresBrandArtwork(installedPackage: PluginProjectionInstalledPackageV2 | null | undefined): boolean {
-    return installedPackage?.source.kind === 'bundled' || installedPackage?.brand?.state === 'available';
+    return usesAppBundledArtwork(installedPackage?.source) || installedPackage?.brand?.state === 'available';
 }
 
 function resolvingFallback(input: InstalledPluginBrandPresentationInput): InstalledPluginBrandPresentation | null {
@@ -302,11 +310,11 @@ function readImmediateInstalledPluginBrandPresentation(
     const installedPackage = input.installedPackage;
     const fallback = neutralFallback(input);
     if (installedPackage && isCurrent(input)
-        && (!fallback || installedPackage.source.kind === 'bundled' || installedPackage.brand?.state !== 'available')) {
+        && (!fallback || usesAppBundledArtwork(installedPackage.source) || installedPackage.brand?.state !== 'available')) {
         readAccountBrandRequests(input, false)?.requests.delete(requestSlot(input));
     }
     if (!installedPackage || !fallback) return null;
-    if (installedPackage.source.kind === 'bundled') {
+    if (usesAppBundledArtwork(installedPackage.source)) {
         const immediate = readImmediateInstalledBundledBrandPresentation(installedPackage);
         return immediate === undefined ? undefined : (immediate ?? fallback);
     }
@@ -534,7 +542,7 @@ export async function readInstalledPluginBrandPresentation(
     const fallback = neutralFallback(input);
     const installedPackage = input.installedPackage;
     if (!fallback || !installedPackage) return fallback;
-    if (installedPackage.source.kind === 'bundled') {
+    if (usesAppBundledArtwork(installedPackage.source)) {
         const resolved = await loadInstalledBundledBrandPresentation(installedPackage);
         if (!isCurrent(input)) return null;
         return resolved ?? fallback;
@@ -603,7 +611,7 @@ export function useInstalledPluginBrandPresentation(
     // (a built-in Agent's mark) there is no plugin to observe, and an unkeyed reader would follow
     // every Account-wide availability publication.
     const readsPackageAssets = input.packageAssets === undefined && input.installedPackage != null
-        && !usesDaemonBrandResource(input.installedPackage.source) && input.installedPackage.source.kind !== 'bundled';
+        && !usesDaemonBrandResource(input.installedPackage.source) && !usesAppBundledArtwork(input.installedPackage.source);
     const availabilityReader = useActivePluginAccountAvailabilityReader(input.installedPackage?.id, { enabled: readsPackageAssets, exact: true });
     const effectiveInput = React.useMemo<InstalledPluginBrandPresentationInput>(() => {
         if (!readsPackageAssets) return input;

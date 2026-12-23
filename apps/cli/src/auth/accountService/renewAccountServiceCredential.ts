@@ -11,7 +11,9 @@ import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceS
 
 export type AccountServiceCredentialRenewal = Readonly<{
   kind: 'ready'; credential: CliAccountServiceRestrictedCredential;
-}> | Readonly<{ kind: 'unavailable' | 'rejected' | 'cancelled' }>;
+}> | Readonly<{ kind: 'unavailable' }>
+  | Readonly<{ kind: 'rejected' }>
+  | Readonly<{ kind: 'cancelled' }>;
 
 /** Refreshes only the selected Account Service's restricted present-user credential. */
 export async function renewAccountServiceCredential(input: Readonly<{
@@ -19,6 +21,7 @@ export async function renewAccountServiceCredential(input: Readonly<{
   credential: CliAccountServiceRestrictedCredential;
   signal?: AbortSignal;
   timeoutMs?: number;
+  fetchImpl?: typeof fetch;
 }>): Promise<AccountServiceCredentialRenewal> {
   const { credential } = input;
   const ready = (next: CliAccountServiceRestrictedCredential) => ({ kind: 'ready' as const, credential: next });
@@ -39,7 +42,7 @@ export async function renewAccountServiceCredential(input: Readonly<{
         body: JSON.stringify(credential.refreshCredential
           ? { refreshCredential: credential.refreshCredential } : {}),
         signal,
-      });
+      }, input.fetchImpl);
       return { status: received.status, data: received.ok ? await received.json() : null };
     }, input.signal);
     if (response.status === 401 && credential.refreshCredential) return { kind: 'rejected' };

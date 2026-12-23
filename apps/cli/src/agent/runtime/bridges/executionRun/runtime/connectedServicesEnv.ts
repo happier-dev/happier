@@ -465,3 +465,36 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
         },
     };
 }
+
+/** Asks the daemon for the requester's own native home. Its environment is empty when isolation already gives one. */
+export async function resolveExecutionRunRequesterHome(params: Readonly<{
+    signal?: AbortSignal;
+    runId: string;
+    controllerOccurrenceId?: string;
+    agentId: string;
+    cwd: string;
+    deps?: Pick<MaterializationDeps, 'requestMaterialization' | 'release' | 'runnerPid'>;
+}>): Promise<Readonly<{ env: Readonly<Record<string, string>>; cleanup: () => Promise<void> }>> {
+    const deps = params.deps ?? defaultDeps();
+    const response = await deps.requestMaterialization({
+        runId: params.runId,
+        runnerPid: deps.runnerPid,
+        ...(params.controllerOccurrenceId ? { controllerOccurrenceId: params.controllerOccurrenceId } : {}),
+        agentId: params.agentId,
+        connectedServices: { v: 2, bindingsByServiceId: {} },
+        cwd: params.cwd,
+        requesterHome: true,
+    }, { signal: params.signal });
+    params.signal?.throwIfAborted();
+    if (!response || response.ok !== true || !('result' in response) || !response.result) {
+        const errorCode = response && 'errorCode' in response && response.errorCode
+            || CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable;
+        logger.warn('[EXECUTION RUN] requester home unavailable; failing run start closed', { runId: params.runId, agentId: params.agentId, errorCode });
+        throw new ExecutionRunConnectedServicesError(response && 'errorMessage' in response && response.errorMessage
+            || 'Requester Agent credential isolation unavailable', errorCode);
+    }
+    const { env, activationId } = response.result;
+    return { env, cleanup: async () => {
+        await deps.release({ runId: params.runId, runnerPid: deps.runnerPid, activationId });
+    } };
+}

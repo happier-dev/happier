@@ -6,7 +6,6 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { HealthCheckAlertChannelV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -33,7 +32,7 @@ type Source = DeploymentCreationDefaultSourceV1 | undefined;
 /**
  * The creation defaults a person edits on the Account and Project pages, in three sections (Deploys, Previews,
  * Backups). Every row shows the value a new Environment would take: a value that follows a default reads muted (the
- * field's placeholder, the segmented control's inherited thumb), one the person set reads normally, and only a default
+ * field's placeholder, a select's default choice), one the person set reads normally, and only a default
  * from the Account or Project says where it came from. One reset at the foot clears every value set here
  * (UI refinements 2026-11-18); a row's own menu keeps its default as a choice.
  */
@@ -54,10 +53,13 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
   resetLabel: string;
   disabled: boolean;
   showTelemetryCollector?: boolean;
+  /** An unset value follows the Account's defaults (an own-Account Project page), so its menu choice reads `inheritLabel`. */
+  inheritsAccount?: boolean;
   onChange: React.Dispatch<React.SetStateAction<Preferences>>;
   sourceLabel: (source: DeploymentCreationDefaultSourceV1 | undefined) => string | undefined;
 }>) {
   const [destinationOpen, setDestinationOpen] = React.useState(false);
+  const [openSelect, setOpenSelect] = React.useState<'previewDatabase' | 'backupSchedule' | null>(null);
   const [selectingAlert, setSelectingAlert] = React.useState(false);
   const [alertUnavailable, setAlertUnavailable] = React.useState(false);
   const accountBindings = useServerCredentialAccountScopeBindings([props.serverId]);
@@ -74,7 +76,6 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
   const previewMachine = useServerScopedMachineLabel(props.serverId, resolved.values.previewMachineId ?? null);
   // Only a default from the Account or Project names its origin; Happier's own and the person's own values say nothing.
   const origin = (source: Source) => source === 'account' || source === 'project' ? props.sourceLabel(source) : undefined;
-  const inherited = (key: keyof Preferences) => preferences[key] === undefined ? 'inherited' as const : 'set' as const;
   const change = <K extends keyof Preferences>(key: K, value: Preferences[K]) => {
     if (props.disabled) return;
     props.onChange(current => {
@@ -119,7 +120,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
   ];
   if (destinationOpen && (projection.phase !== 'current' || destinations.length === 0)) {
     destinationItems.push({ id: 'destination-status', disabled: true,
-      title: projection.phase === 'establishing' ? t('projects.deployments.loading')
+      title: projection.phase === 'establishing' ? t('common.loading')
         : projection.phase === 'current' ? t('projects.deployments.settingsSections.setupNoDestination')
           : t('projects.deployments.settingsSections.setupDestinationsUnavailable') });
   }
@@ -137,9 +138,23 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
     : inheritedDestination ? inheritedDestination.localId : props.sourceLabel('builtin') ?? null;
   const retention = preferences.backupRetention ?? resolved.values.backupRetention ?? { kind: 'keepEverything' as const };
   const retentionDraft = deploymentBackupRetentionDraftFrom(retention);
-  const schedule = preferences.backupSchedule !== undefined ? preferences.backupSchedule : resolved.values.backupSchedule;
   const alertChannels = preferences.alertChannels ?? resolved.values.alertChannels ?? [];
-  const previewDatabase = preferences.previewDatabase ?? resolved.values.previewDatabase ?? null;
+  // Happier has no default Data or backup schedule: unset, each Environment's setup asks, and the select says so as its
+  // first choice (owner Q1, 2026-12-22). Under an Account layer that choice follows the Account's value instead.
+  const askEachTime = t('projects.deployments.defaultsEditor.askedAtSetup');
+  const unsetChoice = props.inheritsAccount ? props.inheritLabel : askEachTime;
+  const databaseLabels = { none: t('projects.deployments.settingsSections.previewsDataNone'),
+    own: t('projects.deployments.settingsSections.previewsDataOwn'),
+    branch: t('projects.deployments.settingsSections.previewsDataBranch') } as const;
+  const databaseItems: DropdownMenuItem[] = [{ id: 'inherit', title: unsetChoice },
+    ...(['none', 'own', 'branch'] as const).map(id => ({ id, title: databaseLabels[id] }))];
+  const scheduleLabel = (value: Preferences['backupSchedule']) => value === undefined ? askEachTime
+    : value === null ? t('common.off') : t('common.on');
+  const scheduleItems: DropdownMenuItem[] = [{ id: 'inherit', title: unsetChoice },
+    { id: 'off', title: t('common.off') }, { id: 'on', title: t('common.on') }];
+  const selectProps = (key: 'previewDatabase' | 'backupSchedule') => ({
+    open: openSelect === key, onOpenChange: (open: boolean) => setOpenSelect(open && !props.disabled ? key : null),
+  });
   const changed = Object.keys(preferences).length > 0;
   return <>
     <ItemGroup testID="deployment-defaults.deploys" title={t('projects.deployments.defaultsEditor.sectionDeploys')}>
@@ -211,17 +226,18 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
         defaultChoice={{ title: props.inheritLabel, value: previewMachine ?? resolved.values.previewMachineId ?? target,
           onChoose: () => change('previewMachineId', undefined) }}
         awayMachinesChoosable disabled={props.disabled} onSelectMachine={machine => change('previewMachineId', machine.id)} />
-      <SegmentedChoiceItem<'none' | 'own' | 'branch'> testIDPrefix="deployment-defaults.previewDatabase"
-        title={t('projects.deployments.settingsSections.previewsData')}
-        // No default anywhere: each Environment's setup asks, and the row says so instead of an empty control.
-        subtitle={previewDatabase === null ? t('projects.deployments.defaultsEditor.askedAtSetup')
-          : origin(resolved.sources.previewDatabase)} disabled={props.disabled}
-        value={previewDatabase} valueSource={inherited('previewDatabase')}
-        options={[
-          { id: 'none', label: t('projects.deployments.settingsSections.previewsDataNone') },
-          { id: 'own', label: t('projects.deployments.settingsSections.previewsDataOwn') },
-          { id: 'branch', label: t('projects.deployments.settingsSections.previewsDataBranch') },
-        ]} onChange={value => change('previewDatabase', value)} />
+      <DropdownMenu testID="deployment-defaults.previewDatabase" {...selectProps('previewDatabase')} items={databaseItems}
+        selectedId={preferences.previewDatabase ?? 'inherit'}
+        onSelect={id => {
+          setOpenSelect(null);
+          if (id === 'inherit') change('previewDatabase', undefined);
+          else if (id === 'none' || id === 'own' || id === 'branch') change('previewDatabase', id);
+        }} itemTrigger={{ title: t('projects.deployments.settingsSections.previewsData'), icon: null,
+          subtitle: origin(resolved.sources.previewDatabase),
+          detailFormatter: selected => preferences.previewDatabase === undefined
+            ? resolved.values.previewDatabase ? databaseLabels[resolved.values.previewDatabase] : askEachTime
+            : selected?.title ?? null,
+          itemProps: { disabled: props.disabled, accessoryLayout: 'adaptive' } }} />
     </ItemGroup>
     <ItemGroup testID="deployment-defaults.backups" title={t('projects.deployments.sectionBackups')}>
       <DropdownMenu testID="deployment-defaults.backupDestination" open={destinationOpen}
@@ -236,17 +252,20 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
           subtitle: origin(resolved.sources.backupDestination),
           detailFormatter: selected => destinationId === 'inherit' ? inheritedDestinationName : selected?.title ?? null,
           itemProps: { disabled: props.disabled, accessoryLayout: 'adaptive' } }} />
-      <SegmentedChoiceItem<'off' | 'custom'> testIDPrefix="deployment-defaults.backupSchedule"
-        title={t('workflows.triggers.kind.schedule')} subtitle={schedule === undefined
-          ? t('projects.deployments.defaultsEditor.askedAtSetup') : origin(resolved.sources.backupSchedule)}
-        disabled={props.disabled} value={schedule === undefined ? null : schedule === null ? 'off' : 'custom'}
-        valueSource={inherited('backupSchedule')}
-        options={[{ id: 'off', label: t('common.off') }, { id: 'custom', label: t('common.on') }]}
-        onChange={value => {
-          if (value === 'off') { change('backupSchedule', null); return; }
+      <DropdownMenu testID="deployment-defaults.backupSchedule" {...selectProps('backupSchedule')} items={scheduleItems}
+        selectedId={preferences.backupSchedule === undefined ? 'inherit' : preferences.backupSchedule === null ? 'off' : 'on'}
+        onSelect={id => {
+          setOpenSelect(null);
+          if (id === 'inherit') { change('backupSchedule', undefined); return; }
+          if (id === 'off') { change('backupSchedule', null); return; }
+          if (id !== 'on' || preferences.backupSchedule) return;
           const initial = buildTriggerDefinition({ when: createDefaultWhen('schedule'), enabled: true, sessionId: null });
           if (initial?.kind === 'schedule') change('backupSchedule', initial.schedule);
-        }} />
+        }} itemTrigger={{ title: t('workflows.triggers.kind.schedule'), icon: null,
+          subtitle: origin(resolved.sources.backupSchedule),
+          detailFormatter: selected => preferences.backupSchedule === undefined ? scheduleLabel(resolved.values.backupSchedule)
+            : selected?.title ?? null,
+          itemProps: { disabled: props.disabled, accessoryLayout: 'adaptive' } }} />
       {preferences.backupSchedule && !props.disabled ? <ScheduleRows testID="deployment-defaults.backupSchedule.fields"
         when={readScheduleWhen(preferences.backupSchedule)} onChange={when => {
           const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });

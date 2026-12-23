@@ -4,11 +4,15 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
-import type { AuthEntryActionV1 } from '@happier-dev/protocol/auth/entry';
+import { AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema, type AuthEntryActionV1 } from '@happier-dev/protocol/auth/entry';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 
 const nativeStorage = new Map<string, string>();
-const boundary = vi.hoisted(() => ({ request: vi.fn(), openURL: vi.fn(async () => {}), platformOS: 'web' as 'web' | 'ios' | 'android' }));
+const boundary = vi.hoisted(() => ({
+    request: vi.fn(), openURL: vi.fn(async (_url: string) => {}), platformOS: 'web' as 'web' | 'ios' | 'android',
+    certificateOrigin: null as string | null,
+}));
 
 installTokenStorageWebPlatformMocks({ reactNative: async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -21,13 +25,28 @@ installTokenStorageWebPlatformMocks({ reactNative: async () => {
 installTokenStorageTestIsolation('home-authentication-flow');
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async readBinding(origin: string) {
+            return origin === boundary.certificateOrigin
+                ? { status: 'available', locked: false, managed: false, label: 'My work certificate', issuer: 'Work CA', expiresAt: null }
+                : null;
+        },
+        async prepareBinding() { return { status: 'unbound' }; },
+        async startEndpoint() { throw new Error('The system browser must present its own certificate'); },
+        async stopEndpoint() {},
+        async isEndpointListening() { return false; },
+        addListener() { return { remove() {} }; },
+    },
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
-        translate: (key, params) => key === 'settingsAccount.accountServiceOAuth.browserWait.title' ? String(params?.provider) : key,
+        translate: (key, params) => key === 'settingsAccount.accountServiceOAuth.browserWait.title' ? String(params?.provider)
+            : key === 'welcome.boundCertificateDescription' ? String(params?.certificate) : key,
     });
 });
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -40,6 +59,9 @@ const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
 const { StepMotionStage } = await import('@/components/ui/motion/stepMotion/StepMotionStage');
 const { Icon } = await import('@/components/ui/icons/Icon');
 const { HomeAuthenticationFlow } = await import('./HomeAuthenticationFlow');
+const { HomeSignInPane } = await import('@/components/homes/journeys/alreadyUse/HomeSignInPane');
+const { JourneyPanePresentationContext } = await import('@/components/homes/journeys/alreadyUse/journeyPaneKit');
+const { getServerProfileById, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 
 function actionFromEntry(action: Extract<AuthEntryActionV1, { kind: 'authenticate' }>) {
     return projectAuthEntryMethodCapabilities({
@@ -57,6 +79,7 @@ describe('HomeAuthenticationFlow', () => {
     let restoreLocks: () => void;
     beforeEach(() => {
         boundary.platformOS = 'web';
+        boundary.certificateOrigin = null;
         nativeStorage.clear();
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
@@ -66,6 +89,92 @@ describe('HomeAuthenticationFlow', () => {
         boundary.openURL.mockClear();
     });
     afterEach(() => { setReducedMotionPreferenceOverride(null); vi.restoreAllMocks(); vi.unstubAllGlobals(); restoreLocks(); restoreStorage(); });
+
+    it('offers the browser inside the advertised certificate method and opens the exact approved gateway', async () => {
+        const gateway = 'https://home.example.test:8443/happier';
+        boundary.platformOS = 'ios';
+        boundary.certificateOrigin = new URL(gateway).origin;
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <HomeAuthenticationFlow
+                target={{
+                    kind: 'descriptor',
+                    authority: 'trusted_enrollment',
+                    descriptor: {
+                        v: 1,
+                        homeServerIdentityId: 'srv_home',
+                        canonicalServerUrl: gateway,
+                        revision: 1,
+                        endpoints: [{ kind: 'https', url: gateway }],
+                    },
+                }}
+                actions={[mtlsAction, keyAction]}
+                returnTo="/setup/wizard"
+                onAuthenticated={vi.fn()}
+                onBack={vi.fn()}
+            />
+        </AuthProvider>);
+        const method = 'home-auth-mtls-login-keyless';
+        expect(screen.findByTestId(`${method}-subtitle`)?.props.children).toBe('My work certificate');
+        expect(screen.findByTestId('home-auth-key_challenge-login-keyed')).toBeTruthy();
+        await screen.pressByTestIdAsync(`${method}-browser`);
+
+        expect(boundary.openURL).toHaveBeenCalledOnce();
+        const handoff = new URL(boundary.openURL.mock.calls[0]![0]);
+        expect(handoff.origin + handoff.pathname).toBe(gateway + '/v1/auth/mtls/start');
+        expect(screen.findByTestId('oauth-browser-wait-back')).toBeTruthy();
+        expect(boundary.request).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('passes the saved Home auth entry through to the certificate browser choice in the sign-in sheet', async () => {
+        const gateway = 'https://saved-home.example.test:8443/happier';
+        const homeId = 'srv_saved_certificate_home';
+        boundary.platformOS = 'ios';
+        boundary.certificateOrigin = new URL(gateway).origin;
+        await upsertServerProfile({ serverUrl: gateway, name: 'Work Home' });
+        await setServerProfileIdentityForUrl(gateway, homeId);
+        const profile = getServerProfileById(homeId)!;
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: gateway },
+            serverIdentity: { serverIdentityId: homeId },
+        } });
+        const entry = AuthEntryProjectionV1Schema.parse({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            actions: [{
+                kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home',
+                presentation: { displayName: 'Certificate' },
+            }],
+        });
+        const readEntry = vi.fn();
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.href === `${gateway}/v1/features`) return Response.json(features);
+            if (url.href === `${gateway}/v1/auth/entry`) {
+                readEntry(AuthEntryRequestV1Schema.parse(JSON.parse(String(init?.body))));
+                return Response.json(entry);
+            }
+            return new Response(null, { status: 404 });
+        });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <JourneyPanePresentationContext.Provider value="sheet">
+                <HomeSignInPane profile={profile} onDone={vi.fn()} onBack={vi.fn()} onPrimaryChange={vi.fn()} />
+            </JourneyPanePresentationContext.Provider>
+        </AuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('welcome-way-mtls')).toBeTruthy());
+            expect(readEntry).toHaveBeenCalledWith({ v: 1, scope: { kind: 'home' } });
+            await vi.waitFor(() => expect(screen.findByTestId('home-auth-mtls-login-keyless-browser')).toBeTruthy());
+            await screen.pressByTestIdAsync('home-auth-mtls-login-keyless-browser');
+            expect(boundary.openURL).toHaveBeenCalledOnce();
+            const handoff = new URL(boundary.openURL.mock.calls[0]![0]);
+            expect(handoff.origin + handoff.pathname).toBe(`${gateway}/v1/auth/mtls/start`);
+            expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(gateway, { serverId: homeId })).value)
+                .toMatchObject({ provider: 'mtls', serverUrl: gateway, returnTo: '/' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('returns from exact key entry to the admitted method chooser', async () => {
         setReducedMotionPreferenceOverride(true);
         const animate = vi.spyOn(Animated, 'timing');
@@ -163,6 +272,45 @@ describe('HomeAuthenticationFlow', () => {
         // No Back card beside the step's own back, and the card stays as the retry if the run did not finish.
         expect(screen.findByTestId('home-auth-back')).toBeNull();
         expect(screen.findByTestId('home-auth-key_challenge-provision-keyed')).toBeTruthy();
+    });
+
+    it('names a lone way behind the door in words and runs it; several ways stay marks named for assistive tech', async () => {
+        boundary.request.mockImplementation(async () => Response.json({
+            startUrl: '/v1/auth/mtls/start?request=lone-way', admissionReference: 'r'.repeat(43),
+        }));
+        const render = (actions: readonly (typeof keyAction)[]) => renderScreen(<AuthProvider initialCredentials={null}>
+            <HomeAuthenticationFlow
+                target={{
+                    kind: 'descriptor',
+                    authority: 'account_directory',
+                    descriptor: {
+                        v: 1,
+                        homeServerIdentityId: 'srv_home',
+                        canonicalServerUrl: 'https://home.example.test',
+                        revision: 1,
+                        endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+                    },
+                }}
+                actions={actions} methodsLayout="doorAndWays" returnTo="/" onAuthenticated={vi.fn()} onBack={vi.fn()} />
+        </AuthProvider>);
+        const wayId = 'home-auth-mtls-login-keyless';
+        const visibleWords = (node: { findAll: (predicate: (candidate: { props: { children?: unknown } }) => boolean) => { props: { children?: unknown } }[] }) =>
+            node.findAll(candidate => typeof candidate.props.children === 'string').map(candidate => candidate.props.children).join(' ');
+
+        const { t } = await import('@/text');
+        const methodName = t('welcome.signInWithCertificate');
+        // The method's name is what the person reads beside the door.
+        const lone = await render([keyAction, mtlsAction]);
+        expect(lone.findByTestId(wayId)?.props.accessibilityLabel).toBe(methodName);
+        expect(visibleWords(lone.findByTestId(wayId)!)).toContain('Certificate');
+        await lone.pressByTestIdAsync(wayId);
+        expect(boundary.request.mock.calls.map(([url]) => String(url))).toEqual(['https://home.example.test/v1/auth/mtls']);
+        await lone.unmount();
+
+        const several = await render([keyAction, oauthAction, mtlsAction]);
+        expect(several.findByTestId(wayId)?.props.accessibilityLabel).toBe(methodName);
+        expect(visibleWords(several.findByTestId(wayId)!)).not.toContain('Certificate');
+        await several.unmount();
     });
 
     it('does not run any action on arrival when the caller did not choose one', async () => {

@@ -17,12 +17,15 @@ import {
   DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
-import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
-import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1 } from './providerActionIdsV1.js';
+import { ProviderConnectionIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from './ids.js';
+import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
+import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, isProviderModelLoadActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1, type ProviderModelLoadActionIdV1 } from './providerActionIdsV1.js';
 import { PROVIDER_BATCH_INPUT_SCHEMAS_V1, ProviderBatchResultV1Schema } from './batchV1.js';
 import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema } from './gatewayContributionsV1.js';
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from './sessions/bindingMetadataV1.js';
 export { PROVIDER_ACTION_IDS_V1, isProviderActionIdV1, type ProviderActionIdV1 } from './providerActionIdsV1.js';
+import { resolveProviderActionOwnershipV1 } from './providerActionOwnershipV1.js';
+export { readProviderMachineActionAdmissionV1, readRequesterProviderMachineActionRoleV1 } from './providerActionOwnershipV1.js';
 
 type ConnectionAction = z.output<typeof DaemonProviderConnectionMutationRequestV1Schema>['action'];
 type ConnectionOption<A extends ConnectionAction> = Extract<
@@ -84,6 +87,13 @@ export const PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 = {
   bulkVisibility: 'providers.models.visibility.bulk', confirmExperimental: 'providers.models.experimental.confirm',
 } as const satisfies Record<ModelSettingsAction, ProviderActionIdV1>;
 
+const accountConnectionOperationFields = {
+  scope: z.literal('account'),
+  connectionId: ProviderConnectionIdSchema,
+  machineId: z.optional(z.never()),
+};
+const accountConnectionOperationInput = lazyZodSchema(() => z.strictObject(accountConnectionOperationFields));
+
 export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   [batchAction.submit]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.submit,
   [batchAction.status]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.status,
@@ -114,7 +124,10 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.list': lazyZodSchema(() => accountInput(DaemonProviderModelsRequestV1Schema)),
   // Refresh contacts external Providers and cannot be smuggled into a safe read.
   'providers.models.projection': lazyZodSchema(() => accountInput(z.safeExtend(DaemonProviderModelProjectionRequestV1Schema, { forceRefresh: z.optional(z.never()) }))),
-  'providers.models.refresh': DaemonProviderModelRefreshRequestV1Schema,
+  'providers.models.refresh': lazyZodSchema(() => z.union([
+    DaemonProviderModelRefreshRequestV1Schema,
+    z.strictObject({ ...accountConnectionOperationFields, forceRefresh: z.literal(true) }),
+  ])),
   'providers.models.manual.add': lazyZodSchema(() => accountInput(modelSettingsInput('manualAdd'))),
   'providers.models.manual.remove': lazyZodSchema(() => accountInput(modelSettingsInput('manualRemove'))),
   'providers.models.visibility.set': lazyZodSchema(() => accountInput(modelSettingsInput('setVisibility'))),
@@ -127,10 +140,12 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.load': modelLoadInput('load'),
   'providers.models.cancel_load': modelLoadInput('cancel'),
   'providers.models.unload': modelLoadInput('unload'),
-  'providers.probe': DaemonProviderProbeRequestV1Schema,
-  'providers.usage.refresh': DaemonProviderUsageRefreshRequestV1Schema,
+  'providers.probe': lazyZodSchema(() => z.union([DaemonProviderProbeRequestV1Schema, accountConnectionOperationInput])),
+  'providers.usage.refresh': lazyZodSchema(() => z.union([DaemonProviderUsageRefreshRequestV1Schema, accountConnectionOperationInput])),
   'providers.binding.status': lazyZodSchema(() => z.union([
     DaemonProviderBindingStatusRequestV1Schema,
+    z.strictObject({ ...accountConnectionOperationFields, agentTargetKey: DaemonProviderBindingStatusRequestV1Schema.shape.agentTargetKey,
+      modelId: ProviderModelIdSchema }),
     z.strictObject({ machineId: ProviderMachineIdSchema, sessionId: SessionProviderBindingSecurityChangeConfirmationV1Schema.shape.sessionId }),
   ])),
   'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceRequestV1Schema,
@@ -171,6 +186,7 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.usage.refresh': DaemonProviderUsageRefreshResponseV1Schema,
   'providers.binding.status': lazyZodSchema(() => z.union([
     DaemonProviderBindingStatusResponseV1Schema,
+    z.strictObject({ status: z.literal('account_compatibility'), compatibility: ProviderBindingCompatibilityV1Schema }),
     z.safeExtend(DaemonProviderBindingStatusChangedResponseV1Schema, {
       providerBindingSecurityChangeConfirmationV1: SessionProviderBindingSecurityChangeConfirmationV1Schema,
     }),
@@ -184,43 +200,15 @@ export type ProviderActionRequestV1 = { [Id in ProviderActionIdV1]: Readonly<{ a
 export function isProviderBatchActionRequestV1(request: ProviderActionRequestV1): request is Extract<ProviderActionRequestV1, { actionId: ProviderBatchActionIdV1 }> {
   return isProviderBatchActionIdV1(request.actionId);
 }
-/** Omitted input describes default placement; admitted input selects its exact variant. */
-function resolveProviderActionOwnershipV1(
-  request: ProviderActionRequestV1 | Readonly<{ actionId: ProviderActionIdV1; input?: never }>,
-): Readonly<{
-  owner: 'machine' | 'accountCatalog' | 'accountSettings';
-  placements: readonly ('machine' | 'account')[];
-  acceptsCatalogReadMachine?: true;
-}> {
-  switch (request.actionId) {
-    case 'providers.defaults.set': return { owner: 'accountSettings', placements: ['account'] };
-    case 'providers.connections.describe':
-    case 'providers.models.list':
-    case 'providers.models.projection': return {
-      owner: request.input?.machineId !== undefined ? 'machine' : 'accountCatalog',
-      placements: ['account', 'machine'],
-      acceptsCatalogReadMachine: true,
-    };
-    case 'providers.connections.create_contribution': return { owner: request.input?.authoringReview?.candidateId != null ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
-    case 'providers.connections.enabled.set': return { owner: request.input?.scope === 'machine' && request.input.enabled ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
-    case 'providers.connections.endpoint.set':
-    case 'providers.connections.secrets.bind': return { owner: request.input?.scope === 'machine' ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
-    case batchAction.submit:
-    case batchAction.status:
-    case batchAction.results:
-    case batchAction.cancel:
-    case 'providers.connections.enable_detected':
-    case 'providers.connections.start_local':
-    case 'providers.models.refresh':
-    case 'providers.models.load':
-    case 'providers.models.cancel_load':
-    case 'providers.models.unload':
-    case 'providers.probe':
-    case 'providers.usage.refresh':
-    case 'providers.binding.status':
-    case 'providers.legacy.prepare': return { owner: 'machine', placements: ['machine'] };
-    default: return { owner: 'accountCatalog', placements: ['account'] };
-  }
+export function isProviderModelLoadActionRequestV1(request: ProviderActionRequestV1): request is Extract<ProviderActionRequestV1, { actionId: ProviderModelLoadActionIdV1 }> {
+  return isProviderModelLoadActionIdV1(request.actionId);
+}
+/** Carry Account content only for the admitted Machine and supported operands. */
+export function readRequesterProviderMachineCatalogDemandV1(actionId: ProviderActionIdV1, input: unknown, machineId: string): 'own-account' | false {
+  const allowsRequesterCatalog = resolveProviderActionOwnershipV1({ actionId }).requesterMachineCatalog;
+  if (!allowsRequesterCatalog) return false;
+  const fields = readRecord(input);
+  return fields.machineId === machineId && allowsRequesterCatalog(fields) ? 'own-account' : false;
 }
 
 export function resolveProviderActionOwnerV1(

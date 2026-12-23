@@ -79,7 +79,7 @@ export async function readLocalStackDatabaseIdentity({ env, stackBaseDir, server
   let basis;
   try {
     if (loadedSourceIdentity) {
-      const record = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'server', required: false });
+      const record = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'server', required: false, forLaunch: false });
       if (record?.identity !== loadedSourceIdentity) return unavailable(env);
       provider = record.dbProvider;
       basis = 'loaded-source-bundle';

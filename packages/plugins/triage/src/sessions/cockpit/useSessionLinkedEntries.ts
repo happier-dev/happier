@@ -62,13 +62,14 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
     }, [links, readOwner]);
     // These leases belong to rendered links. Keep them through a detail open
     // and drop them when the link, pane, or host scope leaves.
-    type OpeningRead = { controller: AbortController; row?: TriageListRowV1 | null };
+    // What a read already said stays until a later read says otherwise: a Machine that goes off answers nothing.
+    type OpeningRead = { controller: AbortController; row?: TriageListRowV1 | null; renew?: true };
     const openingReads = React.useMemo(() => new Map<string, OpeningRead>(), [host, owner, sessionId]);
     const [refreshRevision, refreshRequested] = React.useReducer(revision => revision + 1, 0);
     const refresh = React.useCallback(() => {
-        for (const [key, read] of openingReads) {
+        for (const read of openingReads.values()) {
             read.controller.abort();
-            openingReads.delete(key);
+            read.renew = true;
         }
         refreshRequested();
         return refreshRelation();
@@ -79,16 +80,18 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
         openingReads.clear();
     }, [openingReads]);
     const readMissingEntries = React.useEffectEvent(() => {
-        if (!active) return;
+        // Links that can't be read right now have not left; only an admitted answer without them says so.
+        if (!active || links === undefined) return;
         const needed = new Set<string>();
-        if (resolveEntries && links !== undefined) {
+        if (resolveEntries) {
             for (const { entryRef, sourceInstanceId } of links) {
                 if (sourceInstanceId === undefined || readOwner?.getRow(triageEntryRowKey(entryRef)) != null) continue;
                 const key = deriveTriageDetailMountInstanceKey(entryRef, sourceInstanceId);
                 needed.add(key);
-                if (openingReads.has(key)) continue;
+                const known = openingReads.get(key);
+                if (known !== undefined && known.renew !== true) continue;
                 const controller = new AbortController();
-                const read: OpeningRead = { controller };
+                const read: OpeningRead = { controller, ...(known?.row == null ? {} : { row: known.row }) };
                 openingReads.set(key, read);
                 const kind = resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)
                     ?.kinds.find(candidate => candidate.id === entryRef.kindId);
@@ -98,7 +101,7 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
                     includeTaskFieldChoices: kind?.taskCapabilities?.fieldChoices === true,
                 }).then(row => {
                     if (controller.signal.aborted) return;
-                    read.row = row;
+                    read.row = row ?? read.row ?? null;
                     if (row !== null) exactChanged();
                 });
             }

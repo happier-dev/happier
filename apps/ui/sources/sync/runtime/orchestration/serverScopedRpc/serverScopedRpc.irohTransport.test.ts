@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IrohError } from '@happier-dev/iroh-native';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { createSocketIoBoundaryStub, resolveSocketIoBoundaryHomeUrl } from '@/dev/testkit/mocks/socketIo';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit';
@@ -47,6 +48,7 @@ const HOME_B_ID = 'srv_home_b';
 const HOME_B_URL = 'http://127.0.0.1:3010';
 const IROH_ENDPOINT_ID = 'b'.repeat(64);
 const LEASE_RUNTIME_ORIGIN = 'http://127.0.0.1:43111';
+const HTTPS_RUNTIME_ORIGIN = 'https://home-b.example.test/api';
 const ioSpy = vi.hoisted(() => vi.fn());
 
 // Socket.IO is the external network boundary; scoped transport and pool custody stay real.
@@ -63,6 +65,8 @@ const ensureHomeTunnel = vi.fn<IrohNativeLifecycleModule['ensureHomeTunnel']>();
 const releaseHomeTunnel = vi.fn<IrohNativeLifecycleModule['releaseHomeTunnel']>();
 const operationFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 const httpRequests: Array<{ url: string; authorization: string | null }> = [];
+/** Who answers at each address, as the public features read names it. */
+const homeIdentityByOrigin = new Map<string, string>();
 
 function jsonResponse(value: unknown): Response {
     return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -105,13 +109,17 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
         operationFetch.mockImplementation(async (url) => { throw new Error(`Unexpected Home operation: ${url}`); });
         ioSpy.mockReset();
         httpRequests.length = 0;
+        homeIdentityByOrigin.clear();
+        homeIdentityByOrigin.set(LEASE_RUNTIME_ORIGIN, HOME_B_ID);
         // HTTP is external. Native adapter, probes, identity checks and reachability remain real.
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
             httpRequests.push({ url, authorization: new Headers(init?.headers).get('Authorization') });
-            if (url === `${LEASE_RUNTIME_ORIGIN}/health` || url === `${LEASE_RUNTIME_ORIGIN}/v1/auth/ping`) return jsonResponse({});
-            if (url === `${LEASE_RUNTIME_ORIGIN}/v1/features`) {
-                return jsonResponse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_B_ID } } });
+            for (const [origin, serverIdentityId] of homeIdentityByOrigin) {
+                if (url === `${origin}/health` || url === `${origin}/v1/auth/ping`) return jsonResponse({});
+                if (url === `${origin}/v1/features`) {
+                    return jsonResponse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+                }
             }
             return await operationFetch(url, init);
         });
@@ -173,15 +181,26 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
 
     it('falls back to a descriptor-proven independent HTTPS endpoint after pure Iroh unavailability', async () => {
         await prepareHome(' HTTPS://Home-B.Example.test:443/api/// ');
+        homeIdentityByOrigin.set(HTTPS_RUNTIME_ORIGIN, HOME_B_ID);
         ensureHomeTunnel.mockRejectedValue(new IrohError('unavailable', 'Native transport unavailable'));
         const context = await resolveServerAccountRequestContext({ serverId: HOME_B_ID });
         if (context.scope !== 'scoped') throw new Error('expected scoped context');
         expect(context.targetServerUrl).toBe(HOME_B_URL);
         expect(context.targetAccountId).toBe('account-b');
-        expect(context.runtimeOrigin).toBe('https://home-b.example.test/api');
+        expect(context.runtimeOrigin).toBe(HTTPS_RUNTIME_ORIGIN);
         expect(context.carrier).toBe('https');
+        // The address had to name the saved Home before it was used.
+        expect(httpRequests.map(({ url }) => url)).toContain(`${HTTPS_RUNTIME_ORIGIN}/v1/features`);
         await context.release?.();
         expect(releaseHomeTunnel).not.toHaveBeenCalled();
+    });
+
+    it('refuses the independent HTTPS endpoint when another Home answers there', async () => {
+        await prepareHome(HTTPS_RUNTIME_ORIGIN);
+        homeIdentityByOrigin.set(HTTPS_RUNTIME_ORIGIN, 'srv_wrong_home');
+        ensureHomeTunnel.mockRejectedValue(new IrohError('unavailable', 'Native transport unavailable'));
+        await expect(resolveServerAccountRequestContext({ serverId: HOME_B_ID })).rejects.toMatchObject({ code: 'identity_mismatch' });
+        expect(operationFetch).not.toHaveBeenCalled();
     });
 
     it('serves scoped session RPC for a non-focused Iroh-only Home through the verified loopback origin', async () => {
@@ -211,7 +230,7 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
         })).resolves.toEqual({ watched: true });
         expectHomeAudience();
         expect(ioSpy).toHaveBeenCalledTimes(1);
-        expect(ioSpy.mock.calls[0]?.[0]).toBe(LEASE_RUNTIME_ORIGIN);
+        expect(resolveSocketIoBoundaryHomeUrl(String(ioSpy.mock.calls[0]?.[0]))).toBe(LEASE_RUNTIME_ORIGIN);
         expect(peekServerReachabilityState(HOME_B_URL)?.phase).toBe('online');
         // Logical RPC completion leaves the pooled physical socket's native carrier alive.
         expect(releaseHomeTunnel).not.toHaveBeenCalled();
@@ -308,7 +327,7 @@ describe('scoped transport authority for non-focused Iroh Homes', () => {
         const onIssued = vi.fn();
         await expect(machineRpcWithServerScope({
             serverId: HOME_B_ID, machineId: 'machine-1', method: 'machine.test', payload: {}, timeoutMs: 5_000, onIssued,
-        })).rejects.toThrow('Machine encryption not found');
+        })).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
         expectHomeAudience();
         expect(onIssued).not.toHaveBeenCalled();
         expect(socket.emitWithAck).not.toHaveBeenCalled();

@@ -1,0 +1,122 @@
+import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import { resolveNativeCloudSessionSource } from '@happier-dev/agent-session-host';
+import { resolveHomeCloudBundledAgentId, type HomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
+import { createPluginRegistrationScope } from '@happier-dev/cli-common/plugins/registration';
+import { captureStaticRegistrationMethod } from '@happier-dev/cli-common/plugins/registration/staticCapture';
+import type { DefinedPlugin } from '@happier-dev/plugin-sdk';
+import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import {
+    buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1, type PluginContributionIdentityV1,
+} from '@happier-dev/protocol/plugins/contribution-identity';
+
+// Package placement belongs to this Home host. Agent identity, credentials and
+// Session construction still come from the corresponding plugin contribution.
+type HomeCloudArtifact = Pick<DefinedPlugin, 'manifest' | 'activate'>;
+
+const HOME_CLOUD_AGENT_ARTIFACTS: Record<HomeCloudBundledAgentId, () => Promise<HomeCloudArtifact>> = {
+    cursor: async () => (await import('@happier-dev/plugins-cursor/manifest')).CURSOR_PLUGIN,
+    devin: async () => (await import('@happier-dev/plugins-devin/manifest')).DEVIN_PLUGIN,
+    droid: async () => (await import('@happier-dev/plugins-droid/manifest')).DROID_PLUGIN,
+};
+
+export async function activateHomeCloudAgent(
+    identity: PluginContributionIdentityV1,
+    signal: AbortSignal,
+    reportCleanupFailure: (error: unknown) => void,
+) {
+    const agentId = resolveHomeCloudBundledAgentId(identity);
+    if (agentId === null) return null;
+    const artifact = await HOME_CLOUD_AGENT_ARTIFACTS[agentId]();
+    signal.throwIfAborted();
+    const admitted = ingestPluginManifestV2(artifact.manifest);
+    if (!admitted.ok) return null;
+    const { manifest } = admitted;
+    const { activate } = artifact;
+    const scope = createPluginRegistrationScope({
+        pluginId: manifest.id,
+        target: { realm: 'daemon' },
+        rights: derivePluginDaemonContributionRegistrationRights(manifest.contributes),
+        assertAvailable: () => signal.throwIfAborted(),
+    });
+    if (!('agents' in scope.api)) throw new TypeError('Expected the Agent registration entry for this artifact');
+    let cleanup: Awaited<ReturnType<typeof activate>> = undefined;
+    let disposing: Promise<void> | undefined;
+    async function dispose(): Promise<void> {
+        return disposing ??= (async () => {
+            try {
+                await scope.dispose();
+            } catch (error) {
+                if (typeof cleanup === 'function') await Promise.resolve().then(cleanup).catch(reportCleanupFailure);
+                throw error;
+            }
+            if (typeof cleanup === 'function') await cleanup();
+        })();
+    }
+    try {
+        cleanup = await activate(scope.api);
+        const registrations = scope.commit();
+        const registration = registrations.find(item => item.family === 'agents' && item.localId === identity.localId);
+        const rawFactory = registration?.value;
+        if (typeof rawFactory !== 'object' || rawFactory === null) return await unavailable();
+        const factory = captureStaticRegistrationMethod<AgentRuntimeFactory>(rawFactory, 'factory', 'Agent runtime factory', false);
+        if (!factory) return await unavailable();
+        const plugin = { id: manifest.id, version: manifest.version };
+        const runtime = await factory({ plugin, agent: { id: agentId }, signal });
+        const sessions = runtime.sessions;
+        const cloudPurpose = sessions?.cloudCredentialPurpose;
+        if (!sessions?.resolveCloudSourceDescriptor || !cloudPurpose
+            || buildQualifiedPluginContributionKey(cloudPurpose.consumer) !== buildQualifiedPluginContributionKey(identity)) {
+            return await unavailable();
+        }
+        const declaration = manifest.contributes.agents?.find(agent => agent.id === identity.localId);
+        if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions'
+            || !declaration.capabilities.sessions) return await unavailable();
+        const accountPurpose = declaration.connectedAccounts?.find(purpose => purpose.purpose === cloudPurpose.purpose
+            && purpose.materializationKinds?.includes('httpHeaders'));
+        if (!accountPurpose) return await unavailable();
+        const credentialService = qualifyPluginContributionReferenceV1(accountPurpose.service, manifest.id);
+        if (credentialService.pluginId !== manifest.id) return await unavailable();
+        const credential = registrations.find(item => item.family === 'connectedAccountDescriptors'
+            && item.localId === credentialService.localId)?.value;
+        if (typeof credential !== 'object' || credential === null) return await unavailable();
+        const materialize = captureStaticRegistrationMethod<ConnectedAccountRuntime['materialize']>(
+            credential, 'materialize', 'Cloud Connected Account materialize', false,
+        );
+        const refresh = captureStaticRegistrationMethod<ConnectedAccountRuntime['refresh']>(
+            credential, 'refresh', 'Cloud Connected Account refresh', false,
+        );
+        if (!materialize || !refresh) return await unavailable();
+        return {
+            identity: { pluginId: manifest.id, pluginVersion: manifest.version, agentId },
+            localId: identity.localId,
+            sessions,
+            capabilities: declaration.capabilities.sessions,
+            resolveCloudSource: (
+                selection: Parameters<typeof resolveNativeCloudSessionSource>[1],
+            ) => resolveNativeCloudSessionSource(sessions, selection),
+            cloudPurpose,
+            credentialService,
+            projectCredentialBinding(bindings: ConnectedServiceBindingsV2) {
+                return projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
+                    consumer: identity,
+                    declarations: [accountPurpose],
+                    bindings,
+                });
+            },
+            credential: { materialize, refresh },
+            dispose,
+        };
+    } catch (error) {
+        await dispose().catch(reportCleanupFailure);
+        throw error;
+    }
+
+    async function unavailable(): Promise<null> {
+        await dispose().catch(reportCleanupFailure);
+        return null;
+    }
+}

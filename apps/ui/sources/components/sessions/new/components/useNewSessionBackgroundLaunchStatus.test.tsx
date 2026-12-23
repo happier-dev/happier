@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
 
@@ -78,6 +80,25 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
     act(() => { hook.getCurrent()?.action?.onPress(); });
     expect(openDraft).toHaveBeenCalledWith('original-draft');
     expect(openSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { pendingLaunch: { state: 'failed', message: 'Not allowed.', draftId: null } as const, text: 'newSession.initialInputRejectedTitle' as const },
+    { pendingLaunch: { state: 'unresolved' } as const, text: 'newSession.initialInputNotConfirmedTitle' as const },
+  ])('says the Session started without its first message ($pendingLaunch.state) and opens it', async ({ pendingLaunch, text }) => {
+    const openSession = vi.fn();
+    storage.getState().upsertPendingMessage('s1', {
+      id: 'first-turn', localId: 'first-turn', createdAt: 1, updatedAt: 1,
+      source: 'local_outbound', sendState: 'failed', text: 'Keep this prompt', rawRecord: {}, pendingLaunch,
+    });
+    newSessionBackgroundLaunches.started('/session/s1');
+    const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus({ ...actions, openSession }));
+    expect(hook.getCurrent()?.text).toBe(t(text));
+    // Red says it failed; an unconfirmed message only needs a look.
+    const { state } = (await renderHook(() => useUnistyles())).getCurrent().theme.colors;
+    expect(hook.getCurrent()?.dotColor).toBe(pendingLaunch.state === 'failed' ? state.danger.foreground : state.attention.foreground);
+    act(() => { hook.getCurrent()?.action?.onPress(); });
+    expect(openSession).toHaveBeenCalledWith('/session/s1');
   });
 
   it('still reports a launch that failed before any Session existed, with the way back to its draft', async () => {

@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { resolveReviewCostConsentDefaultV1 } from '@happier-dev/protocol/reviews/reviewEngines';
+import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -26,28 +28,21 @@ export function readReviewLauncherEngineIds(input: Record<string, unknown>): str
     return readReviewLauncherReviewers(input).flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []);
 }
 
+/** The engine's own login must not inherit the attached Session's model or account. */
+export const reviewLauncherMachineLogin = { modelSelection: null, connectedServices: null } as const;
+
 export function selectReviewLauncherEngines(input: Record<string, unknown>, engineIds: readonly string[],
     choices: readonly ExecutionRunLauncherBackendChoice[]): Record<string, unknown> {
     const reviewers = readReviewLauncherReviewers(input);
     const selected = new Set(engineIds);
     const kept = reviewers.filter(reviewer => reviewer.kind !== 'engine' || selected.has(reviewer.engineId));
     const existing = new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []));
-    const firstRunner = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.runnerAgentTarget
-        ? [reviewer.runnerAgentTarget] : [])[0];
-    const firstRunnerKey = firstRunner ? buildBackendTargetKeyV2(firstRunner) : null;
-    const added: ReviewReviewerSelectionV1[] = engineIds.filter(engineId => !existing.has(engineId)).map(engineId => ({ kind: 'engine', engineId }));
-    let defaulted = false;
-    const next = [...kept, ...added].map(reviewer => {
-        if (reviewer.kind !== 'engine' || reviewer.runnerAgentTarget) return reviewer;
-        const engine = choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId);
-        const runners = engine?.reviewRunnerChoices ?? [];
-        const runner = runners.find(candidate => candidate.choice.targetKey === firstRunnerKey) ?? runners[0];
-        if (!runner) return reviewer;
-        defaulted = true;
-        return { ...reviewer, runnerAgentTarget: runner.agentTarget };
+    const added: ReviewReviewerSelectionV1[] = engineIds.filter(engineId => !existing.has(engineId)).map(engineId => {
+        const choice = choices.find(candidate => (candidate.reviewEngineId ?? candidate.backendId) === engineId);
+        return { kind: 'engine', engineId, ...(choice?.reviewInventoryItem?.runnerAgents?.length ? reviewLauncherMachineLogin : {}) };
     });
-    return !defaulted && added.length === 0 && kept.length === reviewers.length ? input
-        : synchronizeReviewLauncherSteps({ ...input, reviewers: next });
+    return added.length === 0 && kept.length === reviewers.length ? input
+        : synchronizeReviewLauncherSteps({ ...input, reviewers: [...kept, ...added] });
 }
 
 /** Native refusals address the original roster position, including repeated engine selections. */
@@ -114,18 +109,37 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
         : [{ kind: 'review', reviewers: readReviewLauncherReviewers(input), instructions: '' }];
 }
 
+/** An explicit Profile resolves through the selected rows of the same inventory read. */
+export function readReviewInventoryItemForReviewer(
+    inventory: ReviewEngineInventory | undefined,
+    reviewer: ReviewEngineReviewerSelectionV1,
+    defaultItem?: ReviewEngineListItem,
+): ReviewEngineListItem | undefined {
+    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
+    if (!reviewer.profileId) return defaultItem ?? inventory?.items.find(matchesEngine);
+    const rows = inventory?.selectionItems ?? inventory?.items ?? [];
+    return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
+}
+
 /**
  * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
  * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a
  * roster with an unaccepted cost can't start; server admission still refuses it on its own.
  */
-export function readReviewLauncherCostConsents(input: Record<string, unknown>, choices: readonly ExecutionRunLauncherBackendChoice[]) {
+export function readReviewLauncherCostConsents(
+    input: Record<string, unknown>,
+    choices: readonly ExecutionRunLauncherBackendChoice[],
+    inventory?: ReviewEngineInventory,
+    preference?: AccountSettings['paidAutomaticWorkV1'],
+) {
     return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
-        const consent = choice?.reviewInventoryItem?.costConsent;
-        return choice && consent ? [{ stepIndex, reviewerIndex, choice, consent,
-            accepted: reviewer.options?.[consent.optionKey] === true }] : [];
+        const consent = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem)?.costConsent;
+        if (!choice || !consent) return [];
+        const explicit = reviewer.options?.[consent.optionKey];
+        const accepted = resolveReviewCostConsentDefaultV1(explicit === undefined ? undefined : explicit === true, preference);
+        return [{ stepIndex, reviewerIndex, choice, consent, accepted }];
     }));
 }
 
@@ -144,10 +158,20 @@ export function updateReviewLauncherStepInput(input: Record<string, unknown>, st
 }
 
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
-    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null): Record<string, unknown> {
+    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
+    paidCost?: Readonly<{ choices: readonly ExecutionRunLauncherBackendChoice[]; inventory?: ReviewEngineInventory; preference?: AccountSettings['paidAutomaticWorkV1'] }>,
+): Record<string, unknown> {
     const { steps: _steps, outputs, ...rest } = input;
-    const steps = readReviewLauncherSteps(input).map(step => ({ ...step,
-        instructions: step.instructions.trim() || instructions }));
+    const costs = paidCost ? readReviewLauncherCostConsents(input, paidCost.choices, paidCost.inventory, paidCost.preference) : [];
+    const steps = readReviewLauncherSteps(input).map((step, stepIndex) => ({
+        ...step,
+        instructions: step.instructions.trim() || instructions,
+        reviewers: step.reviewers.map((reviewer, reviewerIndex) => {
+            if (reviewer.kind !== 'engine') return reviewer;
+            const cost = costs.find(row => row.stepIndex === stepIndex && row.reviewerIndex === reviewerIndex);
+            return cost ? { ...reviewer, options: { ...reviewer.options, [cost.consent.optionKey]: cost.accepted } } : reviewer;
+        }),
+    }));
     return { ...rest, ...(Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
         reviewers: steps[0]?.reviewers ?? [],
         ...(steps.length > 1 ? { steps } : {}),

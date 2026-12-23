@@ -1,4 +1,4 @@
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol';
 import { isPendingDeliveryProviderEffectPossibleV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputAuthority,
@@ -99,6 +99,7 @@ export async function readSessionInputResult(params: Readonly<{
         };
     } catch (error) {
         if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+        if (parseActionExecuteFailure(error)) throw error;
         return { ok: false, code: 'result_read_failed', failureCause: projectActionFailureCauseV1(error, 'session.input.result.get') };
     }
 }

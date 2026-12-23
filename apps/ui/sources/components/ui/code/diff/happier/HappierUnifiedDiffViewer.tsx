@@ -68,8 +68,8 @@ export const HappierUnifiedDiffViewer = React.memo<UnifiedDiffViewerProps>((prop
     const syntaxHighlighting = useCodeLinesSyntaxHighlighting(props.filePath ?? null);
 
     const foldingEnabled = useSetting('filesDiffFoldingEnabled') === true;
-    const contextThreshold = useSetting('filesDiffFoldingContextThreshold') ?? 0;
-    const contextRadius = useSetting('filesDiffFoldingContextRadius') ?? 0;
+    const contextThreshold = 12;
+    const contextRadius = 3;
     const intraLineDiff = useIntraLineWordDiffConfig();
     const [refoldedFindLine, setRefoldedFindLine] = React.useState<string | null>(null);
     React.useEffect(() => { setRefoldedFindLine(null); }, [props.scrollToLineId, props.findActive, props.findRangesByLineId]);

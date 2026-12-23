@@ -1,4 +1,4 @@
-import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
+import { SOURCE_UI_ASSET_OUTPUT_PATHS, UI_BROWSER_BUNDLE_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 
 export const DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS = Object.freeze([
   'node_modules',
@@ -53,6 +53,7 @@ export const DEV_TARGET_MUTAGEN_IGNORE_PATHS = [
   // Prepared UI outputs (references with their .expo bundles, worker bundles and
   // the atmosphere worklet core) are produced on each host from its sources.
   ...Object.values(SOURCE_UI_ASSET_OUTPUT_PATHS).map(path => `apps/ui/${path}`),
+  ...Object.values(UI_BROWSER_BUNDLE_PATHS).map(path => `apps/ui/${path}`),
   // Prisma clients and the docs static export are generated on each target.
   // Keep these package-owned outputs local without excluding authored generated sources.
   'apps/server/generated',

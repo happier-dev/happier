@@ -1,4 +1,4 @@
-import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -9,7 +9,7 @@ import { t } from '@/text';
 export type ResumeFailurePresentation = Readonly<
     | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }
-    | { kind: 'agent_setup'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT }
+    | { kind: 'agent_setup'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT; failureCause?: SessionSpawnLaunchErrorV1['failureCause'] }
     | { kind: 'plugin_disabled'; message: string; errorCode: 'plugin_disabled'; pluginId: string | null }
 >;
 
@@ -32,7 +32,9 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     if (startupRecovery) return { kind: 'alert', message: startupRecovery.message,
         errorCode: cause || errorCode, recovery: startupRecovery.recovery };
     if (cause === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT || errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
-        return { kind: 'agent_setup', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT };
+        const failureCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
+        return { kind: 'agent_setup', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
+            ...(failureCause && { failureCause }) };
     }
     if (errorCode === 'plugin_disabled') {
         const target = agentTarget?.kind === 'backend' ? writePersistedBackendTargetRefV2(agentTarget) : agentTarget;

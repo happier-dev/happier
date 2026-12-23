@@ -104,7 +104,7 @@ export const DeploymentStageLogsReadInputV1Schema = lazyZodSchema(() => z.strict
   cursor: z.optional(ManagedServiceNativeLogCursorV1Schema) }));
 export const DeploymentRuntimeLogsReadInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, ...logTarget,
   service: z.optional(MachineDeploymentServiceIdentityV1Schema), kind: z.literal('runtime'),
-  cursor: z.optional(ManagedServiceNativeLogCursorV1Schema) })
+  cursor: z.optional(ManagedServiceNativeLogCursorV1Schema), follow: z.optional(z.boolean()) })
   .check(z.refine(matchesLogService, serviceIdentityCheck)));
 export const DeploymentLogsReadInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   DeploymentStageLogsReadInputV1Schema,

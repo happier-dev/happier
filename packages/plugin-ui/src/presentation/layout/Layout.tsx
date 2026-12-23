@@ -88,7 +88,9 @@ export type HappierScrollAreaProps = Readonly<{
   contentContainerStyle?: HappierStyleProp;
   safeAreaInsets?: Readonly<{ top: number; right: number; bottom: number; left: number }>;
   /** The platform scroller, for an owner that scrolls its own content into view (a tab strip's chosen tab). */
-  scrollerRef?: { current: ScrollView | null };
+  scrollerRef?: {
+    current: { scrollTo(position: { x?: number; y?: number; animated?: boolean }): void } | null;
+  };
 }>;
 
 const screenBaseStyle: ViewStyle = { flex: 1, minWidth: 0 };

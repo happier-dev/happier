@@ -339,4 +339,21 @@ describe('workflow Add Action picker', () => {
         await screen.pressByTestIdAsync(optionId);
         expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId });
     });
+    it('heads its Actions with the categories Settings › Actions uses', async () => {
+        await serveActionCatalog();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
+        await screen.pressByTestIdAsync('add');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
+        const { ACTION_SETTINGS_FAMILY_TITLE_KEYS, resolveActionSettingsPlacement } = await import('@/components/settings/actions/actionSettingsFamily');
+        const heading = t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[resolveActionSettingsPlacement('daemon.filesystem.rename').category]);
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.getTextContent()).toContain(heading);
+        });
+        // No heading groups the Home's own Actions under the app's name; a category's sentence may still say it.
+        const { SelectionListSectionHeader } = await import('@/components/ui/selectionList/SelectionListSectionHeader');
+        const headings = screen.findAllByType(SelectionListSectionHeader).map(node => node.props.title);
+        expect(headings).toContain(heading);
+        expect(headings).not.toContain(t('workflows.actionTitles.host'));
+    });
 });

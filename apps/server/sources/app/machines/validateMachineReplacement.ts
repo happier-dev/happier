@@ -14,6 +14,8 @@ export type MachineReplacementRow = Readonly<{
     replacedByMachineId?: string | null;
 }>;
 
+type InitialRecipientPinContinuity = Readonly<{ classical: string; hybrid: string }>;
+
 export type MachineReplacementValidationInput = Readonly<{
     accountId: string;
     oldMachine: MachineReplacementRow | null;
@@ -21,19 +23,26 @@ export type MachineReplacementValidationInput = Readonly<{
     replacementMachineId: string;
     source: MachineReplacementSource;
     confirmActiveOldMachine?: boolean;
+    readInitialRecipientPinContinuity?: () => Promise<InitialRecipientPinContinuity | null>;
 }>;
 
 export type MachineReplacementValidationResult =
     | { ok: true; alreadyApplied?: boolean }
     | { ok: false; statusCode: 400 | 404 | 409; reason: string };
 
-function hasIncompatibleKeyspace(oldMachine: MachineReplacementRow, replacementMachine: MachineReplacementRow): boolean {
+async function hasIncompatibleKeyspace(
+    oldMachine: MachineReplacementRow,
+    replacementMachine: MachineReplacementRow,
+    readContinuity: MachineReplacementValidationInput['readInitialRecipientPinContinuity'],
+): Promise<boolean> {
     const oldFingerprint = oldMachine.contentPublicKeyFingerprint ?? null;
     const replacementFingerprint = replacementMachine.contentPublicKeyFingerprint ?? null;
-    return Boolean(oldFingerprint && replacementFingerprint && oldFingerprint !== replacementFingerprint);
+    if (!oldFingerprint || !replacementFingerprint || oldFingerprint === replacementFingerprint) return false;
+    const continuity = await readContinuity?.();
+    return !continuity || oldFingerprint !== continuity.classical || replacementFingerprint !== continuity.hybrid;
 }
 
-export function validateMachineReplacement(input: MachineReplacementValidationInput): MachineReplacementValidationResult {
+export async function validateMachineReplacement(input: MachineReplacementValidationInput): Promise<MachineReplacementValidationResult> {
     const { accountId, oldMachine, replacementMachine, replacementMachineId, source } = input;
     if (!oldMachine || oldMachine.accountId !== accountId) {
         return { ok: false, statusCode: 404, reason: "old_machine_not_found" };
@@ -55,29 +64,18 @@ export function validateMachineReplacement(input: MachineReplacementValidationIn
             return { ok: false, statusCode: 409, reason: "old_machine_replacement_conflict" };
         }
     }
-    const target = validateMachineReplacementTarget({ oldMachine, replacementMachine });
-    if (!target.ok) return target;
-
-    if (source === "manual" && oldMachine.active && input.confirmActiveOldMachine !== true) {
-        return { ok: false, statusCode: 409, reason: "old_machine_active_confirmation_required" };
-    }
-
-    return { ok: true };
-}
-
-/** Initial admission and the serialized write enforce the same destination rule. */
-export function validateMachineReplacementTarget(input: Readonly<{
-    oldMachine: MachineReplacementRow; replacementMachine: MachineReplacementRow;
-}>): MachineReplacementValidationResult {
-    const { oldMachine, replacementMachine } = input;
     if (replacementMachine.revokedAt) {
         return { ok: false, statusCode: 400, reason: "replacement_machine_revoked" };
     }
     if (replacementMachine.replacedByMachineId) {
         return { ok: false, statusCode: 400, reason: "replacement_machine_already_replaced" };
     }
-    if (hasIncompatibleKeyspace(oldMachine, replacementMachine)) {
+    if (await hasIncompatibleKeyspace(oldMachine, replacementMachine, input.readInitialRecipientPinContinuity)) {
         return { ok: false, statusCode: 400, reason: "content_public_key_fingerprint_mismatch" };
+    }
+
+    if (source === "manual" && oldMachine.active && input.confirmActiveOldMachine !== true) {
+        return { ok: false, statusCode: 409, reason: "old_machine_active_confirmation_required" };
     }
 
     return { ok: true };

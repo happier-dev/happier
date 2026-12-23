@@ -163,7 +163,11 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
     resourceRpc.mockImplementation(async ({ method, signal, machineId }: { method: string; signal?: AbortSignal; machineId: string }) => {
         if (method === RPC_METHODS.DAEMON_VITALS_WATCH || method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
             if (signal) live.push({ machineId, signal });
-            return new Promise(() => {});
+            return new Promise((_resolve, reject) => {
+                const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (signal?.aborted) abort();
+                else signal?.addEventListener('abort', abort, { once: true });
+            });
         }
         return { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
             cpu: { reported: false, reason: 'unavailable' }, memory: { reported: false, reason: 'unavailable' },
@@ -174,11 +178,9 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
         // The native/DOM geometry boundary places these two meters inside the physical scroller.
         const rect = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 100 }) };
         const screen = await renderPopover({ createNodeMock: () => ({ ...rect, getInnerViewRef: () => rect }) });
-        await act(async () => { await vi.waitFor(() => {
-            const reads = resourceRpc.mock.calls.map(([input]) => input).filter(input => input.method === RPC_METHODS.MACHINES_VITALS_GET);
-            expect(reads.map(input => input.machineId).sort()).toEqual(machines.map(row => row.id).sort());
+        await vi.waitFor(() => {
             expect([...new Set(live.map(entry => entry.machineId))].sort()).toEqual(machines.map(row => row.id).sort());
-        }); });
+        });
         await act(async () => appVisibility.emit('background'));
         expect(live.every(entry => entry.signal.aborted)).toBe(true);
         await act(async () => appVisibility.emit('active'));
@@ -530,6 +532,12 @@ describe('SidebarMachinesPopoverContent', () => {
     });
 
     it("says what each machine is doing from the Activity classifier's per-machine count, and folds offline machines", async () => {
+        const sessions = [workingOn('s1', 'mine'), workingOn('s2', 'mine'), workingOn('s3', 'shared')];
+        await act(async () => {
+            storage.setState({ isDataReady: true });
+            storage.getState().applyServerScopedSessionListRows(HOME, sessions.map(session => buildSessionListRenderableFromSession(session)),
+                { source: 'ordinary', mode: 'append' });
+        });
         const screen = await renderPopover();
         const { Item } = await import('@/components/ui/lists/Item');
         const row = (id: string) => screen.findAllByType(Item).find(node => node.props.testID === `sidebar-machines-row.${HOME}.${id}`);
@@ -602,23 +610,39 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(counts.sort()).toEqual(['allMachines.matchCount:1/1', 'allMachines.matchCount:2/3']);
     });
 
-    it('names the columns only while a listed machine is online to show them', async () => {
-        const { MachineSummaryColumnCaptions } = await import('@/components/machines/summary/MachineSummaryStrip');
-        resourceRpc.mockImplementation(() => new Promise(() => {}));
+    it('names columns only in the group that has measured readings', async () => {
+        const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
+        const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
+        const reading = createDeferred<unknown>();
+        resourceRpc.mockImplementation(({ method, machineId }: { method: string; machineId: string }) => method === RPC_METHODS.MACHINES_VITALS_GET && machineId === 'mine'
+            ? reading.promise : new Promise(() => {}));
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
         try {
             const online = await renderPopover();
-            expect(online.findAllByType(MachineSummaryColumnCaptions).length).toBeGreaterThan(0);
-            await online.unmount();
-            // Every machine away: no group is listed, so no column promises CPU, Memory or Disk.
-            state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
-                machine('edge', { active: false, activeAt: 1 }), machine('old', { active: false, activeAt: 2 }),
-            ] }];
-            state.managed = {};
-            const offline = await renderPopover();
-            expect(offline.findByTestId('sidebar-machines-offline.toggle')).toBeTruthy();
-            expect(offline.findAllByType(MachineSummaryColumnCaptions)).toHaveLength(0);
+            const captionedGroups = () => online.findAllByType(CollectionListGroupLabel)
+                .filter(group => group.findAll(node => node.props?.testID === 'machines.summary.column-captions').length > 0)
+                .map(group => group.props.title);
+            expect(online.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
+            expect(online.findByTestId(`sidebar-machines-row.${HOME}.${pending.id}`)).toBeTruthy();
+            expect(captionedGroups()).toEqual([]);
+            await act(async () => {
+                const read = machineResourceStore.read({ ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' });
+                reading.resolve({ state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+                    cpu: { reported: true, busyPct: 20 }, memory: { reported: false, reason: 'unavailable' },
+                    disk: { reported: false, reason: 'unavailable' }, network: { reported: true, rxBps: 8e6, txBps: 5e5 } },
+                series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
+                await read;
+            });
+            expect(captionedGroups()).toEqual(['machines.destinations.yours']);
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['memory'] }));
+            expect(captionedGroups()).toEqual([]);
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['network'] }));
+            const summary = online.findByTestId(`sidebar-machines-row.${HOME}.mine.summary`)!;
+            expect(summary.findAll(node => node.props.children === 'machineSummary.rate').length).toBeGreaterThan(0);
+            expect(captionedGroups()).toEqual(['machines.destinations.yours']);
         } finally {
             machineResourceStore.reset(); resourceRpc.mockReset();
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics }));
         }
     });
 
@@ -659,8 +683,8 @@ describe('SidebarMachinesPopoverContent', () => {
         }
     });
 
-    function attentionFleet() {
-        return Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
+    function attentionFleet(count = 400) {
+        return Array.from({ length: count }, (_, index) => machine(`worker-${index}`, {
             ...(index === 2 ? { presenceProtocolVersion: 1 as const } : {}),
             daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
@@ -669,6 +693,41 @@ describe('SidebarMachinesPopoverContent', () => {
                     : { level: 'calm', reasons: [] } } },
         }));
     }
+
+    it('keeps quiet identifiers separate from long Machine names across the desktop popover', async () => {
+        const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+        const ids = ['2c7e0000-0000-4000-8000-000000000001', '50600000-0000-4000-8000-000000000002'];
+        const machines = attentionFleet(ids.length).map((row, index) => ({
+            ...row, id: ids[index]!, metadata: { ...row.metadata!, displayName: name, host: 'shared-host' },
+        }));
+        const offline = machine('71ec0000-0000-4000-8000-000000000003', {
+            active: false, activeAt: 1, metadata: { ...machines[0]!.metadata! },
+        });
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [...machines, offline] }];
+        state.source = source([]);
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        const readRow = (testID: string) => {
+            const row = screen.findHostByTestId(testID);
+            expect(row?.props.accessibilityLabel).toContain(name);
+            return row!.findAll(node => node.type === 'Text' && typeof node.props.children === 'string')
+                .map(node => node.props.children);
+        };
+
+        for (const id of ids) {
+            const testID = `sidebar-machines-needs-you.${HOME}.${id}.header`;
+            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, `· ${id.slice(0, 4)}`]));
+        }
+        await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+        expect.soft(readRow(`sidebar-machines-offline.row.machine:${HOME}:${offline.id}`))
+            .toEqual(expect.arrayContaining([name, `· ${offline.id.slice(0, 4)}`]));
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        for (const id of ids) {
+            const testID = `sidebar-machines-row.${HOME}.${id}`;
+            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, `· ${id.slice(0, 4)}`]));
+        }
+    });
 
     it('keeps ordinary Machine filtering and open search held on an equal-membership rank swap', async () => {
         const collection = await import('@/components/settings/machines/collection/machineCollectionModel');

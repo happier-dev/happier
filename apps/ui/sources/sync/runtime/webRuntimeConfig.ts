@@ -8,6 +8,7 @@ export type HappierWebRuntimeConfig = Readonly<{
     organizationPolicyJson?: string;
     organizationPolicyError?: OrganizationPolicyReadError;
     organizationPolicyManaged?: OrganizationPolicySourceContent<string>;
+    desktopManagedHomeCertificates?: boolean;
     firstOpenCandidate?: 'overlay' | 'in-app';
     // Set at container start by the generic web image (docker/webapp-runtime.sh); omitted when unset.
     posthogKey?: string;

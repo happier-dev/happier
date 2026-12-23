@@ -1,27 +1,29 @@
 import { parseActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
+import { resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
-import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
+import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
 export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
-import { resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1 } from '../contributions/v1.js';
+import { resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1, type ProviderUsageSourceV1 } from '../contributions/v1.js';
 import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1, parseProviderContributionIdentityV1 } from '../contributionIdentityV1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1 } from '../errors.js';
 import { canonicalizeFingerprintValue, createProviderFingerprintV1, isProviderDestinationGrantFingerprintV2 } from '../fingerprints.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1, type ProviderActionInputByIdV1 } from '../providerActionsV1.js';
-import { createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1 } from '../securityFingerprintsV1.js';
+import { createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
+  createProviderProbeRequestFingerprintV1, resolveProviderUsageRequestTargetV1 } from '../securityFingerprintsV1.js';
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
-  setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderAccountGrantV1 } from '../settings/operationsV1.js';
-import type { ProviderSettingsV1 } from '../settings/v1.js';
+  setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
+import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { projectProviderConnectionTombstoneV1 } from './tombstoneV1.js';
 import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1,
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
-import { DaemonProviderConnectionViewV1Schema, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
+import { DaemonProviderConnectionViewV1Schema, type DaemonProviderProbeResponseV1, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
 import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1, projectProviderCredentialBindingViewV1 } from './sourceFactsV1.js';
-import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
+import { assessProviderEndpoint, classifyProviderEndpointSyntaxScope, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import { chooseProviderGatewayContributionV1 } from '../gatewayContributionsV1.js';
@@ -31,6 +33,34 @@ import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import type { ProviderWireProtocol } from '../capabilities/v1.js';
 import { readOwnRecordValue } from '../ownRecordValue.js';
 import type { ProviderAccountGrantV1 } from '../grants/v1.js';
+import { acquireProviderConnectionUsageV1, type ProviderUsageObservationV1 } from '../acquireProviderConnectionUsageV1.js';
+import { applyProviderCatalogRefreshV1, providerCatalogPermitsUnlistedModelIdV1, type ProviderCatalogProbeModelV1 } from '../catalog/merge.js';
+import { resolveProviderCatalogProbePathV1, type ProviderCatalogProbeV1, type ProviderContributedCatalogProbeV1 } from '../catalog/descriptorV1.js';
+import type { ProviderCredentialDestinationV1 } from '../credentials/v1.js';
+
+export type AccountProviderHttpRequestV1 = Readonly<{
+  connectionId: string;
+  contributionKey: string | null;
+  endpointUrl: string;
+  publicHeaders: Readonly<Record<string, string>>;
+  credentials: ReadonlyArray<Readonly<{ savedSecretId: string; destination: ProviderCredentialDestinationV1 }>>;
+  signal?: AbortSignal;
+}>;
+
+export type AccountProviderUsageReadV1 = AccountProviderHttpRequestV1 & Readonly<{ contributionKey: string; source: ProviderUsageSourceV1 }>;
+
+export type AccountProviderProbeReadV1 = AccountProviderHttpRequestV1 & Readonly<{
+  primary: Pick<ProviderCatalogProbeV1, 'path' | 'parser'>;
+  supplements: readonly Pick<ProviderCatalogProbeV1, 'path' | 'parser'>[];
+}>;
+
+type AccountProviderProbeObservation = Readonly<{ status: 'success'; models: readonly ProviderCatalogProbeModelV1[] }>
+  | Extract<DaemonProviderProbeResponseV1, { status: 'error' }>;
+
+type AccountProviderUsageRuntimeV1 = Readonly<{
+  staleAfterMs: number;
+  read(request: AccountProviderUsageReadV1): Promise<ProviderUsageObservationV1>;
+}>;
 
 function refuse(code: ProviderErrorCodeV1, connectionId?: string): never {
   throw createProviderErrorV1(code, connectionId ? { connectionId } : {});
@@ -52,6 +82,39 @@ function accountEndpoints(connection: ProviderConnectionV1, source: NonNullable<
       ...providerEndpointPolicySecurityFactsV1(endpoint),
       ...(endpoint.publicHeaderHints ? { publicHeaderHints: endpoint.publicHeaderHints } : {}) }];
   });
+}
+
+
+/** Address placement only. The HTTP host still owns transport, DNS and credential admission. */
+export function isAccountProviderHttpUrlV1(url: string | null): url is string {
+  return url !== null && classifyProviderEndpointSyntaxScope(url) === 'account' && new URL(url).protocol === 'https:';
+}
+
+function accountCatalogProbeCandidates(
+  probes: readonly ProviderContributedCatalogProbeV1[],
+  endpoints: ReturnType<typeof accountEndpoints>,
+) {
+  return probes.flatMap(probe => {
+    const endpoint = endpoints.find(entry => entry.endpointTemplateId === probe.endpointTemplateId);
+    if (!endpoint?.ready || !isAccountProviderHttpUrlV1(endpoint.baseUrl)) return [];
+    const path = resolveProviderCatalogProbePathV1(probe, endpoint.baseUrl, endpoint.publicHeaders);
+    return path === null ? [] : [{ probe: { ...probe, path }, endpoint, endpointUrl: endpoint.baseUrl }];
+  });
+}
+
+function probeCredentials(definition: NonNullable<ReturnType<typeof sourceFor>>['definition'], protocol: ProviderWireProtocol,
+  slots: SavedSecretSlotBindingsV1 | undefined, connectionId: string): AccountProviderHttpRequestV1['credentials'] {
+  const declared = definition.credential;
+  if (!declared) return [];
+  const savedSecretId = readSavedSecretSlotBindingIdAtScopeV1(slots, null, declared.slotId);
+  if (savedSecretId === null) return declared.required ? refuse('provider_secret_missing', connectionId) : [];
+  const transport = declared.transports.find(candidate => candidate.protocols.includes(protocol) && candidate.uses.includes('probe'));
+  if (!transport) return refuse('provider_credential_transport_unavailable', connectionId);
+  return [{ savedSecretId, destination: transport.destination }, ...(transport.additionalCredentials ?? []).map(extra => {
+    const ref = readSavedSecretSlotBindingIdAtScopeV1(slots, null, extra.slotId);
+    if (ref === null) return refuse('provider_secret_missing', connectionId);
+    return { savedSecretId: ref, destination: extra.destination };
+  })];
 }
 
 function securityFingerprint(connection: ProviderConnectionV1, source: NonNullable<ReturnType<typeof sourceFor>>, machineId?: string, legacy = false) {
@@ -171,13 +234,17 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
       ? createProviderErrorV1('provider_connection_invalid', { connectionId: connection.id,
         reason: purposeBindings === 'unbound' ? 'managed_purpose_bindings_missing' : 'managed_purpose_bindings_invalid' })
       : null;
+  const endpoints = source ? accountEndpoints(connection, source) : [];
+  const catalogProbeAvailable = source !== null && connection.deployment.kind === 'external'
+    && accountCatalogProbeCandidates(readProviderConnectionSourceFactsV1(source.definition).catalogProbes, endpoints)
+      .some(({ probe }) => !probe.supplemental);
   return DaemonProviderConnectionViewV1Schema.parse({ connectionId: connection.id,
     contributionKey: connection.source.kind === 'contribution' ? connection.source.contributionKey : null,
     provenance: source?.provenance ?? 'external', displayName: connection.displayName,
     providerName: source?.definition.name ?? connection.displayName, icon: contribution?.icon ?? null,
     ...(contribution?.websiteUrl ? { websiteUrl: contribution.websiteUrl } : {}), role: connection.role,
     displayNameMode: connection.displayNameMode, sourceStatus,
-    probeCapability: source && readProviderConnectionSourceFactsV1(source.definition).catalogProbes.length ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
+    probeCapability: catalogProbeAvailable ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
     manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
     grants: { accountEnabled: accountState === 'valid', accountState, enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id).map(grant => grant.machineId),
       machineState: 'absent', effectiveState: 'absent' },
@@ -191,7 +258,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     ...(connection.roleModels ? { roleModels: connection.roleModels } : {}),
     managedLocalOption: managed ? { targetMachineId: null, connectedAccountPurposes: managed.connectedAccounts.map(projectProviderManagedConnectedAccountPurposeV1),
       ...(managed.connectedAccountPurposeBindingPolicy ? { connectedAccountPurposeBindingPolicy: managed.connectedAccountPurposeBindingPolicy } : {}) } : null,
-    endpoints: source ? accountEndpoints(connection, source).map(({ ready: _ready, reason: _reason, ...endpoint }) => endpoint) : [],
+    endpoints: endpoints.map(({ ready: _ready, reason: _reason, ...endpoint }) => endpoint),
     scope: null, authorized: false, authorizationError,
     revision: connection.revision, runtime: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [],
       ...(connection.deployment.kind === 'managedLocal' && managed && managed.connectedAccounts.length > 0
@@ -219,6 +286,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   writeCatalog(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number }>): Promise<Readonly<{ status: string }>>;
   writeInitialCatalog?(input: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>): Promise<Readonly<{ status: string }>>;
   readDefinitions(contributionKeys?: readonly string[]): Promise<readonly AccountProviderDeclarationV1[]>;
+  usage?: AccountProviderUsageRuntimeV1;
+  probe?(request: AccountProviderProbeReadV1): Promise<AccountProviderProbeObservation>;
   readAgentProviderRequirements?(agentTargetKey: string): AgentProviderRequirementsV1 | null | Promise<AgentProviderRequirementsV1 | null>;
   now(): number;
 }>): (request: ProviderActionRequestV1, context: ActionExecutorContext) => Promise<ActionExecuteResult> {
@@ -360,6 +429,143 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           output = { status: 'success', connectionId: connection.id, connectionRevision: connection.revision,
             manualModelPolicy: source.definition.catalog.manualModelPolicy, modelLoadAction: 'machine_required',
             ...('probes' in source.definition.catalog ? { catalogObserved: false } : {}), models: listed };
+          break;
+        }
+        case 'providers.models.refresh':
+        case 'providers.probe': {
+          mutation = false;
+          if (!host.probe || !('scope' in request.input) || request.input.scope !== 'account') return {
+            ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable',
+          };
+          const probe = host.probe;
+          const connection = find(request.input.connectionId);
+          const source = requireSource(connection);
+          const declaration = source.definition;
+          const probeConnection = async (): Promise<DaemonProviderProbeResponseV1> => {
+            if (connection.deployment.kind !== 'external') return { status: 'not_supported' };
+            const contributionKey = connection.source.kind === 'contribution' ? connection.source.contributionKey : null;
+            const probes = readProviderConnectionSourceFactsV1(declaration).catalogProbes;
+            if (probes.length === 0) return { status: 'not_supported' };
+            const authorization = resolveAccountConnectionGrant(connection, source,
+              settings.accountGrants.find(candidate => candidate.connectionId === connection.id));
+            if (!authorization.authorized) refuse(authorization.errorCode, connection.id);
+            const candidates = accountCatalogProbeCandidates(probes, accountEndpoints(connection, source));
+            const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+            let lastFailure: Extract<DaemonProviderProbeResponseV1, { status: 'error' }> | undefined;
+            for (const candidate of candidates) {
+              if (candidate.probe.supplemental) continue;
+              const { endpoint, endpointUrl } = candidate;
+              const publicHeaders = endpoint.publicHeaders;
+              const primary = { path: candidate.probe.path, parser: candidate.probe.parser };
+              const supplements = candidates.filter(supplement => supplement.probe.supplemental && supplement.endpoint === endpoint)
+                .map(({ probe }) => ({ path: probe.path, parser: probe.parser }));
+              const credentials = probeCredentials(declaration, endpoint.protocol, slots, connection.id);
+              context.signal?.throwIfAborted(); host.assertCurrent();
+              const result = await probe({ connectionId: connection.id, contributionKey,
+                endpointUrl, publicHeaders, primary, supplements, credentials, signal: context.signal });
+              if (result.status === 'success') return { status: 'success', models: [...result.models],
+                requestFingerprint: createProviderProbeRequestFingerprintV1({ ...primary, method: 'GET', endpointUrl, publicHeaders }) };
+              lastFailure = result;
+            }
+            return lastFailure ?? { status: 'error', error: createProviderErrorV1('provider_endpoint_unavailable', { connectionId: connection.id }) };
+          };
+          const observed = await probeConnection();
+          if (request.actionId === 'providers.probe' || observed.status === 'error') {
+            output = observed;
+            break;
+          }
+          if (observed.status === 'not_supported' && 'probes' in declaration.catalog) {
+            output = { status: 'error', error: createProviderErrorV1('provider_machine_unavailable', { connectionId: connection.id }) };
+            break;
+          }
+          const probeState = observed.status === 'success' ? applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] },
+            { status: 'success', observedAt: host.now(), models: observed.models }) : undefined;
+          output = { status: 'success', connectionId: connection.id, connectionRevision: connection.revision,
+            manualModelPolicy: declaration.catalog.manualModelPolicy, modelLoadAction: 'machine_required',
+            catalogObserved: observed.status === 'success', models: projectAccountProviderConnectionModelsV1({
+              catalog: captured.catalog, connection, source: declaration, probeState,
+            }) };
+          break;
+        }
+        case 'providers.usage.refresh': {
+          mutation = false;
+          if (!host.usage || !('scope' in request.input) || request.input.scope !== 'account') return {
+            ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable',
+          };
+          const runtime = host.usage;
+          const connection = find(request.input.connectionId);
+          const selected = requireSource(connection);
+          if (connection.deployment.kind !== 'external' || !('kind' in selected.definition) || connection.source.kind !== 'contribution') {
+            output = { status: 'not_supported' };
+            break;
+          }
+          const contributionKey = connection.source.contributionKey;
+          const grant = settings.accountGrants.find(candidate => candidate.connectionId === connection.id);
+          const authorization = resolveAccountConnectionGrant(connection, selected, grant);
+          if (!authorization.authorized) refuse(authorization.errorCode, connection.id);
+          const definition = selected.definition;
+          const endpoints = accountEndpoints(connection, selected);
+          const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+          const identity = { connectionId: connection.id };
+          const fail = (code: ProviderErrorCodeV1) => ({ status: 'error' as const, error: createProviderErrorV1(code, identity) });
+          output = await acquireProviderConnectionUsageV1({ providerId: definition.id, identity, sources: definition.usageSources ?? [],
+            staleAfterMs: runtime.staleAfterMs, now: host.now,
+            async read(source) {
+              const billing = source.billingCredential;
+              const billingSecretId = billing ? readSavedSecretSlotBindingIdAtScopeV1(slots, null, billing.slotId) : null;
+              if (billing && billingSecretId === null) return { status: 'not_configured' };
+              const endpoint = endpoints.find(candidate => candidate.endpointTemplateId === source.endpointTemplateId);
+              if (!endpoint?.ready || !isAccountProviderHttpUrlV1(endpoint.baseUrl)) return fail('provider_endpoint_unavailable');
+              const target = resolveProviderUsageRequestTargetV1(source, { normalizedUrl: endpoint.baseUrl, publicHeaders: endpoint.publicHeaders });
+              const credentials: AccountProviderUsageReadV1['credentials'][number][] = [];
+              if (billing && billingSecretId !== null) {
+                credentials.push({ savedSecretId: billingSecretId, destination: billing.destination });
+              } else {
+                try { credentials.push(...probeCredentials(definition, endpoint.protocol, slots, connection.id)); }
+                catch (error) {
+                  const typed = ProviderErrorV1Schema.safeParse(error);
+                  if (!typed.success) throw error;
+                  return { status: 'error', error: typed.data };
+                }
+              }
+              context.signal?.throwIfAborted(); host.assertCurrent();
+              return runtime.read({ ...identity, ...target, source, contributionKey, credentials, signal: context.signal });
+            },
+          });
+          break;
+        }
+        case 'providers.binding.status': {
+          mutation = false;
+          if (!('scope' in request.input) || request.input.scope !== 'account') return {
+            ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable',
+          };
+          const { connectionId, agentTargetKey, modelId } = request.input;
+          const connection = find(connectionId);
+          const source = requireSource(connection);
+          if (connection.deployment.kind !== 'external') refuse('provider_machine_unavailable', connectionId);
+          const authorization = resolveAccountConnectionGrant(connection, source,
+            settings.accountGrants.find(candidate => candidate.connectionId === connectionId));
+          if (!authorization.authorized) refuse(authorization.errorCode, connectionId);
+          const agent = await host.readAgentProviderRequirements?.(agentTargetKey);
+          if (!agent) return refuse('provider_agent_runtime_unsupported', connectionId);
+          const definition = source.definition;
+          const model = readAccountProviderConnectionCatalogV1({ catalog: captured.catalog, connection, source: definition })
+            .rows.find(candidate => candidate.descriptor.id === modelId);
+          if (!model && !providerCatalogPermitsUnlistedModelIdV1({ manualModelPolicy: definition.catalog.manualModelPolicy,
+            agentSupportsFreeformModelIds: agent.supportsFreeformModelIds })) refuse('provider_model_not_found', connectionId);
+          const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+          const endpoints = definition.endpointTemplates.flatMap(template => {
+            const effective = resolveEffectiveProviderEndpointV1({ connection, template });
+            return effective.ready && effective.baseUrl ? [{ ...template, baseUrl: effective.baseUrl,
+              localUrlCandidates: undefined, requiresEndpointOverride: undefined, publicHeaders: effective.publicHeaders }] : [];
+          });
+          const compatibility = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey, agent, endpoints,
+            model: model?.descriptor ?? { id: modelId, name: modelId }, credential: definition.credential,
+            runtimeCredentialConfigured: definition.credential?.required === false
+              && readSavedSecretSlotBindingIdAtScopeV1(slots, null, definition.credential.slotId) !== null,
+            ...('compatibilityOverrides' in definition ? { compatibilityOverrides: definition.compatibilityOverrides } : {}),
+          });
+          output = { status: 'account_compatibility', compatibility: compatibility.result };
           break;
         }
         case 'providers.models.projection': {

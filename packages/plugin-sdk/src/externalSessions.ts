@@ -382,6 +382,8 @@ export type AgentExternalSessionAccountingObservation = Readonly<{
     accounting?: Readonly<{
         inputIncludesCache?: boolean;
         outputIncludesReasoning?: boolean;
+        /** The part of `cacheWrite` kept for an hour, which costs more than a five-minute write. */
+        longCacheWriteTokens?: number;
     }>;
     observation: Readonly<{
         provider: string;

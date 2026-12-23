@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ARTIFACT_HTML_BUNDLE_MIME_V1, encodePlainArtifactStoredContent, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1, StoredContentPublicShareCreateResponseV1Schema } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ARTIFACT_HTML_BUNDLE_MIME_V1, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1, StoredContentPublicShareCreateResponseV1Schema } from "@happier-dev/protocol";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1, sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
@@ -29,7 +29,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1 } from '@happier-dev/protocol';
 import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
 import { resolveToolRowPresentation, normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
-import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
+import { createArtifact, deleteArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -39,8 +39,16 @@ import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { PublicShareReviewEmailV1Schema, PublicShareReviewOpenV1Schema, PublicShareReviewOwnerCommentsV1Schema, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
-import { readDiscussionMessages } from '@/app/discussions/queries';
+import { listDiscussions, readDiscussionMessages } from '@/app/discussions/queries';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
+import { publishCloudDesignPreview } from '@/app/share/cloudDesignPreviewPublication';
+import { registerCloudDesignPreviewPublicationRoutes } from '@/app/accountDirectory/registerCloudDesignPreviewPublicationRoutes';
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
+import { createActionExecutor, createWorkflowActionExecutor, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions';
+import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 
 async function prepareArtifactOwner(mode: 'plain' | 'e2ee', key: Uint8Array, fixtureSeed: number) {
     if (mode === 'plain') {
@@ -67,6 +75,425 @@ describe("stored-content public share owner (real SQLite)", () => {
         } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('reads only the admitted Cloud publication revision and its encrypted blob through the Directory route', async () => {
+        const key = new Uint8Array(32).fill(61);
+        const owner = await prepareArtifactOwner('e2ee', key, 61);
+        const artifactId = crypto.randomUUID();
+        const header = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ kind: 'design_preview.v1', title: 'Captured' }, key));
+        async function sealPackage(value: string) {
+            const blobId = crypto.randomUUID();
+            const bytes = new TextEncoder().encode(value);
+            const body = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ body: {
+                blobId, sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), mime: 'application/octet-stream',
+            } }, key));
+            const cipher = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, key));
+            return { body, blob: { blobId, content: { t: 'encrypted' as const, c: privacyKit.encodeBase64(cipher) } } };
+        }
+        const { body, blob } = await sealPackage('First frozen package');
+        const created = await publishCloudDesignPreview({ artifactId, userId: owner.ownerId, configEnv: process.env,
+            authentication: { authority: 'present_user', env: process.env, authenticationEvidence: undefined } }, {
+            artifactId, header, body, dataEncryptionKey: owner.dataEncryptionKey,
+            expectedOwnerContentPublicKeyFingerprint: owner.expectedOwnerContentPublicKeyFingerprint!,
+            encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: key, secret: new Uint8Array(32).fill(62),
+                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) }),
+            lookupId: crypto.randomUUID(), commentMode: 'off', hideGuestEmail: false, maxUses: 1, blob,
+        });
+        expect(created).toMatchObject({ ok: true });
+        if (!created.ok) throw new Error('Cloud publication fixture was refused');
+        await withAuthenticatedTestApp(app => {
+            // Directory sign-in identity is supplied by the authentication boundary in production.
+            app.addHook('onRequest', async request => { request.authSignInId = 'directory-fixture'; });
+            registerCloudDesignPreviewPublicationRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': owner.ownerId, 'x-test-auth-token-kind': 'account_directory' };
+            const url = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`;
+            const ordinary = await app.inject({ method: 'GET', url, headers });
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            expect(CloudDesignPreviewPublicationV1Schema.parse(ordinary.json())).toMatchObject({ header, headerVersion: 1, bodyVersion: 1 });
+            expect(ordinary.json()).not.toHaveProperty('body');
+            expect(ordinary.json()).not.toHaveProperty('blob');
+            const stale = await app.inject({ method: 'PATCH', url: `${url}/${created.value.publicShare.id}`, headers,
+                payload: { body: { content: body, expectedVersion: 2 } } });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: 'version-mismatch' });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const preview = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(preview.json()).toMatchObject({ publicShare: { id: created.value.publicShare.id, useCount: 0 },
+                body, bodyVersion: 1, blob });
+            const forbidden = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`,
+                headers: { ...headers, 'x-test-user-id': outsider.id } });
+            expect(forbidden.statusCode, forbidden.body).toBe(404);
+            expect(forbidden.json()).toEqual({ error: 'public_share_unavailable' });
+            const callerBlob = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1&blobId=${blob.blobId}`, headers });
+            expect(callerBlob.statusCode, callerBlob.body).toBe(400);
+            expect(callerBlob.json()).not.toHaveProperty('blob');
+            const captured = await app.inject({ method: 'GET', url: `${url}?includeBody=true`, headers });
+            expect(captured.statusCode, captured.body).toBe(200);
+            expect(CloudDesignPreviewPublicationV1Schema.parse(captured.json())).toMatchObject({
+                publicShare: { id: created.value.publicShare.id, useCount: 0 }, header, body, headerVersion: 1, bodyVersion: 1,
+            });
+            expect(captured.json()).not.toHaveProperty('blob');
+            const next = await sealPackage('Second frozen package');
+            const refresh = await app.inject({ method: 'PATCH', url: `${url}/${created.value.publicShare.id}`, headers,
+                payload: { body: { content: next.body, expectedVersion: 1 }, blob: next.blob } });
+            expect(refresh.statusCode, refresh.body).toBe(200);
+            expect(refresh.json()).toMatchObject({ bodyVersion: 2 });
+            await expect(db.artifactRevision.findFirst({ where: { artifactId, bodyVersion: 1 } }))
+                .resolves.toMatchObject({ blobId: blob.blobId });
+            const otherRevision = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
+            expect(otherRevision.statusCode, otherRevision.body).toBe(409);
+            expect(otherRevision.json()).toEqual({ error: 'version-mismatch' });
+            const current = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=2`, headers });
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toMatchObject({ body: next.body, bodyVersion: 2, blob: next.blob });
+            await expect(db.publicSessionShare.findUniqueOrThrow({ where: { id: created.value.publicShare.id } }))
+                .resolves.toMatchObject({ useCount: 0 });
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('cuts off retained live Workflow links and admits the separate publication (%s)', async mode => {
+        const sourceKey = new Uint8Array(32).fill(71);
+        const copyKey = new Uint8Array(32).fill(72);
+        const sourceOwner = await prepareArtifactOwner(mode, sourceKey, 71);
+        const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const recipient = mode === 'e2ee' ? (await inReadSnapshot(tx =>
+            readCurrentAccountResourceRecipientsInTx(tx, [sourceOwner.ownerId]))).get(sourceOwner.ownerId)!.recipient : undefined;
+        const copyEnvelope = recipient ? await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: copyKey, randomBytes,
+        }) : undefined;
+        const encode = async (value: object, key: Uint8Array) => mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
+            : await sealSessionDataKeyBundleV0(value, key);
+        const create = async (artifactId: string, publication: boolean) => {
+            const header = { kind: 'workflow-definition.v1', definitionId: artifactId, ...(publication ? { publication: true } : {}) };
+            const codecKey = publication ? copyKey : sourceKey;
+            expect(await createArtifact({
+                artifactId, actorUserId: sourceOwner.ownerId, kind: tryDeriveArtifactStoredKindV1(header),
+                header: await encode(header, codecKey),
+                body: await encode({ body: publication ? 'portable fixture' : 'private source fixture' }, codecKey),
+                dataEncryptionKey: privacyKit.decodeBase64(publication && copyEnvelope
+                    ? copyEnvelope.encryptedDataKey : sourceOwner.dataEncryptionKey),
+                expectedOwnerContentPublicKeyFingerprint: sourceOwner.expectedOwnerContentPublicKeyFingerprint,
+            })).toMatchObject({ ok: true });
+        };
+        const source = crypto.randomUUID();
+        const copy = crypto.randomUUID();
+        await create(source, false);
+        await create(copy, true);
+        const legacyLookup = crypto.randomUUID();
+        const fragmentSecret = 'a'.repeat(43);
+        const wrapForGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({
+            dataKey, secret: fragmentSecret, randomBytes,
+        });
+        const reviewKeys = recipient ? await (async () => {
+            const discussionKey = randomBytes(32);
+            const envelope = await sealAccountRecipientDataKey({
+                recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes,
+            });
+            return { dataEncryptionKey: envelope.encryptedDataKey,
+                expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+                sealedDiscussionKey: wrapForGuest(discussionKey),
+                titleContent: { t: 'encrypted' as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Review' }, discussionKey)) } };
+        })() : undefined;
+        const legacy = await db.publicSessionShare.create({ data: {
+            artifactId: source, createdByUserId: sourceOwner.ownerId, keyDerivation: 'fragment_v1',
+            tokenHash: createHash('sha256').update(legacyLookup).digest(),
+            ...(mode === 'e2ee' ? { encryptedDataKey: privacyKit.decodeBase64(wrapForGuest(sourceKey)) } : {}),
+        } });
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const ownerHeaders = { 'x-test-user-id': sourceOwner.ownerId };
+            const lookupId = crypto.randomUUID();
+            const createLink = (id: string, lookup: string) => app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders,
+                payload: { subject: { kind: 'artifact', id }, lookupId: lookup, keyDerivation: 'fragment_v1',
+                    commentMode: 'open', reviewKeys, ...(id === copy ? { workflowSourceArtifactId: source } : {}),
+                    ...(mode === 'e2ee' ? { encryptedDataKey: wrapForGuest(id === copy ? copyKey : sourceKey) } : {}) } });
+            const refused = await createLink(source, crypto.randomUUID());
+            expect(refused.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+            if (mode === 'plain') {
+                const claimed = tryDeriveArtifactStoredKindV1({ kind: 'workflow-definition.v1', publication: true });
+                await db.artifact.update({ where: { id: source }, data: { kind: claimed } });
+                expect((await createLink(source, crypto.randomUUID())).json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+                await db.artifact.update({ where: { id: source }, data: { kind: null } });
+            }
+            const effectiveLookup = mode === 'e2ee' ? legacyLookup : lookupId;
+            const oldOrigin = resolveStoredContentPublicShareOrigin(source)!;
+            const fetch: typeof globalThis.fetch = async (url, init) => {
+                const request = new URL(String(url));
+                const result = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: request.pathname + request.search,
+                    headers: { host: request.host, ...Object.fromEntries(new Headers(init?.headers)) },
+                    ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                return new Response(result.body, { status: result.statusCode });
+            };
+            const guestSecret = () => 'B'.repeat(43);
+            async function openGuest(expectedBody: string, origin: string, lookup: string) {
+                const location = { origin, pathname: `/s/${lookup}`, hash: `#k=${fragmentSecret}` };
+                const opened = await loadPublicShareViewerContent({ location, fetch, guestSecret });
+                if (opened.status !== 'ready' || !opened.review) throw new Error(`Workflow review unavailable (${opened.status})`);
+                expect(opened.artifact?.body).toEqual({ kind: 'text', text: expectedBody });
+                return createPublicShareReviewClient({ origin: location.origin, ...opened.review, review: opened.review.open,
+                    encrypted: mode === 'e2ee', fetch, randomBytes });
+            }
+            let oldDiscussionId: string | null = null;
+            let oldCommentId: string | undefined;
+            if (mode === 'e2ee') {
+                // An older E2EE writer did not stamp the kind. The original URL was issued on the source hostname.
+                await db.artifact.update({ where: { id: source }, data: { kind: null } });
+                const old = await createLink(source, legacyLookup);
+                expect(old.statusCode, old.body).toBe(200);
+                oldDiscussionId = (await db.publicSessionShare.findUniqueOrThrow({ where: { id: legacy.id } })).reviewDiscussionId;
+                expect(oldDiscussionId).not.toBeNull();
+                const opened = await app.inject({ method: 'GET', url: `/v1/public-shares/${legacyLookup}/content`,
+                    headers: { host: new URL(oldOrigin).host } });
+                expect(opened.statusCode, opened.body).toBe(200);
+                expect(openPublicShareDataKeyV1({ encryptedDataKey: opened.json().encryptedDataKey, secret: fragmentSecret })).toEqual(sourceKey);
+                const originalGuest = await openGuest('private source fixture', oldOrigin, legacyLookup);
+                const oldComment = await originalGuest.post({ name: 'Ada', text: 'Comment before conversion' });
+                if (!oldComment.ok) throw new Error(`Could not post a legacy review (${oldComment.failure})`);
+                oldCommentId = oldComment.value.id;
+            }
+            const previousWorkflowLink = { artifactId: source, shareId: legacy.id, preserveBearer: true };
+            const convert = (lookup: string, previous: typeof previousWorkflowLink) => app.inject({ method: 'POST',
+                url: '/v1/public-shares', headers: ownerHeaders, payload: {
+                    subject: { kind: 'artifact', id: copy }, lookupId: lookup, keyDerivation: 'fragment_v1',
+                    encryptedDataKey: wrapForGuest(copyKey), previousWorkflowLink: previous,
+                } });
+            if (mode === 'e2ee') {
+                const outsider = await prepareArtifactOwner('e2ee', sourceKey, 74);
+                const other = await db.artifact.create({ data: {
+                    id: crypto.randomUUID(), accountId: outsider.ownerId,
+                    header: await encode({ title: 'Other Account' }, sourceKey), body: await encode({ body: 'other' }, sourceKey),
+                    dataEncryptionKey: privacyKit.decodeBase64(outsider.dataEncryptionKey),
+                } });
+                const foreign = await db.publicSessionShare.create({ data: {
+                    artifactId: other.id, createdByUserId: outsider.ownerId, keyDerivation: 'fragment_v1',
+                    tokenHash: createHash('sha256').update('other-account-share').digest(),
+                } });
+                expect((await convert('other-account-share', { ...previousWorkflowLink, artifactId: other.id, shareId: foreign.id })).statusCode).toBe(403);
+                expect((await convert(crypto.randomUUID(), previousWorkflowLink)).statusCode).toBe(403);
+            }
+            const created = mode === 'e2ee' ? await convert(legacyLookup, previousWorkflowLink) : await createLink(copy, lookupId);
+            expect(created.statusCode, created.body).toBe(200);
+            const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            expect(publicShare.subject).toEqual({ kind: 'artifact', id: copy });
+            const visitor = (lookup: string, origin = viewerOrigin) => app.inject({
+                method: 'GET', url: `/v1/public-shares/${lookup}/content`, headers: { host: new URL(origin).host },
+            });
+            if (mode === 'e2ee') {
+                expect(publicShare).toMatchObject({ id: legacy.id, commentMode: 'open', useCount: 2 });
+                expect(viewerOrigin).toBe(oldOrigin);
+                expect(await db.publicSessionShare.findUniqueOrThrow({ where: { id: legacy.id } }))
+                    .toMatchObject({ reviewDiscussionId: oldDiscussionId, artifactId: copy });
+                expect((await visitor(legacyLookup, resolveStoredContentPublicShareOrigin(copy)!)).statusCode).toBe(404);
+            } else {
+                expect((await visitor(legacyLookup)).statusCode).toBe(404);
+            }
+            const served = await visitor(effectiveLookup);
+            expect(served.statusCode).toBe(200);
+            const guestBody = served.json().content.body;
+            if (mode === 'e2ee') {
+                const key = openPublicShareDataKeyV1({ encryptedDataKey: served.json().encryptedDataKey, secret: fragmentSecret });
+                expect(key).toEqual(copyKey);
+                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(guestBody), copyKey))
+                    .toMatchObject({ status: 'authenticated', value: { body: 'portable fixture' } });
+            } else {
+                expect(decodePlainArtifactStoredContent(guestBody)).toEqual({ body: 'portable fixture' });
+            }
+            const guest = await openGuest('portable fixture', viewerOrigin, effectiveLookup);
+            if (mode === 'e2ee') {
+                expect(await guest.list()).toMatchObject({ ok: true, value: { comments: [{ id: oldCommentId, mine: true }] } });
+                const history = await app.inject({ url: `/v1/artifacts/${copy}/public-review-discussions`, headers: ownerHeaders });
+                expect(history.json()).toMatchObject({ discussions: [{ id: oldDiscussionId }] });
+            }
+            const posted = await guest.post({ name: 'Ada', text: 'Keep this review while updating the Workflow' });
+            if (!posted.ok) throw new Error(`Could not post a Workflow review (${posted.failure})`);
+            expect(await updateArtifact({ artifactId: copy, actorUserId: sourceOwner.ownerId, body: {
+                bytes: await encode({ body: 'updated portable fixture' }, copyKey), expectedVersion: 1,
+            } })).toMatchObject({ ok: true, didWrite: true, body: { version: 2 } });
+            const reopened = await openGuest('updated portable fixture', viewerOrigin, effectiveLookup);
+            const reopenedReview = await reopened.list();
+            expect(reopenedReview).toMatchObject({ ok: true, value: { comments: expect.arrayContaining([
+                expect.objectContaining({ id: posted.value.id, mine: true }),
+                ...(oldCommentId ? [expect.objectContaining({ id: oldCommentId, mine: true })] : []),
+            ]) } });
+            expect(await db.publicSessionShare.findUnique({ where: { artifactId: copy }, select: { id: true } })).toEqual({ id: publicShare.id });
+            const retained = await app.inject({ method: 'GET', headers: ownerHeaders, url: `/v1/public-shares?subjectKind=artifact&subjectId=${source}` });
+            expect(retained.json()).toMatchObject({ publicShares: mode === 'e2ee' ? [] : [{ id: legacy.id }] });
+
+            const replacementLookup = crypto.randomUUID();
+            const workflowCopyMutation = {
+                header: privacyKit.encodeBase64(await encode({ kind: 'workflow-definition.v1', publication: true, title: 'Replacement' }, copyKey)),
+                body: privacyKit.encodeBase64(await encode({ body: 'replacement portable fixture' }, copyKey)),
+                expectedHeaderVersion: 1,
+                expectedBodyVersion: 2,
+            };
+            const replaceLink = (mutation: typeof workflowCopyMutation, omitReviewKey = false) => app.inject({
+                method: 'POST', url: '/v1/public-shares', headers: ownerHeaders,
+                payload: { subject: { kind: 'artifact', id: copy }, lookupId: replacementLookup, keyDerivation: 'fragment_v1',
+                    workflowSourceArtifactId: source, workflowCopyMutation: mutation, commentMode: 'open', ...(!omitReviewKey && reviewKeys ? { reviewKeys } : {}),
+                    ...(mode === 'e2ee' ? { encryptedDataKey: wrapForGuest(copyKey) } : {}) },
+            });
+            const stale = await replaceLink({ ...workflowCopyMutation, expectedBodyVersion: 1 });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toMatchObject({ error: 'version_mismatch' });
+            if (mode === 'e2ee') {
+                const refused = await replaceLink(workflowCopyMutation, true);
+                expect(refused.json()).toMatchObject({ error: 'public_share_review_key_required' });
+            }
+            expect(await db.artifact.findUnique({ where: { id: copy }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 2 });
+            await openGuest('updated portable fixture', viewerOrigin, effectiveLookup);
+            const replacement = await replaceLink(workflowCopyMutation);
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ workflowCopyRevision: { headerVersion: 2, bodyVersion: 3 } });
+            expect((await visitor(effectiveLookup)).statusCode).toBe(404);
+            const shown = await visitor(replacementLookup, replacement.json().viewerOrigin);
+            expect(shown.statusCode, shown.body).toBe(200);
+            expect(await db.artifact.findUnique({ where: { id: copy }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 3 });
+            const issuedBody: string = shown.json().content.body;
+            if (mode === 'e2ee') {
+                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(issuedBody), copyKey))
+                    .toMatchObject({ status: 'authenticated', value: { body: 'replacement portable fixture' } });
+            } else {
+                expect(decodePlainArtifactStoredContent(issuedBody)).toEqual({ body: 'replacement portable fixture' });
+            }
+            // The Home cannot derive an E2EE copy's id, so deleting the source reaches the copy's link through its recorded source.
+            expect(await deleteArtifact({ artifactId: source, actorUserId: sourceOwner.ownerId })).toMatchObject({ ok: true });
+            expect((await visitor(replacementLookup, replacement.json().viewerOrigin)).statusCode).toBe(404);
+        });
+    });
+
+    it.each(['Workflow', 'Artifact', 'older HTTP'] as const)('withdraws the anonymous publication when the owner deletes through %s', async entryPoint => {
+        const owner = await prepareArtifactOwner('plain', new Uint8Array(32), 75);
+        const artifactId = crypto.randomUUID();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const source = { artifactId, ownerAccountId: owner.ownerId, access: 'owner' as const, encryptionMode: 'plain' as const,
+            dataKey: null, revision, header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Published Workflow' } },
+            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, defaults: {}, inputs: [], blocks: [
+                { kind: 'step', id: 'step-1', document: { text: 'Portable step', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+            ] } }) };
+        const writeArtifact = async (input: Pick<typeof source, 'artifactId' | 'body'> & { header: Record<string, unknown>; idScope?: ArtifactIdScopeV1 }) =>
+            createArtifact({ artifactId: input.artifactId, actorUserId: owner.ownerId, idScope: input.idScope,
+                kind: tryDeriveArtifactStoredKindV1(input.header),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(input.header)),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: input.body })),
+                dataEncryptionKey: privacyKit.decodeBase64(owner.dataEncryptionKey) });
+        expect(await writeArtifact(source)).toMatchObject({ ok: true });
+        await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': owner.ownerId };
+            const rows = new Map<string, Omit<typeof source, 'header'> & { header: Record<string, unknown> }>([[artifactId, source]]);
+            const read = async (id: string) => await db.artifact.findUnique({ where: { id }, select: { id: true } }) ? rows.get(id) ?? null : null;
+            const issued: ArtifactPublicLinkIssuedV1[] = [];
+            const links = createArtifactPublicLinkActionsV1({ read,
+                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)),
+                writeWorkflowPublicCopy: async copy => {
+                    expect(await writeArtifact(copy)).toMatchObject({ ok: true });
+                    rows.set(copy.artifactId, { ...source, ...copy });
+                },
+                onPublicLinkIssued: value => { issued.push(value); },
+                request: async ({ method, path, body }) => {
+                    const response = await app.inject({ method, url: path,
+                        headers: body === undefined ? headers : { ...headers, 'content-type': 'application/json' },
+                        payload: body === undefined ? undefined : JSON.stringify(body) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
+            });
+            const created = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(
+                await links({ actionId: 'artifact.public_link.create', input: { artifactId } }));
+            expect(issued).toHaveLength(1);
+            const link = issued[0]!;
+            const visitor = () => app.inject({ url: `/v1/public-shares/${link.lookupId}/content`, headers: { host: new URL(link.url).host } });
+            expect((await visitor()).statusCode).toBe(200);
+            const unused = () => { throw new Error('Unrelated Workflow port called during delete'); };
+            const remove = async (id: string, options?: { expectedRevision?: typeof revision }) => {
+                const expected = options?.expectedRevision;
+                const suffix = expected ? `/revision/${expected.headerVersion}/${expected.bodyVersion}` : '';
+                const response = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${id}${suffix}`, headers });
+                return response.statusCode === 200 ? { ok: true as const }
+                    : { ok: false as const, errorCode: response.statusCode === 409 ? 'version_mismatch' : 'not_found', error: response.body };
+            };
+            const definitions = createWorkflowDefinitionActions({ encodeListCursor: unused, artifactStore: {
+                read, readPublicLinkResource: read, list: unused, create: unused, update: unused, delete: remove,
+            } });
+            const executor = createActionExecutor({
+                workflowAction: createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => entryPoint !== 'Artifact', runs: { execute: unused } }),
+                artifactAction: async args => {
+                    if (args.actionId === 'artifact.get') {
+                        const row = await read(args.input.artifactId);
+                        if (!row) return { artifact: null };
+                        const { encryptionMode: _mode, dataKey: _key, ...artifact } = row;
+                        return { artifact: { ...artifact, publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+                    }
+                    if (args.actionId === 'artifact.delete') {
+                        const result = await remove(args.input.artifactId, args.input);
+                        return result.ok ? { artifactId: args.input.artifactId, deleted: true } : result;
+                    }
+                    return unused();
+                },
+            });
+            const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: owner.ownerId,
+                expectedAccountId: owner.ownerId, actionCaller: { kind: 'host' },
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+                    'artifact.delete': ['ui'], 'workflow.definition.delete': ['ui'],
+                } }) } as const;
+            if (entryPoint === 'Workflow') {
+                await expect(executor.execute('workflow.definition.delete', { definitionId: artifactId }, context))
+                    .resolves.toMatchObject({ ok: true, result: { deleted: true, definitionId: artifactId } });
+            } else if (entryPoint === 'Artifact') {
+                await expect(executor.execute('artifact.delete', { artifactId, expectedRevision: { ...revision, bodyVersion: 2 } }, context))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+                expect((await visitor()).statusCode).toBe(200);
+                await expect(executor.execute('artifact.delete', { artifactId, expectedRevision: revision }, context))
+                    .resolves.toMatchObject({ ok: true, result: { deleted: true, artifactId } });
+            } else {
+                await expect(remove(artifactId)).resolves.toEqual({ ok: true });
+            }
+            expect((await visitor()).statusCode).toBe(404);
+            if (entryPoint === 'older HTTP') {
+                // A stale Share sheet can reach Home after its source was deleted. The copy
+                // still exists on this older path, but it can no longer be published.
+                const retry = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,
+                    payload: { subject: created.publicShare.subject, workflowSourceArtifactId: artifactId,
+                        lookupId: 'stale-workflow-publication-lookup', keyDerivation: 'fragment_v1' } });
+                expect(retry.statusCode, retry.body).toBe(403);
+            } else {
+                await expect(db.artifact.findUnique({ where: { id: created.publicShare.subject.id } })).resolves.toBeNull();
+            }
+        });
+    });
+
+    it('replaces an older unclassified Workflow link when the plain source header is server sealed', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST', 'server_sealed');
+        try {
+            const owner = await prepareArtifactOwner('plain', new Uint8Array(32), 76);
+            const artifactId = crypto.randomUUID();
+            const copyId = crypto.randomUUID();
+            for (const id of [artifactId, copyId]) {
+                const header = { kind: 'workflow-definition.v1', definitionId: id, ...(id === copyId ? { publication: true } : {}) };
+                expect(await createArtifact({ artifactId: id, actorUserId: owner.ownerId,
+                    ...(id === copyId ? { kind: tryDeriveArtifactStoredKindV1(header) } : {}),
+                    header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
+                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: id })),
+                    dataEncryptionKey: privacyKit.decodeBase64(owner.dataEncryptionKey) })).toMatchObject({ ok: true });
+            }
+            await db.artifact.update({ where: { id: artifactId }, data: { kind: null } });
+            const storedSource = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { header: true, kind: true } });
+            expect(storedSource.kind).toBeNull();
+            expect(JSON.parse(new TextDecoder().decode(storedSource.header))).toMatchObject({ t: 'sealed_v1' });
+            const older = await db.publicSessionShare.create({ data: { createdByUserId: owner.ownerId, artifactId,
+                keyDerivation: 'fragment_v1', tokenHash: createHash('sha256').update('sealed-legacy-lookup').digest() } });
+            await withAuthenticatedTestApp(publicShareRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v1/public-shares',
+                    headers: { 'x-test-user-id': owner.ownerId }, payload: { subject: { kind: 'artifact', id: copyId },
+                        lookupId: 'sealed-replacement-lookup', keyDerivation: 'fragment_v1',
+                        previousWorkflowLink: { artifactId, shareId: older.id } } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(StoredContentPublicShareCreateResponseV1Schema.parse(response.json()).publicShare.subject.id).toBe(copyId);
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 
     it('updates Artifact review settings as the owner without rotating or spending the public link', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -390,10 +817,22 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect(reviewOpen).toMatchObject({ commentMode: 'open', commentVisibility: 'everyone' });
                 const viewerKey = openPublicShareDataKeyV1({ encryptedDataKey: reviewOpen.sealedDiscussionKey!, secret: fragmentSecret });
                 expect(viewerKey).toEqual(discussionKey);
+                // The link opened its review Discussion already; without a message it isn't a list row, and never fails the list.
+                const listIds = async (query: { publicReviewArtifactId?: string } = {}) => {
+                    const listed = await listDiscussions({ actorAccountId: ownerId, state: 'active', ...query,
+                        authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
+                    return listed.ok ? listed.value.discussions.map(row => row.id) : listed;
+                };
+                const { reviewDiscussionId } = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
+                expect(reviewDiscussionId).not.toBeNull();
+                expect(await listIds()).toEqual([]);
+                expect(await listIds({ publicReviewArtifactId: artifactId })).toEqual([]);
                 const client = guestClient(viewerOrigin, reviewOpen);
                 const posted = await client.post({ name: review.name, text: message.parts[0]!.text, pin: review.pin, email: emailText });
                 expect(posted).toMatchObject({ ok: true, value: { opened: { text: message.parts[0]!.text } } });
                 if (!posted.ok) throw new Error('Public reviewer could not post with email before replacement');
+                expect(await listIds()).toEqual([reviewDiscussionId]);
+                expect(await listIds({ publicReviewArtifactId: artifactId })).toEqual([reviewDiscussionId]);
                 const id = posted.value.id;
                 const row = await db.discussionMessage.findUniqueOrThrow({ where: { id } });
                 const stored = PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail);
@@ -504,7 +943,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(retained).toMatchObject({ ok: true, value: { messages: [{ id, content: row.content }] } });
             expect(await db.discussionMessage.findUniqueOrThrow({ where: { id }, select: { publicReviewEmail: true } }))
                 .toEqual({ publicReviewEmail: stored });
-            await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toEqual({ status: 'deleted' });
+            await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             expect(await db.discussion.findUnique({ where: { id: discussionId } })).toBeNull();
             expect(await db.discussionMessage.findUnique({ where: { id } })).toBeNull();
         });

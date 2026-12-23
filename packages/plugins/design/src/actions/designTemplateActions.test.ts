@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
 import * as design from '../manifest.js';
@@ -22,6 +23,7 @@ it('declares parameters on an existing Work and creates validated copies for a S
         assets: [], themeModes: [], viewports: [],
     });
     const copies: string[] = [];
+    const attempts: unknown[] = [];
     // The testkit runs the real plugin Account Action. Only the Home Artifact transport is replaced.
     const actions = {
         async execute(id: string, value: unknown) {
@@ -40,6 +42,14 @@ it('declares parameters on an existing Work and creates validated copies for a S
             if (id === 'artifact.create') {
                 const input = ArtifactActionInputSchemasV1[id].parse(value);
                 if (typeof input.body !== 'string') throw new Error('Expected an inline copy');
+                attempts.push(input.header.title);
+                if (input.header.title === 'Refused') {
+                    throw new PluginError({ code: 'artifact_blob_stage_unavailable', message: 'Upload expired.', effectAttempted: false });
+                }
+                if (input.header.title === 'Unconfirmed') {
+                    copies.push(input.body);
+                    throw new PluginError({ code: 'artifact_content_unavailable' });
+                }
                 copies.push(input.body);
                 return { artifactId: `copy-${copies.length}`, revision: { headerVersion: 1, bodyVersion: 1 } };
             }
@@ -77,6 +87,24 @@ it('declares parameters on an existing Work and creates validated copies for a S
         await expect(kit.invokeAction(ids.templateApply, { ...input, ref: { ...ref, serverId: 'other-home' } }, context))
             .rejects.toMatchObject({ code: 'design_content_unavailable' });
         expect(copies).toHaveLength(1);
+
+        const writes = await kit.invokeAction(ids.templateApply, { ...input, rows: [
+            { title: 'Saved', values: { headline: 'Save me' } },
+            { title: 'Refused', values: { headline: 'Try me again' } },
+            { title: 'Unconfirmed', values: { headline: 'Check the destination' } },
+            { title: 'Also saved', values: { headline: 'Save me too' } },
+        ] }, context).catch(error => ({ rejected: error.code }));
+        expect(writes).toMatchObject({
+            works: [{ ref: { serverId: 'home', artifactId: 'copy-2' } }, { ref: { serverId: 'home', artifactId: 'copy-4' } }],
+            outcomes: [
+                { rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'copy-2' } },
+                { rowIndex: 1, status: 'failed', title: 'Refused', failure: { code: 'artifact_blob_stage_unavailable', message: 'Upload expired.' } },
+                { rowIndex: 2, status: 'unknown', title: 'Unconfirmed', failure: { code: 'artifact_content_unavailable' } },
+                { rowIndex: 3, status: 'created', ref: { serverId: 'home', artifactId: 'copy-4' } },
+            ],
+        });
+        expect(attempts).toEqual(['Launch', 'Saved', 'Refused', 'Unconfirmed', 'Also saved']);
+        expect(copies).toHaveLength(4);
         await expect(kit.invokeAction(ids.edit, { ...edit, allowLocked: true }, context)).resolves.toMatchObject({ verdict: 'committed' });
         expect(body).toContain('"text":"Replace legal text"');
     } finally { await kit.dispose(); }

@@ -1,11 +1,12 @@
+import { classifyAcceptedDeploymentObservationFailureV1 } from '@happier-dev/deployments/platform';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import {
-    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
+    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+    DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
-import { DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage,
@@ -146,6 +147,39 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
 
 type ClaimedHostedObservation = NonNullable<Awaited<ReturnType<typeof claimHostedProviderObservationInTx>>>;
 
+async function settleOrDeferHostedObservationFailure(
+    claimed: ClaimedHostedObservation,
+    next: number,
+    input: Readonly<{
+        code: string;
+        failureCause?: ActionFailureCauseV1;
+        retryable?: boolean;
+        details?: unknown;
+    }>,
+): Promise<'pending-at-existing-deadline' | void> {
+    const disposition = classifyAcceptedDeploymentObservationFailureV1({
+        code: input.code,
+        httpStatus: input.failureCause?.httpStatus,
+        retryable: input.retryable,
+        details: input.details,
+    });
+    if (disposition.kind === 'retry') {
+        const due = disposition.retryAtMs !== undefined ? Math.max(next, disposition.retryAtMs) : next;
+        if (due > next) {
+            await inTx(tx => deferHostedProviderObservationInTx(tx, claimed.execution, next, due), {
+                ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
+            });
+            return;
+        }
+        return 'pending-at-existing-deadline';
+    }
+    await settleHostedDeployment(
+        claimed.execution,
+        { error: input.code, ...(input.failureCause ? { failureCause: input.failureCause } : {}) },
+        disposition.state,
+    );
+}
+
 async function runClaimedObservation(
     claimed: ClaimedHostedObservation,
     next: number,
@@ -154,7 +188,10 @@ async function runClaimedObservation(
 ): Promise<'pending-at-existing-deadline' | void> {
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
     if (claimed.brokerRequest) {
-        const observed = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+        const path = claimed.cancel
+            ? DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
+            : DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1;
+        const observed = await submitPrivateBrokerRequest(path,
             { effect: claimed.brokerRequest, providerDeploymentId: claimed.providerDeploymentId },
             PrivateBrokerEffectResultV1Schema,
             observeSignal);
@@ -163,63 +200,45 @@ async function runClaimedObservation(
             if (isPrivateBrokerEffectPendingV1(observed.result.state)) return 'pending-at-existing-deadline';
             await settleHostedDeployment(claimed.execution, { result: observed.result }, observed.result.state);
         } else {
-            const code = observed.errorCode ?? observed.error;
-            const status = observed.failureCause?.httpStatus;
-            const transientBroker = code === 'broker_operation_outcome_uncertain'
-                || (code === 'provider_request_failed'
-                    && (status == null || status === 408 || status === 429 || status >= 500));
-            if (transientBroker) {
-                const details = observed.details;
-                const reset = status === 429 && details && typeof details === 'object' && 'resetAtMs' in details
-                    ? DeploymentTimestampV1Schema.safeParse(details.resetAtMs) : undefined;
-                const due = reset?.success ? Math.max(next, reset.data) : next;
-                if (due > next) {
-                    await inTx(tx => deferHostedProviderObservationInTx(tx, claimed.execution, next, due), {
-                        ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
-                    });
-                    return;
-                }
-                return 'pending-at-existing-deadline';
-            }
-            await settleHostedDeployment(claimed.execution, { error: code,
-                ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) }, 'failed');
+            const retryable = observed.details !== null
+                && typeof observed.details === 'object'
+                && !Array.isArray(observed.details)
+                && 'retryable' in observed.details
+                && typeof observed.details.retryable === 'boolean'
+                ? observed.details.retryable
+                : undefined;
+            return await settleOrDeferHostedObservationFailure(claimed, next, {
+                code: observed.errorCode ?? observed.error,
+                failureCause: observed.failureCause,
+                retryable,
+                details: observed.details,
+            });
         }
         return;
     }
     try {
-        const { observeHostedApiDeployment } = await import('./hostedWorkerExecution');
-        const observed = await observeHostedApiDeployment(claimed.execution, claimed.providerDeploymentId, observeSignal);
+        const { cancelHostedApiDeployment, observeHostedApiDeployment } = await import('./hostedWorkerExecution');
+        const observed = claimed.cancel
+            ? await cancelHostedApiDeployment(claimed.execution, claimed.providerDeploymentId, observeSignal)
+            : await observeHostedApiDeployment(claimed.execution, claimed.providerDeploymentId, observeSignal);
         if (signal.aborted) return;
         if (observed.ok) {
             const result = DeploymentTargetRoleResultV1Schema.parse(observed.value);
             if (isPrivateBrokerEffectPendingV1(result.state)) return 'pending-at-existing-deadline';
             await settleHostedDeployment(claimed.execution, { result }, result.state);
         } else {
-            await settleHostedDeployment(claimed.execution, { error: observed.error }, 'failed');
+            return await settleOrDeferHostedObservationFailure(claimed, next, { code: observed.error });
         }
     } catch (error) {
         if (signal.aborted) return;
         if (isPluginError(error)) {
             const failureCause = projectActionFailureCauseV1(error, 'deployment.hosted.observe');
-            const status = failureCause.httpStatus;
-            const transientHttp = status === 408 || status === 429 || (typeof status === 'number' && status >= 500);
-            const transientTransport = status == null
-                && (error.code === 'provider_request_failed' || error.code === 'outcome_unknown' || error.code === 'provider_outcome_unknown');
-            if (error.retryable || transientHttp || transientTransport) {
-                const details = error.data.details;
-                const reset = status === 429 && details && typeof details === 'object' && 'resetAtMs' in details
-                    ? DeploymentTimestampV1Schema.safeParse(details.resetAtMs) : undefined;
-                const due = reset?.success ? Math.max(next, reset.data) : next;
-                if (due > next) {
-                    await inTx(tx => deferHostedProviderObservationInTx(tx, claimed.execution, next, due), {
-                        ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
-                    });
-                    return;
-                }
-                return 'pending-at-existing-deadline';
-            }
-            await settleHostedDeployment(claimed.execution, { error: error.code, failureCause }, 'failed');
-            return;
+            return await settleOrDeferHostedObservationFailure(claimed, next, {
+                code: error.code,
+                failureCause,
+                retryable: error.retryable,
+                details: error.data.details,
+            });
         }
         throw error;
     }
@@ -349,27 +368,42 @@ export function startDeploymentWorker(options: Readonly<{
     }
 
     async function consume() {
-        let afterId: string | undefined;
+        const skippedDeploymentIds: string[] = [];
         while (!stopped && inFlightByDeploymentId.size < concurrency) {
+            const slots = concurrency - inFlightByDeploymentId.size;
             const excludedEnvironments = inFlightByEnvironmentId.size > 0 ? [...inFlightByEnvironmentId.keys()] : undefined;
-            const queued = await db.deployment.findFirst({
+            const candidates = await db.deployment.findMany({
                 where: {
                     state: 'queued',
                     ...hostedOperationScope(),
                     ...(excludedEnvironments ? { environmentId: { notIn: excludedEnvironments } } : {}),
-                    ...(afterId ? { id: { gt: afterId } } : {}),
+                    ...(skippedDeploymentIds.length > 0 ? { id: { notIn: skippedDeploymentIds } } : {}),
                 },
                 orderBy: { id: 'asc' },
+                distinct: ['environmentId'],
+                take: slots,
                 select: { id: true, environmentId: true },
             });
-            if (!queued || stopped) return;
-            afterId = queued.id;
-            if (inFlightByEnvironmentId.has(queued.environmentId)) continue;
-            const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
-                deploymentId: queued.id, environmentId: queued.environmentId,
-            }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
-            if (!job) continue;
-            startExecution(job);
+            if (candidates.length === 0 || stopped) return;
+            let missed = false;
+            for (const queued of candidates) {
+                if (stopped) return;
+                if (inFlightByDeploymentId.size >= concurrency) break;
+                if (inFlightByEnvironmentId.has(queued.environmentId)) {
+                    missed = true;
+                    continue;
+                }
+                const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
+                    deploymentId: queued.id, environmentId: queued.environmentId,
+                }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
+                if (!job) {
+                    skippedDeploymentIds.push(queued.id);
+                    missed = true;
+                    continue;
+                }
+                startExecution(job);
+            }
+            if (candidates.length < slots && !missed) return;
         }
     }
 
@@ -489,7 +523,12 @@ export function startDeploymentWorker(options: Readonly<{
         const hint = parseHostedDeploymentWakeHint(rawHint);
         if (hint.kind === 'cancel') {
             const entry = inFlightByDeploymentId.get(hint.deploymentId);
-            if (entry) requestActiveCheck(entry);
+            if (entry) {
+                entry.drainWhenSettled = true;
+                requestActiveCheck(entry);
+                return;
+            }
+            wakeDrain(false);
             return;
         }
         if (hint.kind === 'enqueue') {

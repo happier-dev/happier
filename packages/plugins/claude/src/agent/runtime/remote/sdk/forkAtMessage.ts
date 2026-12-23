@@ -10,7 +10,8 @@ import { ClaudeSdkTurnCheckpointSchema, ClaudeSdkUuidSchema } from '../../provid
 export type ClaudeForkAtMessageWorkerData = Readonly<{
     directory: string;
     providerSessionId: string;
-    upToMessageId: string;
+    /** Omitted for a latest-point Fork: the SDK copies the whole conversation. */
+    upToMessageId?: string;
 }>;
 
 export type ClaudeForkAtMessageWorkerOutcome =
@@ -19,21 +20,30 @@ export type ClaudeForkAtMessageWorkerOutcome =
 
 function forkUnavailable(): PluginError {
     return new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
-        message: 'Claude could not find this exact conversation checkpoint.' });
+        message: 'Claude could not find this conversation or checkpoint to fork.' });
 }
 
+/**
+ * Copies the parent conversation into a new Claude session before the child opens, so every
+ * native Fork has its own durable identity before its first prompt. A checkpoint ends the copy
+ * at that message; without one the copy is the whole conversation (a latest-point Fork).
+ */
 export async function forkClaudeSdkSessionAtMessage(input: Readonly<{
     directory: string;
     providerSessionId: string;
-    checkpoint: unknown;
+    checkpoint?: unknown;
     launchEnv: Readonly<Record<string, string>>;
     signal: AbortSignal;
 }>): Promise<string> {
     const nativeSessionId = ClaudeSdkUuidSchema.safeParse(input.providerSessionId);
-    const checkpoint = ClaudeSdkTurnCheckpointSchema.safeParse(input.checkpoint);
-    if (!nativeSessionId.success || !checkpoint.success) throw forkUnavailable();
-    const upToMessageId = typeof checkpoint.data === 'string' ? checkpoint.data : checkpoint.data.assistantMessageId;
-    if (!upToMessageId) throw forkUnavailable();
+    if (!nativeSessionId.success) throw forkUnavailable();
+    let upToMessageId: string | undefined;
+    if (input.checkpoint !== undefined) {
+        const checkpoint = ClaudeSdkTurnCheckpointSchema.safeParse(input.checkpoint);
+        if (!checkpoint.success) throw forkUnavailable();
+        upToMessageId = typeof checkpoint.data === 'string' ? checkpoint.data : checkpoint.data.assistantMessageId;
+        if (!upToMessageId) throw forkUnavailable();
+    }
     input.signal.throwIfAborted();
     // The standalone SDK reads the configuration root from its own process.env.
     // Resolve a relative override exactly as the managed Claude CLI's cwd would.
@@ -41,7 +51,7 @@ export async function forkClaudeSdkSessionAtMessage(input: Readonly<{
     const workerData: ClaudeForkAtMessageWorkerData = {
         directory: input.directory,
         providerSessionId: nativeSessionId.data,
-        upToMessageId,
+        ...(upToMessageId ? { upToMessageId } : {}),
     };
     const outcome = await new Promise<ClaudeForkAtMessageWorkerOutcome>(resolveOutcome => {
         try {

@@ -60,9 +60,9 @@ describe('createTeamCredentialModelCatalogResolver', () => {
       rows: [row({ modelId: 'gpt-5.3-codex', aliases: ['codex-current'] })],
     });
 
-    expect(resolver?.resolveCanonicalModelId('gpt-5.3-codex')).toBe('gpt-5.3-codex');
-    expect(resolver?.resolveCanonicalModelId('codex-current')).toBe('gpt-5.3-codex');
-    expect(resolver?.resolveCanonicalModelId('unknown')).toBeNull();
+    expect(resolver?.resolveModel('gpt-5.3-codex')?.id).toBe('gpt-5.3-codex');
+    expect(resolver?.resolveModel('codex-current')?.id).toBe('gpt-5.3-codex');
+    expect(resolver?.resolveModel('unknown')).toBeNull();
   });
 
   it('fails closed for an ambiguous alias or a source revision collision', () => {
@@ -74,7 +74,7 @@ describe('createTeamCredentialModelCatalogResolver', () => {
         row({ modelId: 'model-a', aliases: ['shared'] }),
         row({ modelId: 'model-b', aliases: ['shared'] }),
       ],
-    })?.resolveCanonicalModelId('shared')).toBeNull();
+    })?.resolveModel('shared')).toBeNull();
 
     expect(createTeamCredentialModelCatalogResolver({
       resourceId: 'resource-a',
@@ -138,7 +138,7 @@ describe('createTeamCredentialExternalModelCatalog', () => {
 
     expect(catalog?.applications).toEqual([application, chatApplication]);
     expect(catalog?.models.map(({ id }) => id)).toEqual(['shared', 'responses-only', 'chat-only']);
-    expect(catalog?.resolveCanonicalModelId('shared')).toBe('shared');
+    expect(catalog?.resolveModel('shared')?.id).toBe('shared');
   });
 
   it('retains the same canonical model when protocol presentations use different labels', () => {
@@ -167,7 +167,7 @@ describe('createTeamCredentialExternalModelCatalog', () => {
       resourceId: 'resource-a', resourceRevision: 7, application,
       rows: [row({ modelId: 'conflict' })],
     })!;
-    expect(createTeamCredentialExternalModelCatalog([conflictOnly, chat])?.resolveCanonicalModelId('conflict'))
+    expect(createTeamCredentialExternalModelCatalog([conflictOnly, chat])?.resolveModel('conflict')?.id)
       .toBe('conflict');
   });
 
@@ -184,6 +184,6 @@ describe('createTeamCredentialExternalModelCatalog', () => {
 
     const catalog = createTeamCredentialExternalModelCatalog([responses, chat]);
     expect(catalog?.models.map(({ id }) => id)).toEqual(['model-a', 'model-b']);
-    expect(catalog?.resolveCanonicalModelId('shared')).toBeNull();
+    expect(catalog?.resolveModel('shared')).toBeNull();
   });
 });

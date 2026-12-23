@@ -23,7 +23,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 function opaquePresetRead(machine: ReturnType<typeof ManagedMachineV1Schema.parse>) {
     const { launch, resource, observation, ...structural } = machine;
-    if (!resource) throw new Error('opaque_fixture_requires_resource');
+    if (!resource || !launch) throw new Error('opaque_fixture_requires_resource');
     return {
         machine: {
             ...structural,

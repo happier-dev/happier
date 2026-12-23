@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { AccountEncryptionMigrateAutomationsDirectiveSchema } from './encryptionMigrate.js';
 import { randomBytes } from 'node:crypto';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
+import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
+import { projectVerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from './encryptionKeyFingerprintV1.js';
 import { convertWorkflowRunAccountEncryptionV1 } from '../workflows/workflowRunAccountEncryptionV1.js';
@@ -69,10 +72,17 @@ describe('active Account transition Workflow participant', () => {
           mode: 'plain', binding: rowBinding, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root',
             invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: id, result: 'Kept answer' } })) }] },
     };
-    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: randomBytes(32) } });
+    const recoverySecret = randomBytes(32);
+    const homeId = 'srv_00000000-0000-4000-8000-000000000001';
+    const { binding: targetBinding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId, recoverySecret, randomBytes,
+    });
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) } });
     const target = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 2,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-    const encrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, run, sourceEncryption: plain, targetEncryption: target, randomBytes });
+    const encrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, run, sourceEncryption: plain, homeId,
+      targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(targetBinding), randomBytes });
     const envelope = encrypted.workflow.recipientKeyEnvelopes[0].encryptedDataKey;
     const census = { ...run.workflow!.keyCensus, encryptionMode: 'e2ee' as const, ownerAccountCurrentness: target.witness,
       dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };

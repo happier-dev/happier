@@ -1,3 +1,4 @@
+import type { WorkspaceCheckoutCreationResult } from '@happier-dev/plugin-sdk/scm/backend';
 export type ScmWorkspaceIntegrationWorkspaceCheckoutKind = 'git_worktree';
 
 export type ScmWorkspaceIntegrationWorkspaceCheckoutCreationRequest = Readonly<{
@@ -8,12 +9,7 @@ export type ScmWorkspaceIntegrationWorkspaceCheckoutCreationRequest = Readonly<{
     branchMode: 'new' | 'existing';
 }>;
 
-export type ScmWorkspaceIntegrationWorkspaceCheckoutCreationResult = Readonly<{
-    kind: ScmWorkspaceIntegrationWorkspaceCheckoutKind;
-    targetPath: string;
-    branchName: string;
-    created: boolean;
-}>;
+export type ScmWorkspaceIntegrationWorkspaceCheckoutCreationResult = WorkspaceCheckoutCreationResult;
 
 export function createScmWorkspaceIntegrationWorkspaceCheckoutCreationRequest(input: Readonly<{
     sourcePath: string;

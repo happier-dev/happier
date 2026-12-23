@@ -13,7 +13,7 @@ export function resolveCliNativeCustodyOptions({
 }) {
   if (validationKind !== 'source-test' || !requiredTools.split(/[\s,]+/u).includes('go')) return null;
   const component = componentRelativeDir?.replaceAll('\\', '/');
-  if (component === 'apps/cli' || (component === 'packages/tests' && preparationScope === 'host-native')) {
+  if (component === 'apps/cli' || (component === 'packages/tests' && ['host-native', 'session-targets'].includes(preparationScope))) {
     return { sessionTargets: preparationScope !== 'host-native' };
   }
   return null;

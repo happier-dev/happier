@@ -37,7 +37,7 @@ describe('Team directory Action contracts', () => {
         cli: true,
         agent: true,
         mcp: true,
-        api: isRead || isRemoval,
+        api: true,
       });
     }
   });

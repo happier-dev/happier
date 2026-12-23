@@ -5,17 +5,11 @@ import {
   resolveProviderBindingCompatibilityWithFingerprintV1,
 } from '@happier-dev/protocol';
 import { buildProviderReasoningModelOptions } from '@happier-dev/plugin-sdk/providers';
-import type {
-  AgentProviderBindingMaterializeInput,
-  AgentProviderBindingPrepareInput,
-} from '@happier-dev/plugin-sdk/agents/runtime';
-
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
 import { OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS } from '../auth/services/purposes.js';
 import { buildOpenCodeManagedLaunchEnvironment } from '../runtime/server/spawnSpec.js';
-
-const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter_work');
+import { inlineConfig, inlineConfigText, materializeInput, prepareInput } from './adapter.test-support.js';
 
 const bearerTransport = {
   id: 'runtime-bearer',
@@ -23,53 +17,6 @@ const bearerTransport = {
   uses: ['runtime'],
   destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
 } as const;
-
-function prepareInput(
-  overrides: Partial<AgentProviderBindingPrepareInput> = {},
-): AgentProviderBindingPrepareInput {
-  return {
-    v: 1,
-    agentTargetKey: 'backend:opencode:built_in',
-    connectionId,
-    ...overrides,
-  };
-}
-
-function materializeInput(
-  overrides: Partial<AgentProviderBindingMaterializeInput> = {},
-): AgentProviderBindingMaterializeInput {
-  return {
-    v: 1,
-    binding: {
-      v: 1,
-      agentTargetKey: 'backend:opencode:built_in',
-      selection: { connectionId, model: { id: 'vendor/model', name: 'Vendor model' } },
-      contributionKey: 'happier.provider.openrouter/openrouter',
-      endpoint: {
-        endpointTemplateId: 'openrouter-openai-chat',
-        normalizedUrl: 'https://openrouter.ai/api/v1',
-        protocol: 'openai-chat',
-        publicHeaders: {},
-      },
-      runtimeCredentialTransport: null,
-      compatibilityFingerprint: 'pcf1:opencode-fixture',
-    },
-    prepared: OPENCODE_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput()),
-    credential: { kind: 'none' },
-    ...overrides,
-  };
-}
-
-function inlineConfigText(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
-  if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode environment materialization');
-  const content = output.env.find(({ name }) => name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
-  if (typeof content !== 'string') throw new Error('Expected prepared inline config');
-  return content;
-}
-
-function inlineConfig(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
-  return JSON.parse(inlineConfigText(output)) as Readonly<Record<string, unknown>>;
-}
 
 describe('OpenCode provider-binding adapter V1', () => {
   it.each(['modelId', 'modelName', 'publicHeader', 'endpoint'] as const)(
@@ -162,6 +109,7 @@ describe('OpenCode provider-binding adapter V1', () => {
       required: { streaming: true, toolRoundTrips: true },
       credentialSupport: {
         supportsNoAuth: true,
+        supportsAdditionalCredentials: 1,
         noAuthProtocols: ['openai-chat'],
         apiKeyTransports: [
           {
@@ -182,6 +130,7 @@ describe('OpenCode provider-binding adapter V1', () => {
       applyPolicy: 'restart_session',
       supportsFreeformModelIds: true,
       supportsReasoningEffort: true,
+      supportsThinkingControl: true,
     });
     expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput())).toEqual({
       v: 1,
@@ -448,6 +397,109 @@ describe('OpenCode provider-binding adapter V1', () => {
       },
       credential: { kind: 'apiKey', transport: rawHeaderTransport, value: 'selected-secret' },
     }))).rejects.toThrow(/competes/u);
+  });
+
+  it('carries one companion to the owned OpenCode child and refuses two at admission', async () => {
+    const base = materializeInput();
+    const transport = {
+      ...bearerTransport,
+      additionalCredentials: [{
+        slotId: 'gatewayToken',
+        destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+      }],
+    } as const;
+    const gateway = {
+      id: 'gateway-chat',
+      protocol: 'openai-chat',
+      requiresEndpointOverride: true,
+      capabilities: { streaming: 'supported', toolRoundTrips: 'unknown', statefulResponses: 'unsupported', reasoningControls: 'unknown' },
+    } as const;
+    const resolveGateway = (candidate: NonNullable<typeof base.binding.runtimeCredentialTransport>) =>
+      resolveProviderBindingCompatibilityWithFingerprintV1({
+        agentTargetKey: base.binding.agentTargetKey,
+        agent: PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!,
+        adapterVersion: OPENCODE_PROVIDER_BINDING_ADAPTER_V1.adapterVersion,
+        endpoints: [gateway],
+        model: base.binding.selection.model,
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [candidate] },
+      });
+    expect(resolveGateway(transport).result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-chat' });
+
+    const input = {
+      ...base,
+      binding: {
+        ...base.binding,
+        endpoint: { ...base.binding.endpoint, normalizedUrl: 'https://gateway.example/v1/account/gateway/openrouter' },
+        runtimeCredentialTransport: transport,
+      },
+      credential: {
+        kind: 'apiKey' as const,
+        transport,
+        value: 'admitted-upstream-key',
+        additionalCredentials: [{ slotId: 'gatewayToken', value: 'admitted-gateway-token' }],
+      },
+    };
+    const materialized = await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize(input);
+    if (materialized.kind !== 'spawnEnv') throw new Error('Expected OpenCode environment materialization');
+    const launch = buildOpenCodeManagedLaunchEnvironment(
+      Object.fromEntries(materialized.env.flatMap(({ name, value }) => value === null ? [] : [[name, value]])),
+      'default',
+    );
+    const config = launch[OPENCODE_CONFIG_CONTENT_ENV_KEY];
+    if (!config) throw new Error('Expected the child launch to carry the provider config');
+    const providerKey = base.prepared.adapterBindingKey!;
+    const parsed: { provider: Record<string, { options: { apiKey: string; headers: Record<string, string> } }> } = JSON.parse(config);
+    const options = parsed.provider[providerKey]!.options;
+    const expand = (reference: string) => reference.replace(/\{env:([^}]+)\}/gu, (_, name: string) => launch[name] ?? '');
+    expect(expand(options.apiKey)).toBe('admitted-upstream-key');
+    expect(expand(options.headers['cf-aig-authorization'])).toBe('Bearer admitted-gateway-token');
+    expect(config).not.toContain('admitted-');
+    expect(materialized.additionalRedactionValues).toEqual(['admitted-gateway-token', 'Bearer admitted-gateway-token']);
+
+    await expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input, credential: { ...input.credential, additionalCredentials: [] },
+    })).rejects.toThrow(/companion/u);
+    await expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input, credential: { ...input.credential, additionalCredentials: [{ slotId: 'other', value: 'foreign-key' }] },
+    })).rejects.toThrow(/companion/u);
+    await expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input, binding: { ...input.binding, endpoint: { ...input.binding.endpoint, publicHeaders: { 'CF-AIG-Authorization': 'conflicting' } } },
+    })).rejects.toThrow(/competes/u);
+    expect(resolveGateway({
+      ...transport,
+      additionalCredentials: [...transport.additionalCredentials, {
+        slotId: 'tenantKey',
+        destination: { kind: 'httpHeader', name: 'x-tenant-key', format: 'raw' },
+      }],
+    }).result).toEqual({ status: 'incompatible', reasons: ['credential_transport_unavailable'] });
+  });
+
+  it('uses the same literal native-config requirement for primary and companion credentials', async () => {
+    const base = materializeInput();
+    const transport = {
+      ...bearerTransport,
+      additionalCredentials: [{
+        slotId: 'gatewayToken',
+        destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+      }],
+    } as const;
+    const input = {
+      ...base,
+      binding: { ...base.binding, runtimeCredentialTransport: transport },
+      credential: {
+        kind: 'apiKey' as const,
+        transport,
+        value: 'primary-credential',
+        additionalCredentials: [{ slotId: 'gatewayToken', value: 'companion-credential' }],
+      },
+    };
+    const exactValue = String.raw`credential\tending`;
+    await expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input, credential: { ...input.credential, value: exactValue },
+    })).rejects.toThrow(/credential/u);
+    await expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input, credential: { ...input.credential, additionalCredentials: [{ slotId: 'gatewayToken', value: exactValue }] },
+    })).rejects.toThrow(/credential/u);
   });
 
   it('is deterministic, rejects unsupported protocols/transports, and never mutates ambient auth', async () => {

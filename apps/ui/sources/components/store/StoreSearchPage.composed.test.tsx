@@ -98,8 +98,8 @@ it.each(['populated', 'empty', 'failed', 'partial'] as const)('holds the initial
     expect(screen.findAllByTestId('store.kind.app.loading').length).toBeGreaterThan(0);
     if (outcome === 'populated') {
         // Explicit search does not render the unknown browsing layout and must remain usable while it loads.
-        // The shared main-screen search sits behind its magnifier (owner 11-13).
-        await act(async () => { screen.findAllHostsByTestId('store.kind.app.search:toggle')[0]!.props.onPress?.(); });
+        // The Store's search stands open across the column (owner 12-19): no magnifier to press first.
+        expect(screen.findAllHostsByTestId('store.kind.app.search:toggle')).toHaveLength(0);
         const changeQuery = (text: string) => screen.findAllByTestId('store.kind.app.search')
             .find(node => typeof node.props.onChangeText === 'function')!.props.onChangeText(text);
         await act(async () => { changeQuery('WordPress'); });
@@ -135,8 +135,9 @@ it.each(['populated', 'empty', 'failed', 'partial'] as const)('holds the initial
     expect(directory.props.rows).toHaveLength(2);
     if (outcome === 'populated') {
         const heldRows = directory.props.rows;
-        for (const id of ['store.kind.app.pasteCompose', 'store.kind.app.runImage']) {
+        for (const id of ['store.kind.app.newApp']) {
             const menu = () => screen.findAllByTestId(id + '.menu').find(node => typeof node.props.onOpenChange === 'function')!;
+            expect(screen.findAllByTestId(id + '.menu').some(node => typeof node.props.onOpenChange === 'function')).toBe(true);
             await act(async () => { menu().props.onOpenChange(true); });
             await flushHookEffects();
             expect(screen.findAllByTestId('store.kind.app.loading')).toHaveLength(0);

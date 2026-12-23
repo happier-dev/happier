@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "連線不可用",
   "machineLume.presentation.lume_response": "執行環境回應不可用",
 "machineLume.configure.keepPasswordLogin": "保留密碼登入",
-"machineLume.configure.keepPasswordLoginDescription": "允許使用映像檔密碼透過 SSH 登入。關閉後僅使用 SSH 金鑰。適用於 macOS 客體。"
+"machineLume.configure.keepPasswordLoginDescription": "允許使用映像檔密碼透過 SSH 登入。關閉後僅使用 SSH 金鑰。適用於 macOS 客體。",
+  "plugins.machine.lume.actions.prepare-build": "準備 Lume 基礎 VM",
+  "plugins.machine.lume.actions.prepare-inspect": "檢查 Lume 預備映像",
+  "plugins.machine.lume.actions.prepare-destroy": "刪除 Lume 預備映像",
+  "plugins.machine.lume.actions.install": "安裝 Lume",
+  "plugins.machine.lume.actions.check": "檢查 Lume 是否可用",
+  "plugins.machine.lume.actions.options": "查看 Lume 映像和儲存選項",
+  "plugins.machine.lume.actions.acquire": "建立 Lume 客體系統",
+  "plugins.machine.lume.actions.reconcile": "復原已配置的指定 Lume 客體系統",
+  "plugins.machine.lume.actions.bootstrap": "判定 Lume 的受保護 SSH 初始化方式",
+  "plugins.machine.lume.actions.inspect": "檢查指定的 Lume 客體系統",
+  "plugins.machine.lume.actions.power": "變更 Lume 客體系統的電源狀態",
+  "plugins.machine.lume.actions.destroy": "刪除指定的 Lume 客體系統"
 }

@@ -13,7 +13,7 @@ import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority 
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { configuration } from '@/configuration';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
-import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import {
   publishAgentRuntimeDaemonServiceAuthority,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -345,10 +345,11 @@ describe('current Agent runtime daemon service authority client', () => {
       } };
       const server = createServer((request, response) => {
         request.resume();
-        releaseResponse = () => response.end(JSON.stringify({ ok: true, result: {
+        // The test releases the reply once and again in cleanup; the second call is a no-op.
+        releaseResponse = () => void (response.writableEnded || response.end(JSON.stringify({ ok: true, result: {
           kind: 'plugin_services.result_v1', requestId: 'launch-1',
           value: encodeRunnerDaemonPluginServiceWireValueV1(launch),
-        } }));
+        } })));
         requestStarted();
       });
       server.listen(0, '127.0.0.1');

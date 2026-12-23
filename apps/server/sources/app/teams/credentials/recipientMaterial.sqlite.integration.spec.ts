@@ -1,4 +1,4 @@
-import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipientMaterialMigration";
+import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipientMaterialMigrationDeployment";
 import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.deploy";
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";

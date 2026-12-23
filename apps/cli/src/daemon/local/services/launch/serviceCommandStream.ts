@@ -113,15 +113,44 @@ export async function executeServiceCommandStream(input: Readonly<{
         }
         await consumer.dispose();
         await consumer.waitForSettlement();
-        for (const launch of launches) await launch.retireDeploymentRuntimeFiles?.();
-        for (const release of releases) await release();
-        return result(consumed.termination.observed.exitCode, consumed);
+        const completed = result(consumed.termination.observed.exitCode, consumed);
+        for (const [index, launch] of launches.entries()) {
+            const release = releases[index]!;
+            let runtimeFilesRetired = false;
+            const cleanup = async () => {
+                if (!runtimeFilesRetired) {
+                    await launch.retireDeploymentRuntimeFiles?.();
+                    runtimeFilesRetired = true;
+                }
+                await release();
+            };
+            try { await cleanup(); } catch (releaseError) {
+                logger.warnLocalFile('[Service command stream] Native release failed', {
+                    operationId: input.producer.context.operation.operationId,
+                    failureCause: projectActionFailureCauseV1(releaseError, 'service.stream.release'),
+                });
+                const observeNativeSettlement = captures[index]!.observeNativeSettlement;
+                machineNativeEffectAdmission.markUnsettled(input.producer.context, { releaseAfterNativeSettlement: cleanup,
+                    ...(observeNativeSettlement ? { observeNativeSettlement } : {}) });
+            }
+        }
+        return completed;
     } catch (error) {
         // Stopping the other child can produce its own nonzero exit. Preserve
         // the failure already observed before that compensation begins.
         const originalFailure = [consumerOutcome, producerOutcome].find(failedExit);
         if (!children.length) {
-            for (const release of releases) await release();
+            for (const [index, release] of releases.entries()) {
+                try { await release(); } catch (releaseError) {
+                    logger.warnLocalFile('[Service command stream] Native release failed', {
+                        operationId: input.producer.context.operation.operationId,
+                        failureCause: projectActionFailureCauseV1(releaseError, 'service.stream.release'),
+                    });
+                    const observeNativeSettlement = captures[index]!.observeNativeSettlement;
+                    machineNativeEffectAdmission.markUnsettled(input.producer.context, { releaseAfterNativeSettlement: release,
+                        ...(observeNativeSettlement ? { observeNativeSettlement } : {}) });
+                }
+            }
             throw error;
         }
         let nativeCleanupSettled = false;
@@ -147,27 +176,30 @@ export async function executeServiceCommandStream(input: Readonly<{
             producerTerminationKind: producerOutcome?.termination.observed.kind,
             consumerTerminationKind: consumerOutcome?.termination.observed.kind,
         });
-        let allReleased = true;
+        let allSettled = true;
         for (const [index, release] of releases.entries()) {
             // A natural producer exit or the native owner's successful stop,
             // followed by physical child settlement, already proves custody.
             // A naturally exited consumer is the same positive proof. A killed
             // ordinary Docker exec still has no native-stop proof; keep it unknown.
             const outcome = index === 0 ? consumerOutcome : producerOutcome;
-            if ((index === 1 && producerSettled) || (nativeCleanupSettled && (naturalExit(outcome) || captures[index]!.stopNative))) {
+            const physicallySettled = (index === 1 && producerSettled)
+                || (nativeCleanupSettled && (naturalExit(outcome) || Boolean(captures[index]!.stopNative)));
+            if (physicallySettled) {
                 try { await release(); continue; } catch (releaseError) {
                     logger.warnLocalFile('[Service command stream] Native release failed', {
                         operationId: input.producer.context.operation.operationId,
                         failureCause: projectActionFailureCauseV1(releaseError, 'service.stream.release'),
                     });
                 }
+            } else {
+                allSettled = false;
             }
-            allReleased = false;
             const observeNativeSettlement = captures[index]!.observeNativeSettlement;
             machineNativeEffectAdmission.markUnsettled(input.producer.context, { releaseAfterNativeSettlement: release,
                 ...(observeNativeSettlement ? { observeNativeSettlement } : {}) });
         }
-        if (allReleased) {
+        if (allSettled) {
             if (!originalFailure && signal.aborted) {
                 throw new PluginError({ code: 'cancelled', message: 'The service command stream was cancelled' });
             }

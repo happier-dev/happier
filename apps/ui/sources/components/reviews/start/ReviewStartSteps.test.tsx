@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { Text } from 'react-native';
+import { Dimensions, Text } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   ReviewReviewerSelectionV1,
@@ -49,6 +49,7 @@ function present(
   return {
     name: NAMES[id] ?? id,
     mark: null,
+    canReadTranscript: reviewer.kind !== 'person' && id !== 'coderabbit',
     warning: id === 'coderabbit' ? 'CodeRabbit needs an API key' : null,
   };
 }
@@ -95,6 +96,30 @@ const TWO_STEPS: readonly ReviewStepV1[] = [
 ];
 
 describe('ReviewStartSteps', () => {
+  it('opens compact Focus for only the chosen step and retains both edits', async () => {
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    const seen: (readonly ReviewStepV1[])[] = [];
+    const screen = await renderScreen(<Harness initial={TWO_STEPS} onSteps={steps => seen.push(steps)} />);
+    try {
+      await screen.pressByTestIdAsync('review-start-step:1:header');
+      expect(screen.findHostByTestId('review-start-step:0:focus')).toBeNull();
+      expect(screen.findHostByTestId('review-start-step:1:focus')).toBeNull();
+      await screen.pressByTestIdAsync('review-start-step:0:focus-toggle');
+      screen.changeTextByTestId('review-start-step:0:focus', 'Inspect the reconnect');
+      await screen.pressByTestIdAsync('review-start-step:0:focus-toggle');
+      await screen.pressByTestIdAsync('review-start-step:1:focus-toggle');
+      screen.changeTextByTestId('review-start-step:1:focus', 'Verify the fallback');
+      await screen.pressByTestIdAsync('review-start-step:1:focus-toggle');
+      await screen.pressByTestIdAsync('review-start-step:0:focus-toggle');
+      expect(screen.findHostByTestId('review-start-step:0:focus')?.props.value).toBe('Inspect the reconnect');
+      expect(screen.findHostByTestId('review-start-step:1:focus')).toBeNull();
+      expect(seen.at(-1)?.map(step => step.instructions)).toEqual(['Inspect the reconnect', 'Verify the fallback']);
+    } finally {
+      await screen.unmount();
+      dimensions.mockRestore();
+    }
+  });
+
   it('opens the first step and folds later ones to their reviewers, instruction and chevron', async () => {
     const screen = await renderScreen(<Harness initial={TWO_STEPS} />);
     expect(screen.findByTestId('who:0')).not.toBeNull();
@@ -167,7 +192,7 @@ describe('ReviewStartSteps', () => {
     await screen.unmount();
   });
 
-  it("offers the transcript to a Session subject and binds it to every reviewer in the step that takes input", async () => {
+  it("offers the transcript to a Session subject and keeps the choice on the selected reviewer", async () => {
     const person: ReviewReviewerSelectionV1 = { kind: 'person', principal: { kind: 'account', accountId: 'mika' }, required: true };
     const mixed: readonly ReviewStepV1[] = [
       {
@@ -177,14 +202,14 @@ describe('ReviewStartSteps', () => {
       },
     ];
     const without = await renderScreen(<Harness initial={mixed} />);
-    expect(without.findByTestId('review-start-step:0:transcript')).toBeNull();
+    expect(without.findByTestId('review-start-step:0:transcript:1')).toBeNull();
     await without.unmount();
 
     // People read the Review, not a prompt: a step of only people has nothing to pass the transcript to.
     const peopleOnly = await renderScreen(
       <Harness initial={[{ kind: 'review', reviewers: [person], instructions: '' }]} transcriptAvailable />,
     );
-    expect(peopleOnly.findByTestId('review-start-step:0:transcript')).toBeNull();
+    expect(peopleOnly.findByTestId('review-start-step:0:transcript:1')).toBeNull();
     await peopleOnly.unmount();
 
     const seen: (readonly ReviewStepV1[])[] = [];
@@ -198,13 +223,16 @@ describe('ReviewStartSteps', () => {
     expect(screen.getTextContent()).toContain(
       'Include the session’s transcript',
     );
-    await screen.pressByTestIdAsync('review-start-step:0:transcript');
+    const readerToggle = screen.findByTestId('review-start-step:0:transcript:1')
+      ? 'review-start-step:0:transcript:1' : 'review-start-step:0:transcript';
+    await screen.pressByTestIdAsync(readerToggle);
     expect(seen.at(-1)?.[0]?.reviewers).toEqual([
-      { kind: 'engine', engineId: 'coderabbit', includeSessionTranscript: true },
+      engine('coderabbit'),
       { ...session('s1'), includeSessionTranscript: true },
       person,
     ]);
-    await screen.pressByTestIdAsync('review-start-step:0:transcript');
+    expect(screen.findByTestId('review-start-step:0:transcript:0')).toBeNull();
+    await screen.pressByTestIdAsync(readerToggle);
     expect(seen.at(-1)?.[0]?.reviewers).toEqual([
       { kind: 'engine', engineId: 'coderabbit' },
       session('s1'),

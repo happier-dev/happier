@@ -65,6 +65,7 @@ import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
+import { buildAttachmentUploadWaitingBadge } from '@/components/sessions/attachments/attachmentUploadWaitingBadge';
 import {
     AttachmentUploadCancelled,
     buildSessionAttachmentIngressMeta,
@@ -188,7 +189,7 @@ type SessionParticipantComposerProps = Readonly<{
     browserContextState?: BrowserContextState | null;
     /** Host-owned initial text for a newly mounted draft; never overwrites an existing edit. */
     initialText?: string;
-    /** Stable authoring identity for this mounted draft and its retries. */
+    /** Host-provided authoring identity for this draft and its retries. A new value starts a new attempt. */
     initialLocalId?: string;
     /** Rowless first-send identity; a known Run naturally uses its Run id. */
     draftOccurrenceId?: string;
@@ -251,7 +252,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         sections: PARTICIPANT_COMPOSER_PROJECTION_SECTIONS,
         machineId: participantMachineTarget?.machineId ?? null,
         serverId: participantServerId,
-        enabled: participantMachineTarget !== null,
+        // A hidden standalone input has no visible plugin controls or session attachments.
+        enabled: participantMachineTarget !== null && (!props.inputHidden || props.sessionId !== null),
     });
     const [composerInstanceId] = React.useState(randomUUID);
     const composerRef = React.useMemo<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }>>(() => props.sessionId === null
@@ -269,11 +271,14 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     const availabilityRef = React.useRef({ canSendMessages: props.canSendMessages, disabled: props.disabled, isSendDisabled: props.isSendDisabled });
     availabilityRef.current = { canSendMessages: props.canSendMessages, disabled: props.disabled, isSendDisabled: props.isSendDisabled };
     const mountedRef = React.useRef(true);
-    // Every mounted participant draft has an identity before any upload or
-    // network effect. A caller-provided recovery id wins; ordinary known-Run
-    // drafts rotate after handoff while rowless launchers own their identity.
-    // Cleared to `null` after an outbound handoff so the next submission mints a fresh local id.
-    const initialLocalIdRef = React.useRef<string | null>(props.initialLocalId?.trim() || randomUUID());
+    // The launcher can start another attempt without remounting the composer.
+    // Keep an id across retries and clear it after that attempt hands off.
+    const initialLocalId = props.initialLocalId?.trim() || null;
+    const draftIdentityRef = React.useRef<{ initialLocalId: string | null; pendingLocalId: string | null } | null>(null);
+    if (!draftIdentityRef.current || draftIdentityRef.current.initialLocalId !== initialLocalId) {
+        draftIdentityRef.current = { initialLocalId, pendingLocalId: initialLocalId ?? randomUUID() };
+    }
+    const draftIdentity = draftIdentityRef.current;
     const composerInputFocusedRef = React.useRef(false);
     const composerActionBarLayoutRef = React.useRef<ComposerSnapshotV1['layout']>('wrap');
     const composerFocusRequestRef = React.useRef<(() => void) | null>(null);
@@ -430,11 +435,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     const transferDraftScope = React.useMemo<SessionAttachmentDraftScope | null>(() => {
         const serverId = participantServerId?.trim();
         const occurrenceId = props.draftOccurrenceId?.trim()
-            || props.initialLocalId?.trim()
-            || (props.recipient?.kind === 'execution_run' ? props.recipient.runId : initialLocalIdRef.current);
+            || initialLocalId
+            || (props.recipient?.kind === 'execution_run' ? props.recipient.runId : draftIdentity.pendingLocalId);
         if (!serverId || !participantAccountId || !occurrenceId || props.sessionId === null) return null;
         return { serverId, accountId: participantAccountId, sessionId: props.sessionId, occurrenceId };
-    }, [participantAccountId, participantServerId, props.draftOccurrenceId, props.initialLocalId, props.recipient, props.sessionId]);
+    }, [draftIdentity, initialLocalId, participantAccountId, participantServerId, props.draftOccurrenceId, props.recipient, props.sessionId]);
     const initialTransferDrafts = React.useMemo(
         () => attachmentsUploadsEnabled && transferDraftScope
             ? readSessionAttachmentDrafts(transferDraftScope)
@@ -758,10 +763,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 admit: async (submittedSnapshot, handoff) => {
                     // A separate expression is its own send occurrence. The
                     // mounted draft keeps its identity for a later Send or retry.
-                    const submissionLocalId = (preserveDraft ? null : initialLocalIdRef.current) ?? randomUUID();
-                    if (!preserveDraft) initialLocalIdRef.current = submissionLocalId;
+                    const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
+                    if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
                     const onOutboundHandoff = () => {
-                        if (!preserveDraft) initialLocalIdRef.current = null;
+                        if (!preserveDraft) draftIdentity.pendingLocalId = null;
                         handoff.accept();
                         clearSubmittedTransferDrafts();
                         return readParticipantDocument();
@@ -811,9 +816,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                 throw new Error(t('common.unavailable'));
                             }
                             setIsUploadingAttachments(true);
+                            const sendUpload = transferDraftManager.beginSendUpload(participantComposerPresentation.scopeSignal);
                             const { uploaded } = await uploadAttachmentDraftsToSession({
                                 sessionId: props.sessionId,
-                                signal: participantComposerPresentation.scopeSignal,
+                                signal: sendUpload.signal,
                                 sessionTarget: {
                                     serverId: composerAccountLifetime.scope.serverId,
                                     accountId: composerAccountLifetime.scope.accountId,
@@ -823,7 +829,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                 config: attachmentsUploadConfig,
                                 applyDraftPatch: transferDraftManager.applyDraftPatch,
                                 messageLocalId: submissionLocalId,
-                            });
+                            }).finally(sendUpload.finish);
                             uploadedAttachments = uploaded;
                             transferMetaOverrides = buildSessionAttachmentIngressMeta(uploaded);
                         }
@@ -972,6 +978,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.submitPreparedMessage,
         attachmentsUploadConfig,
         composerAccountLifetime,
+        draftIdentity,
         participantComposerAttachmentEntriesById,
         participantMachineTarget?.machineId,
         participantServerId,
@@ -1000,6 +1007,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         ...(transferAttachmentChip ? [transferAttachmentChip] : []),
         ...participantComposerPresentation.extraActionChips,
     ], [participantComposerPresentation.extraActionChips, props.extraActionChips, transferAttachmentChip]);
+    const uploadWaitingBadge = React.useMemo(() => isUploadingAttachments
+        ? buildAttachmentUploadWaitingBadge(transferDraftManager.drafts, t('common.machine')) : null, [isUploadingAttachments, transferDraftManager.drafts]);
     const attachmentRowItems = React.useMemo<readonly AgentInputAttachmentsRowItem[]>(() => (
         projectAgentInputAttachmentRowItems({
             items: composerAttachmentRowItems,
@@ -1065,8 +1074,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 isSendDisabled={isSending || !props.canSendMessages || props.disabled || props.isSendDisabled || composerInputEffects.composerInputLock !== null}
                 disabled={!props.canSendMessages || props.disabled || composerInputEffects.composerInputLock?.mode === 'editAndSubmit'}
                 extraActionChips={extraActionChips}
-                statusBadges={statusBadges}
+                statusBadges={uploadWaitingBadge ? [uploadWaitingBadge, ...statusBadges] : statusBadges}
                 attachmentRowItems={attachmentRowItems}
+                attachmentsLoading={transferDraftManager.draftsLoading}
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}
                 expressionMediaDelivery={props.expressionAttachmentDelivery === 'draft' ? 'draft' : 'send'}
                 onExpressionAttachment={props.expressionAttachmentDelivery === 'unavailable' ? undefined : (attachment, delivery) => {

@@ -185,5 +185,30 @@ describe('createOpenSshHappierJsonExecutor', () => {
     const cmd = String(runRemoteText.mock.calls[0]?.[0] ?? '');
     expect(cmd).not.toContain('HAPPIER_PUBLIC_RELEASE_CHANNEL');
     expect(cmd).not.toContain('HAPPIER_RELEASE_RING');
+    expect(cmd).not.toContain('HAPPIER_FIRST_PARTY_INSTALL_HOME');
+  });
+
+  it('preserves HAPPIER_FIRST_PARTY_INSTALL_HOME for a prepared binary outside $HOME/.happier in a real POSIX shell', async () => {
+    if (process.platform === 'win32') return;
+    const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-install-home-'));
+    const installHome = join(directory, 'opt-happier');
+    const binary = join(installHome, 'cli-dev', 'current', 'happier');
+    try {
+      await mkdir(join(installHome, 'cli-dev', 'current'), { recursive: true });
+      await writeFile(binary, '#!/bin/sh\nprintf "%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_RELEASE_RING"\n');
+      await chmod(binary, 0o755);
+      const command = buildRemoteHappierInvocationCommand({ binaryPath: binary, channel: 'dev', args: ['daemon', 'start', '--json'] });
+      const result = await promisify(execFile)('/bin/sh', ['-c', command], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } });
+      expect(result.stdout).toBe(`${installHome}|dev\n`);
+      const bootstrapCommand = buildRemoteBootstrapCommand({
+        label: 'daemon.service.install',
+        serverUrl: 'https://home.example.test',
+        channel: 'dev',
+        installedBinaryPath: binary,
+      });
+      expect(bootstrapCommand).toContain(`HAPPIER_FIRST_PARTY_INSTALL_HOME='${installHome}'`);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

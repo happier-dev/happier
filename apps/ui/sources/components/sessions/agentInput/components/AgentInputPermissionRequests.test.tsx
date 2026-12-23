@@ -141,6 +141,16 @@ describe('AgentInputPermissionRequests', () => {
         expect(screen.findByTestId('agentInput.permissionRequests.divider:p2')).toBeTruthy();
     });
 
+    it('lets request controls handle their first tap while the native keyboard is open', async () => {
+        const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1"
+            permissionRequests={[{ id: 'p1', kind: 'permission', tool: 'execute', arguments: { command: 'pwd' }, createdAt: null }]}
+            permissionLocationsById={new Map()} metadata={null} canApprovePermissions maxHeightPx={200}
+            onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />);
+
+        // The native ScrollView consumes the first tap itself unless it delegates to handled children.
+        expect(screen.findHostByTestId('agentInput.permissionRequests.scroll')?.props.keyboardShouldPersistTaps).toBe('handled');
+    });
+
     it('presents one request at a time on a phone, with a pager that follows decided requests', async () => {
         const { act } = await import('react-test-renderer');
         const request = (id: string) => ({ id, kind: 'permission' as const, tool: 'execute', arguments: { command: id }, createdAt: null });

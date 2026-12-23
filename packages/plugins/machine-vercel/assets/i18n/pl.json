@@ -27,5 +27,8 @@
   "machineVercel.customSize": "Własny rozmiar",
   "machineVercel.signIn": "Zaloguj się przez Vercel",
   "machineVercel.signInTeamIdDescription": "Pozostaw puste, aby po zalogowaniu wybrać jeden ze swoich zespołów.",
-  "machineVercel.projectRequired": "Wybierz projekt Vercel dla piaskownic"
+  "machineVercel.projectRequired": "Wybierz projekt Vercel dla piaskownic",
+  "plugins.machine.vercel.actions.prepare-build": "Utwórz migawkę Vercel",
+  "plugins.machine.vercel.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Vercel",
+  "plugins.machine.vercel.actions.prepare-destroy": "Usuń przygotowaną migawkę Vercel"
 }

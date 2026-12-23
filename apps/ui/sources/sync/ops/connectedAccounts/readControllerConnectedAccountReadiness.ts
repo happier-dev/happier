@@ -1,8 +1,8 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import { CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAdmittedConnectedAccountCatalogInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { readSessionOperationCredentialReadinessV1, type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -90,7 +90,7 @@ export async function readControllerConnectedAccountReadiness({
     signal?.throwIfAborted();
     const team = credentialTeamSelection;
     const projectionRead = settleRead(loadDaemonMergedProjectionInputs({ machineId, serverId: account.serverId,
-        accountLifetime: account.accountLifetime, signal, sections: CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS }));
+        accountLifetime: account.accountLifetime, signal, selection: 'connectedAccountAdmission' }));
     const catalogRead = team ? null
         : settleRead(readAdmittedConnectedAccountCatalogInContext(account, 'purposes', signal));
     const profileRead = team ? null : settleRead(readConnectedAccountProfile(account, signal));
@@ -147,7 +147,7 @@ export async function readControllerConnectedAccountReadiness({
       projection, machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {},
       accounts: profile?.connectedAccountsV4 ?? [], groups: profile?.connectedAccountGroupsV4 ?? [],
       now: Date.now(), teamResource: resource, readAuthentication: service => {
-        const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId);
+        const matching = descriptors.filter(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service));
         return matching.length === 1 ? matching[0]!.authentication : null;
       } });
 }

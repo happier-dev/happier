@@ -5,6 +5,7 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationIdentity.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
 import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
@@ -17,10 +18,15 @@ import type { MachineInstallationBindingPayloadV1 } from '../../machines/identit
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
 import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { readTeamCredentialRefusalCodeV1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 
 /** Logical GET purpose signed by the placed Session socket. */
 export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): string {
@@ -111,7 +117,7 @@ type RestrictedSpawnRecipientInput = Readonly<{
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
   const { custodianRecipient, installationBinding } = installation;
-  if (binding.actionId !== 'session.spawn_new' || binding.accountEncryptionMode !== 'e2ee'
+  if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start') || binding.accountEncryptionMode !== 'e2ee'
     || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
     || installation.accessClass !== 'full' && (!custodianRecipient || !installationBinding)) return null;
   const expected: MachineInstallationBindingPayloadV1 = {
@@ -187,6 +193,37 @@ export function readRestrictedSpawnConnectedServiceSelectionV1(input: Readonly<{
   return selected;
 }
 
+type TeamDirectPick = Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }> & Readonly<{
+  slot: Extract<SessionTeamCredentialBindingIntentV1['slot'], { kind: 'connected_service_purpose' }>;
+}>;
+
+/**
+ * The member's direct Team picks for a start the Home signed as Full on both sides, each with the shared
+ * account its service selection discloses and the grant credential the writer seals. Brokered and
+ * Provider-model picks stay with their own routes and hand nothing over here.
+ */
+export function readRestrictedSpawnTeamDirectSelectionV1(input: Readonly<{
+  binding: Readonly<{ sessionCredentialGrants?: true }>;
+  connectedServices: ConnectedServiceBindingsV2 | null | undefined;
+  teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | null | undefined;
+}>) {
+  const selected: { pick: TeamDirectPick; disclosedMember: QualifiedConnectedAccountRef;
+    credential: Extract<SessionGrantCredentialV1, { kind: 'teamCredential' }> }[] = [];
+  if (!input.binding.sessionCredentialGrants) return selected;
+  const services = Object.values(input.connectedServices?.bindingsByServiceId ?? {});
+  for (const pick of input.teamCredentialBindings ?? []) {
+    if (pick.resourceId === null || pick.deliveryMode !== 'direct' || pick.slot.kind !== 'connected_service_purpose') continue;
+    const members = services.flatMap(binding => binding.source === 'team_resource' && binding.deliveryMode === 'direct'
+      && binding.resourceId === pick.resourceId ? [binding.disclosedMember] : []);
+    const disclosedMember = members[0];
+    if (pick.teamId === undefined || !disclosedMember
+      || members.some(member => !sameQualifiedConnectedAccountRef(member, disclosedMember))) return null;
+    selected.push({ pick: { ...pick, slot: pick.slot }, disclosedMember, credential: { kind: 'teamCredential', teamId: pick.teamId,
+      resourceId: pick.resourceId, resourceRevision: pick.expectedResourceRevision } });
+  }
+  return selected;
+}
+
 /**
  * A connected account the person just opened, as its Session grant carries it:
  * only what its mode may lend (the export owner), values only, no references.
@@ -243,6 +280,79 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
     sealed.add(key);
   }
   return { operation: 'set', ...target, grants };
+}
+
+/** Publish the grants and Machine binding for an accepted signed Session Start. */
+export async function publishRestrictedSpawnSessionV1(input: Readonly<{
+  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'token'>;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  sessionId: string;
+  dataKey: Uint8Array | undefined;
+  randomBytes: (length: number) => Uint8Array;
+  selected: readonly RestrictedSpawnSelectedGrantV1[];
+  teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+  checkCurrent: () => void | Promise<void>;
+  request: (method: 'POST' | 'PUT', path: string, body: unknown, headers?: Readonly<Record<string, string>>)
+    => Promise<Readonly<{ status: number; ok: boolean; body: unknown }>>;
+}>): Promise<void> {
+  const { authorization: { binding, token }, installation, sessionId, dataKey, randomBytes, checkCurrent, request } = input;
+  const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } =
+    await import('../../deployments/machineSessionSecretGrantV1.js');
+  const sealSelected = async () => {
+    const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes });
+    if (!grants) throw new Error('Selected Session grants are unavailable');
+    await checkCurrent();
+    return grants;
+  };
+  const teamCredentialBindings = input.teamCredentialBindings;
+  // Direct Team material becomes available to the requester after Home records the Session pick.
+  const grants = teamCredentialBindings?.length ? null : await sealSelected();
+  const path = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(binding.machineId)}`;
+  const machineEnvelope = dataKey ? await sealRestrictedSpawnSessionDataKeyV1({ binding, installation, sessionId, dataKey, randomBytes }) : null;
+  if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
+  const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
+  await checkCurrent();
+  const key = await request('POST', path, { data: `session-machine-control:${encodeBase64(randomBytes(16), 'base64url')}`, ...envelopeFields });
+  await checkCurrent();
+  const keyBody = readRecord(key.body);
+  if (!(key.ok && keyBody.success === true) && !(key.status === 409 && keyBody.error === 'Access key already exists')) {
+    throw new Error(`Session Machine access-key publication failed (${key.status})`);
+  }
+  if (key.status === 409 && machineEnvelope) {
+    const repair = await request('PUT', `${path}/machine-envelope`, envelopeFields);
+    await checkCurrent();
+    const repairBody = readRecord(repair.body);
+    if (!(repair.ok && repairBody.success === true) && !(repair.status === 409 && repairBody.error === 'machine-envelope-already-set')) {
+      throw new Error(`Session Machine key envelope publication failed (${repair.status})`);
+    }
+  }
+  const publishGrants = async (grantRequest: SessionSecretGrantRequestV1) => {
+    const published = await request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`, grantRequest,
+      { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: token });
+    await checkCurrent();
+    const result = SessionSecretGrantResultV1Schema.safeParse(published.body);
+    if (published.ok && result.success && result.data.ok) return;
+    const failure = new Error(`Selected Session grant publication failed (${published.status})`);
+    const reason = result.success && !result.data.ok ? result.data.reason : undefined;
+    if (!reason) throw failure;
+    const { restorePluginErrorFromWire } = await import('../../plugins/errors.js');
+    throw restorePluginErrorFromWire({ name: 'PluginError', code: teamCredentialRefusalCodeV1(reason), message: failure.message });
+  };
+  if (teamCredentialBindings?.length) {
+    await publishGrants({ operation: 'pick', sessionId, machineId: binding.machineId,
+      installationId: binding.installationId, teamCredentialBindings });
+  }
+  await publishGrants(grants ?? await sealSelected());
+}
+
+/** Publication follows the committed birth. A typed Home refusal leaves that Session in place. */
+export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessionId: string): ActionExecuteFailure {
+  const failureCause = projectActionFailureCauseV1(error, 'external_action.session_birth.publish');
+  const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
+  if (errorCode && readTeamCredentialRefusalCodeV1(errorCode) !== null) {
+    return { ok: false, errorCode, error: errorCode, effectAttempted: true, details: { sessionId }, failureCause };
+  }
+  return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', failureCause };
 }
 
 /** The admitted root reserves one Prepare child, retaining signed callers' existing creation namespaces. */

@@ -16,7 +16,6 @@ import { presentUnresolvedMachineSetupSources } from '@/sync/ops/machines/manage
 import { MachineSetupReviewedStepV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happier-dev/protocol/teams';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary, type ApprovalSummaryInput } from './actionApprovalPresentation';
-import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readSettledSessionTeamApproval, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -35,6 +34,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 export const ApprovalPreviewCard = React.memo(function ApprovalPreviewCard(props: Readonly<{ preview: unknown; request?: ApprovalSummaryInput; serverId?: string | null }>) {
     return <>
@@ -61,10 +61,10 @@ export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary
         return <HomeLayoutGroupPreview {...props} request={request} widgetIds={layoutEffect.widgetIds} />;
     }
     if (props.request?.actionId === 'scm.diffSummary.result.clear') return <ClearApprovalPreview {...props} request={props.request} />;
-    const profile = request?.status === 'open' && request.approval?.profile?.status === 'available'
-        ? getBuiltInApprovalProfileV1(request.approval.profile.requestedId)
+    const profileName = request?.status === 'open' && request.approval?.profile?.status === 'available'
+        ? builtInApprovalProfileTitle(request.approval.profile.requestedId)
         : null;
-    const profileLine = profile ? `${t('workflows.triggers.guided.profile.title')} · ${profile.name}` : null;
+    const profileLine = profileName ? `${t('workflows.triggers.guided.profile.title')} · ${profileName}` : null;
     return <ApprovalPreviewText summary={summary && profileLine ? `${summary}\n${profileLine}` : summary ?? profileLine} />;
 });
 

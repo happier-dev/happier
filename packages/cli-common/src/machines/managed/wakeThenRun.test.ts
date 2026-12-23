@@ -148,12 +148,13 @@ describe('explicit managed execution', () => {
             readSelectedProvisioners: async () => { throw new Error('Passive work cannot read the Account catalog'); } })).toBeNull();
     });
 
-    it('leaves managed accepted input with Home without reading native state', async () => {
+    it('leaves accepted input with Home without reading Session placement or native state', async () => {
         let managedReads = 0;
         const prepared = await prepareManagedMachineWakeChildren({ actionId: 'session.message.send', input: { sessionId: 'same-session', message: 'hello' },
             context: { surface: 'agent' }, machineRuntimeDemand: { target: { kind: 'session', sessionId: 'same-session' }, activation: 'accepted-input' } },
-        { readMachineTarget: async () => ({ reachable: false, managedMachineRef: { homeId: 'home', managedId: 'managed' } }),
-            readSessionMachineId: async () => 'guest',
+        { readMachineTarget: async () => { throw new Error('Home places accepted input'); },
+            // An API-token caller cannot open owner metadata; Home owns this placement.
+            readSessionMachineId: async () => { throw new Error('Account encryption currentness authentication failed'); },
             readManagedMachine: async () => { managedReads++; return asleep; } },
         async () => ({ ok: true, result: 'must-not-run-before-ack' }));
         expect(managedReads).toBe(0);

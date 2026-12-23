@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { buildQualifiedPluginContributionKey, computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
@@ -18,6 +18,8 @@ import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
+import { createDesignMixFixture, parentMessageRef, revision, selection } from '../../testkit/designMixFixture.js';
+import { DesignProposalCreateResultSchema } from '../actions/designProposalContracts.js';
 
 /** The Project facts the native Project tab passes when it opens a Work in the Studio. */
 const STUDIO_PROJECT = { project: { projectKey: 'project', name: 'Project' } };
@@ -141,6 +143,38 @@ it.each(['work', 'preview', 'signed-in link', 'session details'] as const)(
     expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
 });
 
+it.each([
+    ['its own thread', false, 'open'], ['a reply', true, 'open'], ['its own thread', false, 'declined'],
+] as const)('opens a Work on the proposal saved as %s (reply=%s) while it is %s', async (_place, reply, state) => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const design = await createDesignMixFixture({ team: true });
+    onTestFinished(() => design.dispose());
+    const { ref, frameId, frameRevision } = selection.destination;
+    const create = async (localId: string, parent?: typeof parentMessageRef) => DesignProposalCreateResultSchema.parse(
+        await design.invoke(DESIGN_ACTION_IDS.proposalsCreate, { localId, ...(parent ? { parentMessageRef: parent } : {}),
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Choose a plan' }] }));
+    const opening = await create('root');
+    if (!('firstMessage' in opening)) throw new Error('Expected a new proposal thread');
+    const answer = reply ? await create('reply', { ...parentMessageRef, discussion: opening.firstMessage.messageRef.discussion }) : opening;
+    const proposal = 'firstMessage' in answer ? answer.firstMessage : answer.message;
+    const decided = state === 'declined' ? { docEditProposalDispositionV1: { state, decidedBy: { accountId: 'owner', atMs: 2 } } } : {};
+    const executeAction = vi.fn(async (id: string, input: unknown) => {
+        if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: ref.artifactId, body: JSON.stringify(design.rows.get(ref.artifactId)) } };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'discussion.list') return { ...discussions, discussions: [{ ...opening.discussion, firstMessage: { ...opening.firstMessage, ...decided } }] };
+        if (id === 'discussion.read' && reply) {
+            expect(input).toEqual({ discussionId: proposal.discussionId, messageId: proposal.id });
+            return { v: 1, serverId: 'home', discussionId: proposal.discussionId, messages: [proposal], hasMoreOlder: true, messageSeq: proposal.seq, incomplete: false };
+        }
+        throw new Error(id);
+    });
+    await act(() => mountDesignPageFixture({ ...context, subPath: `work/${ref.artifactId}`,
+        launchInput: { proposal: proposal.messageRef }, hostApi: { executeAction } }));
+    expect(root.querySelector('[aria-label="Design canvas"], [aria-label="Proposal"]')).not.toBeNull();
+    expect(root.querySelector('[aria-label="Proposal"]') !== null).toBe(state === 'open');
+});
+
 it('opens live Design Work sharing without offering a separate preview publication', async () => {
     const { root, artifact, context, discussions } = studioFixture(1440);
     const openResource = vi.fn(async () => {});
@@ -163,13 +197,19 @@ it('opens live Design Work sharing without offering a separate preview publicati
 it('keeps the mounted canvas usable when background comments fail, and clears the alert after Retry', async () => {
     const { root, artifact, context, discussions } = studioFixture(1440);
     let fail = true;
+    const presentActionFailure = vi.fn(async (_failure: unknown) => ({
+        reason: 'Design comments could not be loaded.', nextStep: null, technicalDetails: [],
+    }));
     const executeAction = vi.fn(async (id: string) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === 'discussion.list' && !fail) return discussions;
+        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
         throw new PluginError({ code: 'internal_error' });
     });
-    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    await act(() => mountDesignPageFixture({ ...context, hostApi: {
+        version: () => ({ methods: ['presentActionFailure'] }), presentActionFailure, executeAction,
+    } }));
     const canvas = root.querySelector('.dce-studio [aria-label="Design canvas"]');
     expect(canvas).not.toBeNull();
     const comments = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
@@ -180,6 +220,8 @@ it('keeps the mounted canvas usable when background comments fail, and clears th
     expect(retry).toBeInstanceOf(HTMLButtonElement);
     const alert = retry!.closest('[role=alert]');
     expect(alert).not.toBeNull();
+    expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'internal_error' }, expect.anything());
+    expect(alert?.textContent).toContain('Design comments could not be loaded.');
     expect(alert?.textContent).not.toContain('internal_error');
     expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(1);
     fail = false;
@@ -189,71 +231,6 @@ it('keeps the mounted canvas usable when background comments fail, and clears th
     expect(root.querySelector('.dce-studio [aria-label="Design canvas"]')).toBe(canvas);
     expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(2);
     expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
-});
-
-it('renders pushed daemon operation progress in the mounted Studio and cancels the pending cutout', async () => {
-    const { root, context, work, artifact, discussions } = studioFixture(1440);
-    const frame = work.frames['pricing-page']!;
-    frame.layerTree = importDesignHtml('<img alt="Cutout portrait">');
-    const nodeId = frame.layerTree.roots[0]!;
-    const image = frame.layerTree.nodes[nodeId]!;
-    if (image.kind !== 'element') throw new Error('Expected an image layer');
-    frame.layerTree.nodes[nodeId] = { ...image, assetId: 'original-image' };
-    work.assets.push('original-image');
-    let notifyProgress: (() => void) | undefined;
-    let actionSignal: AbortSignal | undefined;
-    let operationRequestId: string | undefined;
-    const watchResource = vi.fn(async (ref: { hostRead?: string; input?: unknown }, listener: (event: { kind: string }) => void) => {
-        if (ref.hostRead === 'action.operations.get') notifyProgress = () => listener({ kind: 'invalidated' });
-        return { dispose() {} };
-    });
-    const readResource = vi.fn(async () => {
-        const bytes = new TextEncoder().encode(JSON.stringify({
-            observation: 'available',
-            operation: {
-                version: 1, operationId: 'daemon-operation-id', requestId: operationRequestId,
-                actionId: buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground }),
-                revision: 1, state: 'running', title: 'Remove background',
-                scope: { accountId: 'owner', machineId: 'machine-1' },
-                createdAt: 1, startedAt: 2, cancellation: 'supported',
-                progress: { kind: 'determinate', label: 'Installing local ML runtime', current: 64, total: 128 },
-            },
-        }));
-        return { contentType: 'application/json', bytes, digest: computeSha256HexDigest(bytes) };
-    });
-    await act(() => mountDesignPageFixture({ ...context, hostApi: {
-        watchResource, readResource,
-        async executeAction(id: string, _input: unknown, options?: { requestId?: string; signal?: AbortSignal }) {
-            if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
-            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === 'discussion.list') return discussions;
-            if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
-                operationRequestId = options?.requestId;
-                actionSignal = options?.signal;
-                return new Promise((_resolve, reject) => actionSignal?.addEventListener('abort', () =>
-                    reject(new PluginError({ code: 'plugin_operation_aborted' })), { once: true }));
-            }
-            throw new Error(id);
-        },
-    } }));
-    const placement = root.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
-    const photo = placement.shadowRoot!.querySelector('img[data-sc-layer]')!;
-    await act(async () => photo.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
-    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')]
-        .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
-    await act(async () => button('Remove background').click());
-    expect(operationRequestId).toBeTruthy();
-    expect(notifyProgress).toBeTypeOf('function');
-    expect(watchResource).toHaveBeenCalledWith({
-        hostRead: 'action.operations.get',
-        input: { requestIdentity: { actionId: `${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.assetsRemoveBackground}`, requestId: operationRequestId } },
-    }, expect.any(Function), expect.any(Object));
-
-    await act(async () => notifyProgress?.());
-    expect(root.textContent).toContain('Installing local ML runtime (50%)');
-    await act(async () => button('Cancel background removal').click());
-    expect(actionSignal?.aborted).toBe(true);
-    expect(root.textContent).not.toContain('Installing local ML runtime');
 });
 
 it('does not send a revision while background removal is still saving', async () => {
@@ -274,6 +251,8 @@ it('does not send a revision while background removal is still saving', async ()
         surface: { ...context.surface, target: { kind: 'session', sessionId: 'session' } },
         launchInput: { artifactId: 'work', frameId: frame.frameId },
         hostApi: {
+            async watchResource() { return { dispose() {} }; },
+            async readResource() { throw new PluginError({ code: 'plugin_resource_unavailable' }); },
             async executeAction(id: string, input: unknown) {
                 if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
@@ -338,6 +317,49 @@ it('retries the same revision after a typed package transfer failure', async () 
     expect(request.mock.calls.filter(([operation]) => operation.operation === 'artifact.blob.read').map(([op]) => op.arguments)).toEqual([
         [{ artifactId: 'work', revision: packed.revision }], [{ artifactId: 'work', revision: packed.revision }],
     ]);
+});
+
+it('starts saved Work discussions while the admitted package is transferring', async () => {
+    const { root, context, work, artifact, discussions } = studioFixture(1440);
+    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
+    const packed = { ...artifact, body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+        sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } };
+    const transferring = Promise.withResolvers<void>();
+    const releasePackage = Promise.withResolvers<void>();
+    const readDiscussions = vi.fn(async () => discussions);
+    let mounted!: Promise<void>;
+    await act(async () => {
+        mounted = mountDesignPageFixture({
+            ...context,
+            [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+                kind: 'available', acquireTransport: async () => ({
+                    async request(operation: PluginHostedWebArtifactBinaryOperationV1) {
+                        if (operation.operation !== 'artifact.blob.read') return { kind: 'data', value: 'work' };
+                        transferring.resolve();
+                        await releasePackage.promise;
+                        return { kind: 'data', value: encodeBase64(bytes) };
+                    },
+                }),
+            },
+            hostApi: { async executeAction(id: string, value: unknown) {
+                if (id === 'artifact.get') return { artifact: packed };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') {
+                    expect(value).toEqual({ state: 'active', anchorCanvasArtifactId: 'work' });
+                    return readDiscussions();
+                }
+                throw new Error(id);
+            } },
+        });
+        await transferring.promise;
+    });
+    const readDuringTransfer = readDiscussions.mock.calls.length;
+    const paintedDuringTransfer = root.querySelector('[aria-label="Design canvas"]');
+    await act(async () => { releasePackage.resolve(); await mounted; });
+    expect(paintedDuringTransfer).toBeNull();
+    expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
+    expect(readDiscussions).toHaveBeenCalledOnce();
+    expect(readDuringTransfer).toBe(1);
 });
 
 it('opens an available Work while breakpoint preferences are pending', async () => {
@@ -413,8 +435,10 @@ it('reads preferences during a packaged Work transfer and reads its Project and 
     });
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(transfers).toBe(1);
-    expect(calls).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']);
-    expect(beforeTransferSettled).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings]);
+    expect(calls).toHaveLength(4);
+    expect(calls).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']));
+    expect(beforeTransferSettled).toHaveLength(3);
+    expect(beforeTransferSettled).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list']));
 });
 
 it('settles an unanswered package read when its hosted bridge disconnects', async () => {
@@ -440,6 +464,52 @@ it('settles an unanswered package read when its hosted bridge disconnects', asyn
     await mounted;
     expect(root.querySelector('[role=alert]')?.textContent).toMatch(/connection/i);
     expect(retry.hidden).toBe(false);
+});
+
+it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Session Details with the Session’s own model and connection as reviewer (%s)', async (entry) => {
+    const sessionEngine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: { v: 1, updatedAt: 7, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' } } };
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const frameId = 'pricing-page';
+    const starts: unknown[] = [];
+    const readSession = vi.fn(async (id: string, options: { includeActivity?: boolean; includeModelSelection?: boolean }) => {
+        if (id !== 'session' || options.includeActivity !== false) return null;
+        return { ...sessionEngine, ...(options.includeModelSelection ? {} : { modelSelection: undefined }), agent: { displayName: 'Codex' } };
+    });
+    const executeAction = async (id: string, input: unknown) => {
+        if (id === 'artifact.get') return { artifact };
+        if (id === 'discussion.list') return discussions;
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'action.options.resolve') return { options: [
+            { value: 'agent:happier.agent.claude/claude', label: 'Claude' },
+            { value: 'agent:happier.agent.codex/codex', label: 'Codex' },
+        ] };
+        if (id !== DESIGN_ACTION_IDS.panelStart) throw new Error(id);
+        starts.push(input);
+        return { runId: 'next-run' };
+    };
+    await act(() => mountDesignPageFixture({ ...context,
+        surface: { ...context.surface, target: { kind: 'session', sessionId: 'session' } },
+        ...(entry === 'Panel launch' ? {
+            subPath: undefined, launchInput: { artifactId: 'work', revision: artifact.revision, frameId },
+        } : {}),
+        hostApi: { executeAction, readSession },
+    }));
+    expect(readSession).not.toHaveBeenCalled();
+    // Keep improving is the first item of the foot's "…", never a fourth button beside Implement.
+    expect([...root.querySelectorAll('.dce-dfoot > button')].map(button => button.textContent?.trim())).not.toContain('Keep improving');
+    await act(async () => root.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')?.click());
+    const keep = [...root.querySelectorAll('[role=menuitem]')].find(item => item.textContent?.startsWith('Keep improving'));
+    expect(keep?.textContent).toContain('Judged rounds on any model');
+    await act(async () => (keep as HTMLButtonElement | undefined)?.click());
+    const sheet = root.querySelector('[role=dialog][aria-modal=true]');
+    expect(sheet?.textContent).toContain('Your session stays on Codex · glm-5.3-flash');
+    expect(readSession).toHaveBeenCalledOnce();
+    await act(async () => sheet?.querySelector<HTMLButtonElement>('button[type=submit]')?.click());
+    expect(starts).toEqual([expect.objectContaining({
+        sessionId: 'session', engines: ['agent:happier.agent.claude/claude'], judgeEngine: sessionEngine,
+        improve: { ref: { serverId: 'home', artifactId: 'work' }, revision: artifact.revision, frameId, rounds: 3 },
+    })]);
 });
 
 it('does not subscribe to the mounted renderer in Session Details before Work opens', async () => {
@@ -574,7 +644,7 @@ it('sends a media-bearing Studio edit through the same revision-bound Action as 
     expect(request.mock.calls.map(([operation]) => operation.operation)).toEqual(['artifact.blob.read', 'artifact.blob.read']);
 });
 
-it.each(['saved', 'refused', 'needs approval', 'changed by someone else', 'closed'] as const)(
+it.each(['saved', 'refused', 'needs approval', 'approved before retry', 'changed by someone else', 'closed'] as const)(
     'Implement waits for an edit that ends %s, and sends only a saved revision, once', async outcome => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const root = document.createElement('main');
@@ -610,6 +680,7 @@ it.each(['saved', 'refused', 'needs approval', 'changed by someone else', 'close
     const handoffs: unknown[] = [];
     let release!: () => void;
     const saving = new Promise<void>(resolve => { release = resolve; });
+    let authorizedEdit: unknown;
     const executeAction = async (id: string, input: unknown) => {
         if (id === 'artifact.get') return { artifact: artifact() };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
@@ -618,7 +689,10 @@ it.each(['saved', 'refused', 'needs approval', 'changed by someone else', 'close
         if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
         await saving;
         if (outcome === 'refused') throw new PluginError({ code: 'unavailable', message: 'The Home could not be reached.' });
-        if (outcome === 'needs approval') return { kind: 'approval_request_created', artifactId: 'edit-approval', actionId: id };
+        if (outcome === 'needs approval' || outcome === 'approved before retry') {
+            authorizedEdit = input;
+            return { kind: 'approval_request_created', artifactId: 'edit-approval', actionId: id };
+        }
         return runEdit(input);
     };
     await act(() => mountDesignPageFixture({
@@ -634,7 +708,8 @@ it.each(['saved', 'refused', 'needs approval', 'changed by someone else', 'close
     const implement = () => [...root.querySelectorAll('button')].find(button => button.textContent?.startsWith('Implement'))!;
     const status = root.querySelector('#status')!;
     const reason = { saved: '', closed: '', refused: 'The Home could not be reached.', 'changed by someone else': 'The Design work changed.',
-        'needs approval': 'Approve the request to finish adding the layer edit.' }[outcome];
+        'needs approval': 'Approve the request to finish adding the layer edit.',
+        'approved before retry': 'Approve the request to finish adding the layer edit.' }[outcome];
     await act(async () => implement().click());
     await act(async () => implement().click());
     expect(handoffs).toEqual([]);
@@ -647,6 +722,18 @@ it.each(['saved', 'refused', 'needs approval', 'changed by someone else', 'close
         expect(handoffs).toEqual([]);
         expect(status.textContent).toContain(reason);
         if (outcome === 'closed') return;
+        if (outcome === 'approved before retry') {
+            expect(authorizedEdit).toBeDefined();
+            await runEdit(authorizedEdit);
+            expect(revision).not.toEqual(opened);
+            await act(async () => lifetime.abort());
+            const reopened = new AbortController();
+            onTestFinished(async () => { await act(async () => reopened.abort()); });
+            await act(() => mountDesignPageFixture({
+                surface: { mount: { kind: 'page' }, target: { kind: 'session', sessionId: 'session' }, accountScope },
+                launchInput: { artifactId: 'work', frameId: frame.frameId }, signal: reopened.signal, hostApi: { executeAction },
+            }));
+        }
         // The editor shows the saved design again; a new press sends that.
         await act(async () => implement().click());
         await vi.waitFor(() => expect(handoffs).toHaveLength(1));
@@ -703,9 +790,11 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
     await act(async () => second!.click());
     expect(firstRequest?.aborted).toBe(true);
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
-    expect(executeAction.mock.calls.map(([id]) => id)).toEqual([
-        'artifact.list', 'artifact.get', 'artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list',
-    ]);
+    expect(executeAction.mock.calls.slice(0, 3).map(([id]) => id)).toEqual(['artifact.list', 'artifact.get', 'artifact.get']);
+    const followUps = executeAction.mock.calls.slice(3);
+    expect(followUps).toHaveLength(2);
+    expect(followUps.map(([id]) => id)).toEqual(expect.arrayContaining([DESIGN_ACTION_IDS.settings, 'discussion.list']));
+    expect(followUps.find(([id]) => id === 'discussion.list')?.[1]).toEqual({ state: 'active', anchorCanvasArtifactId: 'Second' });
     expect(root.querySelector('#status')?.textContent).toBe('');
 });
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 
 import type { VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 
 import { composeWelcomeEntryModel, type WelcomeAuthenticationMethod } from './composeWelcomeEntryModel';
@@ -38,6 +39,42 @@ describe('composeWelcomeEntryModel', () => {
         expect(model.actions.find(({ action }) => 'labelRole' in action && action.labelRole === 'login')?.action)
             .toMatchObject({ kind: 'authenticate', request: { method: { id: 'email' } } });
         if (userHistory === 'first_time') expect(model.actions).toHaveLength(2);
+    });
+
+    it.each((['home', 'restore', 'ways'] as const).flatMap((kind) => (['first_time', 'returning'] as const).map((userHistory) => ({ kind, userHistory }))))(
+        'offers certificate sign-in and encrypted certificate sign-up once each beside Device-key setup ($kind, $userHistory)', ({ kind, userHistory }) => {
+        const catalog = projectAuthEntryMethodCapabilities({
+            v: 1,
+            state: 'ready',
+            scope: { kind: 'home' },
+            actions: [
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Device key' } },
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Device key' } },
+                { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
+                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Certificate' } },
+                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
+            ],
+            autoRedirect: null,
+        });
+        const model = composeWelcomeEntryModel({
+            ...ownHome,
+            userHistory,
+            context: { kind },
+            homePairingAvailable: true,
+            homeMethods: catalog.authenticationActions.map((action) => ({
+                ...action,
+                authority: { purpose: 'home', target },
+                intendedHome: target,
+            })),
+        });
+
+        const requests = model.actions.flatMap(({ action }) => action.kind === 'authenticate' ? [action.request] : []);
+        expect(requests.some(({ execution }) => execution.kind === 'generated_key')).toBe(true);
+        // A first launch keeps to its two doors, New here and Login; every other list also has certificate sign-in.
+        const signIn = kind === 'home' && userHistory === 'first_time' ? [] : [{ kind: 'mtls' }];
+        expect(requests.flatMap(({ execution }) => execution.kind === 'mtls' ? [execution] : [])).toEqual([
+            ...signIn, { kind: 'mtls', action: 'provision', mode: 'keyed' },
+        ]);
     });
 
     it('lists one Home\'s ways in as one list: the last-used way first when returning, a new account first when new', () => {

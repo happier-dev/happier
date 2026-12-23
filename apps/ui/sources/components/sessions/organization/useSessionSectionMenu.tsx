@@ -6,6 +6,8 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import {
   SESSION_SECTION_ICON_CHOICES,
+  SESSION_SECTION_ICONS,
+  sectionAndCrewIconLabel,
   resolveSessionSectionIcon,
 } from './sessionSectionIcons';
 
@@ -87,17 +89,12 @@ export function useSessionSectionMenu(
         submenu: {
           title: t('sessionsList.sectionChangeIcon'),
           maxWidthCap: 200,
-          items: SESSION_SECTION_ICON_CHOICES.map((choice) => ({
-            id: `icon:${choice}`,
-            title: t(`sessionsList.sectionIcons.${choice}` as never),
-            icon: (
-              <Icon
-                name={choice}
-                size={16}
-                color={theme.colors.text.secondary}
-              />
-            ),
-            checked: choice === sectionIcon,
+          items: [],
+          readChoices: () => SESSION_SECTION_ICONS.map(({ token, name }) => ({
+            id: `icon:${name}`,
+            title: sectionAndCrewIconLabel(token),
+            icon: <Icon name={name} size={16} color={theme.colors.text.secondary} />,
+            checked: name === sectionIcon,
           })),
         },
       }]),

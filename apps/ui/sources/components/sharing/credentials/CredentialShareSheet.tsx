@@ -6,6 +6,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import { TeamCredentialBrokerPlacementSection } from '@/components/settings/teams/credentials/teamCredentialEditorDraft';
+import { useOpenedTeamCredentialBrokerPoolNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
+import { TeamCredentialSharingTermsNote } from '@/components/settings/teams/credentials/TeamCredentialSharingTermsNote';
 import {
   teamCredentialDetailPath,
   type TeamCredentialSourceHint,
@@ -50,6 +52,8 @@ function createCredentialShareAdapter(
     namespace: 'credential-share',
     title: t('shareSheet.credentials.title'),
     description: source.kind === 'connected_pool' ? `${t('shareSheet.credentials.poolPaidCredits')}\n${description}` : description,
+    // Every recipient here is a Team (the directory lists no people), so the Team terms line always applies.
+    footnote: <TeamCredentialSharingTermsNote />,
     // Credentials go to Teams only (the directory below lists no people), so the field says so.
     searchPlaceholder: t('shareSheet.credentials.searchPlaceholder'),
     levels: {
@@ -63,6 +67,17 @@ function createCredentialShareAdapter(
 
 function teamIdOf(grant: Readonly<{ kind: string }>): string | null {
   return grant.kind === 'team' ? (grant as Readonly<{ kind: 'team'; teamId: string }>).teamId : null;
+}
+
+/** A Team row's broker choice. The sheet opens the Pools' names, as each page that mounts this choice does. */
+function TeamShareBrokerPlacement(
+  props: Omit<React.ComponentProps<typeof TeamCredentialBrokerPlacementSection>, 'poolDisplayNames'>,
+) {
+  const poolDisplayNames = useOpenedTeamCredentialBrokerPoolNames({
+    scope: props.scope,
+    brokerPresentation: props.brokerPresentation,
+  });
+  return <TeamCredentialBrokerPlacementSection {...props} poolDisplayNames={poolDisplayNames} />;
 }
 
 /**
@@ -86,31 +101,33 @@ function CredentialShareModal(
     enabled: true,
   });
   const sections = directory.sections;
-  const controller = useCredentialTeamShareController({ scope });
+  const openResource = React.useCallback((teamId: string, resourceId: string) => {
+    onClose();
+    router.push(teamCredentialDetailPath({ serverId: scope.serverId, teamId }, resourceId) as never);
+  }, [onClose, router, scope.serverId]);
+  const controller = useCredentialTeamShareController({ scope, source, openResource });
   const details = React.useRef<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>(null);
   details.current = (row) => {
     const teamId = teamIdOf(row.grant);
-    const brokerPresentation = teamId === null ? undefined : controller.placementRows.get(teamId);
-    if (teamId === null || brokerPresentation === undefined) return null;
+    const broker = teamId === null ? undefined : controller.placementRows.get(teamId);
+    if (teamId === null || broker === undefined) return null;
     return (
-      <TeamCredentialBrokerPlacementSection
+      <TeamShareBrokerPlacement
         scope={scope}
         testIDPrefix={`credential-share-placement:${teamId}`}
         // Inside the Team's row: one labelled field on the row's text edge, with the row's hint under it.
         presentation="field"
-        brokerPresentation={brokerPresentation}
-        savedPlacement={null}
-        placement={null}
-        disabled={false}
+        // Members' agents reach the credential through this machine, so it can move but not go away.
+        required
+        brokerPresentation={broker.brokerPresentation}
+        savedPlacement={broker.placement}
+        placement={broker.placement}
+        disabled={!broker.editable}
         onChange={(placement) => controller.choosePlacement(teamId, placement)}
       />
     );
   };
   const [adapter] = React.useState(() => createCredentialShareAdapter(source, details));
-  const openResource = React.useCallback((teamId: string, resourceId: string) => {
-    onClose();
-    router.push(teamCredentialDetailPath({ serverId: scope.serverId, teamId }, resourceId) as never);
-  }, [onClose, router, scope.serverId]);
   const sectionsRef = React.useRef(sections);
   sectionsRef.current = sections;
   const actions = React.useMemo<ShareSheetActions>(() => {
@@ -155,12 +172,13 @@ function CredentialShareModal(
   );
   return (
     <>
-      {controller.resolvingTeamIds.map((teamId) => (
+      {controller.resolving.map(({ teamId, heldResourceId }) => (
         <CredentialTeamOfferResolver
           key={teamId}
           scope={scope}
           teamId={teamId}
           source={source}
+          heldResourceId={heldResourceId}
           onResolved={controller.resolve}
           onOpenResource={openResource}
         />

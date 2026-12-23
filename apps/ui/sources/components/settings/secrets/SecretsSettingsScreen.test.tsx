@@ -149,7 +149,11 @@ async function mount(editAccess = true, initializeSync = false, beforeRender?: (
         [`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
         [`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`, PromptLibraryRowReadResponseV1Schema.parse({ status: 'absent' })],
     ] as const) harness.answer(serverId, route, { body });
+    // The Account's own catalog read lands after the rows applied below, so it answers the same rows.
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: entries } });
     harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: entries.map(materialFor) } });
+    // 55453a58a6a: the page reads metadata; only an explicit value reader asks for materials.
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: entries } });
     await beforeRender?.(scope);
     if (initializeSync) {
         const { readRemoteHostCatalog } = await import('@/sync/api/account/apiRemoteHostCatalog');
@@ -722,6 +726,8 @@ describe('Saved Secrets request budget (G1)', () => {
         });
         let createdId: string | null = null;
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources', { select: input => {
+            // The same path lists the Account's secrets and creates one.
+            if (input === null) return { body: { resources: createdId === null ? [] : [{ ...entry(createdId), name: 'Deploy token' }] } };
             const creation = SharedSavedSecretCreateInputV1Schema.parse(input);
             createdId = creation.resourceId;
             return { body: { resourceId: creation.resourceId, revision: 1 } };
@@ -737,13 +743,16 @@ describe('Saved Secrets request budget (G1)', () => {
         await screen.pressByTestIdAsync('saved-secret-create-storage:shared');
         await screen.pressByTestIdAsync('saved-secret-create-submit');
         await vi.waitFor(() => expect(router.push).toHaveBeenCalled());
-        // The acknowledgement's revalidation is the one post-write read: it brings the new resource's material.
-        await vi.waitFor(() => expect(savedSecretReads(start)).toBe(1));
+        // The acknowledgement's revalidation is the one post-write read, and it asks for no value.
+        const listReads = () => harness.requests.slice(start)
+            .filter(request => request.method !== 'POST' && request.path === '/v1/account/saved-secrets/resources').length;
+        await vi.waitFor(() => expect(listReads()).toBe(1));
         // Opening the created secret's own page borrows that read.
         await openSecretPage(`happier:shared-secret:v1:${createdId}`);
         await act(async () => {});
         await new Promise(resolve => setTimeout(resolve, 100));
-        expect(savedSecretReads(start)).toBe(1);
+        expect(listReads()).toBe(1);
+        expect(savedSecretReads(start)).toBe(0);
         await screen.unmount();
     });
 });
@@ -1087,10 +1096,10 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
             (config.props as { input?: { details?: unknown } } | undefined)?.input?.details !== undefined)).toBe(true));
         expect(alert).not.toHaveBeenCalled();
         const review = shown.mock.calls.map(([config]) => config.props as { input?: { value: string; details: unknown;
-            retryReplace: () => Promise<boolean> } } | undefined).find(props => props?.input)!.input!;
+            retryReplace: () => Promise<{ ok: boolean }> } } | undefined).find(props => props?.input)!.input!;
         expect(review).toEqual(expect.objectContaining({ value: 'next-value', details }));
         harness.answer(scope.serverId, path, { body: { resourceId: 'secret-a', revision: 4 } });
-        await act(async () => { expect(await review.retryReplace()).toBe(true); });
+        await act(async () => { expect(await review.retryReplace()).toMatchObject({ ok: true }); });
         const sent = harness.requestsFor(path);
         expect(sent.at(-1)?.input).toEqual(sent.at(-2)?.input);
     });
@@ -1103,6 +1112,10 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/materials', { select: async () => {
             if (acknowledged) await revalidation.promise;
             return { body: { resources: [materialFor(acknowledged ? { ...secret, name: 'Acknowledged name', revision: 4 } : secret)] } };
+        } });
+        harness.answer(scope.serverId, '/v1/account/saved-secrets/resources', { select: async () => {
+            if (acknowledged) await revalidation.promise;
+            return { body: { resources: [acknowledged ? { ...secret, name: 'Acknowledged name', revision: 4 } : secret, entries[1]!] } };
         } });
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/update', { select: () => {
             acknowledged = true;
@@ -1188,6 +1201,7 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
         const revisedEntries = [{ ...entries[0]!, revision: 4 }, entries[1]!];
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: revisedEntries.map(materialFor) } });
+        harness.answer(scope.serverId, '/v1/account/saved-secrets/resources', { body: { resources: revisedEntries } });
         act(() => applySavedSecretCatalogPage({ scope, entries: revisedEntries, observedAt: 2 }));
         await act(async () => { response.resolve(); await response.promise; });
         if (!dispatchThenFail) {
@@ -1304,10 +1318,12 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         const { screen, scope, entries } = await mount(false);
         answerDisclosure(scope.serverId);
         const [grantee, unreadable] = entries;
-        await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 2, entries: [
+        const shared: SavedSecretCatalogEntryV1[] = [
             { ...grantee!, capabilities: { ...grantee!.capabilities, manageAccess: false } },
             { ...unreadable!, materialStatus: 'preparing_encrypted_access' },
-        ] }));
+        ];
+        harness.answer(scope.serverId, '/v1/account/saved-secrets/resources', { body: { resources: shared } });
+        await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 2, entries: shared }));
         await openSecretPage(grantee!.ref);
         expect(screen.findByTestId(`saved-secret:${grantee!.ref}:value-reveal`)).not.toBeNull();
         expect(screen.findByTestId(`saved-secret:${grantee!.ref}:history`)).toBeNull();

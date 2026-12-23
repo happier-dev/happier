@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -74,7 +73,7 @@ it('publishes the real machine-services health Event observer assignment from it
             console.info('[workflow Event projection]', { selectedMs, fullMs, eventCount: response.automationEligibleEvents?.length });
         }
         expect(response.automationEligibleEvents)
-            .toEqual(projectAutomationEligibleEventsCatalogV1(full.automationEligibleEvents ?? []));
+            .toEqual(full.automationEligibleEvents?.map(({ setupSurface: _setupSurface, ...entry }) => entry));
         expect(readInstalledPackages).toHaveBeenCalledTimes(1);
         expect(readServerFeatures).toHaveBeenCalledTimes(1);
     } finally {

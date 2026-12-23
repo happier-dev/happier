@@ -8,6 +8,7 @@ import {
   getExpoDevPluginUiInventoryPath,
   isStateProcessRunning,
   resolveExpoTmpDir,
+  STACK_EXPO_STATE_KINDS,
   wantsExpoClearCache,
   waitForExpoMetroRunning,
   writePidState,
@@ -279,7 +280,7 @@ export function buildExpoDevEnv({
 }
 
 export async function prepareDevExpoRestartWorkspace({ uiDir, stackBaseDir, env: baseEnv, signal }) {
-  const paths = getExpoStatePaths({ baseDir: stackBaseDir, kind: 'expo-dev',
+  const paths = getExpoStatePaths({ baseDir: stackBaseDir, kind: STACK_EXPO_STATE_KINDS.dev,
     projectDir: uiDir, stateFileName: 'expo.state.json' });
   const env = { ...baseEnv, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1',
     HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: getExpoDevPluginUiInventoryPath(paths.stateDir) };
@@ -408,11 +409,11 @@ async function startDevExpoServer({
   const projectDir = String(expoProjectDir ?? '').trim() || uiDir;
   const paths = getExpoStatePaths({
     baseDir: autostart.baseDir,
-    kind: 'expo-dev',
+    kind: STACK_EXPO_STATE_KINDS.dev,
     projectDir,
     stateFileName: 'expo.state.json',
   });
-  const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: paths.tmpDir, kind: 'expo-dev', projectDir });
+  const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: paths.tmpDir, kind: STACK_EXPO_STATE_KINDS.dev, projectDir });
   await ensureExpoIsolationEnv({ env, stateDir: paths.stateDir, expoHomeDir: paths.expoHomeDir, tmpDir });
   env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY = getExpoDevPluginUiInventoryPath(paths.stateDir);
   if (!workspacePrepared) await retryStartup(() => ensureDepsInstalled(uiDir, 'happier-ui', { env, quiet }));

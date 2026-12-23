@@ -46,18 +46,5 @@ export function retentionMachineStatus(facts: RetentionMachineFacts, selected: R
     if (report.targets.some(target => target.status === 'error')) return 'error';
     if (report.targets.some(target => target.status === 'managed')) return 'managed';
     if (report.targets.length === 0) return 'unknown';
-    return selected === null ? 'unmanagedStatus' : 'applied';
-}
-
-export function retentionChangeNeedsConfirmation(next: RetentionPolicy, current: RetentionPolicy, machines: readonly RetentionMachineFacts[]): boolean {
-    if (next === null || sameRetentionPolicy(next, current)) return false;
-    // Removing the configured value leaves Claude's current default or an override in charge.
-    if (next.mode === 'providerDefault' || machines.length === 0) return true;
-    return machines.some(facts => {
-        const report = readRetentionMachineReport(facts);
-        return !report || report.targets.length === 0 || report.targets.some(target => (
-            target.status === 'error' || target.status === 'managed'
-            || target.currentDays === null || target.currentDays > next.days
-        ));
-    });
+    return selected?.mode === 'days' ? 'applied' : 'unmanagedStatus';
 }

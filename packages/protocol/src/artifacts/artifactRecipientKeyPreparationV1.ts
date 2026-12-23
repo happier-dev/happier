@@ -1,3 +1,5 @@
+import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { AccountRecipientKeyUnavailableError, resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
@@ -8,17 +10,29 @@ import type {
   ArtifactOwedRecipientCensusPageV1,
 } from './artifactAccessV1.js';
 
-/** Preparation cannot erase an acknowledged grant mutation or certify current content.
- * The ordinary fresh-read path retains all access/key checks and retries preparation. */
+/** Causes a later read by the same owner device cannot clear by itself. */
+const ARTIFACT_KEY_REFUSAL_CODES: ReadonlySet<unknown> = new Set(['recipient_key_unavailable', 'artifact_data_key_changed',
+  'artifact_encryption_material_unavailable']);
+
+/** The grant is already committed. When its key could not be prepared, the caller chooses: a share fails with the
+ * key's cause, because the person can't open the item, and sharing again retries it; a removal, or a grant that is
+ * only a side effect, keeps its receipt with preparation pending. Any other failure keeps the receipt, and an
+ * ordinary fresh read retries preparation. */
 export async function completeArtifactAccessMutationPreparationV1(params: Readonly<{
   result: ArtifactAccessGrantMutationResponseV1;
+  onKeyRefusal: 'fail' | 'keep_receipt';
   prepare: () => Promise<unknown>;
 }>): Promise<ArtifactAccessGrantMutationResponseV1> {
   if (params.result.access === null) return params.result;
   try {
     await params.prepare();
     return params.result;
-  } catch {
+  } catch (error) {
+    if (params.onKeyRefusal === 'fail' && error instanceof Error && 'code' in error && ARTIFACT_KEY_REFUSAL_CODES.has(error.code)) {
+      const code = String(error.code);
+      throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: true,
+        ...('reason' in error ? { details: { reason: error.reason } } : {}) }), { cause: error });
+    }
     return { ...params.result, preparation: { status: 'pending' } };
   }
 }
@@ -34,10 +48,11 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   replaceExisting?: boolean;
 }>): ArtifactRecipientKeyEnvelopeInputV1[] {
   return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, current, seal) => {
-    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient, { provenance: !!params.provenanceDataKey })) return null;
+    const needsProvenance = params.provenanceDataKey != null;
+    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient, { provenance: needsProvenance })) return null;
     return {
       encryptedDataKey: current && recipient.encryptedDataKey ? recipient.encryptedDataKey : seal(params.dataKey, 'artifact'),
-      ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && recipient.encryptedProvenanceDataKey
+      ...(params.provenanceDataKey && recipient.canReadProvenance !== false ? { encryptedProvenanceDataKey: current && recipient.encryptedProvenanceDataKey
         ? recipient.encryptedProvenanceDataKey : seal(params.provenanceDataKey, 'artifact-provenance') } : {}),
     };
   });
@@ -63,7 +78,7 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
     const current = !params.replaceExisting && row.recipientContentPublicKeyFingerprint === recipient.bindingFingerprint;
     const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, params.contentPurpose ?? 'artifact')).encryptedDataKey;
     prepared.push({ recipientAccountId: recipient.recipientAccountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey,
-      ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
+      ...(params.provenanceDataKey && row.canReadProvenance !== false ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
         ? row.encryptedProvenanceDataKey : (await seal(params.provenanceDataKey, 'artifact-provenance')).encryptedDataKey } : {}),
     });
   }
@@ -130,4 +145,82 @@ export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
         openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? null,
         randomBytes: params.randomBytes, homeId: params.homeId, readCensus: async () => census, commit: params.commit, signal: params.signal });
     } });
+}
+
+
+export type SharedFolderKeyPreparationProgress = Readonly<{ completed: number; total: number }>;
+
+/** The mutation already committed. Deliver keys only for the pairs Home returned. */
+export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<{
+  changes: readonly ArtifactSharedFolderKeyPreparationV1[];
+  readCensus: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
+  openKeys: (census: ArtifactAccessRecipientCensusResponseV1) => Promise<Readonly<{ dataKey: Uint8Array; provenanceDataKey?: Uint8Array }> | null>;
+  commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
+  randomBytes: (length: number) => Uint8Array;
+  homeId?: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: SharedFolderKeyPreparationProgress) => void;
+}>): Promise<SharedFolderKeyPreparationOutcome> {
+  const byArtifact = new Map<string, Set<string>>();
+  for (const { artifactId, recipientAccountIds } of params.changes) {
+    if (recipientAccountIds.length === 0) continue;
+    const recipients = byArtifact.get(artifactId) ?? new Set<string>();
+    for (const accountId of recipientAccountIds) recipients.add(accountId);
+    byArtifact.set(artifactId, recipients);
+  }
+  const entries = [...byArtifact.entries()];
+  let preparedPairs = 0;
+  let skippedPlain = 0;
+  const failedArtifactIds: string[] = [];
+  let nextIndex = 0;
+  let completed = 0;
+  if (entries.length > 0) params.onProgress?.({ completed, total: entries.length });
+  // Keep the existing folder delivery concurrency at its owner.
+  await Promise.all(Array.from({ length: Math.min(6, entries.length) }, async () => {
+    for (;;) {
+      const entry = entries[nextIndex++];
+      if (!entry) return;
+      const [artifactId, recipientAccountIds] = entry;
+      try {
+        params.signal?.throwIfAborted();
+        const census = await params.readCensus(artifactId);
+        if (census.artifactId !== artifactId) throw new Error('artifact_not_found');
+        if (census.encryptionMode === 'plain') {
+          skippedPlain += 1;
+          continue;
+        }
+        const keys = await params.openKeys(census);
+        if (!keys) {
+          failedArtifactIds.push(artifactId);
+          continue;
+        }
+        const result = await runArtifactRecipientKeyPreparationV1({
+          ...keys, artifactId, homeId: params.homeId, randomBytes: params.randomBytes,
+          recipientAccountIds: [...recipientAccountIds],
+          openedDataEncryptionKey: census.callerDataEncryptionKey ?? census.dataEncryptionKey,
+          openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey,
+          readCensus: () => Promise.resolve(census), commit: params.commit, signal: params.signal,
+        });
+        preparedPairs += result.appliedRecipientAccountIds.length;
+      } catch {
+        failedArtifactIds.push(artifactId);
+      } finally {
+        completed += 1;
+        params.onProgress?.({ completed, total: entries.length });
+      }
+    }
+  }));
+  return { preparedPairs, skippedPlain, failedArtifactIds };
+}
+
+export async function completeSharedFolderMutationV1<T extends Readonly<{ prepare: readonly ArtifactSharedFolderKeyPreparationV1[] }>>(
+  { prepare, ...value }: T,
+  deliverKeys: (changes: T['prepare']) => Promise<SharedFolderKeyPreparationOutcome>,
+): Promise<Omit<T, 'prepare'> & Readonly<{ keyPreparation: SharedFolderKeyPreparationOutcome }>> {
+  try {
+    return { ...value, keyPreparation: await deliverKeys(prepare) };
+  } catch {
+    const failed = prepare.filter(change => change.recipientAccountIds.length > 0).map(change => change.artifactId);
+    return { ...value, keyPreparation: { preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [...new Set(failed)] } };
+  }
 }

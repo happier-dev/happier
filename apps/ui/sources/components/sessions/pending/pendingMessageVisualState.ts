@@ -2,17 +2,20 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { presentSessionActivationFailure, presentSessionContinuationFailure, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 
 export type PendingMessageVisualStateKind =
@@ -62,7 +65,7 @@ export type PendingMessageQueuedStateOptions = Readonly<{
     hasBlockedEarlierRow?: boolean;
     hasProviderDeliveryInFlight?: boolean;
     runtimeReachable?: boolean;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
     runtimeActivity?: 'idle' | 'active' | 'unknown';
 }>;
@@ -106,6 +109,8 @@ export type PendingMessageContentPresentation = Readonly<{
     followInput: SessionFollowInputV1 | null;
     followSourceKey: string | null;
     needsYou: boolean;
+    /** A decided approval's answer: Happier's record for the agent, so nobody rewrites, drops or re-authors it here. */
+    approvalResult: boolean;
 }>;
 
 export type PendingMessagePresentation = PendingMessageContentPresentation & Readonly<{
@@ -143,13 +148,16 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const contentOpen = message.pendingDecryptFailure?.kind !== 'decrypt_failed' && message.pendingDecryption?.kind !== 'loading';
     const followInput = contentOpen ? readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput) : null;
     const hostOnboarding = contentOpen && isHostOnboardingInputMeta(message.rawRecord?.meta);
+    const approvalResult = contentOpen
+        && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     const reactionWake = contentOpen && readSessionReactionWakeMetaV1(message.rawRecord?.meta) !== null;
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
-        isHostInput: hostOnboarding || reactionWake || (contentOpen && (isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)
-            || readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null)),
+        isHostInput: hostOnboarding || reactionWake || approvalResult
+            || (contentOpen && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)),
+        approvalResult,
         reactionWake,
         hostOnboarding,
         followInput,
@@ -293,7 +301,7 @@ const sessionInputFailureLabelKeys = {
     session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
     model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
     permission_mode_not_granted: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
-    session_model_transition_apply_failed: 'modelTransitionFailure.title',
+    session_model_transition_apply_failed: 'session.modelTransitionFailure.title',
     team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',
@@ -337,13 +345,16 @@ function getDeliveryMutationPolicy(
 }
 
 export function getPendingDeliveryBlockedReasonPresentation(
-    message: Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw'>,
+    message: Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
     const continuation = reason === 'provider_rejected_before_acceptance' && session?.active === false
         ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
+    const providerRefusal = reason === 'provider_rejected_before_acceptance' && message.pendingDeliveryRuntimeIssue
+        ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
+    const providerMessage = providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
     const cause = machineAccessRemoved && (reason === 'runtime_config_blocked' || reason === 'session_input_target_unavailable')
@@ -356,6 +367,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     return {
         labelKey: blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
+        ...(providerMessage ? { message: providerMessage } : {}),
         ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
         ...(continuation ? { recovery: 'new_session' as const }
             : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
@@ -427,6 +439,19 @@ export function getPendingMessageVisualState(
     }
 
     const hasDurableServerPendingTruth = message.source === 'server_pending';
+    if (isRetryableNewSessionFirstTurn(message)) {
+        const failure = message.pendingLaunch;
+        return {
+            kind: 'send_failed', showSpinner: false, iconName: 'warning-circle',
+            deliveryBlockedPresentation: failure.state === 'failed'
+                ? { labelKey: 'newSession.initialInputRejectedTitle', isUnknown: false, message: failure.message }
+                : {
+                    labelKey: 'newSession.initialInputNotConfirmedTitle',
+                    isUnknown: true,
+                    message: t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'),
+                },
+        };
+    }
     // The Session's start-failure banner is the one voice for a start that failed: the launch row stops
     // saying "starting" and carries no second cause.
     if (!hasDurableServerPendingTruth && (message.pendingLaunch?.state === 'starting' || message.pendingLaunch?.state === 'failed')
@@ -557,11 +582,9 @@ function derivePendingMessageQueuedReason(
     if (!context.runtimeReachable) return 'waiting_for_runtime';
 
     const action = message.pendingRequestedAction?.kind ?? 'enqueue';
-    const isUrgent = action === 'send_now'
-        || action === 'steer_now'
-        || (action === 'steer_if_active' && context.foregroundState === 'active_steerable');
     if (context.hasProviderDeliveryInFlight) return 'waiting_for_predecessor';
-    if (isUrgent) return undefined;
+    const waitsForBackground = context.deliveryTiming === 'after_runtime_idle' && context.runtimeActivity === 'active';
+    if (resolvePendingPriorityInvocation(action, context.foregroundState, waitsForBackground)) return undefined;
     if (context.hasBlockedEarlierRow) return 'waiting_for_blocked_predecessor';
     if (context.hasEarlierRow) return 'waiting_for_predecessor';
     if (context.foregroundState !== 'ready') {
@@ -589,6 +612,42 @@ export function isNextTurnHostInput(message: PendingMessage): boolean {
 /** The launch of a new Session owns this row; Message writers never act on it (one writer per input). */
 export function isLaunchOwnedPendingMessage(message: PendingMessage): boolean {
     return message.source !== 'server_pending' && message.pendingLaunch !== undefined;
+}
+
+export type RetryableNewSessionFirstTurn = PendingMessage & {
+    localId: string;
+    pendingLaunch: Extract<NonNullable<PendingMessage['pendingLaunch']>, { state: 'failed' | 'unresolved' }>;
+};
+
+export function isRetryableNewSessionFirstTurn(message: PendingMessage): message is RetryableNewSessionFirstTurn {
+    return isLaunchOwnedPendingMessage(message) && message.sendState === 'failed' && typeof message.localId === 'string'
+        && (message.pendingLaunch?.state === 'unresolved' || message.pendingLaunch?.state === 'failed');
+}
+
+/** An unsent message belongs to the Account that wrote it; nobody else sees, resends or removes it. */
+export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: ServerAccountScope | null): boolean {
+    const isViewer = (author: Readonly<{ serverId: string; accountId: string }>) => viewer !== null
+        && author.accountId === viewer.accountId && areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId);
+    if (isRetryableNewSessionFirstTurn(message)) return !message.accountActor || !isViewer(message.accountActor);
+    return viewer !== null && message.source === 'local_outbound'
+        && message.pendingOutboxScope !== undefined && !isViewer(message.pendingOutboxScope);
+}
+
+export function hasOrdinaryRowForFirstTurn(messages: readonly PendingMessage[], localId: string, viewer: ServerAccountScope | null): boolean {
+    return messages.some((message) => message.localId === localId && !isLaunchOwnedPendingMessage(message)
+        && !isAnotherAccountsUnsentMessage(message, viewer));
+}
+
+export function isReadablePendingMessage(message: PendingMessage, messages: readonly PendingMessage[], viewer: ServerAccountScope | null): boolean {
+    return !isAnotherAccountsUnsentMessage(message, viewer)
+        // Sending it again gives the message its ordinary row, which then speaks for it.
+        && !(isRetryableNewSessionFirstTurn(message) && hasOrdinaryRowForFirstTurn(messages, message.localId, viewer));
+}
+
+/** The composer still holds exactly the first message a notice offers to send again. */
+export function findUneditedFirstTurn(messages: readonly PendingMessage[], viewer: ServerAccountScope, composerText: string): RetryableNewSessionFirstTurn | null {
+    return messages.find((message): message is RetryableNewSessionFirstTurn => isRetryableNewSessionFirstTurn(message)
+        && message.text.trim() === composerText.trim() && isReadablePendingMessage(message, messages, viewer)) ?? null;
 }
 
 export function isAcceptedLocalPendingProjection(message: PendingMessage): boolean {

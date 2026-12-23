@@ -20,17 +20,19 @@ import { t } from '@/text';
  */
 export type WorkflowRunDisplayName =
     | Readonly<{ kind: 'name'; value: string }>
-    | Readonly<{ kind: 'unavailable'; reason: WorkflowOperationErrorCodeV1 }>
+    | Readonly<{ kind: 'unavailable'; reason: WorkflowOperationErrorCodeV1; sourceWorkflowTitle?: string }>
     | Readonly<{ kind: 'unknown' }>;
 
 export function resolveWorkflowRunDisplayName(
     metadata: WorkflowRunPrivateMetadataV1 | null | undefined,
     acceptedContext?: Parameters<typeof readWorkflowRunDisplayMetadataV1>[0],
-    /** The opened source Workflow's title, for a Run whose own content is not admitted yet (a queued Run). */
+    /** The opened source Workflow's title, for a Run whose own content is not admitted yet (a queued Run), and the
+     * name a failed list row leads with when the Run's own history is unreadable. */
     sourceWorkflowTitle?: string | null,
 ): WorkflowRunDisplayName {
     if (metadata?.kind === 'available') return { kind: 'name', value: metadata.value.title };
-    if (metadata?.kind === 'unavailable') return { kind: 'unavailable', reason: metadata.reason };
+    if (metadata?.kind === 'unavailable') return sourceWorkflowTitle
+        ? { kind: 'unavailable', reason: metadata.reason, sourceWorkflowTitle } : { kind: 'unavailable', reason: metadata.reason };
     const displayMetadata = acceptedContext ? readWorkflowRunDisplayMetadataV1(acceptedContext) : null;
     if (displayMetadata) return { kind: 'name', value: displayMetadata.title };
     return sourceWorkflowTitle ? { kind: 'name', value: sourceWorkflowTitle } : { kind: 'unknown' };
@@ -38,7 +40,7 @@ export function resolveWorkflowRunDisplayName(
 
 /** Failed list rows lead with the Run name while exact detail can still show its typed read problem. */
 export function formatWorkflowRunDisplayName(name: WorkflowRunDisplayName, listState?: WorkflowRunStateV1): string {
-    if (listState === 'failed' && name.kind === 'unavailable') return t('workflows.run.untitled');
+    if (listState === 'failed' && name.kind === 'unavailable') return name.sourceWorkflowTitle ?? t('workflows.run.untitled');
     switch (name.kind) {
         case 'name': return name.value;
         case 'unavailable': return name.reason === 'content_unavailable'

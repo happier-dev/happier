@@ -40,29 +40,21 @@ async function readTeamsChangedAudienceInTx(
     const teamIds = [...new Set(input.teamIds)].sort();
     if (teamIds.length === 0) return [];
     const excluded = new Set(input.excludeAccountIds ?? []);
-    const [memberships, brokerResources, administrators] = await Promise.all([
-        (async () => {
-            const rows: { accountId: string }[] = [];
-            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-                rows.push(...await tx.teamMembership.findMany({
-                    where: { teamId: { in: [...ids] } },
-                    select: { accountId: true },
-                }));
-            }
-            return rows;
-        })(),
-        (async () => {
-            const rows: { custodianAccountId: string }[] = [];
-            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-                rows.push(...await tx.teamCredentialResource.findMany({
-                    where: { teamId: { in: [...ids] }, OR: [{ brokerMachineId: { not: null } }, { brokerPoolId: { not: null } }] },
-                    select: { custodianAccountId: true },
-                }));
-            }
-            return rows;
-        })(),
-        readTeamProjectionAdministratorAccountIdsInTx(tx),
-    ]);
+    const memberships: { accountId: string }[] = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        memberships.push(...await tx.teamMembership.findMany({
+            where: { teamId: { in: [...ids] } },
+            select: { accountId: true },
+        }));
+    }
+    const brokerResources: { custodianAccountId: string }[] = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        brokerResources.push(...await tx.teamCredentialResource.findMany({
+            where: { teamId: { in: [...ids] }, OR: [{ brokerMachineId: { not: null } }, { brokerPoolId: { not: null } }] },
+            select: { custodianAccountId: true },
+        }));
+    }
+    const administrators = await readTeamProjectionAdministratorAccountIdsInTx(tx);
     const audience = new Set<string>(memberships.map(({ accountId }) => accountId));
     for (const resource of brokerResources) audience.add(resource.custodianAccountId);
     for (const accountId of administrators) audience.add(accountId);
@@ -90,10 +82,8 @@ export async function readTeamChangePublicationAudienceInTx(
     }>,
 ): Promise<readonly string[]> {
     if (input.discussions === 'unchanged') return readTeamsChangedAudienceInTx(tx, input);
-    const [teamAccountIds, discussionAccountIds] = await Promise.all([
-        readTeamsChangedAudienceInTx(tx, input),
-        readDiscussionGrantAudienceForTeamsInTx(tx, input),
-    ]);
+    const teamAccountIds = await readTeamsChangedAudienceInTx(tx, input);
+    const discussionAccountIds = await readDiscussionGrantAudienceForTeamsInTx(tx, input);
     return [...new Set([...teamAccountIds, ...discussionAccountIds])].sort();
 }
 
@@ -417,18 +407,16 @@ export async function readGitHubAppRegistrationTeamIdsInTx(tx: Tx, registrationI
     const teamIds = new Set<string>();
     for (const idChunk of portableQueryChunks({ values: installationIds, bindingsPerValue: 1 })) {
         const ids = [...idChunk];
-        const [identityConnections, directorySources] = await Promise.all([
-            tx.teamIdentityConnection.findMany({
-                where: {
-                    providerInstance: { githubAppInstallationId: { in: ids } },
-                },
-                select: { teamId: true },
-            }),
-            tx.teamDirectorySource.findMany({
-                where: { githubAppInstallationId: { in: ids } },
-                select: { teamId: true },
-            }),
-        ]);
+        const identityConnections = await tx.teamIdentityConnection.findMany({
+            where: {
+                providerInstance: { githubAppInstallationId: { in: ids } },
+            },
+            select: { teamId: true },
+        });
+        const directorySources = await tx.teamDirectorySource.findMany({
+            where: { githubAppInstallationId: { in: ids } },
+            select: { teamId: true },
+        });
         for (const { teamId } of identityConnections) {
             if (teamId !== null) teamIds.add(teamId);
         }

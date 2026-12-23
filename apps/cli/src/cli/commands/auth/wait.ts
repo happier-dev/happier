@@ -9,6 +9,7 @@ import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { decodeBase64 } from '@/api/encryption';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { configuration } from '@/configuration';
@@ -16,7 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import {
   persistTerminalEnrollmentCredential,
-  registerAndPersistManagedTerminalEnrollmentCredential,
+  registerAndPersistTerminalEnrollmentCredential,
   registerTerminalEnrollmentMachine,
 } from '@/auth/persistTerminalEnrollmentCredential';
 import {
@@ -26,7 +27,7 @@ import {
   readProtectedLocalStateFile,
   removeProtectedLocalStateFile,
 } from '@/utils/fs/protectedLocalState';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveRetainedCliHomeEnrollmentTarget } from '@/server/homeTarget';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   claimTerminalAuthRequest,
@@ -35,6 +36,8 @@ import {
 } from '@/auth/terminalAuthEnrollmentClient';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { useServerProfile } from '@/server/serverProfiles';
+import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
+import { readMachineSignInRefusal } from '@/api/machine/machineRegistrationErrors';
 import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
 
 type PendingAuthState = Readonly<{
@@ -217,6 +220,8 @@ async function completeClaimedCredentialHandoff(params: Readonly<{
   try {
     return await registerTerminalEnrollmentMachine(params.credentials, params.runtimeOrigin, undefined, params.homeRetry);
   } catch (cause) {
+    // The Home's own refusal names the next step; this summary would replace it with one that fails the same way.
+    if (readMachineSignInRefusal(cause)) throw cause;
     throw new Error(
       'Authentication credentials were saved, but machine registration is incomplete. '
       + 'Run `happier auth login` to retry machine setup.',
@@ -272,17 +277,13 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     expiresAtMs: state.pairingExpiresAtMs,
   };
   const selectedTarget = state.homeConnectionDescriptor
-    ? await resolveCliHomeTarget({
-        kind: 'descriptor',
-        descriptor: state.homeConnectionDescriptor,
-        authority: 'trusted_enrollment',
-      })
+    ? await resolveRetainedCliHomeEnrollmentTarget(state.homeConnectionDescriptor)
     : await resolveCurrentCliHomeTarget();
   const target = selectedTarget.descriptor
     ? selectedTarget
     : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl });
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target.descriptor ?? target, target.preferredTransport, signal,
+    target, target.preferredTransport, signal,
   );
   if (!acquired.ok) throw Object.assign(new AuthWaitError('AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier'),
     { cause: acquired.error, carrierFailure: acquired.carrierFailure });
@@ -292,7 +293,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
 
   try {
     if (target.descriptor) {
-      const initialSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
+      const initialSnapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
       verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot: initialSnapshot, phase: 'first_contact' });
     }
     while (true) {
@@ -331,6 +332,9 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
           + 'Credentials were not changed; create a new request for the intended Home.',
         );
       }
+      const httpHomeIdentityId = target.descriptor ? undefined : claimedServerIdentityId;
+      // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
+      if (httpHomeIdentityId) acceptSignInHome(acquired.runtime.runtimeOrigin);
       const token = String(claimData.token ?? '');
       const responseB64 = String(claimData.response ?? '');
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {
@@ -371,20 +375,23 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
       signal?.throwIfAborted();
       let machineId: string;
       let encryptionType: 'dataKey' | 'tokenOnly';
-      if (state.managedEnrollment) {
+      const approvedRePair = state.managedEnrollment ? null : await resolveApprovedMachineSignInRePair(token);
+      if (state.managedEnrollment || approvedRePair) {
         // The normal server registration atomically validates the retained
         // admission and links this machine. Never persist its Account bearer
-        // when the managed row was canceled, replaced or otherwise retired.
+        // when the managed row was canceled, replaced or otherwise retired, or
+        // when the Home keeps this computer's Machine on its working sign-in.
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
-        ({ machineId, encryptionType } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
-          runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment: state.managedEnrollment,
+        ({ machineId, encryptionType } = await registerAndPersistTerminalEnrollmentCredential({ token, opened,
+          runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, managedEnrollment: state.managedEnrollment,
+          approvedRePairInstallation: approvedRePair?.installation,
           pairingMachineId: state.pairingMachineId,
           machineDisplayName: state.machineDisplayName, initialMachineMetadata: state.initialMachineMetadata, deploymentAppBinding: state.deploymentAppBinding,
           homeRetry,
           assertCurrent: () => signal?.throwIfAborted() }));
       } else {
         const persisted = await persistTerminalEnrollmentCredential({
-          token, opened, runtimeOrigin: acquired.runtime.runtimeOrigin, signal,
+          token, opened, runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, signal,
         });
         encryptionType = persisted.encryptionType;
         machineId = await completeClaimedCredentialHandoff({

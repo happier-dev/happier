@@ -30,7 +30,7 @@ it('restores an empty Sentence snapshot after an invalid operand without leaving
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-value')).toBeNull();
 });
 
-it('renders the 4-way attentionKind selector for needsYou triggers and updates /attentionKind filter clauses', async () => {
+it('combines selected Attention choices in one clause and lets each be removed', async () => {
     let current: SessionLifecycleWhen = { kind: 'needsYou' };
     function Habit() {
         const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
@@ -52,11 +52,17 @@ it('renders the 4-way attentionKind selector for needsYou triggers and updates /
     await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
     expect(current.filter).toEqual({
         v: 1,
-        all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }],
+        all: [{ field: '/attentionKind', op: 'in', values: ['blocked', 'decision'] }],
     });
 
-    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-blocked');
+    expect(current.filter).toEqual({
+        v: 1,
+        all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }],
+    });
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
     expect(current.filter).toBeUndefined();
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
 });
 
 it('renders numeric threshold quick-select chips for contextNearLimit and costThresholdReached triggers', async () => {
@@ -102,12 +108,42 @@ it('retains a restored multi-kind operand and clears only attention when Any is 
     expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
     expect(screen.findHostByTestId('session-lifecycle-attention-kind-blocked')?.props['aria-pressed']).toBe(true);
     expect(screen.findHostByTestId('session-lifecycle-attention-kind-approval')?.props['aria-pressed']).toBe(false);
-    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('["decision","blocked"]');
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')).toBeNull();
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.value).toBe('80');
     expect(onChange).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
     expect(onChange.mock.lastCall?.[0]).toEqual({ kind: 'needsYou', filter: { v: 1, all: [
         { field: '/contextUsagePercent', op: 'gte', value: 80 },
     ] } });
+});
+
+it('preserves the chip-owned clause when a different filter is changed, and reserves Attention kind for the chips', async () => {
+    const attention = { field: '/attentionKind', op: 'eq', value: 'decision' } as const;
+    let current: SessionLifecycleWhen = { kind: 'needsYou', filter: { v: 1, all: [
+        attention, { field: '/contextUsagePercent', op: 'gte', value: 80 },
+    ] } };
+    function Habit() {
+        const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
+        current = when;
+        return <SessionLifecycleFilterFields when={when} onChange={setWhen} />;
+    }
+    const screen = await renderScreen(<Habit />);
+    await screen.pressByTestIdAsync('automation-event-filter-clause-persisted-1-field-picker');
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-1-field-option-/attentionKind')).toBeNull();
+    await act(async () => screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.onChangeText('90'));
+    expect(current.filter).toEqual({ v: 1, all: [attention, { field: '/contextUsagePercent', op: 'gte', value: 90 }] });
+    await act(async () => screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.onChangeText(''));
+    expect(current).toMatchObject({ filterInvalid: true });
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')).toBeNull();
+    await screen.pressByTestIdAsync('automation-event-filter-clause-persisted-1-remove');
+    expect(current.filter).toEqual({ v: 1, all: [attention] });
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+    expect(screen.findByTestId('automation-event-filter-clause-draft-0-field-option-/attentionKind')).toBeNull();
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/contextUsagePercent');
+    await act(async () => screen.findByTestId('automation-event-filter-clause-draft-0-value')?.props.onChangeText('90'));
+    expect(current.filter).toEqual({ v: 1, all: [attention, { field: '/contextUsagePercent', op: 'eq', value: 90 }] });
 });
 
 it('does not present a custom attention constraint as Any or a single-kind shortcut', async () => {

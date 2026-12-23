@@ -1,0 +1,55 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionExplicitStopV1FromMetadata, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+
+import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
+
+import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
+import { prepareAdmittedHomeCloudRuntime, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
+import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
+
+/** Reopen after Session admission using the committed Session's runtime and credential selection. */
+export async function reopenAdmittedHomeCloudSession(params: Readonly<{
+    placement: HomeSessionRuntimePlacement;
+    requester: HomeCloudRequester;
+    context: ActionExecutorContext;
+    manager: Readonly<{ sessionId: string }> | null;
+    signal: AbortSignal;
+    openPublisher: OpenHomeCloudPublisher;
+    reportCleanupFailure(error: unknown): void;
+}>) {
+    const { placement, requester, signal, reportCleanupFailure } = params;
+    const { sessionId, accountId: ownerAccountId, homeId } = placement;
+    signal.throwIfAborted();
+    const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
+    const runtimeMetadata = metadata.ownerEnvelope.v.runtime ?? {};
+    const control = resolveSessionResumeControlIntent({
+        rawSession: { id: sessionId, manager: params.manager },
+        metadata: runtimeMetadata,
+        actionContext: projectHomeCloudActionContext(requester, params.context),
+        admittedSessionCaller: requester.sessionActionOrigin?.caller,
+    });
+    if (control === 'authority_unavailable') {
+        return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${SESSION_OPEN_ACTION_ID_V1}`,
+            details: { cause: 'action_scope_restricted' } } as const;
+    }
+    if (control === 'held_by_person' || control === 'session_archived') {
+        return { ok: false, errorCode: control, error: control } as const;
+    }
+    const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v);
+    if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
+    const prepared = await prepareAdmittedHomeCloudRuntime({
+        ...selection, ownerAccountId, signal, reportCleanupFailure,
+    });
+    // The publisher owns the prepared Agent when Open starts, including on failure.
+    const stop = readSessionExplicitStopV1FromMetadata(runtimeMetadata);
+    await params.openPublisher({
+        placement, expectedPublisherGeneration: metadata.publisherGeneration, prepared,
+        metadata, requester, openSignal: signal,
+        ...(stop && 'requestId' in stop ? { resumedStopRequestId: stop.requestId } : {}),
+    });
+    return { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
+        address: { sessionId, serverId: homeId } } } as const;
+}

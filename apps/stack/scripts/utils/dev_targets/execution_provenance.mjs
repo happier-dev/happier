@@ -48,13 +48,13 @@ const SCAN_CHUNK_BYTES = 1024 * 1024;
 /** The first row's timestamp; 0 when it has none. Shared with hstack-exec's due check. */
 async function readFirstTimestamp(handle) {
   let line = '';
-  for (let position = 0; ; position += SCAN_CHUNK_BYTES) {
-    const chunk = Buffer.alloc(SCAN_CHUNK_BYTES);
-    const { bytesRead } = await handle.read(chunk, 0, SCAN_CHUNK_BYTES, position);
+  const chunk = Buffer.alloc(4096);
+  for (let position = 0; ; position += chunk.length) {
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
     const text = chunk.subarray(0, bytesRead).toString('utf8');
     const newline = text.indexOf('\n');
     line += newline === -1 ? text : text.slice(0, newline);
-    if (newline !== -1 || bytesRead < SCAN_CHUNK_BYTES) break;
+    if (newline !== -1 || bytesRead < chunk.length) break;
   }
   // The last occurrence, like the shell check's greedy sed match.
   const at = line.lastIndexOf('"timestamp":');
@@ -244,6 +244,14 @@ function finiteNumber(value, fallback = null) {
 }
 
 function normalizeRecord(record) {
+  if (record.route === 'routed-focused') {
+    const { phase, executionId, timestamp, className, arrivedAt, elapsedMs, target, waitMs,
+      verdict, result, stage, durationMs, workerElapsedMs, capacityReason } = record;
+    return { schemaVersion: EXECUTION_PROVENANCE_SCHEMA_VERSION, route: record.route, phase, executionId,
+      timestamp, className, arrivedAt, elapsedMs, target, waitMs, workerElapsedMs, verdict,
+      capacityReason: /^[a-z0-9_-]+$/iu.test(capacityReason ?? '') ? capacityReason : undefined,
+      result: result === undefined || /^[a-z0-9_-]+$/iu.test(result) ? result : 'failed', stage, durationMs };
+  }
   const normalized = {
     schemaVersion: EXECUTION_PROVENANCE_SCHEMA_VERSION,
     phase: record.phase === 'completed' ? 'completed' : 'admitted',
@@ -286,7 +294,7 @@ function normalizeRecord(record) {
 }
 
 export async function appendExecutionProvenance(stackBaseDir, record) {
-  const directory = join(stackBaseDir, 'dev-target-command-load-native');
+  const directory = nativeDirectory(stackBaseDir);
   const path = join(directory, EXECUTION_PROVENANCE_FILENAME);
   await mkdir(directory, { recursive: true });
   const normalized = normalizeRecord(record);

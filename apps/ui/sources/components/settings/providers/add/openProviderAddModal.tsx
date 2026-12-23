@@ -20,6 +20,7 @@ import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/p
 import { useRetireProviderStateOnAccountChange } from '@/providers/hooks/accountLifetimeRetirement';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ProviderAddDetailSections } from './ProviderAddDetailSections';
 import { ProviderErrorItems } from '../ProviderErrorItems';
@@ -36,19 +37,41 @@ type ProviderAddParams = Readonly<{
     onAdd: (href: string) => void;
     initialTarget?: MachineAdministrationTargetV1;
 }>;
+type RegisterDismissGuard = NonNullable<React.ComponentProps<typeof ProviderConnectionAuthoringScreen>['registerDismissGuard']>;
+type ProviderAddModalProps = Readonly<{
+    params: ProviderAddParams;
+    registerDismissGuard: RegisterDismissGuard;
+    requestModeChange: (select: () => void) => void;
+    retire: () => void;
+}>;
 const TEST_ID = 'providers.add';
 
 /** Every Provider Add entry uses the capability picker; setup remains the existing authoring owner. */
 export function openProviderAddModal(params: ProviderAddParams): Readonly<{ close: () => void }> {
-    return openCapabilityAddModalHost(ProviderAddModal, { params }, {
+    let dismissGuard: Parameters<RegisterDismissGuard>[0] = null;
+    const modal = openCapabilityAddModalHost(ProviderAddModal, {
+        params,
+        registerDismissGuard: (guard: Parameters<RegisterDismissGuard>[0]) => { dismissGuard = guard; },
+        requestModeChange: (select: () => void) => {
+            if (!dismissGuard) {
+                select();
+                return;
+            }
+            const result = dismissGuard(select);
+            if (result !== true) fireAndForget(result, { tag: 'ProviderAddModal.modeChange' });
+        },
+        retire: () => modal.close(),
+    }, {
         title: t('settingsProvidersCollection.pickerTitle'), testID: TEST_ID,
+        onDismissRequest: () => dismissGuard?.(),
     });
+    return modal;
 }
 
-function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedProps & Readonly<{ params: ProviderAddParams }>) {
+function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeChange, retire, ...injected }: CustomModalInjectedProps & ProviderAddModalProps) {
     const { theme } = useUnistyles();
     const { enabled } = useProviderFeatureAvailability();
-    const accountLifetime = useRetireProviderStateOnAccountChange(onClose);
+    const accountLifetime = useRetireProviderStateOnAccountChange(retire);
     const target = useProviderSettingsTarget({ initialTarget: params.initialTarget });
     const initialTarget = target.selection.initialTarget;
     const localDiscoveryEnabled = useFeatureEnabled('providers.localDiscovery');
@@ -95,7 +118,9 @@ function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedP
             { key: 'custom', label: t('settingsProvidersCollection.customEndpoint'), icon: 'plus', kind: 'input',
                 renderBody: () => <ProviderConnectionAuthoringScreen initialTarget={initialTarget}
                     onCreated={connectionId => navigate(providerConnectionDetailRoute(connectionId, { machine: initialTarget }))}
-                    onDiscard={onClose} /> },
+                    onDiscard={onClose}
+                    registerDismissGuard={registerDismissGuard}
+                /> },
         ],
         catalog: { query: search, onQueryChange: setSearch, searchPlaceholder: t('settingsProviders.searchPlaceholder'),
             items: rows, itemKey: row => row.key, loading: query.loading && available.length === 0,
@@ -148,7 +173,7 @@ function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedP
             },
         }),
     };
-    return <CapabilityAddModalBody {...injected} onClose={onClose} config={config} />;
+    return <CapabilityAddModalBody {...injected} onClose={onClose} config={config} onRequestModeChange={requestModeChange} />;
 }
 
 /** The header's one sentence: what connecting gives you (the row's kind line moves to the header facts). */

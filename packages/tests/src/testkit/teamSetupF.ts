@@ -101,12 +101,13 @@ export async function startTeamSetupFFixture(params: Readonly<{
       enrollDaemon, assertKnownGoodMachineControl, assertSessionAgentOutput,
       prepareSessionControl(account: Awaited<ReturnType<typeof createAccount>>,
         options: Parameters<typeof enrollDaemon>[1]) {
-        let prepared: ReturnType<typeof enrollDaemon> | undefined;
-        return () => prepared ??= (async () => {
+        const prepare = async () => {
           const machine = await enrollDaemon(account, options);
-          await core.assertKnownGoodSessionControl(account, machine);
-          return machine;
-        })();
+          const sessionControl = await core.assertKnownGoodSessionControl(account, machine);
+          return { ...machine, sessionControl };
+        };
+        let prepared: ReturnType<typeof prepare> | undefined;
+        return () => prepared ??= prepare();
       },
       /** The real vendor process reaches its native MCP host; the test supplies no caller authority. */
       async executeSessionMcpAction(account: Awaited<ReturnType<typeof createAccount>>,

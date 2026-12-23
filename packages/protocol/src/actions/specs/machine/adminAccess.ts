@@ -43,7 +43,7 @@ function createMachineAdminAccessActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'setup', 'admin-access', 'set'], visibility: 'canonical' }] },
     inputSchema: MachineAdminAccessSetInputV1Schema, outputSchema: MachineAdminAccessMutationResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineAdminAccessSetInputV1Schema, input => input.serverId),
-    inputHints: { fields: [...fields,
+    inputHints: { description: 'Apply the reviewed administrator access preference and check that it took effect.', fields: [...fields,
       { path: 'expectedMetadataVersion', title: 'Metadata version', widget: 'number', required: true },
       { path: 'expectedAdminAccess', title: 'Reviewed administrator policy', widget: 'json', required: true },
       { path: 'adminAccess', title: 'Administrator policy', widget: 'json', required: true },
@@ -59,7 +59,7 @@ function createMachineAdminAccessActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'setup', 'admin-access', 'inspect'], visibility: 'canonical' }] },
     inputSchema: MachineAdminAccessInspectInputV1Schema, outputSchema: MachineAdminAccessInspectResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineAdminAccessInspectInputV1Schema, input => input.serverId),
-    inputHints: { fields },
+    inputHints: { description: 'Read the saved administrator access preference, observed host administrator power and any passwordless sudo issue or console recovery, without elevation.', fields },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

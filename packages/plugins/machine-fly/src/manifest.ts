@@ -14,7 +14,7 @@ import { createFlyNativeClient, isLaunchAvailable, type FlyCleanup } from './mac
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1 } from './machine/schemas.js';
-import { ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
+import { flyAccountAuthentication, ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
 import { FLY_CONFIGURATION_LABELS } from './ui/translations.js';
 
 export const PLUGIN_ID = 'happier.machine.fly';
@@ -114,8 +114,8 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Fly', ui: { category: 'cloud-machines' }, authentication: { defaultModeId: 'token', modes: [{
-      id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
+    declaration: { title: 'Fly', ui: { category: 'cloud-machines' }, authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
+      id: 'token', kind: 'manual', title: 'API token', browserReachability: 'unreachable', outcomeReconciliation: 'none',
       setup: { url: 'https://docs.fly.io/security/tokens', createKeyTitle: 'Read Fly.io token instructions',
         checklist: ['Sign in to Fly.io with fly auth login.', 'Run fly tokens create org --org YOUR_ORGANIZATION to create a token for the organization that will own your Machines.', 'Paste the token here and enter the same organization slug below.'],
         shapeHint: 'Use an organization token that can manage apps and Machines.' },
@@ -126,7 +126,7 @@ export const PLUGIN = definePlugin({
       configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
         { id: 'organizationSlug', title: 'Organization', schema: { type: 'string', minLength: 1 }, required: true, secret: false },
       ] },
-    }] } }, runtime: connectedAccountRuntime,
+    }] } }, runtime: connectedAccountRuntime, accountRuntime: flyAccountAuthentication,
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   ui: { translations: [
@@ -144,7 +144,7 @@ export const PLUGIN = definePlugin({
     { locale: "ja", resourceId: "i18n-ja" },
   ] },
   actions: {
-    'prepare-build': { ...defaults, title: 'Build Fly prepared image', dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-build', fallback: 'Build Fly prepared image' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Build this Fly image?', body: 'Fly charges apply while the clean builder runs. See https://fly.io/docs/about/pricing/ for current prices.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) {
@@ -154,13 +154,13 @@ export const PLUGIN = definePlugin({
         if (material.kind !== 'environment' || !material.env.FLY_REGISTRY_TOKEN) throw new PluginError({ code: 'credential_unavailable' });
         return client.build(input, material.env.FLY_REGISTRY_TOKEN);
       } },
-    'prepare-inspect': { ...defaults, title: 'Inspect Fly prepared image', dangerLevel: 'safe',
+    'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-inspect', fallback: 'Inspect Fly prepared image' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) {
         return createFlyPreparationClient(nativeFetch(context), await organization(context), context.signal)
           .inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input);
       } },
-    'prepare-destroy': { ...defaults, title: 'Delete Fly prepared image', dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-destroy', fallback: 'Delete Fly prepared image' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this Fly prepared image?', body: 'This removes the owned builder and the prepared image registry app.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) {
@@ -169,13 +169,13 @@ export const PLUGIN = definePlugin({
           ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
         });
       } },
-    check: { ...defaults, title: 'Check Fly API access', dangerLevel: 'safe',
+    check: { ...defaults, title: { key: 'plugins.machine.fly.actions.check', fallback: 'Check Fly API access' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) {
         return machineCheckPresentation(await runtime(context).check({ organizationSlug: await organization(context) }));
       },
     },
-    options: { ...defaults, title: 'Discover Fly options', dangerLevel: 'safe',
+    options: { ...defaults, title: { key: 'plugins.machine.fly.actions.options', fallback: 'Discover Fly options' }, dangerLevel: 'safe',
       inputSchema: FlyLaunchQueryV1Schema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: optionsInputHints,
       async run(input, context) {
@@ -213,7 +213,7 @@ export const PLUGIN = definePlugin({
         } };
       },
     },
-    acquire: { ...defaults, title: 'Acquire Fly Machine', dangerLevel: 'destructive',
+    acquire: { ...defaults, title: { key: 'plugins.machine.fly.actions.acquire', fallback: 'Acquire Fly Machine' }, dangerLevel: 'destructive',
       confirmation: { title: 'Create this Fly Machine?', body: 'This creates the reviewed paid Machine and any selected owned app or volume.' },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: reconciliation.result,
       async run(input, context) {
@@ -230,7 +230,7 @@ export const PLUGIN = definePlugin({
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
       },
     },
-    reconcile: { ...defaults, title: 'Recover exact Fly acquisition', dangerLevel: 'safe',
+    reconcile: { ...defaults, title: { key: 'plugins.machine.fly.actions.reconcile', fallback: 'Recover exact Fly acquisition' }, dangerLevel: 'safe',
       inputSchema: reconciliation.input, resultSchema: reconciliation.result,
       async run(input, context) {
         let native: { operation: FlyAcquireOperationV1; launch: FlyLaunchV1 };
@@ -259,7 +259,7 @@ export const PLUGIN = definePlugin({
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
       },
     },
-    bootstrap: { ...defaults, title: 'Resolve private Fly bootstrap', dangerLevel: 'writesLocal',
+    bootstrap: { ...defaults, title: { key: 'plugins.machine.fly.actions.bootstrap', fallback: 'Resolve private Fly bootstrap' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Prepare this Fly Machine for Happier?', body: 'Allow Happier to use the private native transport for the exact managed Machine.' },
       inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) {
@@ -272,7 +272,7 @@ export const PLUGIN = definePlugin({
           guestHome: { homeDir: FLY_GUEST_BOOT.homeDir, happyHomeDir: FLY_GUEST_BOOT.happyHomeDir, daemonStartup: 'native-process' } };
       },
     },
-    inspect: { ...defaults, title: 'Inspect exact Fly Machine', dangerLevel: 'safe',
+    inspect: { ...defaults, title: { key: 'plugins.machine.fly.actions.inspect', fallback: 'Inspect exact Fly Machine' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) {
         const observed = await runtime(context).inspect(input.resource);
@@ -286,7 +286,7 @@ export const PLUGIN = definePlugin({
             ...(observed.autonomousPower ? { reason: 'native_autonomous_power' } : {}) } : {}) });
       },
     },
-    power: { ...defaults, title: 'Change Fly Machine power', dangerLevel: 'destructive',
+    power: { ...defaults, title: { key: 'plugins.machine.fly.actions.power', fallback: 'Change Fly Machine power' }, dangerLevel: 'destructive',
       confirmation: { title: 'Change this Fly Machine’s power?', body: 'Stopping resets the root filesystem while keeping its volume. Resume may cold-start and lose running memory.' },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
@@ -297,7 +297,7 @@ export const PLUGIN = definePlugin({
           : controlFailure(observed.kind === 'present' || observed.kind === 'absent' ? {} : observed, 'native_power_pending');
       },
     },
-    destroy: { ...defaults, title: 'Delete exact Fly Machine and owned attachments', dangerLevel: 'destructive',
+    destroy: { ...defaults, title: { key: 'plugins.machine.fly.actions.destroy', fallback: 'Delete exact Fly Machine and owned attachments' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this Fly Machine?', body: 'This permanently deletes the exact Machine and its owned volume and app. Pre-existing attached resources are retained.' },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {
@@ -315,7 +315,7 @@ export const PLUGIN = definePlugin({
         }
         return result.complete ? { kind: 'confirmed' } : controlFailure(result, 'native_cleanup_incomplete'); },
     },
-    'observe-cleanup': { ...defaults, title: 'Observe exact pending Fly cleanup', dangerLevel: 'safe',
+    'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.fly.actions.observe-cleanup', fallback: 'Observe exact pending Fly cleanup' }, dangerLevel: 'safe',
       inputSchema: reconciliation.cleanupInput, resultSchema: reconciliation.cleanupResult,
       async run(input, context) {
         const result = 'machineId' in input.nativeOperation
@@ -326,7 +326,7 @@ export const PLUGIN = definePlugin({
           : { kind: 'unknown', code: result.reason ?? 'native_cleanup_unconfirmed' };
       },
     },
-    exec: { ...defaults, title: 'Execute private Fly bootstrap IO', dangerLevel: 'writesLocal',
+    exec: { ...defaults, title: { key: 'plugins.machine.fly.actions.exec', fallback: 'Execute private Fly bootstrap IO' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Run Happier setup in this Fly Machine?', body: 'This runs the admitted setup command inside the exact managed Machine.' },
       inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) {
@@ -354,7 +354,7 @@ export const PLUGIN = definePlugin({
           stdoutTruncated: false, stderrTruncated: false };
       },
     },
-    'put-file': { ...defaults, title: 'Write private Fly bootstrap file', dangerLevel: 'writesLocal',
+    'put-file': { ...defaults, title: { key: 'plugins.machine.fly.actions.put-file', fallback: 'Write private Fly bootstrap file' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Write this Fly Machine’s setup file?', body: 'This writes the private setup payload to its reviewed path inside the exact managed Machine.' },
       inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) {

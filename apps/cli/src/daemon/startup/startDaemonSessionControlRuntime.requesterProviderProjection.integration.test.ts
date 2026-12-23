@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import axios from 'axios';
 import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
-  splitProviderSettingsV1 } from '@happier-dev/protocol';
+  formatSharedSavedSecretRefV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -12,14 +13,17 @@ import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/pr
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2,
   sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+  sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '@/providers/probe/client';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
+import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
   DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
-  ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+  ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -28,18 +32,27 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { createRuntimeProviderModelManagementServices, createProviderAccountOperationScope } from '@/providers/modelManagement/runtimeServices';
 import { createRuntimeProviderConnectionServices } from '@/providers/connections/runtimeServices';
 import { resolveProviderSpawnAuthorization } from '@/providers/spawn/resolve';
-import { resolveProviderContributionRegistryView } from '@/providers/registry';
+import { resolveProviderConnectionForMachine, resolveProviderContributionRegistryView } from '@/providers/registry';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readSavedSecretCatalogAdmissionForOperation } from '@/settings/secrets/savedSecretCatalogRead';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { encodeRequesterCredentials } from '@/persistence';
-import { createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { decodeStoredCredentials, encodeRequesterCredentials } from '@/persistence';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { createResourceDataKey, openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { buildSessionApprovalConsentsHeaderV1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
@@ -59,12 +72,24 @@ it.each([
   ['providers.connections.describe', 'saved Machine connection owned by custodian'],
   ['providers.connections.describe', 'saved Machine connection absent on both Accounts'],
   ['providers.connections.describe', 'saved Machine connection with withheld Settings'],
+  ['providers.connections.describe', 'saved Machine connection with an admitted Provider row'],
+  ['providers.connections.describe', 'saved Machine connection with explicit UI Ask'],
+  ['providers.connections.describe', 'saved Machine connection with a mismatched Provider row'],
+  ['providers.connections.describe', 'saved Machine connection with a stale Provider row policy'],
   ['providers.connections.enabled.set', 'requester'],
   ['providers.connections.enabled.set', 'custodian only'],
   ['providers.models.list', 'requester'],
   ['providers.models.list', 'custodian only'],
   ['providers.probe', 'requester'],
   ['providers.probe', 'custodian only'],
+  ['providers.models.load', 'requester'],
+  ['providers.models.load', 'switched E2EE Agent Session Load and Cancel'],
+  ['providers.models.load', 'Agent Session Load Ask sealed to the requester Account'],
+  ['providers.models.load', 'Agent Session Load Ask from a requester without its own seal key'],
+  ['providers.models.load', 'Agent Session Load Ask from a rotated requester on a shared Machine'],
+  ['providers.models.load', 'Agent Session Load Ask when the Home proof names another key'],
+  ['providers.models.load', 'Agent Session Load Ask carrying an outsider Account sign-in'],
+  ['providers.models.cancel_load', 'agent Session requester'],
   ['providers.binding.status', 'requester'],
   ['providers.binding.status', 'agent Session requester'],
   ['providers.binding.status', 'withdrawn grant'],
@@ -75,30 +100,49 @@ it.each([
   const draft = catalogOwner === 'Machine draft' || catalogOwner === 'Machine draft with withheld Settings';
   const absentOnBothAccounts = catalogOwner === 'saved Machine connection absent on both Accounts';
   const unavailableToRequester = absentOnBothAccounts || catalogOwner === 'saved Machine connection owned by custodian';
-  const saved = unavailableToRequester || catalogOwner === 'saved Machine connection'
+  const mismatchedProviderRow = catalogOwner === 'saved Machine connection with a mismatched Provider row';
+  const staleProviderRowPolicy = catalogOwner === 'saved Machine connection with a stale Provider row policy';
+  const explicitDescribeAsk = catalogOwner === 'saved Machine connection with explicit UI Ask';
+  const scopedDescribe = catalogOwner === 'saved Machine connection with an admitted Provider row'
+    || explicitDescribeAsk || mismatchedProviderRow || staleProviderRowPolicy;
+  const saved = scopedDescribe || unavailableToRequester || catalogOwner === 'saved Machine connection'
     || catalogOwner === 'saved Machine connection with withheld Settings';
-  const withheld = catalogOwner === 'Machine draft with withheld Settings' || catalogOwner === 'saved Machine connection with withheld Settings';
+  // Without the Session's own Allow, the shared outward Load asks in the requester's Account.
+  const rotatedSharedRequester = catalogOwner === 'Agent Session Load Ask from a rotated requester on a shared Machine';
+  const loadAsk = rotatedSharedRequester || catalogOwner === 'Agent Session Load Ask sealed to the requester Account'
+    || catalogOwner === 'Agent Session Load Ask from a requester without its own seal key'
+    || catalogOwner === 'Agent Session Load Ask when the Home proof names another key'
+    || catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in';
+  const switchedModelLoad = loadAsk || catalogOwner === 'switched E2EE Agent Session Load and Cancel';
+  const withheld = switchedModelLoad || catalogOwner === 'Machine draft with withheld Settings'
+    || catalogOwner === 'saved Machine connection with withheld Settings';
   const exactRestart = actionId === 'session.runtime.refresh';
   const inventory = actionId === 'sessions.spawn.connected_services.list';
   const enable = actionId === 'providers.connections.enabled.set';
   const bindingStatus = actionId === 'providers.binding.status';
+  const modelLoad = actionId === 'providers.models.load' || actionId === 'providers.models.cancel_load';
   // Inventory consumes the executing daemon's active Agent declaration.
   const controller = inventory ? pluginReloadController : createPluginReloadController();
-  const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: true, includeBundledDeclarations: draft,
+  const fixture = await createManagedRunLaunchFixture({ controller, physicalGateway: !switchedModelLoad, includeBundledDeclarations: draft,
+    ...(switchedModelLoad ? { externalProvider: true, probeCatalog: true, modelLoad: { endpointTemplateId: 'responses', path: '/models/load',
+      request: 'json-model-id-v1', confirmation: 'refresh-catalog-load-state', preflightPolicy: 'advisory' } } : {}),
     ...(inventory ? { connectedAccounts: [{ purpose: 'inference', service: 'accounts', materializationKinds: ['httpHeaders'] as const }] } : {}) });
   const homeId = 'srv_requester_provider';
   const endpoint = 'https://requester-provider.test';
   const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
     capabilities: { serverIdentity: { serverIdentityId: homeId } } });
   // The requester, rather than the worker, supplies the Action approval policy.
-  const requesterSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
+  const requesterSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
+    actions: explicitDescribeAsk ? { [actionId]: { approvalRequiredSurfaces: ['ui'] } } : {},
     approvalWaivedSurfaces: { 'providers.models.refresh': ['ui'], 'providers.connections.enabled.set': ['ui'],
-      'providers.probe': ['ui'], 'providers.binding.status': ['agent'] } } });
-  const authentication = saved ? { kind: 'terminal', tokenEpoch: 0 } as const : { kind: 'account', tokenEpoch: 0 } as const;
+      'providers.probe': ['ui'], 'providers.binding.status': ['agent'],
+      'providers.models.load': ['ui', 'agent'], 'providers.models.cancel_load': ['agent'] } } });
+  const authentication = saved && !explicitDescribeAsk
+    ? { kind: 'terminal', tokenEpoch: 0 } as const : { kind: 'account', tokenEpoch: 0 } as const;
   const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester-a', tokenEpoch: authentication.tokenEpoch,
     provenance: { v: 1, kind: authentication.kind, authority: readExternalActionBindingAuthority({ authentication }) } })).toString('base64url')}.signature`;
   const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'worker-b' })).toString('base64url')}.signature`;
-  const encryptedRequester = withheld ? { token: requesterToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : null;
+  const encryptedRequester = withheld || scopedDescribe ? { token: requesterToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : null;
   const readEncrypted = encryptedRequester && createAccountEncryptionCurrentnessRequestFixture(encryptedRequester);
   let requesterSettingsReads = 0;
   let requesterSecretMaterialReads = 0;
@@ -108,11 +152,46 @@ it.each([
   let requesterCatalogReads = 0;
   let requesterSourceReads = 0;
   let providerDispatches = 0;
+  const providerTransportVisits: string[] = [];
+  const requesterFixturePaths = new Set<string>();
   let bindingSession: ReturnType<typeof createCurrentSessionProjectionRecordFixture> | undefined;
-  const sessionCaller = catalogOwner === 'agent Session requester'
+  const sessionCaller = switchedModelLoad || catalogOwner === 'agent Session requester'
     ? { sessionId: 'requester-source-session', machineId: 'requester-source-machine' }
     : undefined;
+  // The installation-sealed requester credential. An older requester carries no own seal key.
+  // Another person's sign-in and keys, sealed under requester-a's signed root.
+  const outsiderToken = `e30.${Buffer.from(JSON.stringify({ sub: 'outsider-c' })).toString('base64url')}.signature`;
+  const outsider = catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in'
+    ? { token: outsiderToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : null;
+  const sealedRequesterCredentials = encryptedRequester ? await (async () => {
+    const encoded = await encodeRequesterCredentials(outsider ?? encryptedRequester, { requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b' });
+    if (catalogOwner !== 'Agent Session Load Ask from a requester without its own seal key' || !encoded.encryption) return encoded;
+    const { accountXWingPublicKey: _withheld, ...encryption } = encoded.encryption;
+    return { ...encoded, encryption };
+  })() : null;
+  // requester-a's own Session stays readable with its own key even when an outsider sign-in is sealed.
+  const sourceSessionCredentials = outsider && encryptedRequester
+    ? await encodeRequesterCredentials(encryptedRequester) : sealedRequesterCredentials;
   const createOwnedSession = (id: string, metadata: Record<string, unknown>) => {
+    if (switchedModelLoad && encryptedRequester) {
+      // The signed source Session predates the Account write switch. Its metadata uses
+      // the predecessor key that the installation-sealed requester credential carries.
+      const credentials = decodeStoredCredentials(sourceSessionCredentials);
+      if (credentials?.encryption?.type !== 'dataKey') throw new Error('Expected predecessor Session custody');
+      const fields = buildSessionMetadataEnvelopeCreateFields({ credentials,
+        accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: credentials.encryption.machineKey,
+        encryptionVariant: 'dataKey', metadata, agentState: null,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      });
+      const session = createCurrentSessionProjectionRecordFixture({ id, encryptionMode: 'e2ee',
+        metadata: fields.sharedMetadata.ciphertext, metadataLayoutVersion: fields.metadataLayoutVersion,
+        ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, dataEncryptionKey: null, share: null,
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+      expect(tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: 'e2ee',
+        rawSession: V2SessionByIdResponseSchema.parse({ session }).session })).toMatchObject({ machineId: metadata.machineId });
+      return session;
+    }
     const owner = createSessionOwnerMetadataV1({ metadata });
     if (!owner.ok) throw new Error('Expected valid owner metadata');
     return createCurrentSessionProjectionRecordFixture({ id, encryptionMode: 'plain',
@@ -123,6 +202,25 @@ it.each([
   };
   const callerSession = sessionCaller && createOwnedSession(sessionCaller.sessionId,
     createTestMetadata({ machineId: sessionCaller.machineId }));
+  const callerConsent = await (async () => {
+    if (loadAsk || !switchedModelLoad || !encryptedRequester || !sessionCaller) return null;
+    // A Full requester receives its own Session's explicit Allow for the
+    // external effect. The shared Machine never reads the broad Account waiver.
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact',
+      credentials: encryptedRequester, mode: 'e2ee' });
+    if (resource.mode !== 'e2ee') throw new Error('Expected encrypted Session consent');
+    const encrypt = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
+    return { id: 'requester-session-consent', ownerAccountId: 'requester-a', access: 'owner',
+      encryptionMode: 'e2ee', publicAudience: 'none', kind: 'other', kindHint: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
+      dataEncryptionKey: resource.dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      header: encrypt(buildSessionApprovalConsentsHeaderV1(sessionCaller.sessionId)),
+      body: encrypt({ body: JSON.stringify({ v: 1, kind: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
+        sessionId: sessionCaller.sessionId,
+        rows: [{ actionId: 'providers.models.load', audience: 'agent', mode: 'allowed' },
+          { actionId: 'providers.models.cancel_load', audience: 'agent', mode: 'allowed' }],
+      }) }),
+    };
+  })();
   const snapshot = fixture.snapshot.providerConnectionsCatalog;
   if (snapshot?.status !== 'ready') throw new Error('Expected fixture catalog');
   // A requester without this connection still owns a valid empty catalog. Do
@@ -130,6 +228,37 @@ it.each([
   let requesterCatalog = unavailableToRequester || catalogOwner === 'custodian only'
     ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
     : { ...snapshot.catalog, machineGrants: enable || catalogOwner === 'withdrawn grant' ? [] : snapshot.catalog.machineGrants };
+  const scopedDisplayName = 'Selected requester connection';
+  if (scopedDescribe) {
+    const [selected] = requesterCatalog.connections;
+    if (!selected) throw new Error('Expected requester Provider connection');
+    requesterCatalog = ProviderConnectionsCatalogV1Schema.parse({ ...requesterCatalog, connections: [
+      { ...selected, displayName: scopedDisplayName, displayNameMode: 'custom' },
+      { ...selected, id: 'pc_requester_decoy', role: 'named', displayName: 'Unrelated requester connection', displayNameMode: 'custom' },
+    ] });
+  }
+  const resourceId = 'requester-model-load-key';
+  const secretValue = 'requester-only-model-load-credential';
+  const resourceRef = formatSharedSavedSecretRefV1(resourceId);
+  const selectedEndpoint = 'http://127.0.0.2:12341/v1';
+  if (switchedModelLoad) {
+    const selected = ProviderSettingsV1Schema.parse({ ...fixture.providerSettings,
+      connections: fixture.providerSettings.connections.map(connection => ({ ...connection,
+        endpointOverrides: [{ endpointTemplateId: 'responses', baseUrl: selectedEndpoint }] })),
+      machineGrants: [], secretBindingsByConnectionId: { 'run-gateway': { account: { apiKey: resourceRef } } },
+    });
+    const source = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId: fixture.machineId,
+      providerSettings: selected, registry: fixture.contributes,
+      dnsEvidenceByEndpointUrl: new Map() });
+    if (source.status !== 'resolved') throw new Error('Expected the requester endpoint');
+    requesterCatalog = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...selected, machineGrants: [{
+      v: 1, connectionId: 'run-gateway', machineId: fixture.machineId, confirmedAt: 1,
+      endpointSetFingerprint: source.record.endpointSetFingerprint,
+      connectionSecurityFingerprint: source.record.connectionSecurityFingerprint,
+    }] })).catalog;
+  }
+  const postStarted = Promise.withResolvers<ProviderProbeTransportRequest>();
+  const releasePost = Promise.withResolvers<void>();
   let catalogRevision = 1;
   const custodianCatalog = absentOnBothAccounts
     ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
@@ -140,22 +269,62 @@ it.each([
   const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: custodianCatalog } };
   setActiveAccountSettingsSnapshot(ambient);
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+  const profileFor = (authorization: unknown) => authorization === `Bearer ${outsiderToken}` ? 'outsider-c' : 'requester-a';
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/profile') return Response.json({ id: 'requester-a' });
+    requesterFixturePaths.add(path);
+    if (path === '/v1/account/profile') return Response.json({ id: profileFor(new Headers(init?.headers).get('authorization')) });
     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
     throw new Error('Unexpected requester fetch');
   }));
+  let encryptedResource: unknown;
+  let sealProof: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>> | undefined;
+  const createdAsks: Record<string, unknown>[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     if (options?.headers?.Authorization === `Bearer ${custodianToken}`) privateCustodianReads++;
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/profile') return { status: 200, data: { id: 'requester-a' } };
+    requesterFixturePaths.add(path);
+    if (path === '/v1/account/profile') return { status: 200, data: { id: profileFor(options?.headers?.Authorization) } };
+    if (callerConsent && path === '/v1/artifacts') {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      const consentSessions = new URL(String(url)).searchParams.get('approvalSessionIds');
+      const { body: _body, ...header } = callerConsent;
+      return { status: 200, data: artifactKindListResponse(
+        consentSessions === JSON.stringify([sessionCaller?.sessionId]) ? [header] : [],
+      ) };
+    }
     if (path === '/v1/account/saved-secrets/resources/materials') {
       requesterSecretMaterialReads++;
-      return { status: 200, data: { resources: [] } };
+      if (!(switchedModelLoad && encryptedRequester)) return { status: 200, data: { resources: [] } };
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      expect(options?.params).toEqual({ resourceIds: [resourceId] });
+      if (encryptedResource) return { status: 200, data: { resources: [encryptedResource] } };
+      const publicKey = sealedRequesterCredentials?.encryption?.publicKey;
+      if (!publicKey) throw new Error('Expected requester recipient key');
+      const resourceDataKey = randomBytes(32);
+      encryptedResource = { resourceId, encryptionMode: 'e2ee',
+        recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
+          recipientContentPublicKey: decodeBase64(publicKey, 'base64'), randomBytes }),
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
+          content: { v: 1, kind: 'apiKey', name: 'Model load', value: secretValue } }),
+        entry: { ref: resourceRef, name: 'Model load', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
+          ownerAccountId: 'requester-a', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+      };
+      return { status: 200, data: { resources: [encryptedResource] } };
+    }
+    if (loadAsk && encryptedRequester && path === '/v1/account/encryption/currentness'
+      && new URL(String(url)).searchParams.get('recipient') === 'seal') {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      // A Home proof for requester-a that names a key its own custody does not hold.
+      const proofCustody = catalogOwner === 'Agent Session Load Ask when the Home proof names another key'
+        ? { token: requesterToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : encryptedRequester;
+      sealProof ??= await createAccountSealCurrentnessFixture(proofCustody, homeId);
+      return { status: 200, data: { ...sealProof, settingsVersion: 1, accountScopedWriteV2At: 1 } };
     }
     if (path === '/v1/account/encryption/currentness' && readEncrypted) {
-      return { status: 200, data: { ...(await readEncrypted()).data, settingsVersion: 1, accountScopedWriteV2At: 1 } };
+      return { status: 200, data: { ...(await readEncrypted()).data,
+        settingsVersion: staleProviderRowPolicy ? 2 : 1, accountScopedWriteV2At: 1 } };
     }
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1,
@@ -170,12 +339,13 @@ it.each([
     }
     if (path === '/v2/account/settings') {
       requesterSettingsReads++;
-      if (withheld) throw new Error('Shared Machine must not load the encrypted requester Settings');
+      if (withheld || scopedDescribe) throw new Error('Shared Machine must not load the encrypted requester Settings');
       return { status: 200, data: { version: 1, content: { t: 'plain', v: requesterSettings } } };
     }
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
       if (draft || saved) expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       requesterCatalogReads++;
+      if (scopedDescribe) throw new Error('Shared Machine must not load the encrypted requester catalog');
       return { status: 200, data: { status: 'present', revision: catalogRevision,
         content: { t: 'plain', v: requesterCatalog } } };
     }
@@ -203,8 +373,26 @@ it.each([
     throw new Error(`Unexpected requester read: ${path}`);
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
-    if (String(url).endsWith('/execution-authorization/verify')) return { status: authorizationAccepted ? 200 : 401, data: { ok: authorizationAccepted } };
-    if (new URL(String(url)).pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && enable) {
+    if (String(url).endsWith('/execution-authorization/verify')) {
+      const wantsVersion = typeof body === 'object' && body !== null && 'providerDescribeSettingsVersion' in body
+        && body.providerDescribeSettingsVersion === true;
+      return { status: authorizationAccepted ? 200 : 401, data: { ok: authorizationAccepted,
+        ...(wantsVersion && authorizationAccepted ? { providerDescribeSettingsVersion: staleProviderRowPolicy ? 2 : 1 } : {}) } };
+    }
+    const path = new URL(String(url)).pathname;
+    requesterFixturePaths.add(path);
+    if (loadAsk && path === '/v1/artifacts') {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      const created = body as Record<string, unknown>;
+      createdAsks.push(created);
+      // The Home keeps the Ask; this fixture stops at the write so the Load settles without a decision.
+      return { status: 409, data: { error: 'conflict' } };
+    }
+    if (switchedModelLoad && path === '/v1/artifacts/read') {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      return artifactReadResponse(body, id => id === callerConsent?.id ? callerConsent : null);
+    }
+    if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && enable) {
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
       expect(mutation.expectedRevision).toBe(catalogRevision);
@@ -213,7 +401,7 @@ it.each([
       catalogRevision += 1;
       return { status: 200, data: { status: 'updated', revision: catalogRevision, cursor: catalogRevision } };
     }
-    throw new Error(`Unexpected requester write: ${new URL(String(url)).pathname}`);
+    throw new Error(`Unexpected requester write: ${path}`);
   });
   const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
     happyHomeDir: fixture.happyHomeDir, featureGate: { isEnabled: () => true },
@@ -228,8 +416,26 @@ it.each([
       try { return resolveProviderContributionRegistryView(lease.registry.contributes,
         lease.registry.generation, lease.registry.readPluginOccurrenceId); }
       finally { await lease.release(); }
-    }, modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected model mutation'); },
+    }, ...(switchedModelLoad ? { resolveAddresses: async () => ['93.184.216.34'],
+      client: createProviderProbeHttpClient({ resolveAddresses: async () => ['93.184.216.34'], transport: async request => {
+        providerTransportVisits.push(`${request.method} ${new URL(request.url).pathname}`);
+        expect(request.headers.authorization).toBe(`Bearer ${secretValue}`);
+        if (request.method === 'POST') {
+          postStarted.resolve(request);
+          await releasePost.promise;
+        }
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ models: [{ id: 'model-a' }],
+          loadStates: [{ modelId: 'model-a', loadState: 'unloaded' }] })) };
+      } }),
+    } : {}), modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected model mutation'); },
   });
+  const resolveConnectionsRegistry = async () => {
+    const lease = controller.tryAcquireRuntimeRegistry();
+    if (!lease) throw new Error('Expected external plugin registry');
+    try { return resolveProviderContributionRegistryView(lease.registry.contributes,
+      lease.registry.generation, lease.registry.readPluginOccurrenceId); }
+    finally { await lease.release(); }
+  };
   const host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: fixture.happyHomeDir,
     activeServerDir: join(fixture.happyHomeDir, 'servers', homeId), serverId: homeId, serverHttpBaseUrl: endpoint,
     machineId: fixture.machineId, custodianAccountId: 'worker-b', credentials: { token: custodianToken, encryption: null },
@@ -239,6 +445,15 @@ it.each([
       providerDispatches++;
       return services.projectModelsForAccount(...args);
     },
+      describeProviderForRequester: async (machineId, projection, signal) => {
+        providerDispatches++;
+        const installed = createRuntimeProviderConnectionServices({ machineId: fixture.machineId,
+          happyHomeDir: fixture.happyHomeDir, credentials: { token: custodianToken, encryption: null },
+          featureGate: { isEnabled: id => id === 'providers' }, resolveRegistry: resolveConnectionsRegistry,
+          runtimeSummary: async () => { throw new Error('Scoped Describe must not inspect the installed runtime'); },
+        });
+        return installed.describeForRequester(machineId, projection, signal);
+      },
       executeProviderForAccount: async (request, context) => {
         providerDispatches++;
         const scope = createProviderAccountOperationScope(context);
@@ -251,6 +466,9 @@ it.each([
             signal: context.signal,
           })).toBeNull();
           return services.models(request.input, context.signal, scope);
+        }
+        if (modelLoad && 'action' in request.input && (request.input.action === 'load' || request.input.action === 'cancel')) {
+          return services.modelLoadForAccount(request.input, context);
         }
         if (request.actionId === 'providers.probe') {
           return services.probeForAccount(request.input, context);
@@ -269,13 +487,7 @@ it.each([
           ...(draft ? { resolveAddresses: async () => ['1.1.1.1'] } : {}),
           runtimeSummary: input => services.summary(input, scope),
           resolveManagedPurposeBindingIntent: context.resolveManagedPurposeBindingIntent,
-          resolveRegistry: async () => {
-            const lease = controller.tryAcquireRuntimeRegistry();
-            if (!lease) throw new Error('Expected external plugin registry');
-            try { return resolveProviderContributionRegistryView(lease.registry.contributes,
-              lease.registry.generation, lease.registry.readPluginOccurrenceId); }
-            finally { await lease.release(); }
-          },
+          resolveRegistry: resolveConnectionsRegistry,
         });
         const machineId = request.input.machineId ?? fixture.machineId;
         if (request.actionId === 'providers.connections.enabled.set') {
@@ -321,6 +533,165 @@ it.each([
       bindingSession = createOwnedSession('binding-session', metadata);
     }
     const target = { kind: 'machine', machineId: fixture.machineId } as const;
+    if (switchedModelLoad) {
+      if (!encryptedRequester || !sessionCaller) throw new Error('Expected switched Agent Session custody');
+      const ingress = host.runtime.externalActionIngressOwner!;
+      const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, randomBytes);
+      if (!transport) throw new Error('Expected installation-sealed invocation');
+      const selectedProviderConnection = projectSelectedProviderConnectionV1({ machineId: fixture.machineId,
+        connectionId: 'run-gateway', snapshot: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } });
+      if (!selectedProviderConnection) throw new Error('Expected selected requester connection');
+      const dispatch = async (operation: 'load' | 'cancel',
+        requesterCredentials = sealedRequesterCredentials!, requestSuffix = '') => {
+        const actionId = operation === 'load' ? 'providers.models.load' : 'providers.models.cancel_load';
+        const input = { action: operation, machineId: fixture.machineId, connectionId: 'run-gateway', modelId: 'model-a' };
+        const requestId = `agent-model-${operation}${requestSuffix}`;
+        const binding = { serverIdentityId: homeId, accountId: 'requester-a', authentication, actionId, requestId, target } as const;
+        const envelope = sealExternalActionRequestV2({ binding, input, ...transport, randomBytes,
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+        const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+          caller: { kind: 'session', sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 },
+          sourceTurnId: 'requester-source-turn', callerPermissionMode: null, requestId });
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-provider-root', binding: {
+          ...binding, machineId: fixture.machineId, installationId: installation.installationId,
+          custodianAccountId: 'worker-b', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
+          sessionActionSource: { machineId: sessionCaller.machineId, installationId: 'requester-source-installation' },
+          ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+        } });
+        const invocation = projectExternalActionRequesterInvocationV1({ actionId, target, authentication,
+          account: { accountId: binding.accountId, serverId: homeId }, context: { surface: 'agent',
+            authority: 'account_automation', actionCaller: { kind: 'session', sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 } },
+          requesterPolicy: { requestId, input, settings: requesterSettings.actionsSettingsV1, settingsVersion: 1 },
+        });
+        if (!invocation || 'ok' in invocation) throw new Error(`Could not project Agent Session ${actionId}`);
+        expect(invocation.requesterPolicy).toMatchObject({ approvalRequired: false });
+        const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
+          installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
+          credentials: requesterCredentials,
+          invocation: operation === 'load' ? { ...invocation, selectedProviderConnection } : invocation,
+          transportMaterial: transport.material,
+        });
+        const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+          principal: { accountId: binding.accountId, authentication, authority: 'account_automation', sessionActionOrigin }, surface: 'agent',
+          currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
+          currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
+          externalActionMachineRequestPrivateKey: installation.privateKey, executor: ingress.executor,
+          prepareRequesterAccountContext: async request => {
+            const prepared = await prepare(request);
+            if (prepared) expect(prepared.invocation?.requesterPolicy).toMatchObject({ approvalRequired: false });
+            return prepared;
+          },
+          resolveTarget: ingress.resolveTarget, resolveEncryption: ingress.resolveEncryption,
+          verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+            installationId: installation.installationId, privateKey: installation.privateKey, serverHttpBaseUrl: endpoint }),
+        });
+        return outcome.kind === 'response'
+          ? openExternalActionResponseV2({ envelope: outcome.response, request: envelope, binding, material: transport.material })
+          : outcome;
+      };
+      let fixtureMaterialError: string | undefined;
+      const observation = await runWithServerHttpBaseUrl(endpoint, async () => {
+        const source = createInvocationSavedSecretOperationContextV1({ credentials: encryptedRequester,
+          serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+          machineAdmission: { actorAccountId: 'requester-a', custodianAccountId: 'worker-b', role: 'use' },
+          snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(requesterToken),
+            providerConnectionsCatalog: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } },
+        });
+        try {
+          const materialAdmission = await readSavedSecretCatalogAdmissionForOperation({
+            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(requesterToken),
+            references: [{ ref: resourceRef }], operationContext: source,
+          });
+          expect(materialAdmission.snapshot.savedSecretResources).toHaveLength(1);
+          return await services.probeForAccount({ machineId: fixture.machineId, connectionId: 'run-gateway' }, {
+            getAccountSettingsSnapshot: source.readSnapshot,
+            savedSecretOperationContext: source,
+            signal: new AbortController().signal,
+            isCurrent: () => source.isCurrent(),
+            resolveManagedPurposeBindingIntent: async (): Promise<never> => { throw new Error('Expected external Provider'); },
+          });
+        } catch (error) {
+          fixtureMaterialError = error instanceof Error ? error.message : String(error);
+          return { status: 'fixture_material_error' as const };
+        } finally {
+          source.withdrawCatalog();
+        }
+      });
+      const materialsBeforeLoad = requesterSecretMaterialReads;
+      if (loadAsk) {
+        const rotatedCredentials = rotatedSharedRequester ? await encodeRequesterCredentials({ token: requesterToken,
+          encryption: { type: 'rotatedContent', contentRoot: randomBytes(32), recoveryLocator: randomBytes(32) },
+        }, { requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b' }) : undefined;
+        if (rotatedSharedRequester) expect(rotatedCredentials).toEqual({ token: requesterToken });
+        const outcome = await dispatch('load', rotatedCredentials);
+        // Nothing reaches the Provider before the Ask is answered.
+        expect(providerTransportVisits.filter(visit => visit.startsWith('POST'))).toEqual([]);
+        expect(providerDispatches).toBe(0);
+        expect(privateCustodianReads).toBe(0);
+        if (catalogOwner === 'Agent Session Load Ask sealed to the requester Account') {
+          // The guest sealed the Ask's key to the requester's own Account, which opens it with its own custody.
+          const [ask] = createdAsks;
+          expect(createdAsks).toHaveLength(1);
+          expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
+            dataEncryptionKey: String(ask?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
+          expect(outcome).toMatchObject({ ok: false });
+        } else if (catalogOwner === 'Agent Session Load Ask from a requester without its own seal key') {
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
+            failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'requester_readmission_required' },
+            effectAttempted: false });
+          await dispatch('load', await encodeRequesterCredentials(encryptedRequester, {
+            requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b',
+          }), '-readmitted');
+          expect(createdAsks).toHaveLength(1);
+          expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
+            dataEncryptionKey: String(createdAsks[0]?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
+          expect(providerDispatches).toBe(0);
+        } else if (rotatedSharedRequester) {
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false });
+        } else if (outsider) {
+          // Another person's sign-in never becomes requester-a's context, so nothing is asked or run.
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ kind: 'invalid_request',
+            failureCause: { nativeErrorReason: 'requester_prepare_refused' } });
+        } else {
+          // A proof for another key is refused before anything is written.
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable',
+            details: { reason: 'encryption_inconsistent' } });
+        }
+        return;
+      }
+      const load = dispatch('load');
+      try {
+        const submitted = await Promise.race([postStarted.promise, load]);
+        const observationFailure = observation.status === 'error'
+          ? JSON.stringify({ code: observation.error.code, cause: observation.error.failureCause })
+          : fixtureMaterialError ?? observation.status;
+        expect(submitted, `Requester catalog before Load: ${observationFailure}; vendor calls: ${providerTransportVisits.join(', ')}; dispatches: ${providerDispatches}; Home reads: ${[...requesterFixturePaths].join(', ')}`)
+          .toMatchObject({ method: 'POST', url: new URL('/models/load', selectedEndpoint).toString() });
+        expect(observation).toMatchObject({ status: 'success' });
+        const post = await postStarted.promise;
+        expect(post.signal.aborted).toBe(false);
+        expect(requesterSecretMaterialReads).toBeGreaterThan(materialsBeforeLoad);
+        const materialsBeforeCancel = requesterSecretMaterialReads;
+        expect(await dispatch('cancel')).toMatchObject({ ok: true, result: { status: 'cancelled' } });
+        expect(post.signal.aborted).toBe(true);
+        releasePost.resolve();
+        expect(await load).toMatchObject({ ok: true, result: { status: 'cancelled' } });
+        expect(privateCustodianReads).toBe(0);
+        expect(requesterSettingsReads).toBe(0);
+        expect(requesterCatalogReads).toBe(0);
+        expect(requesterSecretMaterialReads).toBe(materialsBeforeCancel);
+      } finally {
+        releasePost.resolve();
+        await load;
+      }
+      return;
+    }
     if ((draft || saved) && actionId === 'providers.connections.describe') {
       const ingress = host.runtime.externalActionIngressOwner!;
       const preview = { connectionId: 'pc_openrouter', contributionKey: 'happier.provider.openrouter/openrouter',
@@ -346,21 +717,31 @@ it.each([
         ...('machineRuntimeDemand' in envelope && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
       } });
       // Project a current decision on the requester device. The receiving installation cannot read its Settings.
+      const requesterPolicy = { requestId: binding.requestId,
+        input: mismatchedProviderRow ? { machineId: fixture.machineId, connectionId: 'pc_requester_decoy' } : input,
+        settings: requesterSettings.actionsSettingsV1, settingsVersion: 1 };
+      const surface = explicitDescribeAsk ? 'ui' : 'cli';
       const invocation = projectExternalActionRequesterInvocationV1({ actionId, target, authentication,
         account: { accountId: binding.accountId, serverId: homeId },
-        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
-        requesterPolicy: { requestId: binding.requestId, input, settings: requesterSettings.actionsSettingsV1, settingsVersion: 1 },
+        context: { surface, authority: 'present_user', actionCaller: { kind: 'host' } },
+        requesterPolicy,
       });
       if (!invocation || 'ok' in invocation) throw new Error('Requester could not project the Machine describe decision');
-      const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-        installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
-        credentials: encryptedRequester ? encodeRequesterCredentials(encryptedRequester, {
-          requesterAccountId: binding.accountId, targetOwnerAccountId: 'worker-b' }) : { token: requesterToken },
-        ...(transport ? { invocation, transportMaterial: transport.material } : {}),
-      });
+      if (explicitDescribeAsk) expect(invocation.requesterPolicy?.approvalRequired).toBe(true);
+      const recipient = { authorization: root,
+        installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes };
+      const operand = savedProviderDescribeTargetV1({ actionId, target, input: requesterPolicy.input });
+      if (scopedDescribe && (!operand || !transport)) throw new Error('Expected scoped saved Describe');
+      const authorization = scopedDescribe && operand && transport
+        ? sealManagedControllerActionCodecV1({ ...recipient, material: transport.material,
+          invocation: attachSavedProviderDescribeV1(invocation, requesterCatalog, operand) })
+        : sealExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' },
+          credentials: encryptedRequester ? await encodeRequesterCredentials(encryptedRequester, {
+            requesterAccountId: binding.accountId, targetOwnerAccountId: 'worker-b' }) : { token: requesterToken },
+          ...(transport ? { invocation, transportMaterial: transport.material } : {}),
+        });
       const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
-        // The person initiated this CLI call, but Home forwards a terminal root at automation authority.
-        principal: { accountId: binding.accountId, authentication, authority: readExternalActionBindingAuthority(root.binding) }, surface: 'cli',
+        principal: { accountId: binding.accountId, authentication, authority: readExternalActionBindingAuthority(root.binding) }, surface,
         currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
         currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
         externalActionMachineRequestPrivateKey: installation.privateKey, executor: ingress.executor,
@@ -368,18 +749,49 @@ it.each([
         verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
           installationId: installation.installationId, privateKey: installation.privateKey, serverHttpBaseUrl: endpoint }),
       });
-      expect(outcome.kind).toBe('response');
-      if (outcome.kind !== 'response') throw new Error('Machine describe refused before the installed executor');
       expect(privateCustodianReads).toBe(0);
-      if (transport && envelope.v === 2) {
-        expect(openExternalActionResponseV2({ envelope: outcome.response, request: envelope, binding, material: transport.material }))
-          .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
-            details: { requirement: 'requester_account_settings' },
-            failureCause: { phase: 'requester.settings', nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } });
+      if (staleProviderRowPolicy) {
+        expect(outcome).toMatchObject({ kind: 'invalid_request', errorCode: 'requester_account_material_unavailable',
+          failureCause: { phase: 'execution_authorization', nativeErrorReason: 'requester_settings_changed' } });
         expect(requesterSettingsReads).toBe(0);
         expect(requesterCatalogReads).toBe(0);
         expect(requesterSecretMaterialReads).toBe(0);
         expect(providerDispatches).toBe(0);
+        return;
+      }
+      expect(outcome.kind).toBe('response');
+      if (outcome.kind !== 'response') throw new Error('Machine describe refused before the installed executor');
+      if (transport && envelope.v === 2) {
+        const result = openExternalActionResponseV2({ envelope: outcome.response, request: envelope, binding, material: transport.material });
+        if (explicitDescribeAsk) {
+          // This restricted host cannot create an Ask. It refuses before Provider work.
+          expect(result).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false,
+            failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'request_creation_unavailable' } });
+          expect(providerDispatches).toBe(0);
+          expect(requesterSourceReads).toBe(0);
+        } else if (mismatchedProviderRow) {
+          expect(result).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', effectAttempted: false });
+          expect(providerDispatches).toBe(0);
+        } else if (scopedDescribe) {
+          expect(result?.ok, result?.ok === false ? result.errorCode : undefined).toBe(true);
+          if (!result?.ok) throw new Error('Expected admitted requester Provider row');
+          const response = DaemonProviderConnectionsDescribeResponseV1Schema.parse(result.result);
+          expect(response.status, response.status === 'error' ? response.error.code : undefined).toBe('success');
+          if (response.status !== 'success') throw new Error('Expected successful Provider description');
+          expect(response.connections.map(({ connectionId, displayName, authorized, grants, runtime }) => ({
+            connectionId, displayName, authorized, machineGrant: grants.machineState, health: runtime.health,
+          }))).toEqual([{ connectionId, displayName: scopedDisplayName, authorized: true, machineGrant: 'valid', health: 'not_checked' }]);
+          expect(response.available).toHaveLength(0);
+          expect(response.availableTruncated).toBe(true);
+        } else {
+          expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+            details: { requirement: 'requester_account_settings' },
+            failureCause: { phase: 'requester.settings', nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } });
+          expect(providerDispatches).toBe(0);
+        }
+        expect(requesterSettingsReads).toBe(0);
+        expect(requesterCatalogReads).toBe(0);
+        expect(requesterSecretMaterialReads).toBe(0);
       } else if (unavailableToRequester) {
         expect(outcome.response).toEqual(expect.objectContaining({
           execution: expect.objectContaining({ ok: true, result: {
@@ -408,6 +820,8 @@ it.each([
         : actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const }
         : enable ? { action: 'setEnabled', enabled: true, scope: 'machine', machineId: fixture.machineId, connectionId: 'run-gateway' }
         : bindingStatus ? { machineId: fixture.machineId, sessionId: 'binding-session' }
+        : modelLoad ? { machineId: fixture.machineId, connectionId: 'run-gateway', modelId: 'example',
+          action: actionId === 'providers.models.load' ? 'load' : 'cancel' }
         : actionId === 'providers.models.projection' ? input : { machineId: fixture.machineId, connectionId: 'run-gateway' };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionId, target, input: actionInput });
       const sessionActionOrigin = sessionCaller ? SessionActionRpcOriginV1Schema.parse({
@@ -465,6 +879,20 @@ it.each([
           serverId: homeId, defaultSessionMachineId: fixture.machineId, actionRequestId: envelope.requestId,
           externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: target, signal: operation.signal });
         const result = await execute();
+        if (modelLoad) {
+          expect(result).toMatchObject({ ok: true, result: actionId === 'providers.models.load'
+            ? { status: 'not_supported', reason: 'descriptor_absent' }
+            : { status: 'cancelled', providerMayContinue: true } });
+          expect(privateCustodianReads).toBe(0);
+          if (actionId === 'providers.models.cancel_load') {
+            // Cancel uses the admitted load entry without reopening the requester's catalog.
+            expect(requesterCatalogReads).toBe(0);
+          } else {
+            expect(requesterCatalogReads).toBeGreaterThan(0);
+          }
+          expect(providerDispatches).toBe(1);
+          return;
+        }
         if (catalogOwner === 'custodian only') {
           expect(result).toMatchObject({ ok: true, result: {
             status: bindingStatus ? 'connection_missing' : 'error', error: { code: 'provider_connection_not_found' },

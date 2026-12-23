@@ -10,6 +10,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { CREW_DELETE_ACTION_ID_V1, CREW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -132,9 +134,9 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     ]);
   });
 
-  it.fails('attaches a shared Role and Preset automation just once at birth (PC-SPINE U7 and U1, F10)', async () => {
+  it('attaches a shared Role and Preset Automation just once at birth (F10)', async () => {
     const created = await owner.executeReviewed('roles.create', { role: {
-      ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder', habits: [reviewAfterTurn],
+      ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder', automations: [reviewAfterTurn],
     } });
     if (!created.ok) throw new Error(`Role with Automations could not be saved: ${created.errorCode}`);
     const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(created.result);
@@ -142,7 +144,7 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     const now = Date.now();
     expect(await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
       v: 3, id: presetId, name: 'Build and review', createdAt: now, updatedAt: now,
-      startsAs: { kind: 'role', roleId }, habits: [structuredClone(reviewAfterTurn)],
+      startsAs: { kind: 'role', roleId }, automations: [structuredClone(reviewAfterTurn)],
     } })).toMatchObject({ ok: true, result: { status: 'updated' } });
 
     fixture.takeRequestObservations();
@@ -154,8 +156,41 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       .toEqual([]);
   });
 
-  it.fails.each(['preset', 'subagents Crew'] as const)('refuses a deleted winning Project %s before birth (Presets and Crews U1, U3, U5 and U11, F14)', async missing => {
-    const projectKey = missing === 'preset' ? 'release-start-defaults-preset' : 'release-start-defaults-crew';
+  it('refuses a deleted winning Project Crew with the New Session request identity and no birth (F14)', async () => {
+    const { submitUiSessionSpawnNew } = await import('@happier-tests/ui-action-client');
+    const projectRef = { serverId: fixture.serverId, projectKey: 'release-start-defaults-crew' };
+    const crewId = await createList('Release reviewers for the Project', project);
+    expect(await owner.executeReviewed('projects.organization.update', { projectRef, expectedRevision: 'absent',
+      sessionDefaults: { expectedRevision: 'absent', defaults: { subagentsCrewId: crewId } },
+    })).toMatchObject({ ok: true });
+    const working = await startCode(projectRef);
+    const roster = readSessionRolesV1(await owner.readSessionMetadata(working))?.crew;
+    expect(roster?.source).toMatchObject({ kind: 'project_personal' });
+    expect(roster?.rows.map(row => row.rowId)).toEqual([project.rowId]);
+
+    const crew = await owner.execute(CREW_GET_ACTION_ID_V1, { crewId });
+    expect(crew).toMatchObject({ ok: true, result: { revision: expect.anything() } });
+    if (!crew.ok || !isRecord(crew.result)) throw new Error('The saved default Crew is unavailable to its own Account');
+    expect(await owner.executeReviewed(CREW_DELETE_ACTION_ID_V1, { crewId, expectedRevision: crew.result.revision }))
+      .toMatchObject({ ok: true, result: { deleted: true } });
+
+    fixture.takeRequestObservations();
+    const userAttemptId = randomUUID();
+    const refused = await submitUiSessionSpawnNew({ serverUrl: fixture.actionServerApiUrl,
+      addressAnchorUrl: fixture.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
+      machineHomeDir: machine.homeDir, userAttemptId,
+      input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        terminal: { mode: 'plain' }, projectContext: { projectRef } },
+    });
+    expect(refused).toMatchObject({ ok: false, errorCode: 'crew_not_found', effectAttempted: false });
+    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+      .toEqual([]);
+    expect(refused).toMatchObject({ requestId: userAttemptId });
+  });
+
+  it.fails('refuses a deleted winning Project Preset before birth (Presets and Crews U1, U3, U5 and U11, F14)', async () => {
+    const projectKey = 'release-start-defaults-preset';
     const projectRef = { serverId: fixture.serverId, projectKey };
     const subagentsCrewId = await createList(`Reviewers for ${projectKey}`, project);
     const startAsPresetId = randomUUID();
@@ -174,24 +209,41 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       .toMatchObject({ ok: true, result: { personalDefaultsRow: { defaults } } });
     await startCode(projectRef);
 
-    if (missing === 'preset') {
-      expect(await owner.executeReviewed('session_presets.delete' as ActionId, { id: startAsPresetId, expectedRevision: preset.result.revision }))
-        .toMatchObject({ ok: true, result: { status: 'updated' } });
-    } else {
-      const crew = await owner.execute('crews.get' as ActionId, { crewId: subagentsCrewId });
-      expect(crew).toMatchObject({ ok: true, result: { revision: expect.anything() } });
-      if (!crew.ok || !isRecord(crew.result)) throw new Error('The saved default Crew is unavailable to its own Account');
-      expect(await owner.executeReviewed('crews.delete' as ActionId, { crewId: subagentsCrewId, expectedRevision: crew.result.revision }))
-        .toMatchObject({ ok: true });
-    }
+    expect(await owner.executeReviewed('launch_profiles.delete' as ActionId, { id: startAsPresetId, expectedRevision: preset.result.revision }))
+      .toMatchObject({ ok: true, result: { status: 'updated' } });
     fixture.takeRequestObservations();
     const refused = await owner.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
       directory: { kind: 'path', path: machine.workspaceDir }, projectContext: { projectRef } });
     expect(refused).toMatchObject({ ok: false, effectAttempted: false,
-      errorCode: expect.stringMatching(missing === 'preset' ? /preset.*(?:unavailable|not_shared|not_found)/ : /crew.*(?:unavailable|not_shared|not_found)/),
+      errorCode: expect.stringMatching(/preset.*(?:unavailable|not_shared|not_found)/),
     });
     expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
       .toEqual([]);
+  });
+
+  it('carries the admitted Project Subagents roster into a plain child without reopening the Crew (F12)', async () => {
+    const subagentsCrewId = await createList('Project reviewers inherited by children', project);
+    const projectRef = { serverId: fixture.serverId, projectKey: 'subagents-project-inheritance' };
+    const saved = await owner.executeReviewed('projects.organization.update', { projectRef, expectedRevision: 'absent',
+      sessionDefaults: { expectedRevision: 'absent', defaults: { subagentsCrewId } },
+    });
+    expect(saved).toMatchObject({ ok: true });
+    const leadId = await startCode(projectRef);
+    const retained = readSessionRolesV1(await owner.readSessionMetadata(leadId))?.crew;
+    expect(retained?.source).toMatchObject({ kind: 'project_personal' });
+    expect(retained?.rows.map(row => row.rowId)).toEqual([project.rowId]);
+
+    fixture.takeRequestObservations();
+    const response = await fixture.executeSessionMcpAction(owner, { sessionId: leadId, logPath }, 'session.spawn_new', {
+      directory: { kind: 'path', path: machine.workspaceDir },
+    });
+    if (!response.ok) throw new Error(`The plain child was refused: ${response.errorCode}`);
+    const created = SessionSpawnNewActionResultV1Schema.parse(response.result);
+    if (created.type !== 'success') throw new Error(`The plain child did not start: ${created.type}`);
+    const child = readSessionRolesV1(await owner.readSessionMetadata(created.sessionId));
+    expect(child?.crew).toEqual(retained);
+    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'GET'
+      && path.split('?')[0] === `/v1/artifacts/${subagentsCrewId}`)).toEqual([]);
   });
 
   it.fails('selects one list at birth and delivers the Project row without an engine operand (Presets and Crews U11 and U3, F12)', async () => {

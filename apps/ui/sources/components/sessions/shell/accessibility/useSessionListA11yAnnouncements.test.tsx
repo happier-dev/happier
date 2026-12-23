@@ -58,6 +58,20 @@ describe('useSessionListA11yAnnouncements', () => {
         );
     });
 
+    it('says where a keyboard move landed once it is applied, and nothing when it was not', async () => {
+        const hook = await renderHook(() => useSessionListA11yAnnouncements());
+        const effect = { actionId: 'session.folder.set', input: {}, preview: { verb: 'Move to Relay', target: 'Relay' } };
+        announceForAccessibilitySpy.mockClear();
+        await hook.getCurrent().announceStagedDropAfterCommit(Promise.resolve(false), { label: 'Planning', effect });
+        expect(announceForAccessibilitySpy).not.toHaveBeenCalled();
+        await hook.getCurrent().announceStagedDropAfterCommit(Promise.resolve(true), { label: 'Planning', effect });
+        expect(announceForAccessibilitySpy).toHaveBeenCalledWith(
+            'sessionsList.dragA11yDroppedNest:{"item":"Planning","destination":"Relay"}');
+        await hook.getCurrent().announceStagedDropAfterCommit(Promise.resolve(true), { label: 'Planning',
+            effect: { ...effect, preview: { verb: 'Back to project', target: 'Back to project' } } });
+        expect(announceForAccessibilitySpy).toHaveBeenLastCalledWith('Planning. Back to project');
+    });
+
     it('announces blocked reasons using the session-list blocked translation branch', async () => {
         announceForAccessibilitySpy.mockClear();
         const hook = await renderHook(() => useSessionListA11yAnnouncements());

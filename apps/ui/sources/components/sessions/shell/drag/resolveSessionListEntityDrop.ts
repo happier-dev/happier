@@ -1,7 +1,7 @@
 import { entityDragScopesEqualV1, type EntityDragItemV1, type EntityDropAdmissionV1,
     type EntityDropPreviewV1, type EntityDropReasonV1 } from '@happier-dev/protocol/plugins/ui';
 import { SetSessionFolderAssignmentRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
-import { resolveSessionListItemOrganizationEligibility } from '@/sync/domains/sessionList/sessionListIndex';
+import { resolveSessionListItemOrganizationEligibility, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { projectSessionFolderPickerRows, resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
 import { SessionOrganizationMoveInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
@@ -18,6 +18,8 @@ import { buildSessionListDragIntent } from './sessionListDragIntent';
 import { resolveSessionListSectionBeforeId, resolveSessionListTreeDropDestination } from '../commit/applySessionListTreeDropOperation';
 import { readSessionListItemProjectKey, resolveSessionListPlacementChange } from '../drop-resolution/sessionListDestinationScope';
 import { sessionFolderProjectAcceptsSessionV1 } from '@happier-dev/protocol/sessions/organization/folders';
+
+export type SessionListSessionItem = Extract<SessionListIndexItem, { type: 'session' }>;
 
 function sourceRowIdForItem(item: EntityDragItemV1): string | null {
     return item.kind === 'session' ? treeRowId.session(item.address.serverId, item.address.sessionId)
@@ -93,7 +95,9 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     item: EntityDragItemV1;
     folderId: string | null;
     context: CommitSessionListDragIntentContext;
-    preview: (folderName: string | null) => EntityDropPreviewV1;
+    /** The selection the carried Session belongs to; a menu files the one row it was opened on. */
+    carriedSessions?: readonly SessionListSessionItem[];
+    preview: (folderName: string | null, sessions: number) => EntityDropPreviewV1;
     reason: (code: string) => EntityDropReasonV1;
 }>): EntityDropAdmissionV1 {
     const refuse = (code: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: params.reason(code) });
@@ -102,31 +106,57 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     const source = readFolderAssignmentSource(params.item, params.context);
     if (!source) return refuse('unavailable');
     const { folderId } = params;
-    if ((source.folderId ?? null) === folderId) return refuse('no-change');
-    let folderTitle: string | null = null;
-    if (folderId !== null) {
-        const { serverId } = params.item.scope;
-        const { sessionSectionsByFolderKey, sessionSections } = params.context;
-        const folder = sessionSectionsByFolderKey
-            ? sessionSectionsByFolderKey.get(buildSessionOrganizationServerKey(serverId, folderId))
-            : sessionSections?.find(section => section.address.serverId === serverId && section.address.sectionId === folderId);
-        if (!folder) return refuse('unavailable');
-        if (folder.projectLockedReason) return refuse(folder.projectLockedReason);
-        if (folder.display.status !== 'available') return refuse('unavailable');
-        if (!sessionFolderProjectAcceptsSessionV1(folder.project ?? null, {
-            projectKey: readSessionListItemProjectKey(source), workspace: source.workspace,
-        })) return refuse('folder_project_mismatch');
-        folderTitle = resolveSessionSectionDisplayTitle(folder.display);
-    }
+    const admitted = admitSessionToFolder(source, params.item.scope.serverId, folderId, params.context);
+    if ('refusal' in admitted) return refuse(admitted.refusal);
+    const selection = admitSelectionToFolder(params.item.address.sessionId, params.carriedSessions, params.item.scope.serverId,
+        folderId, params.context);
+    if ('refusal' in selection) return refuse(selection.refusal);
     return { status: 'allowed', effect: { actionId: 'session.folder.set', input: {
-        sessionIds: [params.item.address.sessionId], folderId,
-    }, preview: params.preview(folderTitle) } };
+        sessionIds: [...selection.sessionIds], folderId,
+    }, preview: params.preview(admitted.folderTitle, selection.sessionIds.length) } };
+}
+
+/** Every Session a folder files with the carried one: the whole selection, or the first reason one of them cannot go. */
+function admitSelectionToFolder(carriedSessionId: string, carriedSessions: readonly SessionListSessionItem[] | undefined, serverId: string,
+    folderId: string | null, context: CommitSessionListDragIntentContext): Readonly<{ refusal: string }> | Readonly<{ sessionIds: readonly string[] }> {
+    const sessionIds = [carriedSessionId];
+    for (const session of carriedSessions ?? []) {
+        if (sessionIds.includes(session.sessionId) && session.serverId === serverId) continue;
+        if (!resolveSessionListItemOrganizationEligibility(session, {
+            foldersFeatureEnabled: context.isFolderOrganizationEnabled?.(session.serverId ?? null) === true,
+        }).canUseSessionFolders) return { refusal: 'unavailable' };
+        const admitted = admitSessionToFolder(session, serverId, folderId, context);
+        if (!('refusal' in admitted)) sessionIds.push(session.sessionId);
+        else if (admitted.refusal !== 'no-change') return admitted;
+    }
+    return { sessionIds };
+}
+
+/** Whether one Session may be filed in this folder (`null`: in none), and why not. */
+function admitSessionToFolder(source: SessionListSessionItem, serverId: string, folderId: string | null,
+    context: CommitSessionListDragIntentContext): Readonly<{ refusal: string }> | Readonly<{ folderTitle: string | null }> {
+    if (source.serverId !== serverId) return { refusal: 'scope-mismatch' };
+    if ((source.folderId ?? null) === folderId) return { refusal: 'no-change' };
+    if (folderId === null) return { folderTitle: null };
+    const { sessionSectionsByFolderKey, sessionSections } = context;
+    const folder = sessionSectionsByFolderKey
+        ? sessionSectionsByFolderKey.get(buildSessionOrganizationServerKey(serverId, folderId))
+        : sessionSections?.find(section => section.address.serverId === serverId && section.address.sectionId === folderId);
+    if (!folder) return { refusal: 'unavailable' };
+    if (folder.projectLockedReason) return { refusal: folder.projectLockedReason };
+    if (folder.display.status !== 'available') return { refusal: 'unavailable' };
+    if (!sessionFolderProjectAcceptsSessionV1(folder.project ?? null, {
+        projectKey: readSessionListItemProjectKey(source), workspace: source.workspace,
+    })) return { refusal: 'folder_project_mismatch' };
+    return { folderTitle: resolveSessionSectionDisplayTitle(folder.display) };
 }
 
 /** What a drop does, in rows: the effect is built from it and the preview words it, so they cannot disagree. */
 export type SessionListDropPlacement =
     | Readonly<{ kind: 'put-under'; lead: SessionListTreeRowMetadata }>
-    | Readonly<{ kind: 'membership'; source: SessionListTreeRowMetadata; folderId: string | null; folder: SessionListTreeRowMetadata | null }>
+    | Readonly<{ kind: 'membership'; source: SessionListTreeRowMetadata; folderId: string | null; folder: SessionListTreeRowMetadata | null;
+        /** The Sessions this files: the carried one and the rest of its selection. Empty for a carried folder. */
+        sessionIds: readonly string[] }>
     | Readonly<{ kind: 'order'; edge: 'above' | 'below'; sibling: SessionListTreeRowMetadata | null }>;
 
 function describePlacement(params: Readonly<{
@@ -139,7 +169,7 @@ function describePlacement(params: Readonly<{
     const { tree, source, container } = params;
     const change = resolveSessionListPlacementChange(source, container);
     if (change.kind === 'membership') {
-        return { kind: 'membership', source, folderId: change.folderId,
+        return { kind: 'membership', source, folderId: change.folderId, sessionIds: source.sessionId ? [source.sessionId] : [],
             folder: change.folderId === null ? null : tree.rowMetadataById.get(container.containerId) ?? null };
     }
     const siblingId = params.beforeRowId ?? params.afterRowId;
@@ -230,6 +260,8 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     item: EntityDragItemV1;
     intent: SessionListDragIntent;
     context: CommitSessionListDragIntentContext;
+    /** The selection the carried Session belongs to. A folder takes all of it or none, so no Session is left behind silently. */
+    carriedSessions?: readonly SessionListSessionItem[];
     preview: (placement: SessionListDropPlacement, admission: Extract<SessionListDragAdmission, { ok: true }>) => EntityDropPreviewV1;
     refusedPreview?: (input: Readonly<{ intent: SessionListDragIntent; target: SessionListTreeRowMetadata | null;
         reason: EntityDropReasonV1 }>) => EntityDropPreviewV1 | undefined;
@@ -263,7 +295,12 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     const destination = resolveSessionListTreeDropDestination(admission);
     if (!destination) return refuse('unavailable');
     const moved = admission.source.metadata;
-    const placement = describePlacement({ ...destination, tree: admission.tree, source: moved });
+    let placement = describePlacement({ ...destination, tree: admission.tree, source: moved });
+    if (placement.kind === 'membership' && moved.kind === 'session') {
+        const selection = admitSelectionToFolder(moved.sessionId!, params.carriedSessions, item.scope.serverId, placement.folderId, currentContext);
+        if ('refusal' in selection) return refuse(selection.refusal);
+        placement = { ...placement, sessionIds: selection.sessionIds };
+    }
     const preview = params.preview(placement, admission);
     if (moved.kind === 'folder') {
         return placement.kind === 'membership'
@@ -274,7 +311,7 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     }
     if (placement.kind === 'membership') {
         return { status: 'allowed', effect: { actionId: 'session.folder.set', input: {
-            sessionIds: [moved.sessionId!], folderId: placement.folderId }, preview } };
+            sessionIds: [...placement.sessionIds], folderId: placement.folderId }, preview } };
     }
     const { sourceSnapshotSignature: _signature, ...semanticInput } = intent;
     const parsed = SessionOrganizationMoveInputSchema.safeParse(semanticInput);

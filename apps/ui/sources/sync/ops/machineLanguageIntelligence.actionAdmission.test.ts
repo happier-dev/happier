@@ -436,6 +436,21 @@ describe('semantic rename apply from the File page', () => {
     } finally { restoreModuleLoader(); }
   });
 
+  it('offers to save first when the Machine finds unsaved edits of the file', async () => {
+    rpc.call.mockResolvedValue({ status: 'error', errorCode: 'unsaved_editor_changes', diskHash: hash });
+    let saves = 0;
+    const screen = await renderScreen(React.createElement(CodeEditSetPopover, {
+      request: { op: 'fixes', anchor: null, line: 0, character: 0, symbol: 'value' },
+      scope: { serverId, machineId: 'machine', rootPath: '/repo' }, accountId: 'alice', filePath: 'src/retry.ts', languageId: 'typescript',
+      readText: () => 'value', isUnsaved: () => false, save: async () => { saves++; return false; },
+      syncDocument: async () => {}, sourceLabel: null, onRequestClose() {},
+    }));
+    await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('code-edit-set-loading'))).toBe(false));
+    expect(Boolean(screen.findByTestId('code-edit-set-unsaved'))).toBe(true);
+    await screen.pressByTestIdAsync('code-edit-set-save');
+    expect(saves).toBe(1);
+  });
+
   it.each(['dismiss', 'change target'] as const)('does not issue an Action after %s while pre-apply document sync is pending', async reason => {
     await homes.requireUiApproval(serverId, 'code.codeAction.apply');
     rpc.call.mockResolvedValue({ status: 'ok', kind: 'codeActions', fileHash: hash, actions: [{ serverId: 'fixture/server', title: 'Fix fixture',

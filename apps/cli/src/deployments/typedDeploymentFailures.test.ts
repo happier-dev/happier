@@ -2,6 +2,8 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { expect, it } from 'vitest';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { admitStoredComposeDefinition, assertStoredComposeToolSupport, normalizeStoredComposeDefinitionInput, storedComposeDefinitionDigest } from '@/workspaces/projectSetup/nativeComposeSource';
+import { prepareServiceAdoptionForHost } from './serviceAdoptionForHost';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { assertReviewedDeploymentSource } from './reviewedSource';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './targets/ownServer/paths';
@@ -105,4 +107,120 @@ it('explains the exact image rejected before review and points at the Compose so
         remedy: expect.stringContaining('The registry could not find image example.invalid/field-notes:latest for service web.'),
         nextAction: { destination: 'source' },
     });
+});
+
+it('preserves stored Compose source refusals and Move remedy through Action normalization instead of action_failed (c250)', async () => {
+    const needsRepoError = await normalizeStoredComposeDefinitionInput({
+        from: 'compose',
+        document: JSON.stringify({ services: { web: { image: 'app:1', build: '.' } } }),
+        profiles: [],
+        services: ['web'],
+    }).then(() => null, error => error);
+    expect(normalizeActionExecutorThrownError(needsRepoError)).toMatchObject({
+        errorCode: 'needs_repository',
+        error: 'Move to a repository, then Prepare if needed',
+    });
+
+    const staleDoc = JSON.stringify({ services: { web: { image: 'app:1' } } });
+    const staleError = await admitStoredComposeDefinition({
+        kind: 'stored',
+        contentRevision: 1,
+        document: staleDoc,
+        composeDigest: `sha256:${'0'.repeat(64)}`,
+        profiles: [],
+        services: ['web'],
+    }).then(() => null, error => error);
+    expect(normalizeActionExecutorThrownError(staleError)).toMatchObject({
+        errorCode: 'approval_stale',
+        error: 'Stored Compose source changed',
+    });
+
+    const invalidServicesDoc = JSON.stringify({ version: '3' });
+    const invalidError = await admitStoredComposeDefinition({
+        kind: 'stored',
+        contentRevision: 1,
+        document: invalidServicesDoc,
+        composeDigest: storedComposeDefinitionDigest({ document: invalidServicesDoc }),
+        profiles: [],
+        services: [],
+    }).then(() => null, error => error);
+    expect(normalizeActionExecutorThrownError(invalidError)).toMatchObject({
+        errorCode: 'invalid_request',
+        error: 'Compose services are required',
+    });
+
+    const unsupportedError = await assertStoredComposeToolSupport(
+        JSON.stringify({ services: { web: { image: 'app:1' } }, configs: { cfg: { content: 'a=1' } } }),
+        '2.20.0',
+    ).then(() => null, error => error);
+    expect(normalizeActionExecutorThrownError(unsupportedError)).toMatchObject({
+        errorCode: 'unsupported',
+        error: 'Update Docker Compose to use inline configs',
+        details: { reason: 'compose_inline_config_unsupported', requiredVersion: '2.23.1' },
+    });
+});
+
+it('preserves needs_repository and recovery through prepareServiceAdoptionForHost instead of action_failed (c250)', async () => {
+    const retirement = new AbortController();
+    const result = await prepareServiceAdoptionForHost({
+        actionId: 'machines.services.adopt',
+        input: {
+            serverId: 'home',
+            machineId: 'machine-a',
+            serviceId: 'svc-1',
+            expectedGeneration: 'gen-1',
+            requestKey: 'req-1',
+            mode: 'review',
+            profiles: [],
+        },
+        context: { serverId: 'home', signal: new AbortController().signal },
+    }, {
+        serverId: 'home',
+        machineId: 'machine-a',
+        acquirePluginRuntimeRegistryLease: async () => ({
+            registry: {
+                projectManagedServices: {
+                    listMachineServices: () => [{
+                        serviceId: 'svc-1',
+                        serverId: 'home',
+                        machineId: 'machine-a',
+                        instanceId: 'gen-1',
+                        watch: { adapter: { pluginId: 'happier.machine.services', localId: 'compose' } },
+                        isCurrent: () => true,
+                        retirementSignal: retirement.signal,
+                    }],
+                },
+                resolveProjectNativeAdapter: async () => ({
+                    kind: 'ready',
+                    lease: {
+                        captureNativeServiceLifecycle: () => ({
+                            kind: 'ready',
+                            captureComposeDefinition: async () => {
+                                await normalizeStoredComposeDefinitionInput({
+                                    from: 'compose',
+                                    document: JSON.stringify({ services: { web: { image: 'app:1', build: '.' } } }),
+                                    profiles: [],
+                                    services: ['web'],
+                                });
+                                throw new Error('unreachable');
+                            },
+                            release: async () => {},
+                        }),
+                    },
+                }),
+            },
+            release: async () => {},
+        }) as unknown as Awaited<ReturnType<NonNullable<Parameters<typeof prepareServiceAdoptionForHost>[1]['acquirePluginRuntimeRegistryLease']>>>,
+        readInstallation: async () => 'installation-a',
+        prepareCreate: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+        readEnvironment: async () => { throw new Error('unexpected'); },
+    });
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'needs_repository' });
+    expect(result).not.toMatchObject({ errorCode: 'action_failed' });
+    if ('ok' in result && !result.ok) {
+        expect(readDeploymentRefusalRecoveryV1(result.errorCode, result.details)).toMatchObject({
+            nextAction: { destination: 'source' },
+        });
+    }
 });

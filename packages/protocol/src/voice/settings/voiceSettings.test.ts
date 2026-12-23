@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createVoiceSettingsOwner } from './voiceSettings.js';
+import { createVoiceSettingBindingsV1 } from './voiceSettingBindings.js';
 import { createExternalVoiceProviderSettingsDescriptor, projectExternalVoiceProviderSettings } from './externalProviderSettings.js';
 import { createExternalVoiceProviderSettingsOwner } from './providerSettings.js';
 import { VoiceProviderSettingsSchema } from '../../plugins/contributions/voiceProviders.js';
@@ -16,6 +17,49 @@ import { BUILT_IN_SETTINGS_METADATA_V1 } from '../../actions/settings/builtInSet
 
 describe('shared Voice settings owner', () => {
   const owner = createVoiceSettingsOwner({ bundledContributions: [] });
+
+  it('defaults visual settings for fresh Voice and Voice settings saved before visual preferences', () => {
+    const defaults = { summonShare: 'none', defaultAccess: 'see', observationMode: 'auto' };
+    expect(owner.CanonicalVoiceSettingsSchema.parse({}).visual).toEqual(defaults);
+    expect(owner.voiceSettingsParse({}).visual).toEqual(defaults);
+    const predecessor = owner.voiceSettingsParse({
+      providerId: 'local_conversation', adapters: { local_conversation: { agent: { permissionPolicy: 'read_only' } } },
+    });
+    expect(predecessor.visual).toEqual(defaults);
+    expect(predecessor.providerId).toBe('local_conversation');
+  });
+
+  it('round-trips explicit visual preferences and recovers malformed fields individually', () => {
+    const visual = { summonShare: 'whole_display', defaultAccess: 'use', observationMode: 'live_watch' };
+    const canonical = owner.CanonicalVoiceSettingsSchema.parse({ visual });
+    expect(canonical.visual).toEqual(visual);
+    expect(owner.voiceSettingsParse(JSON.parse(JSON.stringify(canonical))).visual).toEqual(visual);
+    expect(owner.voiceSettingsParse({ visual: { ...visual, defaultAccess: 'invalid' } }).visual)
+      .toEqual({ ...visual, defaultAccess: 'see' });
+    expect(owner.CanonicalVoiceSettingsSchema.safeParse({ visual: { defaultAccess: 'invalid' } }).success).toBe(false);
+  });
+
+  it('exposes and validates visual preferences through the shared settings Action binding', () => {
+    const { voiceSettingBinding } = createVoiceSettingBindingsV1({
+      owner, registry: { get: () => null, list: () => [] }, unavailableValue: null,
+    });
+    let settings = { voice: owner.voiceSettingsParse({}) };
+    for (const [path, before, after] of [
+      ['visual.summonShare', 'none', 'active_browser_tab'],
+      ['visual.defaultAccess', 'see', 'use'],
+      ['visual.observationMode', 'auto', 'turn_snapshot'],
+    ] as const) {
+      expect(() => voiceSettingBinding(path)).not.toThrow();
+      const binding = voiceSettingBinding(path);
+      expect(binding.read(settings)).toBe(before);
+      expect(binding.parse('unknown')).toEqual({ success: false });
+      const next = binding.mutate(settings, after);
+      if (!next) throw new Error(`The binding did not apply ${path}`);
+      settings = next;
+      expect(binding.read(settings)).toBe(after);
+    }
+    expect(settings.voice.visual).toEqual({ summonShare: 'active_browser_tab', defaultAccess: 'use', observationMode: 'turn_snapshot' });
+  });
 
   it('uses normal approval policy for a new Voice Agent and keeps released Voice Agents read-only', () => {
     const fresh = owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse({}));

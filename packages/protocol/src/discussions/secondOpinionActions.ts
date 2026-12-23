@@ -4,7 +4,11 @@ import { DiscussionAddressV1Schema, DiscussionLocalIdSchema, DiscussionTitleV1Sc
 import { DiscussionMessageRefV1Schema } from './messageRefs.js';
 import { DiscussionInitialAccountParticipantsV1Schema } from './participants.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import type { AuthoredAgentParticipantSelectionV1 } from './executableParticipants.js';
+import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1 } from '../profiles/launchProfileRevisionV1.js';
+import { DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { mergeSessionTeamCredentialBindingIntents } from '../teams/credentials/sessionBindingIntentV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { SessionCreationTargetPreparationRequestV1Schema } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
 import { DiscussionSessionParticipantRefV1Schema } from './references.js';
@@ -47,33 +51,94 @@ export function isDiscussionSecondOpinionModelRpcMethodV1(method: string): boole
   return method === RPC_METHODS.SESSION_SPAWN_NEW || method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
 }
 
+/** A saved choice was resolved before its slot stored a launch: only its place, its source and the read-only ceiling are the root's. */
+function matchesAuthoredReviewerV1(selection: AuthoredAgentParticipantSelectionV1, value: unknown): boolean {
+  const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(value);
+  if (!parsed.success) return false;
+  const launch = parsed.data;
+  const { executionTarget, directory, terminal } = launch;
+  return launch.permissionMode === 'read-only' && launch.checkoutCreationDraft == null
+    && sameStrictJsonValue(selection.placement, { executionTarget, directory, ...(terminal ? { terminal } : {}) })
+    && (selection.choice.kind === 'preset' ? launch.profileId === selection.choice.presetId
+      : launch.profileId === undefined && launch.roleId === selection.choice.roleId);
+}
+
+/** A Preset filled in the launch before its slot stored it. What the root authored itself stays exact. */
+function matchesAuthoredLaunchV1(authored: DiscussionModelParticipantLaunchV1, value: unknown): boolean {
+  if (authored.profileId === undefined) return sameStrictJsonValue(authored, value);
+  const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(value);
+  return parsed.success && keepsAuthoredStartV1(authored, parsed.data)
+    && sameStrictJsonValue(applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(parsed.data)), parsed.data);
+}
+
+/** A Preset fills in what the root left open. It adds accounts beside the ones the root chose, and never replaces a choice the root made. */
+function keepsAuthoredStartV1(authored: Partial<DiscussionModelParticipantLaunchV1>, start: Partial<DiscussionModelParticipantLaunchV1>): boolean {
+  const { connectedServices, teamCredentialBindings } = authored;
+  return (['agentTarget', 'permissionMode', 'roleId', 'modelSelection', 'approvalProfileId'] as const)
+      .every(key => authored[key] === undefined || sameStrictJsonValue(authored[key], start[key]))
+    && (connectedServices === undefined || (connectedServices === null ? start.connectedServices === null : sameStrictJsonValue(start.connectedServices,
+      { ...start.connectedServices, ...connectedServices, bindingsByServiceId: { ...start.connectedServices?.bindingsByServiceId, ...connectedServices.bindingsByServiceId } })))
+    && (teamCredentialBindings === undefined || sameStrictJsonValue(start.teamCredentialBindings,
+      mergeSessionTeamCredentialBindingIntents({ explicit: teamCredentialBindings, admitted: start.teamCredentialBindings })));
+}
+
+/** A reviewer reads and answers: unless the asker names a permission it starts read-only, whatever its Preset allows. */
+export function readDiscussionSecondOpinionReviewerLaunchV1(launch: DiscussionModelParticipantLaunchV1): DiscussionModelParticipantLaunchV1 {
+  return { ...launch, permissionMode: launch.permissionMode ?? 'read-only' };
+}
+
+/** Whether a slot holds the launch this reviewer was asked with. Every reader of a stored launch uses this one comparison. */
+export function matchesDiscussionSecondOpinionReviewerLaunchV1(
+  selection: Exclude<DiscussionSecondOpinionStartInputV1['reviewers'][number]['selection'], { kind: 'session' }>, stored: unknown): boolean {
+  return selection.kind === 'agent' ? matchesAuthoredReviewerV1(selection, stored)
+    : matchesAuthoredLaunchV1(readDiscussionSecondOpinionReviewerLaunchV1(selection.launch), stored);
+}
+
 export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, machineId: string, childInput: unknown,
   method: string = RPC_METHODS.SESSION_SPAWN_NEW) {
   const root = DiscussionSecondOpinionStartInputV1Schema.safeParse(rootInput);
   if (!root.success || root.data.intent !== 'ask') return null;
   for (const reviewer of root.data.reviewers) {
-  if (reviewer.selection.kind !== 'model' || !reviewer.participantSlotId
-    || reviewer.selection.launch.executionTarget.machineId !== machineId) continue;
-  const launch = reviewer.selection.launch;
+  const { selection } = reviewer;
+  if (selection.kind === 'session' || !reviewer.participantSlotId) continue;
+  const placement = selection.kind === 'agent' ? selection.placement : selection.launch;
+  const { executionTarget } = placement;
+  if (executionTarget.machineId !== machineId) continue;
+  /** The launch this reviewer's slot stored when the root invited it. */
+  const matchesLaunch = (stored: unknown) => matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
     const child = SessionCreationTargetPreparationRequestV1Schema.safeParse(childInput);
-    if (launch.directory.kind === 'path' && !launch.checkoutCreationDraft && child.success
-      && sameStrictJsonValue(child.data, { directory: launch.directory })
-      ) return { root: root.data, reviewer, launch, spawn: null };
+    if (placement.directory.kind === 'path' && !(selection.kind === 'model' && selection.launch.checkoutCreationDraft) && child.success
+      && sameStrictJsonValue(child.data, { directory: placement.directory })
+      ) return { root: root.data, reviewer, executionTarget, spawn: null, matchesLaunch };
     continue;
   }
   const child = SessionSpawnNewInputV2Schema.safeParse(childInput);
   if (method !== RPC_METHODS.SESSION_SPAWN_NEW || !child.success
     || child.data.executionTarget.machineId !== machineId || !child.data.discussionParticipant) continue;
+  // A Preset or a saved choice fills the start it owns before the child exists. What the root authored itself stays exact.
+  const authored: Partial<DiscussionModelParticipantLaunchV1> = selection.kind === 'model' ? readDiscussionSecondOpinionReviewerLaunchV1(selection.launch) : { ...selection.placement,
+    ...(child.data.title === undefined ? {} : { title: child.data.title }),
+    permissionMode: 'read-only', ...(selection.choice.kind === 'preset' ? { profileId: selection.choice.presetId } : { roleId: selection.choice.roleId }) };
+  const resolved = selection.kind === 'agent' || selection.launch.profileId !== undefined;
+  if (resolved) {
+    const { sessionPlacement } = child.data;
+    if (!keepsAuthoredStartV1(authored, child.data)
+      || sessionPlacement && !(sessionPlacement.kind === 'machine' && sameStrictJsonValue(sessionPlacement.target, child.data.executionTarget))) continue;
+  }
+  const launch = resolved ? applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(child.data)) : authored;
   const expected = SessionSpawnNewInputV2Schema.safeParse({ ...launch,
     // Connection labels are local routing, not Home identity. The receiver
     // proves both labels against its captured Home before spending the child.
-    executionTarget: { ...launch.executionTarget, serverId: child.data.executionTarget.serverId },
+    executionTarget: { ...executionTarget, serverId: child.data.executionTarget.serverId },
     creationKey: reviewer.participantSlotId, initialTriggers: [],
+    // The version of the Preset the host opened. It only lets the Machine refuse a Preset that changed since.
+    ...(authored.profileId !== undefined && child.data.profileRevision ? { profileRevision: child.data.profileRevision } : {}),
     discussionParticipant: { discussionId: child.data.discussionParticipant.discussionId,
       participantSlotId: reviewer.participantSlotId },
   });
-  if (expected.success && sameStrictJsonValue(expected.data, child.data)) return { root: root.data, reviewer, launch, spawn: child.data };
+  if (expected.success && sameStrictJsonValue(expected.data, child.data)) return { root: root.data, reviewer, executionTarget, spawn: child.data,
+    matchesLaunch };
   }
   return null;
 }

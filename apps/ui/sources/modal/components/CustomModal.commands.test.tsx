@@ -1,6 +1,7 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Text } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -9,7 +10,7 @@ import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/M
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
-import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { Modal, ModalProvider } from '@/modal';
@@ -251,6 +252,54 @@ describe('CustomModal shared dismissal commands', () => {
             await vi.waitFor(() => expect(roots).toEqual([draft]));
             expect(actors).toEqual([expect.objectContaining({ surface: flow === 'agent sets and confirms' ? 'agent' : 'ui' })]);
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(draft));
+        }
+    });
+
+    it('edits a foreground custom modal draft through a descendant command and withdraws it on close', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://modal-draft-command.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        let open: (() => string) | undefined;
+        function Draft() {
+            const [expanded, setExpanded] = React.useState(true);
+            useCurrentUiContextLocalCommands([{
+                key: 'test.draft.collapse', title: 'Collapse draft choices', invoke: () => { setExpanded(false); },
+            }]);
+            return <Text testID="modal-choices">{expanded ? 'Draft choices expanded' : 'Draft choices collapsed'}</Text>;
+        }
+        function Opener() {
+            const bridge = useCurrentUiContextCommandBridge({ foregroundLocalCommands: true });
+            useCurrentUiContextLocalCommands([{ key: 'test.background', title: 'Background draft edit', invoke: () => true }]);
+            open = () => Modal.show({ component: Draft, commandBridge: bridge, chrome: { kind: 'card', title: 'Draft' } });
+            return null;
+        }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost /><ObserveReader /><Opener />
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const context = () => reader!.readCurrentUiContext()!;
+        expect(context().commands.some(command => command.title === 'Background draft edit')).toBe(true);
+        let modalId = '';
+        try {
+            await act(async () => { modalId = open!(); });
+            expect(context().navigation.area).toBe('modal');
+            expect(screen.getTextContent()).toContain('Draft choices expanded');
+            expect(context().commands.some(command => command.title === 'Background draft edit')).toBe(false);
+            const command = context().commands.find(command => command.title === 'Collapse draft choices');
+            expect(command, 'the foreground descendant draft command is addressable').toBeDefined();
+            const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+            const collapse = () => executor.execute('ui.current_context.command.invoke', { commandId: command!.id }, { surface: 'agent' });
+            await act(async () => { expect(await collapse()).toMatchObject({ ok: true }); });
+            expect(screen.getTextContent()).toContain('Draft choices collapsed');
+            await act(async () => { Modal.hide(modalId); });
+            expect(context().commands.some(command => command.title === 'Background draft edit')).toBe(true);
+            expect(await collapse()).toMatchObject({ ok: false });
+        } finally {
+            if (modalId) await act(async () => { Modal.hide(modalId); });
         }
     });
 

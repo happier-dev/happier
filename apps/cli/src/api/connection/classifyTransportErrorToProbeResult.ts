@@ -1,6 +1,27 @@
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
+
+export function readProtectedHomeReadinessFailure(
+  error: unknown,
+): Extract<ReadinessProbeResult, { status: 'server_unreachable' }> | undefined {
+  if (error instanceof InvalidHomeProxyConfigurationError) {
+    return {
+      status: 'server_unreachable',
+      errorMessage: error.message,
+      failure: { code: error.code, retryable: false },
+    };
+  }
+  if (!(error instanceof HomeClientCertificateUnavailableError)) return undefined;
+  return {
+    status: 'server_unreachable',
+    errorMessage: error.message,
+    failure: { code: error.code, reason: error.reason,
+      retryable: error.reason !== 'invalid_configuration' && error.reason !== 'managed_identity_unavailable' },
+  };
+}
 
 /**
  * The one answer to "is this failed transport connect a terminal authentication
@@ -17,6 +38,8 @@ import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 export function classifyTransportErrorToProbeResult(
   error: unknown,
 ): Exclude<ReadinessProbeResult, Readonly<{ status: 'ready' }>> | null {
+  const protectedHomeFailure = readProtectedHomeReadinessFailure(error);
+  if (protectedHomeFailure) return protectedHomeFailure;
   const statusCode = readAuthenticationStatus(error);
   if (!statusCode) return null;
   return {

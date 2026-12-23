@@ -9,7 +9,9 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
+import { projectSessionBlockedSurfacePresentation, resolveSessionBlockedSurfaceState } from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
@@ -70,6 +72,34 @@ describe('Session route Home alias resolution', () => {
         const reads = homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v2/sessions/own-session');
         expect(reads.length).toBeGreaterThan(0);
         expect(reads.every(request => request.serverUrl === 'https://session-route.test')).toBe(true);
+    });
+});
+
+describe('Session route unreadable legacy metadata', () => {
+    it('settles a cold open on the typed metadata_unavailable cause and withdraws the unreadable row', async () => {
+        const id = 'cold-legacy-session';
+        const { ownerMetadata: _ownerMetadata, ...record } = createPlainSessionCurrentProjectionRecordFixture({ id });
+        // A retained layout-0 tuple whose stored metadata cannot be opened (B17 signed replay).
+        homes.answer(alias, `/v2/sessions/${id}`, { body: { session: {
+            ...record, metadataLayoutVersion: 0, metadata: 'null', metadataVersion: 5 } } });
+        storage.setState({ sessions: {}, sessionListRowsByServerId: {}, sessionListIndexByServerId: {} });
+        storage.getState().applyServerScopedSessionListRows(serverId, [createSessionListRenderableSessionFixture({
+            id, metadata: null, metadataVersion: 0, metadataLayoutVersion: 0 })], { source: 'rowOnly', mode: 'replace' });
+        expect(isUserFacingSession(storage.getState().sessionListRowsByServerId[serverId]![id]!)).toBe(true);
+
+        hook = await renderHook(() => useHydrateSessionForRoute(id, 'cold-legacy-route', { serverId, hydrateMessages: false }));
+
+        await vi.waitFor(() => expect(hook!.getCurrent()).toMatchObject({ kind: 'missing', sessionId: id, cause: 'metadata_unavailable' }));
+        expect(storage.getState().sessions[id]).toBeUndefined();
+        // The settled route renders the unreadable-details surface with a retry, never the deleted-Session screen.
+        const blocked = resolveSessionBlockedSurfaceState({ authSurfaceState: null, routeHydrationState: hook!.getCurrent(), sessionPresent: false });
+        if (!blocked || blocked.kind === 'account_recovery') throw new Error(`expected a settled blocked surface, got ${blocked?.kind ?? 'none'}`);
+        const surface = projectSessionBlockedSurfacePresentation(blocked, { collaborationAvailable: false });
+        expect(surface.testID).not.toBe('session-root-unavailable');
+        expect(surface).toMatchObject({ testID: 'session-details-unreadable', kind: 'unavailable', action: { intent: 'retry_session_hydration' } });
+        const row = storage.getState().sessionListRowsByServerId[serverId]?.[id];
+        expect(row?.metadataUnavailable).toBe(true);
+        expect(isUserFacingSession(row!)).toBe(false);
     });
 });
 

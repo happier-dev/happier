@@ -7,6 +7,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { PermissionMode } from '@/api/types';
+import { matchesAdmittedReviewVerificationSuggestion, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { resolveCausalPermissionMode } from './causalPermissionMode';
 
@@ -54,14 +55,18 @@ export function resolveHappierActionPermission(params: Readonly<{
   input: unknown;
   callerSession?: ActionSessionAddressV1;
   defaultSessionId?: string | null;
+  reviewVerification?: ReviewVerificationScopeV1;
 }>): HappierActionPermissionResult {
   const planModeSelfControl = params.permissionMode === 'plan'
     && PLAN_REVERSIBLE_SESSION_ACTION_IDS.has(params.spec.id)
     && params.callerSession
     && params.spec.sessionTarget
     && targetsCallerSession(params.input, params.spec.sessionTarget.field, params.callerSession, params.defaultSessionId);
+  const admittedVerificationSuggestion = params.permissionMode === 'read-only'
+    && matchesAdmittedReviewVerificationSuggestion(params.reviewVerification, params.spec.id, params.input);
   return hasHappierActionEffectCeiling(params.permissionMode)
     && !planModeSelfControl
+    && !admittedVerificationSuggestion
     && params.spec.sideEffectClass !== 'none'
     && params.spec.sideEffectClass !== 'read'
     ? {
@@ -97,12 +102,17 @@ function resolveHappierActionIngressMode(
 
 export function createHappierActionIngressExecutor(params: Readonly<{
   executor: { execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult> };
-  readPermission(): Readonly<{ mode: string | null; witness: ActionPermissionWitness | null; sessionModeKind?: 'plan' | null }>;
+  readPermission(): Readonly<{
+    mode: string | null;
+    witness: ActionPermissionWitness | null;
+    sessionModeKind?: 'plan' | null;
+    reviewVerification?: ReviewVerificationScopeV1;
+  }>;
   callerSession?: ActionSessionAddressV1;
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
-      const { mode, witness, sessionModeKind } = params.readPermission();
+      const { mode, witness, sessionModeKind, reviewVerification } = params.readPermission();
       const permissionMode = resolveHappierActionIngressMode(mode, witness, sessionModeKind);
       if (hasHappierActionEffectCeiling(permissionMode)) {
         let spec = definition ?? findActionSpec(actionId);
@@ -121,6 +131,8 @@ export function createHappierActionIngressExecutor(params: Readonly<{
         if (spec) {
           const decision = resolveHappierActionPermission({
             spec, permissionMode, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
+            reviewVerification: sessionModeKind === 'plan' ? undefined
+              : reviewVerification ?? witness?.causalPermissionAuthority?.reviewVerification,
           });
           if (decision.decision === 'denied') {
             return { ok: false, errorCode: decision.reasonCode, error: decision.rationale };

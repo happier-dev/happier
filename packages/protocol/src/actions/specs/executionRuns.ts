@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
+import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
@@ -34,7 +34,11 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/creden
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
 
+
+import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
+import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
 
@@ -99,10 +103,14 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
 })));
 
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
+  crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
+  backendTargetKeys: z.optional(IntentStartCommonSchema.shape.backendTargetKeys),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
   retentionPolicy: z._default(z.enum(['ephemeral', 'resumable']), 'ephemeral'),
   runClass: z._default(z.enum(['bounded', 'long_lived']), 'bounded'),
   ioMode: z._default(z.enum(['request_response', 'streaming']), 'request_response'),
+})).check(z.refine(input => Boolean(input.crewRowId || input.roleId || input.backendTargetKeys), {
+  path: ['backendTargetKeys'], message: 'Select a Crew row, Role or backend target',
 })));
 
 export const VoiceAgentStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
@@ -156,13 +164,14 @@ function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput):
   return preprocessRunStartConnectedServicesInput(raw);
 }
 
-export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+const ExecutionRunStartActionBaseSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Action callers use the canonical permission-intent vocabulary. The
   // execution-run RPC retains its historical wire tokens, so this shared
   // Action-boundary schema projects `safe-yolo` → `workspace_write` once,
   // before it reaches the run owner.
-  permissionMode: ExecutionRunActionPermissionModeSchema,
+  permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
   sessionId: ExecutionRunScopeSessionIdSchema,
   waitForCompletion: z.optional(z.boolean()),
   waitTimeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))),
@@ -171,7 +180,32 @@ export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend
    * overrides at the action boundary; conflicting values fail with `invalid_parameters`.
    */
   configOptions: z.optional(z.record(z.string(), SpawnConfigOptionValueSchema)),
-}).check(z.superRefine(refineExecutionRunStartRequest), z.superRefine((value, ctx) => {
+  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+
+type ExecutionRunStartActionFields = Parameters<typeof refineExecutionRunStartRequest>[0]
+  & Pick<z.output<typeof ExecutionRunStartActionBaseSchema>,
+    'presetId' | 'crewRowId' | 'roleId' | 'launchProfileId' | 'permissionMode' | 'sessionId' | 'waitForCompletion' | 'waitTimeoutSeconds'>;
+
+function refineExecutionRunStartAction(
+  value: ExecutionRunStartActionFields,
+  ctx: z.core.$RefinementCtx,
+) {
+  if (value.presetId) {
+    if (value.launchProfileId !== undefined && value.launchProfileId !== value.presetId) {
+      ctx.addIssue({ code: 'custom', message: 'Select one Preset', path: ['presetId'] });
+    }
+    if (value.crewRowId !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Select either a Preset or a Crew row', path: ['crewRowId'] });
+    }
+  } else if (value.permissionMode === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Permission mode is required', path: ['permissionMode'] });
+  }
+  refineExecutionRunStartRequest(value, ctx, {
+    presetTargetPending: Boolean(value.presetId && !value.backendTarget),
+    // The attached Session's Role or Crew row supplies the target at admission.
+    sessionTargetPending: value.sessionId !== null && (value.crewRowId !== undefined || value.roleId !== undefined),
+  });
   if (
     value.teamCredentialSessionBindingConsent
     && (
@@ -192,46 +226,25 @@ export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend
       path: ['waitTimeoutSeconds'],
     });
   }
-})));
+}
 
-export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
-  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
-  // Trusted plugins share the public Action contract; do not let them carry
-  // a second, unnormalized permission-mode vocabulary into execution runs.
+export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartActionBaseSchema, {
   permissionMode: ExecutionRunActionPermissionModeSchema,
-  sessionId: ExecutionRunScopeSessionIdSchema,
-  waitForCompletion: z.optional(z.boolean()),
-  waitTimeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))),
-  configOptions: z.optional(z.record(z.string(), SpawnConfigOptionValueSchema)),
+  presetId: z.optional(z.never()),
+}).check(z.superRefine(refineExecutionRunStartAction)));
+
+const ExecutionRunStartAuthoringSchema = lazyZodSchema(() =>
+  ExecutionRunStartActionBaseSchema.check(z.superRefine(refineExecutionRunStartAction)));
+
+export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(ExecutionRunStartActionBaseSchema, {
   connectedServices: z.optional(z.union([
     ConnectedServiceBindingsV2IngressSchema,
     z.string(),
     z.array(z.string()),
   ])),
-}).check(z.superRefine(refineExecutionRunStartRequest), z.superRefine((value, ctx) => {
-  if (
-    value.teamCredentialSessionBindingConsent
-    && (
-      value.sessionId === null
-      || value.teamCredentialSessionBindingConsent.sessionId !== value.sessionId
-    )
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      message: 'Session binding consent requires and must match an attached Session',
-      path: ['teamCredentialSessionBindingConsent', 'sessionId'],
-    });
-  }
-  if (value.waitTimeoutSeconds !== undefined && value.waitForCompletion !== true) {
-    ctx.addIssue({
-      code: "custom",
-      message: 'waitTimeoutSeconds requires waitForCompletion=true',
-      path: ['waitTimeoutSeconds'],
-    });
-  }
-})));
+}).check(z.superRefine(refineExecutionRunStartAction)));
 
-export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessExecutionRunStartInput), ExecutionRunStartActionRequestSchema));
+export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessExecutionRunStartInput), ExecutionRunStartAuthoringSchema));
 
 export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   includeStructured: z.optional(z.boolean()),
@@ -381,9 +394,9 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: (input, context) => {
       const request = readRecord(input);
-      return typeof (request.sessionId ?? context.defaultSessionId) === 'string'
-        && request.sessionId !== null && request.intent === 'side_question'
-        && readRecord(request.replay).kind === 'side_question.v1';
+      return typeof (request.sessionId ?? context.defaultSessionId) === 'string' && request.sessionId !== null
+        && (readCrewRunRowSelectorV1('execution.run.start', request) !== undefined
+          || request.intent === 'side_question' && readRecord(request.replay).kind === 'side_question.v1');
     },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
@@ -421,18 +434,20 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       },
     },
     inputHints: {
+      description: 'Start an execution run with the selected Agent and options.',
       title: 'Start a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
-        { path: 'backendTarget', title: 'Backend target (json)', widget: 'textarea', required: true },
+        { path: 'presetId', title: 'Preset ID', widget: 'text' },
+        { path: 'backendTarget', title: 'Backend target (json)', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
+        { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         { path: 'instructions', title: 'Instructions', widget: 'textarea' },
         {
           path: 'permissionMode',
           title: 'Permission intent',
           description: EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION,
           widget: 'select',
-          required: true,
           options: EXECUTION_RUN_ACTION_PERMISSION_INPUTS.map((value) => ({ value, label: value })),
         },
         { path: 'retentionPolicy', title: 'Retention policy', widget: 'text', required: true },
@@ -494,6 +509,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, voiceClientToolName: 'listExecutionRuns', mcpToolName: 'execution_run_list' },
     sideEffectClass: 'read',
     inputHints: {
+      description: 'See execution runs in the selected Session or detached scope.',
       title: 'List execution runs',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -553,10 +569,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       },
     cli: EXECUTION_RUN_GET_CLI_PROJECTION,
     inputHints: {
+      description: 'See the current state and details of the selected execution run.',
       title: 'Get a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'includeStructured', title: 'Include structured output', widget: 'boolean' },
       ],
     },
@@ -582,10 +599,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
       },
     inputHints: {
+      description: 'Send input to a detached run or resume a supported Session run with input.',
       title: 'Send to execution run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
       ],
@@ -613,10 +631,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'run', 'ensure'], visibility: 'canonical' }] },
     inputHints: {
+      description: 'Make sure an existing execution run is active or ready to resume.',
       title: 'Ensure a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
       ],
     },
@@ -649,10 +668,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
     },
     inputHints: {
+      description: 'Make sure an existing run is ready, or start a new one when no run is selected.',
       title: 'Ensure or start a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text' },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true },
         { path: 'start', title: 'Start request (json)', widget: 'textarea' },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
       ],
@@ -679,10 +699,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_STREAM_START_CLI_PROJECTION,
     inputHints: {
+      description: 'Start a streaming turn for the selected execution run.',
       title: 'Start a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'displayMessage', title: 'Display message', widget: 'textarea' },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
@@ -710,10 +731,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_STREAM_READ_CLI_PROJECTION,
     inputHints: {
+      description: 'Read new output from the selected run’s stream.',
       title: 'Read a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'streamId', title: 'Stream id', widget: 'text', required: true },
         { path: 'cursor', title: 'Cursor', widget: 'text' },
         { path: 'maxEvents', title: 'Max events', widget: 'text' },
@@ -741,10 +763,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_STREAM_CANCEL_CLI_PROJECTION,
     inputHints: {
+      description: 'Cancel the run’s current streaming turn.',
       title: 'Cancel a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'streamId', title: 'Stream id', widget: 'text', required: true },
       ],
     },
@@ -756,7 +779,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {
       const stop = ExecutionRunStopInputSchema.safeParse(input);
-      return stop.success && stop.data.sessionId !== null && stop.data.sideQuestion === true;
+      if (!stop.success || stop.data.sessionId === null) return false;
+      return stop.data.sideQuestion === true ? true : 'own-account';
     },
     title: 'Stop execution run',
     description: `Stop one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -777,10 +801,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
 	      },
 	    cli: EXECUTION_RUN_STOP_CLI_PROJECTION,
 	    inputHints: {
+	      description: 'Stop the selected execution run.',
 	      title: 'Stop a run',
 	      fields: [
           EXECUTION_RUN_SESSION_SCOPE_HINT,
-          { path: 'runId', title: 'Run id', widget: 'text', required: true },
+          { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         ],
 	    },
 	    outputSchema: ExecutionRunStopResponseSchema,
@@ -789,6 +814,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   {
     id: 'execution.run.cancel_turn', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
+    titleKey: "runPage.menu.cancelResponse",
     title: 'Cancel this response',
     description: `Cancel the addressed active response without stopping its execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -797,10 +823,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     sideEffectClass: 'write',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
+      description: 'Cancel the run’s current response and leave the run available.',
       title: 'Cancel this response',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'occurrenceId', title: 'Occurrence id', widget: 'text', required: true },
         { path: 'turnId', title: 'Turn id', widget: 'text', required: true },
       ],
@@ -816,9 +843,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {
       const action = ExecutionRunActionInputSchema.safeParse(input);
-      return action.success && (action.data.sessionId === null
-        ? isReviewRunStartActionIdV1(action.data.actionId)
-        : action.data.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID);
+      if (!action.success) return false;
+      if (action.data.sessionId === null) return isReviewRunStartActionIdV1(action.data.actionId);
+      if (action.data.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID) return true;
+      return action.data.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? 'own-account' : false;
     },
     title: 'Apply execution run action',
     description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -838,10 +866,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
       },
     inputHints: {
+      description: 'Apply the selected operation to an existing execution run.',
       title: 'Run action',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'actionId', title: 'Action id', widget: 'text', required: true },
         { path: 'input', title: 'Input (JSON)', widget: 'textarea' },
       ],
@@ -859,7 +888,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     sideEffectClass: 'write',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: { title: 'Answer a detached run request', fields: [
-      { path: 'runId', title: 'Run id', widget: 'text', required: true },
+      { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
       { path: 'requestId', title: 'Request id', widget: 'text', required: true },
       { path: 'approved', title: 'Approve permission', widget: 'boolean' },
       { path: 'answers', title: 'Question answers (JSON)', widget: 'textarea' },
@@ -893,10 +922,11 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_WAIT_CLI_PROJECTION,
     inputHints: {
+      description: 'Wait for an execution run to finish, need attention or change state.',
       title: 'Wait for a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'timeoutSeconds', title: 'Timeout seconds (optional)', widget: 'text' },
       ],
     },

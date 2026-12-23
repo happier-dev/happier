@@ -6,6 +6,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../../rpc/providers.js';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '../../daemon/machineSetupProjection.js';
+import { ExecutionRunOptionDetailV1Schema } from '../../inputs/executionRunOptionDetailsV1.js';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
+import { ActionFailureCauseV1Schema } from '../actionFailureCauseV1.js';
 import { ActionInputOptionSchema } from '../actionInputHints.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema } from '../actionDefinitionV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -38,7 +41,7 @@ export const ActionSpecSearchResultSchema = lazyZodSchema(() => z.strictObject({
 
 export const ActionSpecGetResultSchema = lazyZodSchema(() => z.strictObject({
   actionSpec: ActionDiscoveryDefinitionV1Schema,
-  schemaSections: z.optional(z.array(z.strictObject({ path: z.string(), description: z.string() }))),
+  schemaSections: z.optional(z.array(z.strictObject({ path: z.string(), description: z.optional(z.string()) }))),
   schemaSection: z.optional(z.strictObject({ path: z.string(), schema: z.record(z.string(), z.unknown()) })),
   invocationContext: z.optional(z.strictObject({
     sessionId: z.optional(z.string()),
@@ -70,14 +73,35 @@ export const ActionOptionsResolveInputSchema = lazyZodSchema(() => z.looseObject
   }
 })));
 
-export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObject({
+export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
+  actionId: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  fieldPath: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  optionsSourceId: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  options: z.ZodMiniReadonly<z.ZodMiniArray<typeof ActionInputOptionSchema>>;
+  teamCatalogFailureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
+  nextCursor: z.ZodMiniOptional<z.ZodMiniString<string>>;
+  emptyAction: z.ZodMiniOptional<typeof InputOptionsEmptyActionSchema>;
+  machineRecipeDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof PluginProjectedMachineRecipeEntryV1Schema>>>;
+  executionRunDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof ExecutionRunOptionDetailV1Schema>>>;
+  modelCatalog: z.ZodMiniOptional<z.ZodMiniObject<{
+    nativeModels: z.ZodMiniReadonly<z.ZodMiniArray<z.ZodMiniObject<{
+      value: z.ZodMiniString<string>;
+      label: (typeof ActionInputOptionSchema)['shape']['label'];
+      description: (typeof ActionInputOptionSchema)['shape']['description'];
+      searchRank: typeof AgentModelSearchRankSchema;
+    }, z.core.$strict>>>;
+    providerProjection: z.ZodMiniNullable<(typeof DaemonProviderModelProjectionResponseV1Schema)['_zod']['def']['options'][0]>;
+  }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   actionId: z.nullable(z.string().check(z.minLength(1))),
   fieldPath: z.nullable(z.string().check(z.minLength(1))),
   optionsSourceId: z.nullable(z.string().check(z.minLength(1))),
   options: z.readonly(z.array(ActionInputOptionSchema)),
+  teamCatalogFailureCause: z.optional(ActionFailureCauseV1Schema),
   nextCursor: z.optional(z.string()),
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
   machineRecipeDetails: z.optional(z.readonly(z.array(PluginProjectedMachineRecipeEntryV1Schema))),
+  executionRunDetails: z.optional(z.readonly(z.array(ExecutionRunOptionDetailV1Schema))),
   modelCatalog: z.optional(z.strictObject({
     nativeModels: z.readonly(z.array(z.strictObject({
       value: z.string().check(z.minLength(1)),
@@ -93,6 +117,9 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
     && (value.optionsSourceId !== 'machines.setup.software.available'
       || value.machineRecipeDetails.some(entry => entry.definition.software !== true))) {
     ctx.addIssue({ code: 'custom', path: ['machineRecipeDetails'], message: 'Recipe details belong to an exact Machine recipe or software selection' });
+  }
+  if (value.executionRunDetails !== undefined && value.optionsSourceId !== EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
+    ctx.addIssue({ code: 'custom', path: ['executionRunDetails'], message: 'Run details belong to the execution Run choices' });
   }
   if (value.modelCatalog !== undefined
     && (value.actionId !== 'session.spawn_new' || value.fieldPath !== 'modelSelection')) {

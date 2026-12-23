@@ -572,7 +572,9 @@ describe('native SCM session PR binding owner', () => {
     providerReads.length = 0;
     await expect(manageSessionPullRequestBindingForInvocation(link, context)).resolves.toEqual(first);
     expectOneAdmission();
-    expect(connectionReads.mock.calls.filter(([id]) => id === linkConnection?.rowId)).toHaveLength(2);
+    // A credential-free attach first reads the Session's link connection once to
+    // adopt its credential, then rejoin and the final CAS read it as above.
+    expect(connectionReads.mock.calls.filter(([id]) => id === linkConnection?.rowId)).toHaveLength(3);
     expect(providerReads.filter(point => point === 'providers')).toHaveLength(2);
     const scoped = { ...link, target: { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 0, triggerKind: 'ciFailed' } };
     collection.loseNextUpdatedBatchResponse();

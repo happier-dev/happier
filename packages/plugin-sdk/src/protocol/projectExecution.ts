@@ -4,15 +4,15 @@ import {
     WorkspaceExecutionConfigAddressV1ProtocolSchema,
     WorkspaceWorkerPreferenceMutationResultV1ProtocolSchema,
     WorkspaceWorkerPreferenceReadResultV1ProtocolSchema,
+    WorkspaceWorkerPreferenceSetInputV1ProtocolSchema,
 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
-import { WorkspaceWorkerPreferenceSetInputV1ProtocolSchema } from '@happier-dev/protocol/actions/specs/projectWorkers';
-export { ProjectDefinitionInspectOutputProtocolSchema as ProtocolProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
-import { ProjectComputeExecResultV1ProtocolSchema } from '@happier-dev/protocol/actions/projectActionFamily';
+export { ProjectDefinitionInspectOutputProtocolSchema as ProtocolProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionInspectionV1';
+import { ProjectComputeExecResultV1ProtocolSchema } from '@happier-dev/protocol/actions/projectComputeExecResultV1';
 import { ActionOperationAddressV1ProtocolSchema } from '@happier-dev/protocol/actions/operations/addressV1';
 import { ActionOperationGetV1ResponseProtocolSchema as canonicalOperationResponse } from '@happier-dev/protocol/actions/operations/v1';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema as canonicalOperationHostRead,
     type PluginUiActionOperationHostReadResultV1 as CanonicalOperationHostRead } from '@happier-dev/protocol/plugins/ui/subscriptions';
-export type { ProjectSetupConsentRequiredV1 } from '@happier-dev/protocol/actions/projectActionFamily';
+export type { ProjectSetupConsentRequiredV1 } from '@happier-dev/protocol/actions/projectComputeExecResultV1';
 
 import type { PluginActionInputById, PluginActionResultById } from '../actions/actionTypeMap.generated.js';
 import type { ProtocolComposableSchema, ProtocolJsonValue } from './protocolFacade.js';

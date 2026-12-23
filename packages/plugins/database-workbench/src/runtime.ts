@@ -10,16 +10,18 @@ import type {
     DatabaseOperationInputV1,
     DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
+import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/plugin-sdk/resources';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseActionProducers } from './actions.js';
-import type { DatabaseWorkbenchConnection } from './connection.js';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution, type DatabaseStatisticsEnabled } from './resources.js';
+import { executeDatabaseWorkbenchOperation, type DatabaseWorkbenchConnection } from './connection.js';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution, type DatabaseStatisticsEnabled, type DatabaseWriteDemand } from './resources.js';
 import { projectDatabaseFinding } from './insights/findings.js';
 import { emitDatabaseFindingObservation } from './insights/events.js';
 import { projectCommittedDatabaseWrite } from './writeAudit.js';
+import { isOneTimeConnectionTarget } from './targetIdentity.js';
 
 export type DatabaseOperationResolver = (request: Readonly<{
     input: DatabaseOperationInputV1;
@@ -46,6 +48,14 @@ export type ExecuteResolvedDatabaseOperation = (
     input: DatabaseOperationInputV1, context: PluginInvocationContext,
 ) => Promise<CompletedOperation>;
 
+function projectStatementFailureForCaller(result: DatabaseOperationResultV1, caller: PluginInvocationContext['caller']) {
+    if (result.ok || !('cost' in result) || !result.cost
+        || (caller?.kind === 'automationRun' && caller.cause.kind !== 'manual')
+        || (caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID)) return result;
+    const { cost: _privateBilling, ...failure } = result;
+    return failure;
+}
+
 export function createDatabaseRuntime(options: Readonly<{
     resolve: DatabaseOperationResolver;
     admit: DatabaseOperationAdmission;
@@ -62,15 +72,20 @@ export function createDatabaseRuntime(options: Readonly<{
         let result: DatabaseOperationResultV1;
         let sourceScope: DatabaseOperationExecution['sourceScope'];
         let writeAudit: Readonly<Record<string, JsonValue>> | undefined;
-        if (access === 'read' && input.subscriptionId) {
+        const oneTime = isOneTimeConnectionTarget(input.target);
+        if (input.oneTimeConnection && (!oneTime || input.operation !== 'describe' || !input.subscriptionId)) {
+            throw new PluginError({ code: 'database_target_unavailable' });
+        }
+        if (input.subscriptionId && (access === 'read' || oneTime)) {
             // The target owner decides whether this requester needs a separate admission.
             const admitted = await options.admit({ input, context, access });
             // A host-owned demand validates its captured target and keeps its existing connection.
             // The same plugin's producer returns the result and placement of the held connection.
             const execution = await context.services.resources.invokeDemand({
-                subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1, input,
+                subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1,
+                input: access === 'write' ? { write: input } satisfies DatabaseWriteDemand : input,
             }, { signal: context.signal }) as DatabaseOperationExecution;
-            ({ result, sourceScope } = execution);
+            ({ result, sourceScope, writeAudit } = execution);
             if (admitted && result.ok && result.operation === 'describe') {
                 result = { ...result, descriptor: { ...result.descriptor, access: admitted.access } };
             }
@@ -82,9 +97,8 @@ export function createDatabaseRuntime(options: Readonly<{
             const { serverId, machineId } = descriptor.placement;
             sourceScope = { serverId, machineId };
             try {
-                result = input.operation === 'describe'
-                    ? { ok: true, operation: 'describe', descriptor }
-                    : await connection.execute(input, context.signal);
+                if (input.operation === 'describe') result = { ok: true, operation: 'describe', descriptor };
+                else result = await executeDatabaseWorkbenchOperation(descriptor, connection, input, context.signal);
                 if (access === 'write') writeAudit = projectCommittedDatabaseWrite(input, result, connection);
             } finally {
                 try { await connection.close(); }
@@ -151,15 +165,15 @@ export function createDatabaseRuntime(options: Readonly<{
                 if (!resolveSavedStatement) throw new PluginError({ code: 'database_saved_queries_unavailable' });
                 const { connectionRef, statement, status } = await resolveSavedStatement(input, context);
                 const { result } = await executeResolvedOperation({ operation: input.operation, mode: input.mode,
-                    target: { kind: 'connection', ...connectionRef }, statement, demand: input.demand,
+                    target: { kind: 'connection', ...connectionRef }, statement, demand: input.demand, pricing: input.pricing,
                     ...(input.subscriptionId === undefined ? {} : { subscriptionId: input.subscriptionId }),
                 }, context);
                 return result.ok && result.operation === 'statement.run'
                     ? { ...result, provenance: { savedQuery: input.savedQuery, status } }
-                    : result;
+                    : projectStatementFailureForCaller(result, context.caller);
             }
             const { result } = await executeResolvedOperation(input, context);
-            return result;
+            return projectStatementFailureForCaller(result, context.caller);
         },
     };
 }

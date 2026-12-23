@@ -1,9 +1,8 @@
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
-    COMMUNITY_INDEX_HTTP_PATH_V1,
-    HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID, isCommunityIndexCatalogUrlV1,
-    readRegistryPublishedAssetReferenceV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
+    HAPPIER_COMMUNITY_SOURCE_ID, isCommunityIndexCatalogUrlV1,
+    readRegistryPublishedAssetMemberAddressV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
     decodeRegistryAssetPackBodyV1, readRegistryAssetArtifactVersionV1, readRegistryAssetMemberBytesV1,
     parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema,
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
@@ -17,6 +16,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { createUiRegistryHttpV1 } from '@/registries/registryHttpV1';
+import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
 import { captureActionAccountTransport, captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 async function readPrivatePack(scope: ServerAccountScope, packId: string, version: string, signal?: AbortSignal) {
@@ -49,18 +49,17 @@ type ReadPublicCatalog = (url: string) => Promise<{ catalog: HappierCatalogV1; f
 async function readPublicMember(scope: ServerAccountScope, reference: RegistryAssetMessageReferenceV1,
     readSources: () => Promise<RegistrySourceDescriptorV1[]>,
     readCatalog: ReadPublicCatalog, signal?: AbortSignal) {
-    const publication = readRegistryPublishedAssetReferenceV1(reference);
-    if (!publication || reference.assetId === '.' || reference.assetId === '..') return null;
+    const publication = readRegistryPublishedAssetMemberAddressV1(reference);
+    if (!publication) return null;
     const transport = await captureActionAccountTransport(scope, signal);
     try {
-        const path = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/${publication.itemId}/versions/${encodeURIComponent(publication.version)}/${encodeURIComponent(reference.assetId)}`;
+        const { path } = publication;
         let response: Response;
         if (publication.sourceId) {
             // The message names a catalog, never a request URL. Only a built-in or configured source can supply it.
-            const source = publication.sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? undefined
+            const source = publication.sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? APP_HAPPIER_COMMUNITY_SOURCE
                 : (await readSources()).find(candidate => candidate.id === publication.sourceId);
-            const catalogUrl = publication.sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? HAPPIER_COMMUNITY_CATALOG_URL
-                : source?.enabled && 'url' in source && source.format === 'happier-catalog' && !source.token ? source.url : null;
+            const catalogUrl = source?.enabled && 'url' in source && source.format === 'happier-catalog' && !source.token ? source.url : null;
             if (!catalogUrl || signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
             if (!isCommunityIndexCatalogUrlV1(catalogUrl)) {
                 const opened = await readCatalog(catalogUrl);

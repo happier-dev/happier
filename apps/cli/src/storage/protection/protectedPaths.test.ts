@@ -172,6 +172,42 @@ describe('storage physical path protection', () => {
     expect((await classifyPath(`${deploymentRoot}-ordinary`, facts)).tier).toBeNull();
     expect((await classifyPath(join(root, 'ordinary'), facts)).tier).toBeNull();
   });
+  it('preserves the physical process hold when a dependency parent cannot be traversed', async () => {
+    const { root, home } = await fixture();
+    const actualRoot = join(root, 'actual');
+    const aliasRoot = join(root, 'alias');
+    const protectedBranch = join(actualRoot, 'restricted');
+    const deniedActualParent = join(protectedBranch, 'private');
+    const deniedAliasParent = join(aliasRoot, 'restricted', 'private');
+    const heldPath = join(deniedAliasParent, 'dependency');
+    const unrelated = join(actualRoot, 'unrelated');
+    await mkdir(deniedActualParent, { recursive: true });
+    await mkdir(unrelated);
+    await symlink(actualRoot, aliasRoot, 'junction');
+
+    // Only the native filesystem boundary refuses resolution. Keep the
+    // canonical symlink lookup and all protection decisions in the owner.
+    const realpathBoundary = vi.mocked(filesystem.realpath);
+    const resolveActual = realpathBoundary.getMockImplementation()!;
+    const permissionDenied = Object.assign(new Error('Cannot traverse dependency parent'), { code: 'EACCES' });
+    realpathBoundary.mockImplementation((...args) => {
+      if (args[0] === deniedAliasParent || args[0] === deniedActualParent) return Promise.reject(permissionDenied);
+      return resolveActual(...args);
+    });
+    const facts = { homeDir: home, inUsePaths: [heldPath] };
+    try {
+      await expect(classifyPaths([{ path: unrelated }, { path: protectedBranch }], facts)).resolves.toEqual([
+        { tier: null },
+        { tier: 'forbidden', inUse: true, reason: { code: 'in_use', detail: { path: protectedBranch } } },
+      ]);
+      await expect(classifyPath(join(deniedActualParent, 'dependency'), facts)).rejects.toMatchObject({ code: 'EACCES' });
+      await expect(classifyPath(unrelated, { homeDir: home, userProtectedFolders: [heldPath] }))
+        .rejects.toMatchObject({ code: 'EACCES' });
+    } finally { realpathBoundary.mockImplementation(resolveActual); }
+    await expect(classifyPath(protectedBranch, facts)).resolves.toMatchObject({
+      tier: 'keep', inUse: true, reason: { code: 'contains', detail: { path: join(deniedActualParent, 'dependency') } },
+    });
+  });
   it('resolves a summary inventory parent once per observation, including managed aliases', async () => {
     const { root, home } = await fixture();
     const logs = join(home, 'logs'); await mkdir(logs);

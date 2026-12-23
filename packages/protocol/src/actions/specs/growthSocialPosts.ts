@@ -3,6 +3,14 @@ import { SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1, SocialScheduledPostActionI
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
+const copy = {
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.create]: ['Save Cloud scheduled post', 'Save a new Cloud Social post with its publishing schedule.'],
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.get]: ['Read Cloud scheduled post', 'See the selected Cloud Social post and its schedule.'],
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.list]: ['List Cloud scheduled posts', 'See Social posts scheduled on this Cloud Home.'],
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.put]: ['Update Cloud scheduled post', 'Edit the selected Cloud Social post or its schedule.'],
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.delete]: ['Delete Cloud scheduled post', 'Delete the selected Cloud scheduled Social post.'],
+} as const;
+
 /** Payload transfer is in-process; these declarations contain metadata only. */
 export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & Readonly<{
   requiredAuthority: 'account_automation';
@@ -10,10 +18,8 @@ export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActio
   const read = id === SOCIAL_SCHEDULED_POST_ACTION_V1.get || id === SOCIAL_SCHEDULED_POST_ACTION_V1.list;
   return {
     id,
-    title: id === SOCIAL_SCHEDULED_POST_ACTION_V1.create ? 'Save Cloud scheduled post'
-      : id === SOCIAL_SCHEDULED_POST_ACTION_V1.get ? 'Read Cloud scheduled post'
-        : id === SOCIAL_SCHEDULED_POST_ACTION_V1.list ? 'List Cloud scheduled posts'
-          : id === SOCIAL_SCHEDULED_POST_ACTION_V1.put ? 'Update Cloud scheduled post' : 'Delete Cloud scheduled post',
+    title: copy[id][0],
+    inputHints: { description: copy[id][1], fields: [] },
     description: 'Manage a Cloud scheduled Social post on its authenticated Home.',
     safety: read ? 'safe' as const : 'danger' as const,
     sideEffectClass: read ? 'read' as const : 'write' as const,

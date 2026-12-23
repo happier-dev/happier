@@ -137,6 +137,24 @@ export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['pri
   return privacy;
 }
 
+export const VOICE_SUMMON_SHARE_CHOICES = ['none', 'active_browser_tab', 'front_window', 'whole_display'] as const;
+export const VOICE_DEFAULT_ACCESS_CHOICES = ['see', 'use'] as const;
+export const VOICE_OBSERVATION_MODE_CHOICES = ['auto', 'turn_snapshot', 'live_watch'] as const;
+
+const VoiceVisualSettingsSchema = z.strictObject({
+  summonShare: z._default(z.enum(VOICE_SUMMON_SHARE_CHOICES), 'none'),
+  defaultAccess: z._default(z.enum(VOICE_DEFAULT_ACCESS_CHOICES), 'see'),
+  observationMode: z._default(z.enum(VOICE_OBSERVATION_MODE_CHOICES), 'auto'),
+});
+
+export const VOICE_VISUAL_DEFAULTS = Object.freeze(VoiceVisualSettingsSchema.parse({}));
+
+const StoredVoiceVisualSettingsSchema = z.object({
+  summonShare: z.catch(VoiceVisualSettingsSchema.shape.summonShare, VOICE_VISUAL_DEFAULTS.summonShare),
+  defaultAccess: z.catch(VoiceVisualSettingsSchema.shape.defaultAccess, VOICE_VISUAL_DEFAULTS.defaultAccess),
+  observationMode: z.catch(VoiceVisualSettingsSchema.shape.observationMode, VOICE_VISUAL_DEFAULTS.observationMode),
+});
+
 const VoiceUiUpdatesSchema = z.object({
   activeSession: z._default(z.enum(['none', 'activity', 'summaries', 'snippets']), 'summaries'),
   otherSessions: z._default(z.enum(['none', 'activity', 'summaries', 'snippets']), 'activity'),
@@ -197,6 +215,7 @@ function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () =
   executionMachine: z.prefault(VoiceExecutionMachineSettingsSchema, {}),
   ui: z.prefault(VoiceUiSchema, {}),
   privacy: z.prefault(VoicePrivacySchema, {}),
+  visual: z.prefault(VoiceVisualSettingsSchema, {}),
   diagnostics: z.prefault(VoiceSpeechDiagnosticsSettingsV1Schema, {}),
   credentialBindings: z._default(VoiceCredentialBindingsSchema, []),
   providers: z._default(VoiceProviderSettingsRecordSchema, createDefaultProviderEnvelopes),
@@ -793,6 +812,8 @@ function voiceSettingsParse(
   }
 
   base.privacy = voicePrivacySettingsParse(raw.privacy);
+  const visual = StoredVoiceVisualSettingsSchema.safeParse(raw.visual);
+  if (visual.success) base.visual = visual.data;
 
   const result = preserveUnknownVoiceFields(base, raw);
   const malformedLegacyCredentials = preserveMalformedLegacyCredentialFields(raw.adapters, {

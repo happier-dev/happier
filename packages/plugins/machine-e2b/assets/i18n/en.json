@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Check E2B access",
+  "plugins.machine.e2b.actions.options": "E2B sandbox options",
+  "plugins.machine.e2b.actions.acquire": "Create E2B sandbox",
+  "plugins.machine.e2b.actions.reconcile": "Recover E2B sandbox",
+  "plugins.machine.e2b.actions.bootstrap": "Prepare E2B guest",
+  "plugins.machine.e2b.actions.inspect": "Inspect E2B sandbox",
+  "plugins.machine.e2b.actions.power": "Pause or resume E2B sandbox",
+  "plugins.machine.e2b.actions.destroy": "Delete E2B sandbox",
+  "plugins.machine.e2b.actions.prepare-build": "Build E2B prepared template",
+  "plugins.machine.e2b.actions.prepare-inspect": "Inspect E2B prepared template",
+  "plugins.machine.e2b.actions.prepare-destroy": "Delete E2B prepared template",
+  "plugins.machine.e2b.actions.exec": "Execute E2B guest command",
+  "plugins.machine.e2b.actions.put-file": "Write E2B guest file"
+}

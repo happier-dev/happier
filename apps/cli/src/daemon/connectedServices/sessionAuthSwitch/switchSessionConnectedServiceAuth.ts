@@ -1320,166 +1320,240 @@ async function normalizeRequestedBindings(input: Readonly<{
   const normalizedBindingsByServiceId: ConnectedServiceBindingsV2['bindingsByServiceId'] = {};
   const supportedServiceIds = resolveCatalogAgentConnectedAccountServiceIds(input.agentId);
 
+  type BindingStep =
+    | Readonly<{ kind: 'error'; failure: SessionConnectedServiceAuthSwitchFailure }>
+    | Readonly<{
+      kind: 'immediate';
+      serviceId: ConnectedServiceId;
+      normalized: ConnectedServiceBindingsV2['bindingsByServiceId'][string];
+      effective: EffectiveBinding;
+    }>
+    | Readonly<{
+      kind: 'group';
+      serviceId: ConnectedServiceId;
+      binding: Extract<ConnectedServiceBindingsV2['bindingsByServiceId'][string], { source: 'connected'; selection: 'group' }>;
+      qualifiedService: NonNullable<ReturnType<typeof parseQualifiedPluginContributionKey>>;
+    }>
+    | Readonly<{
+      kind: 'profile';
+      serviceId: ConnectedServiceId;
+      binding: Extract<ConnectedServiceBindingsV2['bindingsByServiceId'][string], { source: 'connected'; selection: 'profile' }>;
+      qualifiedService: NonNullable<ReturnType<typeof parseQualifiedPluginContributionKey>>;
+    }>;
+
+  const steps: BindingStep[] = [];
   for (const [serviceIdRaw, binding] of Object.entries(parsed.data.bindingsByServiceId)) {
     const serviceIdParsed = ConnectedAccountServiceKeySchema.safeParse(serviceIdRaw);
     if (!serviceIdParsed.success) {
-      return { ok: false, errorCode: 'unsupported_service', serviceId: serviceIdRaw };
+      steps.push({ kind: 'error', failure: { ok: false, errorCode: 'unsupported_service', serviceId: serviceIdRaw } });
+      break;
     }
     const serviceId = serviceIdParsed.data;
     if (!supportedServiceIds.includes(serviceId)) {
       if (binding.source === 'native') continue;
-      return { ok: false, errorCode: 'unsupported_service', serviceId };
+      steps.push({ kind: 'error', failure: { ok: false, errorCode: 'unsupported_service', serviceId } });
+      break;
     }
     if (binding.source === 'native') {
-      normalizedBindingsByServiceId[serviceId] = { source: 'native' };
-      effectiveByServiceId.set(serviceId, {
-        source: 'native',
-        selection: 'native',
+      steps.push({
+        kind: 'immediate',
         serviceId,
-        profileId: null,
-        groupId: null,
+        normalized: { source: 'native' },
+        effective: {
+          source: 'native',
+          selection: 'native',
+          serviceId,
+          profileId: null,
+          groupId: null,
+        },
       });
       continue;
     }
-
     if (binding.source === 'team_resource') {
-      normalizedBindingsByServiceId[serviceId] = binding;
-      effectiveByServiceId.set(serviceId, {
-        source: 'team_resource',
-        selection: 'team_resource',
+      steps.push({
+        kind: 'immediate',
         serviceId,
-        profileId: null,
-        groupId: null,
-        resourceId: binding.resourceId,
-        deliveryMode: binding.deliveryMode,
-        ...(binding.deliveryMode === 'direct' ? { disclosedMember: binding.disclosedMember } : {}),
+        normalized: binding,
+        effective: {
+          source: 'team_resource',
+          selection: 'team_resource',
+          serviceId,
+          profileId: null,
+          groupId: null,
+          resourceId: binding.resourceId,
+          deliveryMode: binding.deliveryMode,
+          ...(binding.deliveryMode === 'direct' ? { disclosedMember: binding.disclosedMember } : {}),
+        },
       });
       continue;
     }
-
     if (binding.selection === 'group') {
       const qualifiedService = parseQualifiedPluginContributionKey(serviceId);
       if (!qualifiedService) {
-        return { ok: false, errorCode: 'group_missing', serviceId };
+        steps.push({ kind: 'error', failure: { ok: false, errorCode: 'group_missing', serviceId } });
+        break;
       }
-      const listedAccountsPromise = (() => {
-        try {
-          return Promise.resolve(input.qualifiedConnectedAccountApi.listAccounts({
-            service: qualifiedService,
-          }));
-        } catch (error) {
-          return Promise.reject(error);
-        }
-      })();
-      listedAccountsPromise.catch(() => undefined);
-      const group = await input.qualifiedConnectedAccountApi.readGroup({
-        service: qualifiedService,
-        groupId: binding.groupId,
-      });
-      if (!group) {
-        return { ok: false, errorCode: 'group_missing', serviceId };
-      }
-      const listedAccounts = await listedAccountsPromise;
-      if (
-        listedAccounts.service.pluginId !== qualifiedService.pluginId
-        || listedAccounts.service.localId !== qualifiedService.localId
-        || listedAccounts.accounts.some((profile) => (
-          profile.ref.service.pluginId !== qualifiedService.pluginId
-          || profile.ref.service.localId !== qualifiedService.localId
-        ))
-      ) {
-        return { ok: false, errorCode: 'group_missing', serviceId };
-      }
-      const expectedGeneration = readExpectedGeneration(input.request.expectedGroupGenerationByServiceId, serviceId);
-      const currentGeneration = readGroupGeneration(group.generation);
-      const prospectiveProfileId = readNonEmptyString(binding.profileId);
-      const isProspectiveDryRunGeneration = input.dryRun === true
-        && expectedGeneration !== null
-        && expectedGeneration === currentGeneration + 1
-        && prospectiveProfileId.length > 0
-        && groupHasEnabledMember({ group, profileId: prospectiveProfileId });
-      // Generation semantics are CONVERGENCE, not CAS, for real applies: the caller's expected
-      // generation is a snapshot taken before a fan-out that legitimately overlaps other group
-      // writers (concurrent daemons, recovery switches, member edits — observed live 2026-07-10 as
-      // per-session "group_generation_conflict" transcript errors on every settings pool switch).
-      // The switch below applies the group's CURRENT active profile + generation, which is always
-      // the correct target regardless of how the generation advanced. Only DRY-RUN preflights keep
-      // the strict check: they validate a PROSPECTIVE (not-yet-committed) generation and must abort
-      // on any other mismatch so the coordinator re-resolves before committing.
-      if (
-        input.dryRun === true
-        && expectedGeneration !== null
-        && expectedGeneration !== currentGeneration
-        && !isProspectiveDryRunGeneration
-      ) {
-        return { ok: false, errorCode: 'group_generation_conflict', serviceId };
-      }
-      const activeProfileId = isProspectiveDryRunGeneration
-        ? prospectiveProfileId
-        : typeof group.activeConnectedAccountId === 'string' ? group.activeConnectedAccountId.trim() : '';
-      if (!activeProfileId) {
-        return { ok: false, errorCode: 'profile_missing', serviceId };
-      }
-      if (!groupHasEnabledMember({ group, profileId: activeProfileId })) {
-        return { ok: false, errorCode: 'profile_missing', serviceId };
-      }
-      const profileError = validateQualifiedConnectedProfile({
-        serviceId,
-        profileId: activeProfileId,
-        profiles: listedAccounts.accounts,
-      });
-      if (profileError) return profileError;
-      const fallbackProfileId = resolveGroupFallbackProfileId({
-        group,
-        requestedFallbackProfileId: binding.profileId,
-        activeProfileId,
-      });
-
-      normalizedBindingsByServiceId[serviceId] = {
-        source: 'connected',
-        selection: 'group',
-        groupId: binding.groupId,
-      };
-      effectiveByServiceId.set(serviceId, {
-        source: 'connected',
-        selection: 'group',
-        serviceId,
-        profileId: activeProfileId,
-        groupId: binding.groupId,
-      });
-      groupMetadataByServiceId.set(serviceId, {
-        groupId: binding.groupId,
-        groupLabel: resolveAuthGroupLabel(group),
-        activeProfileId,
-        fallbackProfileId,
-        generation: isProspectiveDryRunGeneration && expectedGeneration !== null
-          ? expectedGeneration
-          : currentGeneration,
-      });
+      steps.push({ kind: 'group', serviceId, binding, qualifiedService });
       continue;
     }
+    steps.push({
+      kind: 'profile',
+      serviceId,
+      binding,
+      qualifiedService: parseQualifiedPluginContributionKey(serviceId)!,
+    });
+  }
 
-    const listedAccounts = await input.qualifiedConnectedAccountApi.listAccounts({
-      service: parseQualifiedPluginContributionKey(serviceId)!,
-    });
-    const profileError = validateQualifiedConnectedProfile({
-      serviceId,
-      profileId: binding.profileId,
-      profiles: listedAccounts.accounts,
-    });
-    if (profileError) return profileError;
-    normalizedBindingsByServiceId[serviceId] = {
-      source: 'connected',
-      selection: 'profile',
-      profileId: binding.profileId,
-    };
-    effectiveByServiceId.set(serviceId, {
-      source: 'connected',
-      selection: 'profile',
-      serviceId,
-      profileId: binding.profileId,
-      groupId: null,
-    });
+  type ResolvedStep =
+    | Readonly<{ kind: 'error'; failure: SessionConnectedServiceAuthSwitchFailure }>
+    | Readonly<{ kind: 'throw'; error: unknown }>
+    | Readonly<{
+      kind: 'ok';
+      serviceId: ConnectedServiceId;
+      normalized: ConnectedServiceBindingsV2['bindingsByServiceId'][string];
+      effective: EffectiveBinding;
+      groupMetadata?: ConnectedServiceGroupRuntimeMetadata;
+    }>;
+
+  const resolvedSteps: ResolvedStep[] = await Promise.all(steps.map(async (step): Promise<ResolvedStep> => {
+    if (step.kind === 'error') return step;
+    if (step.kind === 'immediate') {
+      return {
+        kind: 'ok',
+        serviceId: step.serviceId,
+        normalized: step.normalized,
+        effective: step.effective,
+      };
+    }
+    try {
+      if (step.kind === 'group') {
+        const { serviceId, binding, qualifiedService } = step;
+        const listedAccountsPromise = (() => {
+          try {
+            return Promise.resolve(input.qualifiedConnectedAccountApi.listAccounts({
+              service: qualifiedService,
+            }));
+          } catch (error) {
+            return Promise.reject(error);
+          }
+        })();
+        listedAccountsPromise.catch(() => undefined);
+        const group = await input.qualifiedConnectedAccountApi.readGroup({
+          service: qualifiedService,
+          groupId: binding.groupId,
+        });
+        if (!group) {
+          return { kind: 'error', failure: { ok: false, errorCode: 'group_missing', serviceId } };
+        }
+        const listedAccounts = await listedAccountsPromise;
+        if (
+          listedAccounts.service.pluginId !== qualifiedService.pluginId
+          || listedAccounts.service.localId !== qualifiedService.localId
+          || listedAccounts.accounts.some((profile) => (
+            profile.ref.service.pluginId !== qualifiedService.pluginId
+            || profile.ref.service.localId !== qualifiedService.localId
+          ))
+        ) {
+          return { kind: 'error', failure: { ok: false, errorCode: 'group_missing', serviceId } };
+        }
+        const expectedGeneration = readExpectedGeneration(input.request.expectedGroupGenerationByServiceId, serviceId);
+        const currentGeneration = readGroupGeneration(group.generation);
+        const prospectiveProfileId = readNonEmptyString(binding.profileId);
+        const isProspectiveDryRunGeneration = input.dryRun === true
+          && expectedGeneration !== null
+          && expectedGeneration === currentGeneration + 1
+          && prospectiveProfileId.length > 0
+          && groupHasEnabledMember({ group, profileId: prospectiveProfileId });
+        if (
+          input.dryRun === true
+          && expectedGeneration !== null
+          && expectedGeneration !== currentGeneration
+          && !isProspectiveDryRunGeneration
+        ) {
+          return { kind: 'error', failure: { ok: false, errorCode: 'group_generation_conflict', serviceId } };
+        }
+        const activeProfileId = isProspectiveDryRunGeneration
+          ? prospectiveProfileId
+          : typeof group.activeConnectedAccountId === 'string' ? group.activeConnectedAccountId.trim() : '';
+        if (!activeProfileId || !groupHasEnabledMember({ group, profileId: activeProfileId })) {
+          return { kind: 'error', failure: { ok: false, errorCode: 'profile_missing', serviceId } };
+        }
+        const profileError = validateQualifiedConnectedProfile({
+          serviceId,
+          profileId: activeProfileId,
+          profiles: listedAccounts.accounts,
+        });
+        if (profileError) return { kind: 'error', failure: profileError };
+        const fallbackProfileId = resolveGroupFallbackProfileId({
+          group,
+          requestedFallbackProfileId: binding.profileId,
+          activeProfileId,
+        });
+        return {
+          kind: 'ok',
+          serviceId,
+          normalized: {
+            source: 'connected',
+            selection: 'group',
+            groupId: binding.groupId,
+          },
+          effective: {
+            source: 'connected',
+            selection: 'group',
+            serviceId,
+            profileId: activeProfileId,
+            groupId: binding.groupId,
+          },
+          groupMetadata: {
+            groupId: binding.groupId,
+            groupLabel: resolveAuthGroupLabel(group),
+            activeProfileId,
+            fallbackProfileId,
+            generation: isProspectiveDryRunGeneration && expectedGeneration !== null
+              ? expectedGeneration
+              : currentGeneration,
+          },
+        };
+      }
+      const { serviceId, binding, qualifiedService } = step;
+      const listedAccounts = await input.qualifiedConnectedAccountApi.listAccounts({
+        service: qualifiedService,
+      });
+      const profileError = validateQualifiedConnectedProfile({
+        serviceId,
+        profileId: binding.profileId,
+        profiles: listedAccounts.accounts,
+      });
+      if (profileError) return { kind: 'error', failure: profileError };
+      return {
+        kind: 'ok',
+        serviceId,
+        normalized: {
+          source: 'connected',
+          selection: 'profile',
+          profileId: binding.profileId,
+        },
+        effective: {
+          source: 'connected',
+          selection: 'profile',
+          serviceId,
+          profileId: binding.profileId,
+          groupId: null,
+        },
+      };
+    } catch (error) {
+      return { kind: 'throw', error };
+    }
+  }));
+
+  for (const resolved of resolvedSteps) {
+    if (resolved.kind === 'error') return resolved.failure;
+    if (resolved.kind === 'throw') throw resolved.error;
+    normalizedBindingsByServiceId[resolved.serviceId] = resolved.normalized;
+    effectiveByServiceId.set(resolved.serviceId, resolved.effective);
+    if (resolved.groupMetadata) {
+      groupMetadataByServiceId.set(resolved.serviceId, resolved.groupMetadata);
+    }
   }
 
   return {

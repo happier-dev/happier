@@ -32,7 +32,7 @@ import type {
     ConnectedServicesIndexSheet,
 } from '../model/buildConnectedServicesIndexModel';
 import { CONNECTED_SERVICES_SEARCH_THRESHOLD, connectedServicesAccountMatchesSearch, presentConnectedServicesIndexAccount, presentConnectedServicesIndexPool } from '../model/presentConnectedServicesIndexAccount';
-import { ConnectedAccountCards, ConnectedAccountNeedsYouCardView, type ConnectedAccountCardItem } from './ConnectedAccountCard';
+import { ConnectedAccountCards, type ConnectedAccountCardItem } from './ConnectedAccountCard';
 import { isConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
 import {
     ConnectedAccountIndexRowView,
@@ -171,7 +171,9 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
     const entryFor = (sheet: ConnectedServicesIndexSheet, account: ConnectedServicesIndexAccount): ConnectedAccountIndexEntry => {
         const presentation = presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present);
         const roles = sheet.rolesByAccountId[account.accountId];
-        const indexRoles: ConnectedAccountIndexRole[] = (roles?.pools ?? []).map((membership) => {
+        // The pool using the account now leads, so a card's two pools always include it.
+        const memberships = [...(roles?.pools ?? [])].sort((left, right) => Number(right.inUse) - Number(left.inUse));
+        const indexRoles: ConnectedAccountIndexRole[] = memberships.map((membership) => {
             const pool = sheet.pools.find((candidate) => candidate.ref.groupId === membership.groupId);
             const poolLabel = pool ? presentConnectedServicesIndexPool(sheet, pool, labelsByKey) : membership.groupId;
             return {
@@ -255,7 +257,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
     // A card names the agents that use this account (its marks), its live facts mounted once around it.
     const cardItemFor = (sheet: ConnectedServicesIndexSheet, account: ConnectedServicesIndexAccount): ConnectedAccountCardItem => ({
         ...entryFor(sheet, account),
-        // Cards sit beside their siblings: a sign-in to repair stays bordered (the grid has no Needs you group).
+        // Cards sit beside their siblings: a sign-in to repair stays bordered (the one filled fix is Needs you's first row).
         fixProminence: 'secondary',
         legacyServiceMarkId: sheet.legacyServiceId,
         agentIds: sheet.usedByByAccountId?.[account.accountId]?.usedByAgentIds ?? sheet.usedByAgentIds,
@@ -322,35 +324,10 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             />
         ));
 
-    // A phone's cards (R7 p4-creds): each account that needs you is one card across the row, Sign in at its end.
-    const renderNeedsYouCards = () => {
-        const settled = props.settled && needsYou.some(({ sheet, account }) =>
-            sheet.serviceKey === props.settled!.serviceKey && account.accountId === props.settled!.accountId) ? props.settled.node : null;
-        return (
-            <>
-                <CardGrid columns={1}>
-                    {needsYou.map(({ sheet, account }, index) => {
-                        const entry = entryFor(sheet, account);
-                        return entry.signedOut ? (
-                            <View key={`${sheet.serviceKey}:${account.accountId}`} style={styles.cardCell}>
-                                <ConnectedAccountNeedsYouCardView
-                                    {...entry}
-                                    signedOut={entry.signedOut}
-                                    // One primary per view: only the first fix in Needs you is filled.
-                                    fixProminence={index > 0 ? 'secondary' : entry.fixProminence}
-                                    legacyServiceMarkId={sheet.legacyServiceId}
-                                />
-                            </View>
-                        ) : null;
-                    })}
-                </CardGrid>
-                {settled ? <View style={styles.gridSettle}>{settled}</View> : null}
-            </>
-        );
-    };
     const needsYouGroup = needsYou.length > 0 ? (
         <ItemGroup testID="connected-services-index:needs-you" title={t('connectedServicesCollection.needsYouGroup')} surface="none">
-            {kindCards ? renderNeedsYouCards() : renderRows(needsYou, true)}
+            {/* One group of compact rows on every width (lab crHome a): the kinds' cards below stay cards. */}
+            {renderRows(needsYou, true)}
         </ItemGroup>
     ) : null;
 
@@ -510,13 +487,9 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             description: t('connectedServicesCollection.agentAccountsDescription'),
             action: props.renderAddAccount?.('agents'),
         });
-    const npmProfiles = props.onOpenNpmProfiles && (!needle || t('settingsPlugins.registriesTitle').toLowerCase().includes(needle)) ? <Item
-        testID="credentials:npm-registry-profiles"
-        title={t('settingsPlugins.registriesTitle')}
-        subtitle={t('settingsPlugins.registriesFooter')}
-        icon={<Icon name="package" size={18} color={theme.colors.text.secondary} />}
-        onPress={props.onOpenNpmProfiles}
-    /> : null;
+    const npmProfiles = props.onOpenNpmProfiles && (!needle || t('settingsPlugins.registriesTitle').toLowerCase().includes(needle))
+        ? <ConnectedServicesNpmProfilesEntry onPress={props.onOpenNpmProfiles} />
+        : null;
     const tools = kindCards
         ? renderKindCards({
             testID: 'connected-services-index:code-and-tools',
@@ -602,6 +575,17 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
         </ItemList>
     );
 });
+
+export function ConnectedServicesNpmProfilesEntry({ onPress }: Readonly<{ onPress: () => void }>) {
+    const { theme } = useUnistyles();
+    return <Item
+        testID="credentials:npm-registry-profiles"
+        title={t('settingsPlugins.registriesTitle')}
+        subtitle={t('settingsPlugins.registriesFooter')}
+        icon={<Icon name="package" size={18} color={theme.colors.text.secondary} />}
+        onPress={onPress}
+    />;
+}
 
 const styles = StyleSheet.create((theme) => ({
     details: {

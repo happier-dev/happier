@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -412,6 +412,41 @@ it('frames a signed read and a pre-serialized signed mutation when the caller op
     expect(decodeExternalActionHttpBodyV1(received[1]!.frame)?.body).toEqual(query);
     expect(verify('GET', kvPath, received[0]!.frame)).toBe(true);
     expect(verify('POST', queryPath, received[1]!.frame)).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+it('does not JSON.parse pre-serialized application/json request bodies when no external action proof headers are present', async () => {
+  const receivedBodies: string[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    request.on('end', () => {
+      receivedBodies.push(Buffer.concat(chunks).toString('utf8'));
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true }));
+    });
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback listener');
+    const serialized = JSON.stringify({ claims: Array.from({ length: 16 }, (_, i) => ({ pluginId: `acme.plugin.${i}`, version: '1.0.0' })) });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const response = await axios.post(`http://127.0.0.1:${address.port}/v1/unsigned-batch`, serialized, {
+        proxy: false,
+        transformRequest: [],
+        headers: { 'Content-Type': 'application/json' },
+      });
+      expect(response.status).toBe(200);
+      expect(receivedBodies).toEqual([serialized]);
+      const parsedRequestBodies = parseSpy.mock.calls.filter(([text]) => text === serialized);
+      expect(parsedRequestBodies).toHaveLength(0);
+    } finally {
+      parseSpy.mockRestore();
+    }
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

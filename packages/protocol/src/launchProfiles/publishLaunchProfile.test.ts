@@ -10,9 +10,10 @@ import { decideApprovalRequestTransition } from '../approvals/approvalRequestTra
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { StoredProfileRecordV1Schema, type ProfileRecordV1 } from '../profiles/profileRecordSchemaV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 
 const profile = {
-  v: 2 as const, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
+  v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
   extraEnvironmentVariables: [], envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret' as const, required: true }],
 };
 const publishWaiver = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
@@ -61,6 +62,30 @@ function harness(candidate: unknown = profile) {
 }
 
 describe('launch_profiles.publish', () => {
+  it('shares a retained v2 Artifact with the same closed admission as current content', async () => {
+    const state = harness();
+    const { artifactId } = await state.publisher.publish({ profileId: 'work' });
+    const artifact = state.artifacts.get(artifactId)!;
+    const published = LaunchProfileArtifactV1Schema.parse(JSON.parse(artifact.body));
+    const retainedProfile = { ...profile, v: 2 };
+    const retained = { ...published, profile: retainedProfile };
+
+    expect(LaunchProfileArtifactV1Schema.safeParse(retained).success).toBe(false);
+    expect(launchProfileArtifactSharingAdapterV1.canShare({ ...artifact, body: JSON.stringify(retained) })).toBe(true);
+
+    const unrecognizedRequirement = { ...profile.envVarRequirements[0], future: true };
+    const unknownField = { ...retainedProfile, envVarRequirements: [unrecognizedRequirement] };
+    const environmentValue = { ...retainedProfile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'private' }] };
+    for (const rejectedProfile of [unknownField, environmentValue]) {
+      expect(launchProfileArtifactSharingAdapterV1.canShare({
+        ...artifact, body: JSON.stringify({ ...retained, profile: rejectedProfile }),
+      })).toBe(false);
+    }
+    expect(launchProfileArtifactSharingAdapterV1.canShare({
+      ...artifact, header: { ...artifact.header, profileId: 'other' }, body: JSON.stringify(retained),
+    })).toBe(false);
+  });
+
   it('drops additive saved profile and Artifact fields while keeping publication admission strict', async () => {
     const extended = { ...profile, future: true, envVarRequirements: [{ ...profile.envVarRequirements[0], future: true }] };
     const state = harness(extended);

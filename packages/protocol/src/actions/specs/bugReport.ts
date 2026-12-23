@@ -87,6 +87,7 @@ function createBugReportActionSpecs() {
   {
     id: 'bugreport.submit', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'},
     confirmVerb: { key: 'common.send', fallback: 'Send' }, irreversible: true,
+    titleKey: "bugReports.composer.submit.submitNew",
     title: 'Submit bug report',
     description: 'Submit the report and selected diagnostics to the configured report service and Happier issue destination under your approval policy. Crash reporting and replay follow the existing crash-report preference separately.',
     safety: 'danger',
@@ -105,7 +106,7 @@ function createBugReportActionSpecs() {
     approvalInputCustody: 'live_only',
     projectObservationInput: projectBugReportSubmitInput,
     approvalPresentation: { summary: () => 'Submit this report and selected diagnostic attachments to the reviewed destination. Ask-first follows your approval policy. Crash reporting and replay retain their separate preference.' },
-    inputHints: { fields: [
+    inputHints: { description: 'Send the report and the diagnostics you selected for it.', fields: [
       { path: 'draft.title', title: 'Report title', widget: 'text', required: true },
       { path: 'draft.summary', title: 'Summary', widget: 'text', required: true },
       { path: 'draft.includeDiagnostics', title: 'Include diagnostics', widget: 'text', required: true },
@@ -126,7 +127,7 @@ function createBugReportActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: StrictJsonValueSchema,
     inputSchema: BugReportDiagnosticsRequestSchema,
-    inputHints: DAEMON_ADMIN_INPUT_HINTS,
+    inputHints: { ...DAEMON_ADMIN_INPUT_HINTS, description: 'Collect diagnostics for the report with sensitive details removed.' },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'bugreport.getLogTail', returnsContent: 'files', executionPlacement: 'machine', approval: {result: 'required'},
@@ -139,7 +140,7 @@ function createBugReportActionSpecs() {
     sideEffectClass: 'read',
     outputSchema: StrictJsonValueSchema,
     inputSchema: BugReportGetLogTailInputSchema,
-    inputHints: DAEMON_ADMIN_INPUT_HINTS,
+    inputHints: { ...DAEMON_ADMIN_INPUT_HINTS, description: 'Read the recent portion of a daemon log available to the report.' },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'bugreport.uploadArtifact', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
@@ -152,7 +153,7 @@ function createBugReportActionSpecs() {
     sideEffectClass: 'none',
     outputSchema: StrictJsonValueSchema,
     inputSchema: BugReportUploadArtifactInputSchema,
-    inputHints: DAEMON_ADMIN_INPUT_HINTS,
+    inputHints: { ...DAEMON_ADMIN_INPUT_HINTS, description: 'Check whether supporting files can be uploaded with the report.' },
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

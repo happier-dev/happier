@@ -2,7 +2,7 @@ import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionSpawnNewAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { AgentStartSessionCallerV1Schema, readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionId, ExternalActionExecutionAuthorizationV1, ExternalActionTargetV1 } from '@happier-dev/protocol';
@@ -11,7 +11,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { readProjectExecutionOutputMachineAdmissionMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionIdSchema, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isActionSpecReadActionIdV1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/workspaces/sync/resolveWorkspaceSyncStopController';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -22,7 +22,7 @@ import { readPluginActionExecutionReference } from '@/session/actions/createDaem
 import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNAL_DISCUSSION_REPLY_REQUIRED }
   from '@/plugins/runtime/invocation/actions/internalDiscussionCommentPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -31,6 +31,7 @@ import { fetchSessionById, type RawSessionRecord } from '@/session/transport/htt
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -45,6 +46,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -77,6 +79,8 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { readManagedMachinePreset } from '@/machines/managed/readManagedMachine';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 type SessionActionOperation = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>;
 type SessionActionAuthority = Readonly<{ sessionId: string; isCurrent(): Promise<boolean>; signal?: AbortSignal;
@@ -113,11 +117,20 @@ export type SessionAccountActionAuthorizationPreparation = Readonly<{
   isCallerCurrent(): Promise<boolean>;
   sessionActionOrigin: SessionActionRpcOriginV1;
   admittedSessionOwnerRead?: AdmittedSessionOwnerRead;
+  admittedSessionBirth?: ActionPreparedOperation['admittedSessionBirth'];
   /** Selected by the existing host target owner, never by an author-provided authority field. */
   targetMachineId?: string;
   /** Caller workspace resolved under authenticated Session custody, before Home minting. */
   workflowTarget?: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
+  /** A contributed child's immediate Account plugin caller; Home binds it into the Session proof. */
+  pluginInvocation?: ChildPluginInvocation;
 }>;
+type ChildPluginInvocation = NonNullable<NonNullable<Parameters<NonNullable<ActionExecutorContext['executeOrdinaryChildAction']>>[2]>['pluginInvocation']>;
+
+export type SessionAccountCatalogPreparation = Pick<SessionAccountActionAuthorizationPreparation,
+  'authority' | 'isCallerCurrent' | 'admittedSessionOwnerRead'> & Readonly<{
+    accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  }>;
 
 /** Adapts authenticated Session custody to the existing credentialed Account executor. */
 export function createDaemonSessionAccountActionExecutor(params: Readonly<{
@@ -144,6 +157,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   /** Existing Session RPC transport to the actual current client, with this operation's admitted witness. */
   postAgentDiscussionMessage?: (request: DiscussionAgentPublisherRequestV1, witness: SessionActionOperation['witness'],
     options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
+  prepareSessionAccountCatalog?: (admission: SessionAccountCatalogPreparation) =>
+    ReturnType<NonNullable<RpcActionExecutorContext['readSessionAccountCatalog']>>;
   /** Host-only producer of original Home authority; author input cannot install this port. */
   prepareExternalActionAuthorization?: (input: SessionAccountActionAuthorizationPreparation) => Promise<Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1; target: ExternalActionTargetV1;
@@ -161,14 +176,16 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     : runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createActionSettingsProvider({
         scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
       }));
-  const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
-    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId);
+  const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
+    pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {
+    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId, pluginInvocation);
     return operation.actionId === ACTION_INVOKE_ACTION_ID_V1
       ? withSessionActionConsentRead({ token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl,
         sessionId: authority.sessionId, requestId: operation.requestId }, run)
       : run();
   };
-  const executeOperation = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
+  const executeOperation = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
+    pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {
     const elapsedSubphasesMs: Partial<Record<ActionStartPhaseV1, number>> = {};
     const recordPhase = params.machineId
       ? createExternalActionStartDiagnosticRecorder(operation.actionId, operation.requestId, params.machineId)
@@ -250,6 +267,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       sessionOwnerMetadata?: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
       approvalProfile?: Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }> | null;
       sessionEncryptionMode?: ActionExecutorContext['sourceSessionEncryptionMode'];
+      accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
     } = {};
     const callerRefusal = await runTracedExternalActionStage(
       operation.actionId, operation.requestId, 'session_action.caller_currentness', async (): Promise<SessionAccountActionRefusalReason | null> => {
@@ -267,6 +285,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           admitted.sessionEncryptionMode = session.encryptionMode === undefined
             ? 'unknown' : resolveSessionStoredContentEncryptionMode(session);
           if (credentials && accountEncryptionMode) {
+            admitted.accountEncryptionMode = accountEncryptionMode;
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode, rawSession: session });
             admitted.sessionOwnerMetadata = metadata;
             admitted.approvalProfile = metadata ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(metadata, witness.causalPermissionAuthority),
@@ -319,7 +338,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // Agent authoring retains inherited choices until the canonical
     // start owner resolves them. Malformed known fields still fail before Home proof.
     if (operation.actionId === 'session.spawn_new') {
-      const parsedInput = SessionSpawnNewAgentAuthoringInputV2Schema.safeParse(operation.input ?? {});
+      const parsedInput = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input ?? {});
       if (!parsedInput.success) return actionInputValidationFailure(parsedInput.error);
     } else {
       const callerInput = await bindCallerInput(getActionSpec(operation.actionId), operation.input, { surface: operationSurface });
@@ -418,9 +437,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         request => reader.execute('action.spec.get', request, context));
       if (!actual) return { ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
       if (!actual.ok) return actual.failure;
-      // Account custody is the sole new override. In particular, a client
-      // contribution retains the wrapper's incumbent Machine authorization.
-      if (actual.placement === 'account') executionPlacement = 'account';
+      // A client contribution runs in the person's App under this turn's own caller and
+      // requester, as built-in client Actions do; a Machine root cannot be delivered there.
+      if (actual.placement === 'account' || actual.placement === 'client') executionPlacement = actual.placement;
     }
     // Origin-required Session RPCs retain the authenticated source Machine
     // channel. Wrapping them in an external root loses native Session authority
@@ -439,7 +458,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // Fleet Activity joins reads from the requester Home and its exact Machines.
     // No single Machine authorization can admit that Account-wide read.
     const requesterFleetActivityRead = params.credentials !== undefined && operation.actionId === MACHINE_ACTIVITY_LIST_ACTION_ID;
-    const requesterAccountRead = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead;
+    const sessionAccountCatalogRead = operation.actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && executionPlacement === 'account';
+    const requesterAccountRead = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead || sessionAccountCatalogRead;
     const requiresMachineAuthorization = executionPlacement !== 'account'
       && executionPlacement !== 'client'
       && !requesterAppReview
@@ -497,6 +517,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     try { sessionActionOrigin = resolveSessionRoleRpcOrigin(context); }
     catch { return refuse('session_action_origin_invalid'); }
     let external: Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>;
+    let admittedSessionBirth: ActionPreparedOperation['admittedSessionBirth'];
     try {
       const credentials = params.credentials;
       if (credentials && isWorkspaceSyncStopAction(operation.actionId)) {
@@ -555,13 +576,15 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         const admissionContext = routedMachineId === undefined ? context
           : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
         const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
-          () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true }));
+          () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true, retainSessionBirth: true }));
         if (admitted.kind === 'settled') return admitted.result;
         if (agentStart) {
-          const agentStartAdmission = admitted.operation?.agentStartAdmission;
+          const preparedStart = admitted.operation;
+          const agentStartAdmission = preparedStart?.agentStartAdmission;
           // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
-          if (!agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
-          operation = { ...operation, input: StrictJsonValueSchema.parse(admitted.operation!.normalizedInput) };
+          if (!preparedStart || !agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
+          operation = { ...operation, input: StrictJsonValueSchema.parse(preparedStart.normalizedInput) };
+          admittedSessionBirth = preparedStart.admittedSessionBirth;
           sessionActionOrigin = { ...sessionActionOrigin, agentStartAdmission };
         }
       }
@@ -602,13 +625,15 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           || ACTION_ID_FAMILIES_V1.todo_session_link.some(id => id === operation.actionId)
           || ACTION_ID_FAMILIES_V1.list_reorder.some(id => id === operation.actionId)
           || operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1))
-        && !(operation.actionId === 'action.invoke' && executionPlacement === 'account')
+        && !(operation.actionId === 'action.invoke' && executionPlacement !== 'machine')
         && !requesterAppReview
         ? await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.authorization',
           () => readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? null
             : await prepare({ operation, authority, isCallerCurrent, sessionActionOrigin,
               admittedSessionOwnerRead: admitted.sessionOwnerRead,
+              ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
               ...(targetMachineId ? { targetMachineId } : {}),
+              ...(pluginInvocation ? { pluginInvocation } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
     } catch (error) {
       logRefusal('external_authorization_preparation_failed');
@@ -667,12 +692,14 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const docMutation = operation.actionId === 'doc.comment.reply' || operation.actionId === 'doc.edit.propose'
       ? prepareDocDiscussionMutationV1(operation.actionId, operation.input, params.serverId) : undefined;
     const publicationActionId = docMutation?.actionId ?? operation.actionId;
+    // A contributed Action's approved Discussion write is its own reviewed child, never this root's operands.
+    const contributedRoot = operation.actionId === ACTION_INVOKE_ACTION_ID_V1;
     const postAgentDiscussionMessage: DiscussionAgentPublisher | undefined = params.postAgentDiscussionMessage
-      && (publicationActionId === 'discussion.post' || publicationActionId === 'discussion.reply' || publicationActionId === 'discussion.create')
+      && (contributedRoot || publicationActionId === 'discussion.post' || publicationActionId === 'discussion.reply' || publicationActionId === 'discussion.create')
       ? async (request, options) => {
           const input = docMutation?.input ?? operation.input;
           const isCreate = 'operation' in request && request.operation === 'create';
-          let sameOperation = input && typeof input === 'object' && (isCreate
+          let sameOperation = contributedRoot || input && typeof input === 'object' && (isCreate
             ? publicationActionId === 'discussion.create'
               && (!('creationLocalId' in input) || input.creationLocalId === undefined || request.request.creationLocalId === input.creationLocalId)
               && 'firstMessage' in input && input.firstMessage && typeof input.firstMessage === 'object'
@@ -705,12 +732,13 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
               && sameStrictJsonValue(actual.mentionedSessionIds ?? [], expected.mentionedSessionIds ?? mentions.mentionedSessionIds);
           }
           if (request.sessionId !== authority.sessionId || !sameOperation || !sameDocMetadata
-            || request.toolCallId !== (operation.toolCallId ?? operation.requestId)
+            || !contributedRoot && request.toolCallId !== (operation.toolCallId ?? operation.requestId)
             || !await isCallerCurrent()) return { v: 1, ok: false, error: 'discussion_post_denied' };
           const signals = [options?.signal, authority.signal].filter((signal): signal is AbortSignal => signal instanceof AbortSignal);
           const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
           signal?.throwIfAborted();
-          return DiscussionAgentPublisherResponseV1Schema.parse(await params.postAgentDiscussionMessage!(request, witness,
+          return DiscussionAgentPublisherResponseV1Schema.parse(await params.postAgentDiscussionMessage!(contributedRoot
+            ? { ...request, toolCallId: operation.toolCallId ?? operation.requestId } : request, witness,
             signal ? { signal } : undefined));
         }
       : undefined;
@@ -728,6 +756,19 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const runsManagedUpdates = isManagedUpdatesParentActionIdV1(operation.actionId);
     const executionContext: RpcActionExecutorContext = {
       ...context,
+      ...(admitted.sessionOwnerMetadata && isActionSpecReadActionIdV1(operation.actionId)
+        ? { readAdmittedSessionMemoryEnabled: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) =>
+          sessionId === authority.sessionId && requestId === operation.requestId
+            ? readSessionMemoryEnabledV1(admitted.sessionOwnerMetadata) : undefined }
+        : {}),
+      ...(sessionAccountCatalogRead ? { readSessionAccountCatalog: async () => {
+        const { accountEncryptionMode, sessionOwnerRead } = admitted;
+        if (!params.prepareSessionAccountCatalog || !accountEncryptionMode || !sessionOwnerRead) return null;
+        return await readRequesterHomeWithinActionLifetime(() => params.prepareSessionAccountCatalog!({
+          authority, isCallerCurrent, admittedSessionOwnerRead: sessionOwnerRead, accountEncryptionMode,
+        }), authority.signal);
+      } } : {}),
+      ...admittedSessionBirth,
       ...(source ? { defaultSessionMachineId: source.machineId } : {}),
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {
@@ -747,7 +788,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           }
           return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
             witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) }, authority, undefined, target.machineId);
+            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) }, authority, undefined, target.machineId,
+          options.pluginInvocation);
         },
       } : {}),
       ...(operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 ? {
@@ -774,9 +816,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             ? readPluginActionExecutionReference(actionId, input) : null;
           const costsTarget = costsReference && formatQualifiedPluginActionId(costsReference) === TELEMETRY_COSTS_READ_ACTION_ID_V1
             && options?.externalActionTarget?.kind === 'machine' ? options.externalActionTarget.machineId : undefined;
+          const pinnedTarget = isPinnedCurrentUiContributedChildActionV1(operation.actionId, actionId, sideChatUiRoute ?? undefined)
+            && options?.externalActionTarget?.kind === 'machine' ? options.externalActionTarget.machineId : undefined;
           const allowed = readsUsageAppCalls ? costsTarget !== undefined
             : operation.actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
-              ? isMountedTeamCredentialUsageChildActionV1(operation.actionId, actionId)
+              ? pinnedTarget !== undefined || isMountedTeamCredentialUsageChildActionV1(operation.actionId, actionId)
             : runsManagedUpdates ? isManagedUpdatesChildActionV1(operation.actionId, actionId)
               : setupRead || isWorkflowHostAdmittedChildActionIdV1(actionId);
           if (!allowed || !options?.actionRequestId || !parsed.success) {
@@ -786,7 +830,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
             witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
             ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
-          options.signal ? { ...authority, signal: options.signal } : authority, setupRead || costsTarget ? true : undefined, costsTarget);
+          options.signal ? { ...authority, signal: options.signal } : authority, setupRead || costsTarget ? true : undefined, costsTarget ?? pinnedTarget);
         },
       } : {}),
       ...(external?.verifyMachineAdmissionCurrent ? {

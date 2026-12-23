@@ -5,14 +5,14 @@ import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.j
 import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
 import { readCloudAuditSnapshot } from './crawlRepository.js';
-import { cwvInput, readPlacedCwv } from './cwvHistory.js';
+import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
-import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
-import { reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
-import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, readAttachedKeywordLists, saveKeywords, saveKeywordsInput } from './keywords.js';
+import { readPlacedSiteKeywordTracking, reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
+import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readHistoryPlacement, readSite, removeSite, siteInput, sites, type Site } from './sites.js';
+import { listSites, listSitesInput, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -21,6 +21,28 @@ export const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
 export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const invokingUiExecution = { ...execution, invokingUi: true } as const;
+
+const cwvSyncAction = { ...global, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
+    dangerLevel: 'writesLocal' as const, execution: invokingUiExecution,
+    confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
+    confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it with this Site’s Speed history.' },
+    async run(value: ReturnType<typeof cwvInput.parse>, context: PluginAccountActionContext) {
+        const source = await readSpeedPlacement(value.siteId, context);
+        if (source.kind === 'machine') return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvSyncLocal },
+            value, { signal: context.signal, machineId: source.machineId });
+        const { url, factor, scope } = cwvTarget(value, source.site);
+        if (!source.service.measureSpeed) return { status: 'unavailable' as const, cause: 'hosted_crux_key_required' };
+        return source.service.measureSpeed(value.siteId, { vendor: 'crux', url: url.href, formFactor: factor, scope },
+            { signal: context.signal });
+    },
+};
+async function readSpeedPlacement(siteId: string, context: PluginAccountActionContext) {
+    const { site, service, placement } = await readSiteAndPlacement(siteId, context);
+    const location = placement?.placement;
+    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    if (location?.kind === 'cloud') return { kind: 'cloud' as const, service, site };
+    return { kind: 'machine' as const, machineId: location?.machineId ?? site.homeMachineId };
+}
 
 type AuditExtension = Finding & { source: string };
 export type AuditResult = ((Omit<ReturnType<typeof auditCrawl>, 'findings'> & { findings: Finding[]; extensions: AuditExtension[] })
@@ -38,10 +60,16 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
     const extensions: AuditExtension[] = [];
     try {
         const current = await fromSource(catalogSource, () => catalog.readCurrent({ signal }));
-        for (const entry of current?.contributions ?? []) {
+        const settled = await Promise.all((current?.contributions ?? []).map(async entry => {
             const source = entry.contributor.pluginId;
-            const result = await fromSource(source, () => services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
-                { siteId: site.id, baseUrl: site.baseUrl, crawlId }, { signal }));
+            const entryErrors: AuditSourceError[] = [];
+            const result = await collectAuditSource(source, entryErrors, signal, () =>
+                services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
+                    { siteId: site.id, baseUrl: site.baseUrl, crawlId }, { signal }));
+            return { source, result, entryErrors };
+        }));
+        for (const { source, result, entryErrors } of settled) {
+            sourceErrors.push(...entryErrors);
             if (result) extensions.push(...result.findings.map(finding => ({ ...finding, source })));
         }
         return extensions;
@@ -56,9 +84,8 @@ const actions = {
     [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
         execution,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginAccountActionContext): Promise<AuditResult> {
-            const { value: site } = await readSite(value.siteId, context);
             const { signal, services } = context;
-            const { service, placement } = await readHistoryPlacement(site.id, context);
+            const { site, service, placement } = await readSiteAndPlacement(value.siteId, context);
             if (growthPlacementHasCloudHistory(placement)) {
                 const snapshot = await readCloudAuditSnapshot(service, site.id, signal, value.crawlId);
                 if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
@@ -78,7 +105,15 @@ const actions = {
         } },
     [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
         execution: invokingUiExecution,
-        tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
+        tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] },
+        async run(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginAccountActionContext) {
+            if (!input.siteId || !input.includeTracking) return listKeywords(input, context);
+            const { value: site } = await readSite(input.siteId, context);
+            const items = await readAttachedKeywordLists(site, context);
+            return { items, nextCursor: null, tracking: await readPlacedSiteKeywordTracking(
+                site, items.flatMap(list => list.terms.map(term => term.keyword)), context,
+            ) };
+        } },
     [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
@@ -106,6 +141,28 @@ const actions = {
     [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
         execution, resultSchema: searchReportResult, run: reportPlacedSearchPerformance },
     [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, execution, run: readPlacedCwv },
+    [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
+    [ids.cwvCruxSync]: cwvSyncAction,
+    [ids.cwvLabRun]: { ...global, title: 'Measure lab performance', inputSchema: labInput, execution: invokingUiExecution,
+        dangerLevel: 'externalSideEffect' as const,
+        confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
+        async run(value: ReturnType<typeof labInput.parse>, context: PluginAccountActionContext) {
+            const source = await readSpeedPlacement(value.siteId, context);
+            if (source.kind === 'machine') return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvLabRunLocal },
+                value, { signal: context.signal, machineId: source.machineId });
+            if (value.runner === 'local') throw new PluginError({ code: 'seo_history_machine_unavailable' });
+            const { url, factor } = cwvTarget(value, source.site);
+            if (!source.service.measureSpeed) return { status: 'unavailable' as const, cause: 'hosted_psi_setup_required' };
+            const result = await source.service.measureSpeed(value.siteId, { vendor: 'psi', url: url.href,
+                formFactor: factor, environmentId: source.site.environmentId,
+                ...(value.deployId !== undefined ? { deployId: value.deployId } : {}),
+                ...(value.commitSha !== undefined ? { commitSha: value.commitSha } : {}) },
+            { signal: context.signal });
+            if (result.status !== 'measured') return result;
+            const { diff, ...run } = readCloudLabSample(result.sample, value.siteId);
+            return { status: 'measured' as const, run, diff };
+        },
+    },
 };
 
 export const accountStorageAccess = {
@@ -128,9 +185,13 @@ export const accountDefinition = {
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
     accountCollections: { sites, 'keyword-lists': keywordLists },
-    hostAccess: { required: [accountStorageAccess, gscNetworkAccess], optional: [gscConnectedAccountAccess] },
+    hostAccess: { required: [accountStorageAccess, gscNetworkAccess, gscConnectedAccountAccess], optional: [] },
     contributionPoints: { checks: seoChecksProtocol.point() },
     actions,
+    resources: { [SEO_SITES_RESOURCE_ID]: {
+        source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
+        execution, hostAccess: [accountStorageAccess.id], runtime: sitesResource,
+    } } as const,
 };
 
 export const accountPlugin = definePlugin(accountDefinition);

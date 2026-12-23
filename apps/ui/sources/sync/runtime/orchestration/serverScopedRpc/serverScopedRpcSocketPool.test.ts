@@ -208,7 +208,7 @@ describe('serverScopedRpcSocketPool', () => {
         expect(socket.io.timeout()).toBe(false);
 
         expect(ioSpy).toHaveBeenCalledWith(
-            'https://server.example.test',
+            'https://server.example.test/',
             expect.objectContaining({
                 path: '/v1/updates/',
                 withCredentials: false,

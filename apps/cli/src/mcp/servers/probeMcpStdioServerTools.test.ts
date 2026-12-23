@@ -23,7 +23,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   }
   else if (request.method === 'tools/list') {
     if (process.argv[2] === 'hang') { fs.writeFileSync(process.argv[1] + '.listing', 'ready'); return; }
-    result = request.params?.cursor === 'second'
+    if (process.argv[2] === 'many-pages') {
+      const page = Number(request.params?.cursor ?? 0);
+      result = { tools: [{ name: 'page_' + page, inputSchema: { type: 'object' } }],
+        ...(page < 64 ? { nextCursor: String(page + 1) } : {}) };
+    } else result = request.params?.cursor === 'second'
       ? { tools: [{ name: 'later_page', annotations: { title: 'Older display title' }, inputSchema: { type: 'object' },
           ...(appHost ? { _meta: { ui: { visibility: ['app'] } } } : {}) }] }
       : { tools: [{ name: 'first_page', title: 'Read records', description: 'Lists records.',
@@ -63,6 +67,13 @@ describe('probeMcpStdioServerTools', () => {
         { name: 'later_page', title: 'Older display title', inputSchema: { type: 'object' }, visibility: ['app'] },
       ],
     });
+  });
+
+  it('includes the final tool when complete discovery crosses the SDK default page limit', async () => {
+    // 65 one-tool pages cross SDK2's default 64-page guard; discovery promises the complete catalog.
+    const { config } = await fixtureConfig('many-pages');
+    const result = await probeMcpStdioServerTools({ config });
+    expect(result.tools.map(tool => tool.name)).toEqual(Array.from({ length: 65 }, (_, page) => `page_${page}`));
   });
 
   it('does not launch a stdio server for an already aborted request', async () => {

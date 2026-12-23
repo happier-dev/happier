@@ -35,7 +35,7 @@ import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourc
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistryItems } from '@/registries/useRegistryItems';
 import { useRegistrySources } from '@/registries/useRegistrySources';
-import { useRegistrySourcesSlot } from '@/registries/useRegistrySourcesSlot';
+import { useRegistrySourcesSlotWithSources } from '@/registries/useRegistrySourcesSlot';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { SkillMark } from '../SkillKindGlyph';
@@ -207,7 +207,8 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
     return () => props.registerDismissGuard?.(null);
   }, [exit.requestExit, props.registerDismissGuard]);
   const library = useSkillsLibrary();
-  const { sources: allSources } = useRegistrySources('skill');
+  const registrySources = useRegistrySources('skill');
+  const allSources = registrySources.sources;
   const sourceTitle = React.useCallback(
     (sourceId: string) =>
       allSources.find((source) => source.id === sourceId)?.title ?? t('capabilities.store.unnamedCatalog'),
@@ -236,7 +237,7 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
   );
   const [seedRequested, setSeedRequested] = React.useState(params.initialSelection !== undefined);
   const discardSeed = React.useCallback(() => setSeedRequested(false), []);
-  const slot = useRegistrySourcesSlot('skill', {
+  const slot = useRegistrySourcesSlotWithSources('skill', registrySources, {
     itemsFromSource,
     ...((params.initialSelection?.sourceId ?? params.sourceId)
       ? { initialSelection: params.initialSelection?.sourceId ?? params.sourceId } : {}),

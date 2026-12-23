@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { STORAGE_INVENTORY_PAGE_ACCEPT_V1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { STORAGE_INVENTORY_PAGE_ACCEPT_V1, type StorageInventoryItemV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import {
+  PluginAccountAvailabilityMaterializationsReadResponseV1Schema,
+  PluginAvailabilityActionHttpPathsV1,
+  PluginPortableReleaseManifestV1Schema,
+  type PluginAccountAvailabilityMaterializationsReadResponseV1,
+} from '@happier-dev/protocol/plugins/availability';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -21,9 +27,11 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getActiveServerAccountScope, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -81,6 +89,8 @@ afterEach(async () => {
 
 const ACCOUNT = 'owner';
 const STORAGE_HOME_URL = 'https://account-storage-view.test';
+const STORAGE_HOME_IDENTITY = 'srv_storage_plugins';
+const AVAILABILITY_READ_PATH = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
 const LARGE = '22222222-2222-4222-8222-00000000000a';
 const SMALL = '22222222-2222-4222-8222-00000000000b';
 const UNKNOWN = '22222222-2222-4222-8222-00000000000c';
@@ -302,6 +312,11 @@ async function serve(limit: number | null, options: Readonly<{
   headerRetry?: Promise<void>;
   renewal?: ReturnType<typeof createStorageRenewalFixture>;
   trimLastHistory?: boolean;
+  deleteSettlement?: Promise<void>;
+  pluginAvailability?: Readonly<{
+    response: PluginAccountAvailabilityMaterializationsReadResponseV1;
+    requests: URL[];
+  }>;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
   let refuseFilter = options.refuseFilterOnce === true;
@@ -322,6 +337,8 @@ async function serve(limit: number | null, options: Readonly<{
   let first = initial;
   let rows = [...ROWS, ...MANY];
   let summary = options.summary ?? { ...inventory(limit), ...(options.counts ? { kinds: COUNTED_KINDS } : {}) };
+  const publishArtifactMutation = (artifactId: string) => publishHomeAccountChange(served.homes.owner.id,
+    [artifactId], { changeKinds: ['artifact'], feedPageConsumed: true });
   const served = await serveActionHomes({
     homes: [
       {
@@ -329,6 +346,7 @@ async function serve(limit: number | null, options: Readonly<{
         serverUrl: STORAGE_HOME_URL,
         accountId: ACCOUNT,
         credentials: options.renewal?.initial,
+        ...(options.pluginAvailability ? { serverIdentityId: STORAGE_HOME_IDENTITY } : {}),
       },
     ],
     route: (request) => {
@@ -347,6 +365,11 @@ async function serve(limit: number | null, options: Readonly<{
       if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1 || request.path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)) {
         folderReads.push(request.path);
         if (request.path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders`) return Response.json({ status: 'deleted', revision: 1 });
+      }
+      if (options.pluginAvailability && request.method === 'POST' && request.path === AVAILABILITY_READ_PATH) {
+        expect(request.accountId).toBe(ACCOUNT);
+        options.pluginAvailability.requests.push(request.url);
+        return Response.json(options.pluginAvailability.response);
       }
       if (request.path === '/v1/artifacts/storage/usage') {
         inventoryReads.push(request.url);
@@ -435,7 +458,11 @@ async function serve(limit: number | null, options: Readonly<{
           first = first.filter(row => (row as { id: string }).id !== LARGE);
           rows = rows.filter(row => row.id !== LARGE);
         }
-        return Response.json({ success: true });
+        const settle = () => {
+          publishArtifactMutation(request.path.split('/')[3]!);
+          return Response.json({ success: true });
+        };
+        return options.deleteSettlement?.then(settle) ?? settle();
       }
       if (request.method === 'GET' && request.path === `/v1/artifacts/${SMALL}/revisions`)
         return Response.json({ revisions: [1, 2, 3].map((bodyVersion) => ({ bodyVersion, createdAt: bodyVersion, sizeBytes: 4_000_000 })),
@@ -447,6 +474,7 @@ async function serve(limit: number | null, options: Readonly<{
           summary = { ...summary, totalBytes: summary.totalBytes - 8_000_000,
             kinds: { ...summary.kinds, artifactOldVersions: { storedSizeBytes: 0, itemCount: 0 } } };
         }
+        publishArtifactMutation(SMALL);
         return Response.json({ artifactId: SMALL, freedBytes: 8_000_000,
           storageUsage: { usedBytes: 192_000_000, limitBytes: limit, documentLimitBytes: null, revisionRetentionCount: 10 } });
       }
@@ -528,6 +556,97 @@ async function invokeStorageCommand(title: string) {
 }
 
 describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
+  it('distinguishes Collections by their resolved plugin names in cold Storage List and Map', async () => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+    const alpha = 'com.example.alpha';
+    const beta = 'com.example.beta';
+    const gamma = 'com.example.gamma';
+    const removed = 'com.example.removed';
+    // Installed from a local folder: the Home's census reports it without its manifest.
+    const localFolder = 'local.unnamed';
+    const installed = [[alpha, 'Springboard Notes'], [beta, 'Springboard Notes'], [gamma, 'Field Notes'], [localFolder, null]] as const;
+    const collection = (pluginId: string, collectionId: string, storedSizeBytes: number): StorageInventoryItemV1 => ({
+      id: collectionId, kind: 'pluginCollections', storedSizeBytes, createdAt: null,
+      location: { kind: 'pluginCollection', pluginId, collectionId },
+    });
+    const availabilityRequests: URL[] = [];
+    const machineId = 'notes-machine';
+    const disconnect = await serve(null, {
+      pages: [[collection(alpha, 'notes', 20_000), collection(beta, 'notes', 18_000),
+        collection(alpha, 'archive', 16_000), collection(gamma, 'notes', 14_000), collection(removed, 'notes', 12_000),
+        collection(localFolder, 'notes', 10_000)], []],
+      pluginAvailability: {
+        requests: availabilityRequests,
+        response: PluginAccountAvailabilityMaterializationsReadResponseV1Schema.parse({
+          availabilityCursor: 1,
+          inventoryComplete: true,
+          intentCensus: { availabilityCursor: 1, pluginIds: [], intentReads: [], failedPluginIds: [] },
+          snapshots: [{
+            machineId,
+            serverIdentityId: STORAGE_HOME_IDENTITY,
+            materializations: installed.map(([pluginId, displayName]) => ({
+              pluginId, machineId, serverIdentityId: STORAGE_HOME_IDENTITY, materializationId: pluginId,
+              version: '1.0.0', enabled: true, trustState: 'trusted', sourceClass: 'localPath', portableRelease: false,
+              observedAt: 1, uiArtifacts: [],
+              ...(displayName === null ? {} : { declaredManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId,
+                version: '1.0.0', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, displayName, contributes: {} }) }),
+            })),
+          }],
+        }),
+      },
+    });
+    try {
+      const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+      try {
+        await layOut(screen, 'storage:collection:stage');
+        const row = (key: string) => screen.findHostByTestId(`storage:item:pluginCollections-${key}`);
+        const secondary = (key: string) => screen.findHostByTestId(`storage:item:pluginCollections-${key}:title-suffix`);
+        await vi.waitFor(() => {
+          expect(itemOrder(screen)).toHaveLength(6);
+          expect(textOf(row(`${alpha}/notes`))).toContain('Springboard Notes');
+          expect(textOf(row(`${beta}/notes`))).toContain('Springboard Notes');
+          expect(textOf(row(`${gamma}/notes`))).toContain('Field Notes');
+          expect(textOf(row(`${removed}/notes`))).toContain(`${removed}/notes`);
+          expect(textOf(row(`${localFolder}/notes`))).toContain(`${localFolder}/notes`);
+        });
+        expect(textOf(row(`${alpha}/notes`))).toContain(storage(20_000));
+        expect(textOf(row(`${beta}/notes`))).toContain(storage(18_000));
+        expect(textOf(secondary(`${alpha}/notes`))).toBe(`${alpha}/notes`);
+        expect(textOf(secondary(`${beta}/notes`))).toBe(`${beta}/notes`);
+        expect(textOf(secondary(`${alpha}/archive`))).toBe('archive');
+        expect(row(`${alpha}/notes`)?.props.accessibilityLabel).toContain(`${alpha}/notes`);
+        expect(row(`${beta}/notes`)?.props.accessibilityLabel).toContain(`${beta}/notes`);
+        expect(secondary(`${gamma}/notes`)).toBeNull();
+        expect(secondary(`${removed}/notes`)).toBeNull();
+
+        await screen.pressByTestIdAsync('storage:shape:map');
+        const findMap = () => screen.findHostByTestId('storage:map');
+        await vi.waitFor(() => expect(findMap()).not.toBeNull());
+        const mapStage = findMap()!.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0];
+        await act(async () => {
+          invokeTestInstanceHandler(mapStage, 'onLayout', {
+            nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 320 } },
+          });
+        });
+        await vi.waitFor(() => {
+          const mapText = textOf(findMap());
+          expect(mapText.split('Springboard Notes')).toHaveLength(4);
+          expect(mapText).toContain('Field Notes');
+          expect(mapText).toContain(`${alpha}/notes`);
+          expect(mapText).toContain(`${beta}/notes`);
+          expect(mapText).toContain('archive');
+        });
+        expect(availabilityRequests).toHaveLength(1);
+        expect(inventoryReads).toHaveLength(1);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      clearPluginAccountAvailabilityProjection();
+      await disconnect();
+    }
+  });
+
   it('offers one Export everything and one Local History entry on each Storage visit', async () => {
     const disconnect = await serve(null);
     try {
@@ -683,6 +802,42 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally { await screen.unmount(); await disconnect(); }
   });
 
+  it('marks only the deleting Storage row busy and lets another row delete alongside it', async () => {
+    const deletion = createDeferred<void>();
+    const disconnect = await serve(null, { pages: [[...PAGE_1, ...PAGE_2], []], deleteSettlement: deletion.promise });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    let removing: Promise<unknown> | undefined;
+    let alsoRemoving: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
+      const row = (key: string) => screen.findAll(node => node.props.testID === `storage:item:${key}`
+        && Array.isArray(node.props.secondaryActions)).at(0);
+      await vi.waitFor(() => {
+        expect(textOf(screen.findHostByTestId(`storage:item:${UNKNOWN}`))).toContain('Pricing page copy');
+        expect(row(UNKNOWN)?.props.onSecondaryAction).toEqual(expect.any(Function));
+      });
+      const unrelatedCommand = row(UNKNOWN)!.props.onSecondaryAction;
+      await act(async () => { removing = row(LARGE)!.props.onSecondaryAction('delete'); });
+      await vi.waitFor(() => expect(mutations).toEqual([{ method: 'DELETE', path: `/v1/artifacts/${LARGE}/revision/1/1` }]));
+      expect(row(LARGE)?.props.busy).toBe(true);
+      expect([LARGE, SMALL, UNKNOWN].filter(key => row(key)?.props.busy === true)).toEqual([LARGE]);
+      expect(row(UNKNOWN)?.props.onSecondaryAction, 'the unrelated mounted row retains its command during the pending delete').toBe(unrelatedCommand);
+
+      await act(async () => { alsoRemoving = row(UNKNOWN)!.props.onSecondaryAction('delete'); });
+      await vi.waitFor(() => expect(mutations.map(mutation => mutation.path), 'another row deletes while the first is still running')
+        .toEqual([`/v1/artifacts/${LARGE}/revision/1/1`, expect.stringContaining(`/v1/artifacts/${UNKNOWN}/`)]));
+      expect([LARGE, SMALL, UNKNOWN].filter(key => row(key)?.props.busy === true)).toEqual([LARGE, UNKNOWN]);
+      await act(async () => { await row(LARGE)!.props.onSecondaryAction('delete'); });
+      expect(mutations, 'a running row does not start twice').toHaveLength(2);
+    } finally {
+      await act(async () => { deletion.resolve(); await removing; await alsoRemoving; });
+      await screen.unmount();
+      await disconnect();
+    }
+  });
+
   it('keeps the successful delete when the Account inventory refresh fails and retries only the read', async () => {
     const updatedTotal = 73_000_000;
     const disconnect = await serve(null, { refuseRefreshOnce: true, totalAfterMutation: updatedTotal });
@@ -790,6 +945,10 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('storage:retry')).not.toBeNull());
         const details = screen.findHostByTestId('storage:first-failed:details');
         expect(details).not.toBeNull();
+        // iOS exposes the sentence Text as one static element. Its recovery controls need their own targets.
+        expect(screen.findHostByTestId('storage:say')?.findAll(node =>
+          node.props.testID === 'storage:retry' || node.props.testID === 'storage:first-failed:details',
+        )).toEqual([]);
         expect(screen.findHostByTestId('storage:collection:stage')).toBeNull();
         expect(screen.findHostByTestId('storage:items:none')).toBeNull();
         const { Modal } = await import('@/modal');

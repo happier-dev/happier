@@ -897,6 +897,7 @@ describe('Connected Services index purpose source admission', () => {
         } finally { releaseRead(); await hook.unmount(); }
     });
     it('opens a gateway draft from an empty Account without creating or approving a connection', async () => {
+        rowStatus = 'present'; content = { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } };
         savedConnections = [];
         const hook = await mount('cached', null, false, true);
         try {
@@ -952,28 +953,17 @@ describe('Connected Services index purpose source admission', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('does not activate retained defaults with a retired Machine admission from the same Account id', async () => {
-        const hook = await mount('load', 'm1', true);
-        try {
-            await vi.waitFor(() => expect(readPurposeCatalog().status).toBe('unavailable'));
-            expect(mutations).toEqual([]);
-        } finally { await hook.unmount(); }
-    });
     it.each([
-        { mode: 'load' as const, machineId: 'm1', status: 'ready' },
-        { mode: 'cached' as const, machineId: 'm1', status: 'unavailable' },
-        { mode: 'load' as const, machineId: null, status: 'unavailable' },
-    ])('admits ordinary predecessor defaults only with its explicitly demanded scoped Machine: %j', async ({ mode, machineId, status }) => {
+        { mode: 'load' as const, machineId: 'm1' },
+        { mode: 'cached' as const, machineId: 'm1' },
+        { mode: 'load' as const, machineId: null },
+    ])('moves retained defaults with or without a Machine: %j', async ({ mode, machineId }) => {
         const hook = await mount(mode, machineId);
         try {
-            await vi.waitFor(() => expect(readPurposeCatalog().status).toBe(status));
-            if (status === 'ready') {
-                expect(readPurposeCatalog().value).toEqual(purposeValue);
-                expect(mutations).toEqual([expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: 7 })]);
-            } else {
-                expect(mutations).toEqual([]);
-                expect(machineRpc).not.toHaveBeenCalled();
-            }
+            await vi.waitFor(() => expect(readPurposeCatalog().status).toBe('ready'));
+            expect(readPurposeCatalog().value).toEqual(purposeValue);
+            expect(mutations).toEqual([expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: 7 })]);
+            if (mode === 'cached' || !machineId) expect(machineRpc).not.toHaveBeenCalled();
         } finally { await hook.unmount(); }
     });
     it.each(['present', 'deleted'] as const)('treats an admitted %s row as authority without requesting a Machine', async (status) => {
@@ -988,6 +978,7 @@ describe('Connected Services index purpose source admission', () => {
         } finally { await hook.unmount(); }
     });
     it('reads active Account gateways rather than a stale foreign app-shell Machine projection', async () => {
+        rowStatus = 'present'; content = { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } };
         const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
         const foreign = await upsertServerProfileOnly({ serverUrl: 'https://foreign-index.test', name: 'Foreign index Home' });
         const hook = await mount('cached', 'm1', false, true, foreign.id);

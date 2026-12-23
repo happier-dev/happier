@@ -4,7 +4,6 @@ import {
   LoadingState,
   Stack,
   SurfaceState,
-  Text,
   defineUiSurface,
   usePluginHostApi,
   usePluginTranslation,
@@ -17,7 +16,7 @@ import {
   type TriageSessionPullRequestProjectionSnapshotV1,
 } from '../sessions/sessionPullRequestStatus.js';
 import { PullRequestGlance } from '../sessions/pullRequestGlance/PullRequestGlance.js';
-import { PullRequestReadFailure } from '../sessions/pullRequestGlance/PullRequestReadFailure.js';
+import { PullRequestReadFailure, PullRequestWatchFailure } from '../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { LinkedPullRequestSelector, useLinkedPullRequestSelection } from '../sessions/pullRequestGlance/LinkedPullRequestSelector.js';
 import { usePullRequestWatchConfigureV1 } from '../sessions/pullRequestGlance/useWatchConfigure.js';
 import { PendingApprovalLine } from '../sessions/pullRequestGlance/PendingApprovalLine.js';
@@ -117,14 +116,7 @@ export function TriageSessionPullRequestWidget(props: Readonly<{
       ) : null}
       {watch.state.kind === 'failed' &&
       watch.state.bindingId === selected.bindingId ? (
-        <Text
-          variant="meta"
-          tone="danger"
-          value={text(
-            'plugins.triage.prGlance.configureFailed',
-            'That didn’t go through. The pull request and its watch are unchanged.',
-          )}
-        />
+        <PullRequestWatchFailure refusal={watch.state.refusal} />
       ) : null}
       <PullRequestGlance
         binding={selected}

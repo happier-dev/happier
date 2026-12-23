@@ -13,6 +13,7 @@ type EnteredAccountRecoveryKey = Readonly<{ secret: Uint8Array; locator?: Uint8A
 type AccountRecoveryKeyEntryHost = Pick<IModal, 'show' | 'hide'>;
 
 type AccountRecoveryKeyEntryModalProps = CustomModalInjectedProps & Readonly<{
+    description: string;
     onEntered: (key: EnteredAccountRecoveryKey) => void;
 }>;
 
@@ -28,7 +29,7 @@ function AccountRecoveryKeyEntryModal(props: AccountRecoveryKeyEntryModalProps) 
     return (
         <View style={styles.body}>
             <SecretKeyEntryForm
-                description={t('settingsAccount.nativePassword.recoveryKeyRequired')}
+                description={props.description}
                 submitTitle={t('settingsAccount.nativePassword.continue')}
                 onSubmit={async ({ secret, locator }) => {
                     // The entry owner zeroes its buffer once this resolves, so the
@@ -50,6 +51,7 @@ function AccountRecoveryKeyEntryModal(props: AccountRecoveryKeyEntryModalProps) 
  * existing purpose-bound Key Challenge proof and envelope writers.
  */
 export function presentAccountRecoveryKeyEntry(
+    description: string,
     host: AccountRecoveryKeyEntryHost = Modal,
 ): Promise<EnteredAccountRecoveryKey | null> {
     return new Promise((resolve) => {
@@ -63,6 +65,7 @@ export function presentAccountRecoveryKeyEntry(
         modalId = host.show({
             component: AccountRecoveryKeyEntryModal,
             props: {
+                description,
                 onEntered: ({ secret, locator }: EnteredAccountRecoveryKey) => {
                     settle({ secret: secret.slice(), ...(locator ? { locator: locator.slice() } : {}) });
                     if (modalId !== null) host.hide(modalId);

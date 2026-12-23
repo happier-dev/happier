@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { AccountEncryptionMigrateTodosDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabelColoursV1';
+import { readTaskAccountEncryptionInventoryInTx } from '@/app/todos/accountEncryptionMigration';
 
 import {
     matchAccountJsonKvEncryptionMigrationPostStateInTx,
@@ -8,7 +11,48 @@ import {
 
 describe("migrateAccountJsonKvEncryptionInTx", () => {
     // Prisma rows include the grant census even for unmanaged private Todos.
-    const privateTaskRowMetadata = { id: 'task-index', _count: { accountGrants: 0, teamGrants: 0, groupGrants: 0, keyEnvelopes: 0 } };
+    const privateTaskRowMetadata = { id: 'task-index', _count: { grants: 0, keyEnvelopes: 0 } };
+    it('requires the saved palette in both conversion inventories and committed replays', async () => {
+        const key = TODO_LABEL_CATALOG_KEY_V1;
+        const plain = { t: 'plain', v: { v: 1, colors: { bug: 'success' } } };
+        const encrypted = { t: 'encrypted', c: 'retained-palette-ciphertext' };
+        const bytes = (value: unknown) => Buffer.from(JSON.stringify(value));
+        const row = { ...privateTaskRowMetadata, key, version: 3, value: bytes(plain) };
+        // Apply the owner query's selector to a database containing only the palette.
+        type Where = { key?: string | { startsWith?: string; in?: readonly string[] }; OR?: readonly Where[] };
+        const tx = {
+            userKVStore: { findMany: vi.fn(async ({ where }: { where: Where }) => {
+                const matches = (filter: Where): boolean =>
+                    (typeof filter.key === 'string' ? filter.key === key
+                        : (!filter.key?.startsWith || key.startsWith(filter.key.startsWith))
+                            && (!filter.key?.in || filter.key.in.includes(key)))
+                    && (!filter.OR || filter.OR.some(matches));
+                return matches(where) ? [row] : [];
+            }) },
+            discussion: { findMany: vi.fn(async () => []) },
+        } as unknown as Parameters<typeof migrateAccountJsonKvEncryptionInTx>[0]['tx'];
+
+        for (const [fromMode, toMode, source, target] of [
+            ['plain', 'e2ee', plain, encrypted],
+            ['e2ee', 'plain', encrypted, plain],
+        ] as const) {
+            row.value = bytes(source);
+            const params = { tx, accountId: 'account-1', namespace: 'todo' as const, fromMode, toMode };
+            await expect(readTaskAccountEncryptionInventoryInTx(tx, params.accountId)).resolves.toEqual({
+                items: [{ key, version: row.version, value: row.value.toString('base64') }],
+            });
+            await expect(migrateAccountJsonKvEncryptionInTx({ ...params, directive: { action: 'assert_empty' } }))
+                .resolves.toEqual({ status: 'not_empty' });
+            const directive = AccountEncryptionMigrateTodosDirectiveSchema.parse({
+                action: 'migrate', items: [{ key, expectedVersion: row.version, value: bytes(target).toString('base64') }],
+            });
+            row.version += 1;
+            row.value = bytes(target);
+            await expect(matchAccountJsonKvEncryptionMigrationPostStateInTx({ ...params, directive }))
+                .resolves.toEqual({ status: 'matched' });
+        }
+    });
+
     it('requires every active workspace row while ignoring tombstones and matches exact replay without writes', async () => {
         const key = 'workspace:tabs:v1';
         const value = new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { v: 1, tabsById: {}, order: [], pairs: [] } }));

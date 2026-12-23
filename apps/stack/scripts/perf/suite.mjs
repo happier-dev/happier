@@ -6,7 +6,7 @@ import { parseArgs, promisify } from 'node:util';
 import { createStackRequestSampler, readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
 import { parseBackendProfileRoles, writeBackendProfileArtifacts } from './backend-capture.mjs';
 import { readRequestOrigin } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
-import { joinWholeFlow } from './whole-flow.mjs';
+import { assertSameWholeFlowRuntime, joinWholeFlow } from './whole-flow.mjs';
 import { summarizeAdemark } from './ademark.mjs';
 import { checkJustifications } from './justification.mjs';
 import { journeys, registeredBudgets } from './journeys/registry.mjs';
@@ -161,16 +161,7 @@ export async function runSuite(args, cwd = process.cwd()) {
     const window = { startMs, endMs };
     const profile = observer ? await observer.finishBackendProfiles() : null;
     const snapshot = observer ? await observer.sample({ ...window, wholeFlow: true }) : await sampleRequests?.(window);
-    if (snapshot) {
-      for (const role of observer || initial.daemon ? ['server', 'daemon'] : ['server']) {
-        const identity = snapshot.identity.roles[role];
-        const before = initial.identity.roles[role];
-        if (!identity?.loaded || identity.selected !== identity.loaded || identity.loaded !== before?.loaded
-          || !snapshot[role] || snapshot[role].pid !== initial[role]?.pid) {
-          throw new Error(`${role} loaded runtime identity or PID changed during the capture`);
-        }
-      }
-    }
+    if (snapshot) assertSameWholeFlowRuntime(initial, snapshot, observer || initial.daemon ? ['server', 'daemon'] : ['server']);
     const records = snapshot?.logs.records ?? savedRecords ?? await readLocalJourneyRecords(paths, { wholeFlow: true });
     const joined = joinWholeFlow(records, window, { browser });
     let backendProfiles;

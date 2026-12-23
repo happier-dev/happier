@@ -87,10 +87,13 @@ describe('Requested by main line when no session asked', () => {
         expect(text).not.toContain('Studio Mac');
     });
 
-    it('says in words when the Home asked by itself, with the Home as a fact beneath', async () => {
+    it.each([
+        { surface: 'system', origin: 'detailPages.approval.origin.system' },
+        { surface: 'mcp', origin: 'detailPages.approval.origin.mcp' },
+    ])('names the $surface requester when no Session asked', async ({ surface, origin }) => {
         const screen = await renderScreen(<ApprovalSessionContextCard session={null} sessionName={null} machineLabel={null}
-            serverId="home" context={null} homeName="Studio Mac" requesterSessionId={null} requesterAgentId={null} requesterSurface="system" />);
-        expect(screen.findByTestId('approvals.requester-title')?.props.children).toBe('detailPages.approval.origin.system');
+            serverId="home" context={null} homeName="Studio Mac" requesterSessionId={null} requesterAgentId={null} requesterSurface={surface} />);
+        expect(screen.findByTestId('approvals.requester-title')?.props.children).toBe(origin);
         expect(screen.findByTestId('approvals.requester-origin')?.props.children).toBe('Studio Mac');
     });
 });

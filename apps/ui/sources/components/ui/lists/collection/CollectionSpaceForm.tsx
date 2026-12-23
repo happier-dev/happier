@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { CollectionSpaceIconV1, SessionSpaceMembershipV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -9,15 +8,13 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
-import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { IconTiles } from '@/components/ui/forms/IconTiles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { COLLECTION_SPACE_GLYPHS } from './collectionSpaceGlyphs';
+import { COLLECTION_SPACE_GLYPHS, collectionSpaceIconKey } from './collectionSpaceGlyphs';
 import { CollectionSpaceIcon } from './CollectionSpaceIcon';
-
-/** Glyphs a space can wear, from the shared icon vocabulary (lab `clfilter:save`). */
 
 export type CollectionSpaceFormValue = Readonly<{
   name: string;
@@ -71,23 +68,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
-  icons: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.space.s2,
-  },
-  iconTile: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconTileSelected: {
-    backgroundColor: theme.colors.surface.selected,
-    borderWidth: 1.5,
-    borderColor: theme.colors.text.primary,
-  },
   summary: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -139,12 +119,6 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
-function iconKey(icon: CollectionSpaceIconV1): string {
-  return icon.kind === 'icon'
-    ? `icon:${icon.name}`
-    : `project:${icon.project.serverId}:${icon.project.projectKey}`;
-}
-
 /**
  * Save as space / Edit space (lab `clfilter:save`): the prefilled name, an icon, what the space keeps,
  * and whether its Needs you includes requests from everywhere. Add space puts it at the end of the
@@ -171,7 +145,7 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
         name,
       })),
     ].filter((candidate) => {
-      const key = iconKey(candidate);
+      const key = collectionSpaceIconKey(candidate);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -188,7 +162,7 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
       ...(membershipMode ? { membershipMode } : {}),
     });
   }, [blocked, everywhere, icon, membershipMode, props, trimmed]);
-  const selectedKey = iconKey(icon);
+  const selectedKey = collectionSpaceIconKey(icon);
   return (
     <View testID={`${props.testIDPrefix}-form`} style={styles.root}>
       <View style={styles.nameRow}>
@@ -211,48 +185,18 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
           style={styles.nameField}
         />
       </View>
-      <View
-        style={styles.icons}
-        accessibilityRole="radiogroup"
+      <IconTiles
+        choices={icons.map((candidate) => ({
+          id: collectionSpaceIconKey(candidate),
+          value: candidate,
+          label: candidate.kind === 'project' ? candidate.project.projectKey : candidate.name,
+          icon: <CollectionSpaceIcon icon={candidate} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+        }))}
+        selectedId={selectedKey}
         accessibilityLabel={t('sessionsList.spacesIcon')}
-      >
-        {icons.map((candidate) => {
-          const key = iconKey(candidate);
-          const selected = key === selectedKey;
-          return (
-            <HappierPressable
-              key={key}
-              testID={`${props.testIDPrefix}-icon:${key}`}
-              accessibilityRole="radio"
-              checked={selected}
-              accessibilityLabel={
-                candidate.kind === 'project'
-                  ? candidate.project.projectKey
-                  : candidate.name
-              }
-              onPress={() => setIcon(candidate)}
-              style={(state) => [
-                styles.iconTile,
-                selected
-                  ? styles.iconTileSelected
-                  : state.hovered || state.pressed
-                    ? { backgroundColor: theme.colors.surface.selected }
-                    : null,
-                focusRingStyle({
-                  focused: state.focused,
-                  color: theme.colors.border.focus,
-                }),
-              ]}
-            >
-              <CollectionSpaceIcon
-                icon={candidate}
-                size={ICON_SIZE.sm}
-                color={theme.colors.text.secondary}
-              />
-            </HappierPressable>
-          );
-        })}
-      </View>
+        testIDPrefix={props.testIDPrefix}
+        onChange={setIcon}
+      />
       {membershipMode && props.membershipDescriptions ? (
         <View style={styles.switchText}>
           <Text style={styles.switchTitle}>{t('sessionsList.spacesMembershipTitle')}</Text>

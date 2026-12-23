@@ -18,19 +18,22 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   cliHomeDir: string;
   serverUrl: string;
   uiBaseUrl: string;
+  initialUiUrl?: string;
   createAccount?: boolean;
   accountReadyTimeoutMs?: number;
   allowStoredCredentialsWithoutReady?: boolean;
+  waitForSignedAccount?: () => Promise<void>;
   beforeTerminalConnect?: (page: Page) => Promise<void>;
   initialUiGotoTimeoutMs?: number;
   initialUiReadyTimeoutMs?: number;
   terminalConnectUrlTimeoutMs?: number;
   daemonStartupTimeoutMs?: number;
+  requireMachineControlReady?: boolean;
   extraEnv?: EnvOverrides;
   cliLaunchSpec?: CliTestLaunchSpec;
   variant?: 'dev' | 'stable';
 }>): Promise<StartedDaemon> {
-  await gotoCommittedWithRetries(params.page, params.uiBaseUrl, params.initialUiGotoTimeoutMs);
+  await gotoCommittedWithRetries(params.page, params.initialUiUrl ?? params.uiBaseUrl, params.initialUiGotoTimeoutMs);
   await waitForInitialAppUi({
     page: params.page,
     timeoutMs: params.initialUiReadyTimeoutMs,
@@ -71,6 +74,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
     await createAccountAndReachConnectMachineState({
       page: params.page,
       requirePersistedAuthCredentials: false,
+      waitForSignedAccount: params.waitForSignedAccount,
     });
   }
 
@@ -123,6 +127,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
     testDir: params.testDir,
     happyHomeDir: params.cliHomeDir,
     startupTimeoutMs: params.daemonStartupTimeoutMs,
+    requireMachineControlReady: params.requireMachineControlReady,
     env: {
       ...process.env,
       ...(params.extraEnv ?? {}),

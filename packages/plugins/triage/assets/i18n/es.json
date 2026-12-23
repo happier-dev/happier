@@ -282,7 +282,11 @@
   "plugins.triage.sessionLinks.empty.inviteDescription": "Vincula un pull request o una incidencia, o inicia una sesión desde uno. Se queda aquí con su estado y comentarios, a un toque de los detalles.",
   "plugins.triage.sessionLinks.browse": "Explorar PRs & Issues",
   "plugins.triage.widget.needYou": "{count} te necesitan",
+  "plugins.triage.widget.summary.needsYou": "te necesita",
+  "plugins.triage.widget.summary.needYou": "te necesitan",
   "plugins.triage.widget.latest": "Novedades para ti",
+  "plugins.triage.widget.more": "{count} más",
+  "plugins.triage.widget.byRepository": "Por repositorio",
   "plugins.triage.widget.loading": "Cargando las entradas más recientes",
   "plugins.triage.widget.empty": "Nada nuevo por ahora",
   "plugins.triage.widget.empty.description": "Las pull requests, incidencias y alertas aparecen aquí en cuanto llegan.",
@@ -335,6 +339,7 @@
   "plugins.triage.surface.row.state.active": "Activo",
   "plugins.triage.surface.row.state.resolved": "Resuelto",
   "plugins.triage.surface.row.state.closed": "Cerrado",
+  "plugins.triage.surface.row.state.ignored": "Ignorado",
   "plugins.triage.surface.row.state.suppressed": "Silenciado",
   "plugins.triage.surface.row.state.unknown": "Estado desconocido",
   "plugins.triage.surface.row.stale": "Desactualizado",
@@ -1097,5 +1102,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Limpieza de vista previa detenida",
   "plugins.triage.preview.badge.removed": "Vista previa eliminada",
   "plugins.triage.preview.badge.outdated": "Vista previa atrasada",
-  "plugins.triage.preview.badge.unavailable": "Vista previa no disponible"
+  "plugins.triage.preview.badge.unavailable": "Vista previa no disponible",
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarea se eliminó."
 }

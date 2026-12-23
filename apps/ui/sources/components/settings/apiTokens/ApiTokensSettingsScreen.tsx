@@ -34,7 +34,7 @@ import {
 import { ApiTokenRow } from './ApiTokenRow';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref } from './collection/apiTokensCollection';
 import { ApiTokenSettingsScope, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
-import { useApiTokenGrantNames } from './grant/useApiTokenGrantCatalogs';
+import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from './useApiTokenOperations';
 import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
@@ -160,6 +160,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
     const presentation = resolveApiTokenListPresentation(state);
     const hostActivelyViewed = useHostActivelyViewed();
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
+    const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
     const operations = useApiTokenOperations(controller);
     const tokenListTransitionKey = state.tokens.map((token) => token.tokenId).join(',') || 'empty';
     const showsTokenList = presentation === 'list' || presentation === 'listWithRetry';
@@ -280,12 +281,23 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                         </ItemGroup>
                     ) : (
                         <ItemGroup title={t('settingsApiTokens.tokens')}>
+                            {state.labelFailure ? (
+                                <SurfaceStateCard
+                                    testID="settings-api-tokens-names-unavailable"
+                                    kind="error"
+                                    size="line"
+                                    title={t('settingsApiTokens.namesUnavailable')}
+                                    reason={t(resolveApiTokenOperationErrorMessageKey(state.labelFailure))}
+                                    diagnosticCode={state.labelFailure}
+                                />
+                            ) : null}
                             {state.tokens.map((token) => (
                                 <ApiTokenRow
                                     key={token.tokenId}
                                     token={token}
                                     multiSelection={selection}
                                     names={names}
+                                    profileName={profileNameOf(token.grant)}
                                     nowMs={nowMs}
                                     variant="page"
                                     disabled={state.operation !== null && state.operationTokenId === token.tokenId}

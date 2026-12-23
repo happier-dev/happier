@@ -316,6 +316,7 @@ export function createClaudeNativeExecutionRunAgentSdkContext(
       fileFollow: services.fileFollow,
       hooks: services.hooks,
       toolExecution: services.toolExecution,
+      ...(services.inputFiles ? { inputFiles: services.inputFiles } : {}),
       ...(services.nativeHome ? { nativeHome: services.nativeHome } : {}),
     },
   };

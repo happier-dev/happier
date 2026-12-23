@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
+import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 import { RegistryItemPayloadV1Schema } from './registryItemsV1.js';
 import { freezeRegistryWorkflowV1, materializeRegistryWorkflowV1, RegistryWorkflowFreezeInputV1Schema,
   StoreWorkflowAutomationRecipeV1Schema } from './registryWorkflowPublicationV1.js';
@@ -45,6 +48,86 @@ describe('portable Store Workflow payloads', () => {
     const { format: _format, automations: _automations, ...legacy } = portable;
     expect(RegistryItemPayloadV1Schema.parse(legacy)).toEqual(legacy);
     expect(RegistryItemPayloadV1Schema.parse(portable)).toEqual(portable);
+  });
+
+  it('publishes the text and recipient references without the publisher’s fixed Action operands', () => {
+    const input = RegistryWorkflowFreezeInputV1Schema.parse({
+      version: portable.version,
+      definition: { ...portable.definition, onRunFailure: [{
+        kind: 'action', id: 'recover', actionId: 'projects.compute.exec',
+        input: {
+          cwd: { kind: 'literal', value: '/publisher/private' },
+          machineId: { kind: 'input', name: 'recipientMachine' },
+          title: { kind: 'literal', value: 'Rebuild the index' },
+        },
+      }] },
+    });
+    const frozen = freezeRegistryWorkflowV1(input);
+    expect(frozen?.definition.onRunFailure?.[0]).toMatchObject({
+      input: {
+        machineId: { kind: 'input', name: 'recipientMachine' },
+        title: { kind: 'literal', value: 'Rebuild the index' },
+      },
+    });
+    expect(frozen?.definition.onRunFailure?.[0]).not.toHaveProperty('input.cwd');
+  });
+
+  it('keeps portable values in structured Action fields when a sibling is local', () => {
+    const engine = { kind: 'engine', engineId: 'acme-reviewer', modelId: 'chosen-model' };
+    const person = { kind: 'person', principal: { kind: 'account', accountId: 'publisher-account' }, required: true };
+    const label = 'Model';
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const token = formatInlineReferenceTokenV1({ label, ref });
+    const header = { kind: 'markdown', title: 'Release notes', metadata: { path: '/guide/overview' } };
+    const input = RegistryWorkflowFreezeInputV1Schema.parse({ version: portable.version, definition: {
+      ...portable.definition,
+      blocks: [
+        { kind: 'action', id: 'fixed', actionId: 'review.start', input: { reviewers: { kind: 'literal', value: [engine, person] } } },
+        { kind: 'action', id: 'dynamic', actionId: 'review.start', input: { reviewers: { kind: 'text',
+          document: { text: JSON.stringify([engine, person]).replace('"chosen-model"', () => token),
+            references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label, token }] }, input: [{ kind: 'input', name: 'reviewerModel' }],
+        } } },
+        { kind: 'action', id: 'document', actionId: 'artifact.create', input: { header: { kind: 'literal', value: header } } },
+        { kind: 'action', id: 'oauth', actionId: 'mcp.servers.signIn.start', input: { client: { kind: 'literal',
+          value: { clientId: 'portable-client', clientSecret: 'publisher-secret' } },
+        } },
+        { kind: 'action', id: 'session', actionId: 'session.open', input: { sessionId: { kind: 'literal', value: { selector: 'self' } } } },
+        { kind: 'action', id: 'other-session', actionId: 'session.open', input: {
+          sessionId: { kind: 'literal', value: { selector: 'self', of: 'publisher-session' } },
+        } },
+        { kind: 'action', id: 'export', actionId: 'artifact.export', input: { path: { kind: 'literal', value: 'docs/report.pdf' } } },
+        { kind: 'action', id: 'publish', actionId: 'artifact.publish_from_file', input: {
+          path: { kind: 'literal', value: 'docs/report.pdf' },
+          workspace: { kind: 'literal', value: { machineId: 'publisher-machine', rootPath: '/publisher/folder' } },
+        } },
+        { kind: 'action', id: 'shadowed', actionId: 'review.start', input: { reviewers: { kind: 'text',
+          document: { text: JSON.stringify([engine, person]).replace('"publisher-account"', () => `"publisher-account","accountId":${token}`),
+            references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label, token }] }, input: [{ kind: 'input', name: 'reviewerAccount' }],
+        } } },
+      ],
+    } });
+    const blocks = freezeRegistryWorkflowV1(input)?.definition.blocks;
+    const fixed = blocks?.[0];
+    const dynamic = blocks?.[1];
+    const unboundPerson = { ...person, principal: { kind: 'account' } };
+    expect(fixed).toMatchObject({ input: { reviewers: { kind: 'literal', value: [engine, unboundPerson] } } });
+    expect(blocks?.[2]).toMatchObject({ input: { header: { kind: 'literal', value: header } } });
+    expect(blocks?.[3]).toMatchObject({ input: { client: { kind: 'literal', value: { clientId: 'portable-client' } } } });
+    expect(blocks?.[4]).toMatchObject({ input: { sessionId: { kind: 'literal', value: { selector: 'self' } } } });
+    expect(blocks?.[6]).toMatchObject({ input: { path: { kind: 'literal', value: 'docs/report.pdf' } } });
+    expect(blocks?.[7]).toMatchObject({ input: { path: { kind: 'literal', value: 'docs/report.pdf' } } });
+    expect(JSON.stringify(blocks)).not.toMatch(/publisher-(account|secret|session|machine)|\/publisher\/folder/u);
+    const reviewers = dynamic?.kind === 'action' ? dynamic.input.reviewers : undefined;
+    expect(reviewers?.kind).toBe('text');
+    if (reviewers?.kind !== 'text') throw new Error('Expected the model reference to survive');
+    expect(reviewers.input).toMatchObject([{ kind: 'input', name: 'reviewerModel' }]);
+    expect(renderWorkflowActionTextV1(reviewers.document, 'json', () => 'recipient-model'))
+      .toMatchObject({ ok: true, value: [{ ...engine, modelId: 'recipient-model' }, unboundPerson] });
+    const shadowed = blocks?.[8];
+    const explicit = shadowed?.kind === 'action' ? shadowed.input.reviewers : undefined;
+    if (explicit?.kind !== 'text') throw new Error('Expected the Account reference to survive');
+    expect(renderWorkflowActionTextV1(explicit.document, 'json', () => 'recipient-account'))
+      .toMatchObject({ ok: true, value: [engine, { ...person, principal: { kind: 'account', accountId: 'recipient-account' } }] });
   });
 
   it('refuses launch operands in failure handlers and active trigger fields in a public payload', () => {

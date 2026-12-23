@@ -38,8 +38,8 @@ export function useServiceColumnValue(input: Readonly<{ environmentId: string; c
   const owner = React.useContext(CollectionRowPresentedContext) ? demandOwner : null;
   const source = input.field.declaration.source;
   const resource = 'resource' in source ? readPluginSurfaceResourceReference(input.pluginId, source.resource) : null;
-  // Only the Resource's top-level value has a series. A keyed fact always consumes a scalar.
-  const includeTrend = 'resource' in source && source.fact === undefined && input.includeTrend !== false;
+  const includeTrend = 'resource' in source && input.includeTrend !== false
+    && (source.fact === undefined || source.trend === true);
   const key = JSON.stringify([input.field.id, input.collectorMachineId, input.environmentId, includeTrend]);
   const resourceKey = resource ? JSON.stringify(resource) : null;
   React.useEffect(() => {
@@ -109,10 +109,18 @@ const ServiceColumnGroup = React.memo(function ServiceColumnGroup(props: Readonl
   const projection = account ? props.projection : current.pluginUiProjection;
   const declaration = readPluginUiResourceProjection(projection?.resourcesById, first.resource);
   const environmentIds = [...new Set(props.demands.map(demand => demand.environmentId))].sort();
-  const trendRequested = props.demands.some(demand => demand.includeTrend);
+  let topLevelTrend = false;
+  const trendFacts = new Set<string>();
+  for (const { field, includeTrend } of props.demands) {
+    if (!includeTrend || !('resource' in field.declaration.source)) continue;
+    const { fact } = field.declaration.source;
+    if (fact === undefined) topLevelTrend = true;
+    else trendFacts.add(fact);
+  }
   const context = { kind: 'surface' as const, mountInstanceKey: `services:${JSON.stringify([first.resource, props.machineId])}`,
     launchInput: { entity: 'service', serverId: props.lifetime.scope.serverId, environmentIds,
-      ...(trendRequested ? {} : { includeTrend: false }) } };
+      ...(topLevelTrend ? {} : { includeTrend: false }),
+      ...(trendFacts.size ? { trendFacts: [...trendFacts].sort() } : {}) } };
   const binding = declaration && resolvePluginContextualResourceBinding({ projection, accountLifetime: props.lifetime,
     machineId: props.machineId, serverId: props.lifetime.scope.serverId, requireReadAuthority: true,
     isCurrent: () => account || current.interactionEnabled }, declaration, context);

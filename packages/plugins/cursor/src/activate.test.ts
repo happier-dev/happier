@@ -203,7 +203,7 @@ describe('activate', () => {
       message: '# Plan',
     }, { signal: extensionContext.signal });
 
-    expect(session).not.toBe(composedSession);
+    expect(session).toBe(composedSession);
     await activation.dispose();
   });
 });

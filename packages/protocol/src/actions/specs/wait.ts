@@ -57,6 +57,7 @@ function createWaitActionSpecs() {
   return Object.freeze([
   {
     id: 'wait', returnsContent: 'none', approval: {result: 'required'},
+    titleKey: "workflows.actionTitles.waitForWork",
     title: 'Wait for work',
     description: 'Observe an existing Home-qualified handle without polling or stopping its work. Prefer notifyParentOnCompletion or Follow for parent delivery. Reuse the same handle after an observation timeout.',
     sideEffectClass: 'read',
@@ -68,7 +69,7 @@ function createWaitActionSpecs() {
     cli: WAIT_CLI_PROJECTION,
     inputSchema: WaitActionInputV1Schema,
     outputSchema: WaitActionResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Wait for work that is already running and see how it finishes.', fields: [
       { path: 'target', title: 'Home-qualified work handle', widget: 'json', required: true },
       { path: 'condition', title: 'Observation condition', widget: 'json', required: true },
       { path: 'timeout.durationMs', title: 'Observation timeout in milliseconds', widget: 'text' },

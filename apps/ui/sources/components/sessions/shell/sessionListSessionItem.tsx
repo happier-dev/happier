@@ -26,6 +26,7 @@ import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 
 type SessionListSessionItemProps = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' }>;
+    serverName?: string | null;
     rowViewModel: SessionListRowViewModel | null | undefined;
     rowHeight: number;
     dragEnabled: boolean;
@@ -38,9 +39,9 @@ type SessionListSessionItemProps = Readonly<{
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
     onSetTagsSessionKey: ((sessionKey: string, newTags: string[]) => void) | null;
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
-    draggingSessionKey: string | null;
-    draggingTreeRowId?: string | null;
-    nativeContextMenuSessionKey: string | null;
+    isBeingDragged: boolean;
+    isDragActive: boolean;
+    nativeContextMenuOpen: boolean;
     overlayShared: TreeDropOverlaySharedValues;
     onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
@@ -70,9 +71,10 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
     const { rowViewModel } = props;
     const organize = useSessionListOrganizeMode();
     const attentionInteraction = React.useContext(SessionListAttentionInteractionContext);
-    // "Leaves 31 Dec" takes the subtitle slot for a session in the leaving batch: one lookup in the
-    // list's published leaving view, no per-row store read.
-    const leavingLabel = useLeavingSessionRowLabel(props.item.sessionId, props.item.serverId);
+    // The row uses the published deadline without reading the Home independently.
+    const leavingLabel = useLeavingSessionRowLabel(
+        props.item.sessionId, props.item.serverId, rowViewModel?.session?.cloudCopyLeavesAt, rowViewModel?.pinned,
+    );
     if (!rowViewModel) {
         return null;
     }
@@ -85,7 +87,6 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
 
     const sessionKey = rowViewModel.sessionKey;
     const isNativeMobile = Platform.OS === 'ios' || Platform.OS === 'android';
-    const nativeContextMenuOpen = isNativeMobile && sessionKey != null && props.nativeContextMenuSessionKey === props.treeRowId;
 
     return (
         <SessionListRow
@@ -103,10 +104,8 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             onTogglePinnedSessionKey={sessionKey ? props.onTogglePinnedSessionKey : null}
             onSetTagsSessionKey={sessionKey ? props.onSetTagsSessionKey : null}
             onNativeContextMenuOpenChangeSessionKey={isNativeMobile && sessionKey ? props.onNativeContextMenuOpenChangeSessionKey : null}
-            isDragActive={props.draggingSessionKey != null}
-            isBeingDragged={props.draggingTreeRowId != null
-                ? props.treeRowId === props.draggingTreeRowId
-                : sessionKey != null && sessionKey === props.draggingSessionKey}
+            isDragActive={props.isDragActive}
+            isBeingDragged={props.isBeingDragged}
             overlayShared={props.overlayShared}
             onRegisterTreeRowBounds={props.onRegisterTreeRowBounds}
             onUnregisterTreeRowBounds={props.onUnregisterTreeRowBounds}
@@ -116,10 +115,9 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             selectionKey={sessionKey}
             occurrenceId={buildSessionListIndexNodeId(props.item)}
             inAttentionShelf={props.item.occurrenceRole === 'needsYou'}
-            subtitleOverride={leavingLabel ?? rowViewModel.subtitleOverride}
-            subtitleEllipsizeMode={leavingLabel ? 'tail' : rowViewModel.subtitleEllipsizeMode}
+            leavingLabel={leavingLabel}
             serverId={props.item.serverId}
-            serverName={props.item.serverName}
+            serverName={props.serverName === undefined ? props.item.serverName : props.serverName ?? undefined}
             currentUserId={props.currentUserId}
             showServerBadge={rowViewModel.showServerBadge}
             pinned={rowViewModel.pinned}
@@ -134,7 +132,6 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             treeLevel={resolveSessionListTreeLevel(props.item)}
             reportsDisclosure={props.item.reportsParent ? (props.item.reportsCollapsed ? 'collapsed' : 'expanded') : undefined}
             onSetReportsCollapsed={props.item.reportsParent ? props.onSetReportsCollapsed : undefined}
-            secondaryLineMode={rowViewModel.secondaryLineMode}
             compact={props.compact}
             compactMinimal={props.compactMinimal}
             rowLayout={props.rowLayout}
@@ -150,7 +147,7 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             onMoveDown={props.onMoveDown}
             onDeleteDraft={props.onDeleteDraft}
             draftPreview={props.draftPreview}
-            {...(isNativeMobile && sessionKey != null ? { nativeContextMenuOpen } : null)}
+            {...(isNativeMobile && sessionKey != null ? { nativeContextMenuOpen: props.nativeContextMenuOpen } : null)}
         />
     );
 }

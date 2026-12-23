@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { describe, expect, it, vi } from 'vitest';
 import { admitAgentStartV1, type AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
@@ -10,10 +11,11 @@ import { ActionIdSchema } from '../actions/actionIds.js';
 import { getActionSpec, listActionSpecsForSurface } from '../actions/actionSpecs.js';
 import { resolveActionSurfaceAvailability } from '../actions/actionSurfaceAvailability.js';
 import { createActionExecutor } from '../actions/actionExecutor.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
-import { LaunchProfileV2Schema } from '../profiles/v2/schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import historicalReviewAndConvergeV1 from './fixtures/historicalReviewAndConvergeV1.json';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './builtins/planWithAPanel.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './builtins/repositoryReview.js';
@@ -181,7 +183,7 @@ it.each(['happier.agent.codex/codex', 'external.review/assistant'])('retains sel
   const result = await materialize({ definition: { ...definition, defaults: {}, blocks: [{ kind: 'step', id: 'review',
     document: { text: 'fixture', references: [], attachments: [] },
     execution: { roleId: 'custom', connectedServices } }] },
-    roleSelection: { settingsRoles: { custom: { name: 'Reviewer', instructions: '',
+    roleSelection: { settingsRoles: { custom: { name: 'Reviewer', instructions: roleInstructionsFromTextV1(''),
       engine: { agentTargetKey: 'happier.agent.claude/claude' }, runsAs: { kind: 'session' },
       workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } } },
     roleOverrides: [{ roleId: 'custom', engine: { agentTargetKey, modelId: 'chosen' },
@@ -471,6 +473,10 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     { environmentVariables: { TOKEN: 'retained-value' } },
     { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-session' } },
     { transcriptStorage: 'direct' },
+    { terminal: null },
+    { windowsRemoteSessionLaunchMode: null },
+    { windowsRemoteSessionConsole: null },
+    { windowsTerminalWindowName: null },
     ...(['title', 'organizationPlacement', 'primaryTeamId', 'memoryEnabled', 'teamCredentialBindings'] as const)
       .map(field => ({ [field]: SESSION_LAUNCH_CHOICES[field] })),
   ])('refuses Session-only launch configuration on a detached leaf: %j', async (spawn) => {
@@ -628,7 +634,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it('replays frozen roles, children, placement and targets rather than today\'s graph', async () => {
-    const role = { roleId: 'frozen_builder', name: 'Builder', instructions: 'Do not write',
+    const role = { roleId: 'frozen_builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Do not write'),
       runsAs: { kind: 'background_run' as const, intent: 'delegate' as const },
       engine: { agentTargetKey: 'happier.agent.codex/codex' }, workspaceWrites: 'deny' as const,
       enabled: true, secondOpinion: 'off' as const };
@@ -746,9 +752,9 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     const explicit = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const replay = await materialize({ replay: { snapshot: original.snapshot,
       agentOverride: { sourceKey: '$root', blockId: 'follow', roleId: 'other_agent' } },
-      roleSelection: { settingsRoles: { other_agent: { name: 'Other', instructions: 'Other role',
+      roleSelection: { settingsRoles: { other_agent: { name: 'Other', instructions: roleInstructionsFromTextV1('Other role'),
         runsAs: { kind: 'background_run', intent: 'delegate' }, engine: { agentTargetKey: 'happier.agent.claude/claude' },
-        profileId: 'new-profile', workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } } } });
+        workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } } } });
     expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
         { blockId: 'work', selection: { agentTarget }, executionTarget: { kind: 'session' } },
         { blockId: 'follow', selection: { agentTarget: explicit, conversation: original.snapshot.materializedLeaves[1]?.selection.conversation },
@@ -764,7 +770,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     ] }, effects: { resolveTargetAvailability: available,
       readWorkflowDefinition: async () => ({ sourceKey: 'builtin:child', definition: { ...definition, blocks: [
         { kind: 'action', id: 'review', actionId: 'review.start', execution: { agentTarget: explicit },
-          input: { instructions: { kind: 'literal', value: 'Review the changes' }, engineIds: { kind: 'literal', value: ['agent:happier.agent.codex/codex'] } } },
+          input: { instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] } } },
       ] } }), readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }),
     } });
     if (!original.ok) throw new Error(original.error.code);
@@ -835,7 +841,8 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it.each([
-    ['historical Review & converge', WorkflowDefinitionV1Schema.parse(historicalReviewAndConvergeV1), { engines: ['agent:happier.agent.codex/codex'] }, 'review'],
+    ['Review panel', WorkflowDefinitionV1Schema.parse(historicalReviewAndConvergeV1),
+      { reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] }, 'review'],
     ['Plan with a panel', PLAN_WITH_A_PANEL_WORKFLOW_V1, { request: 'Plan the change', engines: ['agent:happier.agent.codex/codex'] }, 'plan'],
   ] as const)('admits an agent start of %s with accepted engine choices', async (_name, authored, inputs, actionBlockId) => {
     const result = await materialize({ definition: authored,
@@ -862,7 +869,9 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   it('checks every known item-loop Action engine against current Agent authority', async () => {
     const result = await materialize({ definition: WorkflowDefinitionV1Schema.parse(historicalReviewAndConvergeV1),
       context: { ...context, actionCaller: policyActionContext.actionCaller,
-        authorization: { principal: { kind: 'session', sessionId: 'origin' } }, inputs: { engines: ['agent:happier.agent.codex/codex', 'agent:happier.agent.claude/claude'] },
+        authorization: { principal: { kind: 'session', sessionId: 'origin' } },
+        inputs: { reviewers: ['agent:happier.agent.codex/codex', 'agent:happier.agent.claude/claude']
+          .map(engineId => ({ kind: 'engine', engineId })) },
         origin: { kind: 'direct', originSessionId: 'origin' } },
       roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
         availableAgentTargetKeys: ['agent:happier.agent.codex/codex', 'agent:happier.agent.claude/claude'] },
@@ -1024,7 +1033,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   it('preserves a bound root input null as an actual Action selection clear', async () => {
     const result = await materialize({ context: { ...context, inputs: { services: null } },
       definition: { ...definition, inputs: [{ name: 'services', valueType: 'json', required: true }], blocks: [{ kind: 'action', id: 'review', actionId: 'review.start',
-        input: { instructions: { kind: 'literal', value: 'Review the changes' }, engineIds: { kind: 'literal', value: ['agent:happier.agent.codex/codex'] }, connectedServices: { kind: 'input', name: 'services' } } }] },
+        input: { instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] }, connectedServices: { kind: 'input', name: 'services' } } }] },
       effects: { resolveTargetAvailability: available, readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, agentStartLeaves: [{ facts: { connectedServices: null } }],
       snapshot: { materializedLeaves: [{ actionInput: { connectedServices: null } }] } });
@@ -1032,7 +1041,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
 
   it('admits known Action start authority while leaving dynamic nonauthority payloads for invocation', async () => {
     const result = await materialize({ definition: { ...definition, blocks: [definition.blocks[0], { kind: 'action', id: 'review', actionId: 'review.start',
-      input: { engineIds: { kind: 'literal', value: ['agent:happier.agent.codex/codex'] },
+      input: { reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] },
         instructions: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] } } }] },
       effects: { resolveTargetAvailability: available, readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) },
       admission: { kind: 'agent', admitLeaf: async (leaf) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, policyContext) } });
@@ -1043,7 +1052,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     const explicit = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const result = await materialize({ definition: { ...definition, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start',
       execution: { agentTarget: explicit },
-      input: { instructions: { kind: 'literal', value: 'Review the changes' }, engineIds: { kind: 'literal', value: ['agent:happier.agent.codex/codex'] }, modelId: { kind: 'literal', value: 'native-model' } } }] },
+      input: { instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] }, modelId: { kind: 'literal', value: 'native-model' } } }] },
       effects: { resolveTargetAvailability: available, readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, agentStartLeaves: [{ engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }],
       snapshot: { materializedLeaves: [{ actionInput: { reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }] } }] } });
@@ -1119,11 +1128,11 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     expect(await materialize({ definition: { ...definition, blocks: [{ ...definition.blocks[0],
       input: [{ kind: 'literal', value: { kind: 'session_context', recentTurns: 1 } }] }] } })).toMatchObject({ ok: true });
   });
-  it('honors an authored profile clear even when the resolved role profile is unavailable', async () => {
-    const role = { name: 'Custom', instructions: 'Work', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
-      runsAs: { kind: 'session' as const }, profileId: 'missing', workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true };
+  it('keeps an authored Preset clear when the Workflow selects a Role', async () => {
+    const role = { name: 'Custom', instructions: roleInstructionsFromTextV1('Work'), engine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
+      runsAs: { kind: 'session' as const }, workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true };
     const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom', profileId: null } },
-      roleSelection: { settingsRoles: { custom: role }, availableProfileIds: [] },
+      roleSelection: { settingsRoles: { custom: role } },
       admission: { kind: 'agent', admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf },
         { ...policyContext, roles: facts.role ? { custom: facts.role } : {} }) } });
     expect(result).toMatchObject({ ok: true, agentStartLeaves: [{ facts: { profileId: null } }] });
@@ -1160,7 +1169,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it('keeps resolved roles paired with their definition when root and child ids collide', async () => {
-    const pin = (instructions: string) => ({ roleId: 'custom', name: 'Custom', instructions, runsAs: { kind: 'session' as const },
+    const pin = (instructions: string) => ({ roleId: 'custom', name: 'Custom', instructions: roleInstructionsFromTextV1(instructions), runsAs: { kind: 'session' as const },
       engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } });
     const child = { ...definition, defaults: { roleId: 'custom' }, roles: [pin('child')] };
     const admittedInstructions: string[] = [];
@@ -1168,7 +1177,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       blocks: [definition.blocks[0], { kind: 'workflow', id: 'child', workflowRef: 'builtin:child', input: {} }] },
       effects: { resolveTargetAvailability: available, readWorkflowDefinition: async () => ({ definition: child, sourceKey: 'builtin:child' }) },
       admission: { kind: 'agent', admitLeaf: async (leaf, facts) => {
-        admittedInstructions.push(facts.role?.instructions ?? 'missing');
+        admittedInstructions.push(facts.role ? readRoleInlineInstructionsV1(facts.role.instructions) : 'missing');
         return admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, { ...policyContext,
           roles: facts.role ? { custom: facts.role } : {} });
       } },
@@ -1179,7 +1188,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
 
   it('checks run-machine availability of the actual Action Agent targets', async () => {
     const result = await materialize({ definition: { ...definition, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start',
-      input: { instructions: { kind: 'literal', value: 'Review the changes' }, engineIds: { kind: 'literal', value: ['agent:happier.agent.claude/claude'] } } }] },
+      input: { instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }] } } }] },
       effects: { readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }),
         resolveTargetAvailability: async (leaf) => leaf.selection.agentTarget?.identity.localId !== 'claude' } });
     expect(result).toMatchObject({ ok: false, error: { code: 'target_unavailable', blockId: 'review' } });
@@ -1214,8 +1223,8 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     const result = await materialize({ definition: { ...definition, blocks: [definition.blocks[0],
       { kind: 'action', id: 'review', actionId: 'review.start', input: {
         reviewRound: { kind: 'literal', value: { reviewId: 'retained-round', roundOrdinal: 1 } },
-        instructions: { kind: 'literal', value: 'Review the changes' }, engineIds: { kind: 'list', items: [
-          { kind: 'literal', value: 'agent:happier.agent.codex/codex' },
+        instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'list', items: [
+          { kind: 'literal', value: { kind: 'engine', engineId: 'agent:happier.agent.codex/codex' } },
           { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
         ] },
       } }] }, effects: { resolveTargetAvailability: available,
@@ -1306,22 +1315,25 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it('freezes inline override engine, profile permission, instructions and stamped depth before sealing', async () => {
-    const role = { roleId: 'custom', name: 'Reviewer', instructions: 'Review carefully', runsAs: { kind: 'session' as const },
-      engine: { agentTargetKey: 'happier.agent.codex/codex' }, profileId: 'profile', workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true };
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'profile', name: 'Profile', createdAt: 0, updatedAt: 0,
-      defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'yolo' } });
-    const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom' }, roles: [{ roleId: 'custom', engine: { agentTargetKey: 'happier.agent.claude/claude' } }] },
+    // Use the canonical Role editor target key when the Preset tests exact target defaults.
+    const codexKey = buildBackendTargetKeyV2(agentTarget);
+    const claudeKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    const role = { roleId: 'custom', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review carefully'), runsAs: { kind: 'session' as const },
+      engine: { agentTargetKey: codexKey }, workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true };
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 0, updatedAt: 0,
+      defaultPermissionModeByTargetKey: { [codexKey]: 'yolo' } });
+    const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom', profileId: 'profile' }, roles: [{ roleId: 'custom', engine: { agentTargetKey: claudeKey } }] },
       roleSelection: { settingsRoles: { custom: role } },
-      roleOverrides: [{ roleId: 'custom', engine: { agentTargetKey: 'happier.agent.codex/codex', modelId: 'override' } }],
+      roleOverrides: [{ roleId: 'custom', engine: { agentTargetKey: codexKey, modelId: 'override' } }],
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile },
       admission: { kind: 'agent', admitLeaf: async (leaf) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, { ...policyContext, roles: { custom: role } }) },
     });
-    expect(result).toMatchObject({ ok: true, snapshot: { workDepth: 2, authorization: { admittedPermissionCeiling: 'yolo' },
-      materializedLeaves: [{ role: { name: 'Reviewer', instructions: 'Review carefully', changedAt: 'run' } }] } });
+    expect(result, result.ok ? undefined : JSON.stringify(result.error)).toMatchObject({ ok: true, snapshot: { workDepth: 2, authorization: { admittedPermissionCeiling: 'yolo' },
+      materializedLeaves: [{ role: { name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review carefully'), changedAt: 'run' } }] } });
     if (!result.ok) throw new Error(result.error.code);
     expect(result.snapshot.definition.blocks[0]).toMatchObject({ execution: { agentTarget, permissionMode: 'yolo', modelSelection: { ref: { modelId: 'override' } } } });
-    role.instructions = 'Changed after admission';
-    expect(result.snapshot.materializedLeaves[0]?.role?.instructions).toBe('Review carefully');
+    role.instructions = roleInstructionsFromTextV1('Changed after admission');
+    expect(result.snapshot.materializedLeaves[0]?.role?.instructions).toEqual(roleInstructionsFromTextV1('Review carefully'));
   });
 
   it('validates each distinct child once and derives the ceiling and policy from its materialized leaves', async () => {
@@ -1363,7 +1375,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it('refuses detached nonportable Launch Profiles rather than silently dropping authored behavior', async () => {
-    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'profile', name: 'Profile', createdAt: 0, updatedAt: 0,
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 0, updatedAt: 0,
       extraEnvironmentVariables: [{ name: 'CUSTOM', value: 'value' }] });
     expect(await materialize({ definition: { ...definition, defaults: { agentTarget, profileId: 'profile' } },
       context: { ...context, executionTarget: { kind: 'detached_run' } },
@@ -1410,4 +1422,45 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     });
     expect(resolveSessionTargetCalls).toBe(1);
   });
+});
+
+
+it('reuses already-frozen normalized actionContract schemas without structuredClone', async () => {
+  const actionContract = freezeWorkflowActionContractV1(
+    actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse('session.message.send'))),
+  )!;
+  const actionDef = {
+    version: 1 as const,
+    defaults: { agentTarget },
+    blocks: [
+      {
+        kind: 'action' as const,
+        id: 'notify',
+        actionId: 'session.message.send',
+        input: {
+          sessionId: { kind: 'literal' as const, value: 's1' },
+          message: { kind: 'literal' as const, value: 'hi' },
+        },
+      },
+    ],
+  };
+  const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+  try {
+    const result = await materializeWorkflowAcceptedSnapshotV1({
+      definition: actionDef,
+      admission: { kind: 'user' },
+      context,
+      effects: {
+        resolveTargetAvailability: available,
+        readActionContract: async () => actionContract,
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const leaf = result.snapshot.materializedLeaves.find((l) => l.blockId === 'notify');
+    expect(leaf?.actionContract?.inputSchema).toBe(actionContract.inputSchema);
+    expect(cloneSpy.mock.calls.some(([arg]) => arg !== null && typeof arg === 'object' && 'inputSchema' in arg)).toBe(false);
+  } finally {
+    cloneSpy.mockRestore();
+  }
 });

@@ -51,4 +51,19 @@ describe('doctor diagnostic redaction', () => {
         expect(serialized).not.toContain('doctor-proof-value');
         expect(serialized).not.toContain('doctor-invitation-value');
     });
+
+    it('keeps certificate setup paths out of settings and process diagnostics', () => {
+        const certificatePath = '/fixture/local-machine-chain.pem';
+        const keyPath = '/fixture/local-machine-private.pem';
+        const redacted = redactDoctorDiagnosticValue({
+            settings: { servers: { work: { name: 'Work', clientCertificate: { origin: 'https://work.example.test', certificatePath, keyPath } } } },
+            processArgv: ['happier', 'server', 'set', '--client-certificate', certificatePath, `--client-key=${keyPath}`],
+        });
+        const command = redactDoctorProcessCommandForDisplay(`happier server set --client-certificate '${certificatePath}' --client-key=${keyPath}`);
+        expect(JSON.stringify(redacted)).not.toContain(certificatePath);
+        expect(JSON.stringify(redacted)).not.toContain(keyPath);
+        expect(command).not.toContain(certificatePath);
+        expect(command).not.toContain(keyPath);
+        expect(redacted).toMatchObject({ settings: { servers: { work: { name: 'Work' } } } });
+    });
 });

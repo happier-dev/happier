@@ -1,5 +1,5 @@
-import { useMemo, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useMemo, useState, type ReactNode } from 'react';
+import { Image, StyleSheet, View } from 'react-native';
 import type { PublicProfileDisplayView } from '../../components/publicProfileTypes.js';
 
 import { useHappierUiPlatform, useHappierUiTheme } from '../../environment/context.js';
@@ -8,6 +8,9 @@ import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { InertDeclarativeLabels } from '../../declarative/inertDeclarativeView.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierText } from '../text/Text.js';
+import type { HappierLayoutChangeEvent } from '../portableTypes.js';
+import { HappierStoreListingCard } from '../capabilities/StoreListingCard.js';
+import { HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, resolveHappierCollectionGridGeometry } from '../collection/collectionTable.js';
 import { HAPPIER_STATE_SIZE_METRICS } from '../state/InfoState.js';
 import { resolveHappierButtonChrome, useHappierButtonMaterial } from '../interaction/buttonChrome.js';
 import { HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, HAPPIER_PUBLIC_PROFILE_OWNER_METRICS } from '../layout/pageMetrics.js';
@@ -82,12 +85,23 @@ export type HappierPublicProfileStorePublishedItem = Readonly<{
   kind: string;
   summary?: string;
   href?: string;
+  /** The listing's byline, as its Store card shows it. */
+  byline?: string;
+  /** The index's adoption counts for the listing. */
+  uses?: number;
+  likes?: number;
+  /** The listing's cover picture, at a URL this page can load. */
+  coverUrl?: string;
 }>;
 
 export type HappierPublicProfileStorePublishedHost = Readonly<{
   items: readonly HappierPublicProfileStorePublishedItem[];
   emptyLabel?: string;
   kindLabel?: (kind: string) => string;
+  usesLabel?: (count: number) => string;
+  likesLabel?: (count: number) => string;
+  /** Draws a cover picture filling its band; a server render passes a plain `img`, which paints before any script. */
+  renderCover?: (url: string) => ReactNode;
 }>;
 
 export type PublishedPublicProfileProps = Readonly<{
@@ -628,7 +642,7 @@ function PublicProfileBlock(
     ? props.usage ? <PublicProfileUsageBody presentation={props.widget.presentation} models={props.usageModels} records={props.usageRecords}
       host={props.usage} width={props.coldWidthPx} figures={figures} testID={`${props.testID}-usage-${props.widget.id}`} /> : null
     : props.widget.presentation.kind === 'store_published'
-      ? <PublicProfileStorePublishedBody host={props.storePublished} testID={`${props.testID}-store-published-${props.widget.id}`} />
+      ? <PublicProfileStorePublishedBody host={props.storePublished} widthPx={props.coldWidthPx} testID={`${props.testID}-store-published-${props.widget.id}`} />
       : props.projection.renderDeclarative(props.widget.presentation.document.root, theme, props.labels.inert);
   const shownBody = onlyYou ? <>
     <View style={styles.quieted}>{body}</View>
@@ -658,12 +672,18 @@ function PublicProfileBlock(
   );
 }
 
-/** Renders the creator's admitted Published in Store listings, or a quiet empty state when none are present. */
+/**
+ * The creator's admitted Published in Store listings as the Store's own cards (lab ssc store-profile), as many across
+ * as the block's width holds; or a quiet empty state when none are present. A cold server render knows its width;
+ * a live host measures it, drawing one column until it has.
+ */
 function PublicProfileStorePublishedBody(props: Readonly<{
   host?: HappierPublicProfileStorePublishedHost;
+  /** The body's drawing width on a host that cannot measure. */
+  widthPx?: number;
   testID: string;
 }>) {
-  const theme = useHappierUiTheme();
+  const [measuredPx, setMeasuredPx] = useState<number | null>(null);
   const items = props.host?.items ?? [];
   if (items.length === 0) {
     return (
@@ -674,29 +694,38 @@ function PublicProfileStorePublishedBody(props: Readonly<{
       </View>
     );
   }
+  const widthPx = props.widthPx ?? measuredPx;
+  const { columns } = widthPx === null
+    ? { columns: 1 }
+    : resolveHappierCollectionGridGeometry({ width: widthPx, minCardWidth: HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, gap: HAPPIER_PAGE_METRICS.cardGapPx });
+  const rows: (readonly HappierPublicProfileStorePublishedItem[])[] = [];
+  for (let index = 0; index < items.length; index += columns) rows.push(items.slice(index, index + columns));
+  const host = props.host;
   return (
-    <View testID={props.testID} style={styles.storePublishedList}>
-      {items.map((item, index) => (
-        <View
-          key={item.slug}
-          style={[
-            styles.storePublishedRow,
-            index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider, paddingTop: HAPPIER_SPACE_STEPS.s10 } : null,
-          ]}
-        >
-          <View style={styles.storePublishedHeader}>
-            {item.href ? (
-              <PublicLink href={item.href} label={item.title} rel="noopener" variant="body" />
-            ) : (
-              <HappierText variant="body" tone="neutral" emphasis="medium">{item.title}</HappierText>
-            )}
-            <HappierText variant="micro" tone="secondary">
-              {props.host?.kindLabel ? props.host.kindLabel(item.kind) : item.kind}
-            </HappierText>
-          </View>
-          {item.summary ? (
-            <HappierText variant="meta" tone="secondary">{item.summary}</HappierText>
-          ) : null}
+    <View testID={props.testID} style={styles.storePublishedList}
+      {...(props.widthPx === undefined ? { onLayout: (event: HappierLayoutChangeEvent) => {
+        const next = event.nativeEvent.layout.width;
+        setMeasuredPx((current) => (current === next ? current : next));
+      } } : {})}>
+      {rows.map((row) => (
+        <View key={row[0]!.slug} style={styles.storePublishedRow}>
+          {row.map((item) => (
+            <View key={item.slug} style={styles.storePublishedCell}>
+              <HappierStoreListingCard
+                title={item.href ? <PublicLink href={item.href} label={item.title} rel="noopener" variant="body" /> : item.title}
+                byline={[item.byline, host?.kindLabel ? host.kindLabel(item.kind) : item.kind].filter(Boolean).join(' · ')}
+                summary={item.summary ?? null}
+                cover={item.coverUrl ? host?.renderCover?.(item.coverUrl) ?? (
+                  <Image source={{ uri: item.coverUrl }} resizeMode="cover" style={StyleSheet.absoluteFill} />
+                ) : undefined}
+                factsStart={item.uses === undefined ? null : host?.usesLabel?.(item.uses) ?? String(item.uses)}
+                factsEnd={item.likes === undefined ? null : host?.likesLabel?.(item.likes) ?? String(item.likes)}
+                testID={`${props.testID}-listing-${item.slug}`}
+              />
+            </View>
+          ))}
+          {/* The last row keeps its cards at the row's card width. */}
+          {Array.from({ length: columns - row.length }, (_, index) => <View key={`space-${index}`} style={styles.storePublishedCell} />)}
         </View>
       ))}
     </View>
@@ -886,16 +915,16 @@ const styles = StyleSheet.create({
     gap: HAPPIER_PAGE_METRICS.cardPaddingPx,
   },
   storePublishedList: {
-    gap: HAPPIER_SPACE_STEPS.s10,
+    gap: HAPPIER_PAGE_METRICS.cardGapPx,
   },
   storePublishedRow: {
-    gap: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx,
-  },
-  storePublishedHeader: {
     flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: HAPPIER_SPACE_STEPS.s8,
+    alignItems: 'stretch',
+    gap: HAPPIER_PAGE_METRICS.cardGapPx,
+  },
+  storePublishedCell: {
+    flexGrow: 1,
+    flexBasis: 0,
+    minWidth: 0,
   },
 });

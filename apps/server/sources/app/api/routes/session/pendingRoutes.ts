@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -39,7 +40,7 @@ import {
     resolveSessionMessageAccountActor,
     type SessionMessageAccountActorSourceRow,
 } from "@/app/session/messages/projectSessionMessageAccountActors";
-import type { AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
+import { postgresAccountDisplayProfileJsonSql, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 import {
     isSessionCollaborationEnabled,
     parsePostgresSessionAccessRawRow,
@@ -72,6 +73,7 @@ import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Sche
 import {
     emitPendingChanged,
 } from "@/app/session/pending/publishPendingMutation";
+import { publishBlockedPendingDelivery, publishEnqueuedPendingMessage } from "@/app/session/pending/publishPendingSettlement";
 import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/session/pending/autonomousExchangeControl';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -181,14 +183,7 @@ const POSTGRES_PENDING_FULL_ROW_COLUMNS_SQL = `,
 
 const POSTGRES_PENDING_AUTHOR_PROFILES_CTE_SQL = `,
 author_profiles AS (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'id', a."id",
-        'name', a."name",
-        'firstName', a."firstName",
-        'lastName', a."lastName",
-        'username', a."username",
-        'avatar', a."avatar"
-    )), '[]'::jsonb) AS "profiles"
+    SELECT COALESCE(jsonb_agg(${postgresAccountDisplayProfileJsonSql("a")}), '[]'::jsonb) AS "profiles"
     FROM "Account" a
     WHERE a."id" IN (
         SELECT DISTINCT op."pm_authorAccountId" FROM ordered_pending op WHERE op."pm_authorAccountId" IS NOT NULL
@@ -388,6 +383,7 @@ ORDER BY op."__ord" ASC NULLS LAST`;
     const actors = pendingRows.length === 0
         ? []
         : await projectSessionMessageAccountActors({
+            readSupporterEnabled: () => isServerFeatureEnabledForHome("supporter"),
             account: {
                 findMany: async (args) => args.where.id.in.flatMap(id => {
                     const profile = profilesById.get(id);
@@ -810,23 +806,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 });
             }
 
-            await emitPendingChanged({
-                sessionId,
-                changedByAccountId: request.userId,
-                pendingCount: res.pendingCount,
-                pendingBlockedCount: res.pendingBlockedCount,
-                pendingVersion: res.pendingVersion,
-                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                meaningfulActivityAt: res.terminal === true ? undefined : res.meaningfulActivityAt,
-                recipientCursors: res.recipientCursors,
-                ...("activationTarget" in res && res.activationTarget
-                    ? { activationTarget: res.activationTarget }
-                    : {}),
-                ...("resetStartWakeTarget" in res && res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
+            await publishEnqueuedPendingMessage({
+                actorUserId: request.userId, sessionId, executionRunId: request.params.runId, result: res,
             });
 
             return reply.send({
@@ -898,19 +879,17 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 return reply.code(500).send({ error: res.error });
             }
 
-            if (res.didUpdate) {
-                await emitPendingChanged({
-                    sessionId,
-                    changedByAccountId: request.userId,
-                    pendingCount: res.pendingCount,
-                    pendingBlockedCount: res.pendingBlockedCount,
-                    pendingVersion: res.pendingVersion,
-                    ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                    recipientCursors: res.recipientCursors,
-                    ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
-                    ...(res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
-                });
-            }
+            await emitPendingChanged({
+                sessionId,
+                changedByAccountId: request.userId,
+                pendingCount: res.pendingCount,
+                pendingBlockedCount: res.pendingBlockedCount,
+                pendingVersion: res.pendingVersion,
+                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
+                recipientCursors: res.recipientCursors,
+                ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
+                ...(res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
+            });
             return reply.send({ ok: true, didUpdate: res.didUpdate, requestedAction: res.requestedAction, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -1273,19 +1252,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 return reply.code(500).send({ error: res.error });
             }
 
-            await emitPendingChanged({
-                sessionId,
-                changedByAccountId: request.userId,
-                pendingCount: res.pendingCount,
-                pendingBlockedCount: res.pendingBlockedCount,
-                pendingVersion: res.pendingVersion,
-                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                recipientCursors: res.recipientCursors,
+            await publishBlockedPendingDelivery({
+                actorUserId: request.userId, sessionId, executionRunId: request.params.runId, result: res,
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
+
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
         },
     );

@@ -23,7 +23,9 @@ describe('completeApiTokenSettingsSignOutEverywhere', () => {
         })).resolves.toBe(true);
 
         expect(signOutEverywhere).toHaveBeenCalledTimes(1);
-        expect(logout).toHaveBeenCalledTimes(1);
+        expect(logout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            localOnly: true, deliberateSignOut: true,
+        }));
         expect(replace).toHaveBeenCalledExactlyOnceWith('/');
         expect(guardAuthorized.mock.invocationCallOrder[0]).toBeLessThan(signOutEverywhere.mock.invocationCallOrder[0]!);
         expect(signOutEverywhere.mock.invocationCallOrder[0]).toBeLessThan(replace.mock.invocationCallOrder[0]!);

@@ -3,6 +3,8 @@ import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { ScmRepositoryIdentificationFailureV1 } from '@happier-dev/protocol/scm/workingSnapshot';
+import type { ProjectListKeywordListsV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import type { PublicActionInputById } from '@happier-dev/protocol/actions';
 import type { ProjectsListOutputV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -56,14 +58,9 @@ function worktreesOf(snapshot: ScmWorkingSnapshot | null): ProjectsListItem['wor
     }));
 }
 
-export async function listProjectsForActions(params: Readonly<{
-    serverId?: string;
-    machineId?: string;
-    limit?: number;
-    includeHidden?: boolean;
-    includeUnlisted?: boolean;
-}>, openedRows?: ProjectAccountRowsSnapshot): Promise<ProjectsListResult> {
-    return readProjects(params, openedRows);
+export async function listProjectsForActions(params: Readonly<PublicActionInputById['projects.list']>,
+    openedRows?: ProjectAccountRowsSnapshot, keywordLists?: readonly ProjectListKeywordListsV1[]): Promise<ProjectsListResult> {
+    return readProjects(params, openedRows, undefined, keywordLists);
 }
 
 /** Page only the machine-backed checkouts the New Session picker can present. */
@@ -78,7 +75,7 @@ export function listProjectPlacementPage(params: Readonly<{
 }
 
 function readProjects(params: Parameters<typeof listProjectsForActions>[0], openedRows?: ProjectAccountRowsSnapshot,
-    placementPage?: Parameters<typeof listProjectPlacementPage>[0]): ProjectsListResult & { nextOffset?: number } {
+    placementPage?: Parameters<typeof listProjectPlacementPage>[0], keywordLists?: readonly ProjectListKeywordListsV1[]): ProjectsListResult & { nextOffset?: number } {
     const state = storage.getState();
     const readSnapshot = typeof state.getWorkspaceScmSnapshot === 'function'
         ? state.getWorkspaceScmSnapshot.bind(state)
@@ -100,7 +97,7 @@ function readProjects(params: Parameters<typeof listProjectsForActions>[0], open
     }
     const projected = projectProjectListV1({ ...params, ...(limit === null ? {} : { limit }), serverId: home,
         listing: params.includeUnlisted === true ? 'all' : 'listed',
-        workspaceRefs: rows?.workspaceRefs ?? [], organizations: rows?.organizations,
+        workspaceRefs: rows?.workspaceRefs ?? [], organizations: rows?.organizations, keywordLists,
         coverage: rows?.status === 'ready' ? rows.coverage : 'unknown', normalizeServerId: resolveServerProfileScopeIdForIdentifier });
     const search = placementPage?.search.trim().toLowerCase();
     let remainingOffset = placementPage?.offset ?? 0;

@@ -349,7 +349,7 @@ const MOBILE_MODES = [
     label: 'Add your phone',
     badge: 'One scan',
     platform: 'Computer → phone or tablet, or the other way',
-    note: 'Scan one short-lived QR code from your computer and your phone joins your Home. Nothing to type.',
+    note: 'On your signed-in computer, open Settings → Add your phone. Scan its code with Happier on your phone, or paste its pairing link, and your phone joins that Home.',
   },
 ];
 
@@ -805,7 +805,7 @@ export default {
       type: 'custom',
       id: 'mobile-live',
       eyebrow: 'Try it',
-      title: 'Approve on your lock screen, spread out on iPad, or pair in one scan.',
+      title: 'Approve from your lock screen, work on iPad or add your phone',
       lede: 'Answer the requests waiting on a lock screen, look at the wide iPad layout, then add a phone to your Home or <a class="ed-inline-link" href="/features/self-hosting#linked-homes">find a Home you already linked</a>.',
       html: mobileSimulatorHTML(),
       mount: mountMobileSimulator,
@@ -974,12 +974,12 @@ export default {
         },
         {
           title: 'Add your phone',
-          claim: 'One short-lived QR code, nothing to type',
-          body: 'Your computer shows a QR code for one Home. It lasts a few minutes, renews on its own while the panel is open, and you can cancel it at any time. You can also start on the phone and pair the other way.',
+          claim: 'One short-lived code, nothing to type',
+          body: 'On your computer, open Settings → Add your phone and choose a Home. Scan its code with Happier on your phone, or paste its pairing link. The code works once, expires after a few minutes, and you can cancel it. Setting up a new phone? It can show its own code instead: scan it from a device you already use and approve it there.',
           specs: [
-            ['Code', 'One Home, a few minutes, renews while open'],
-            ['Other way round', 'Start on the phone instead'],
-            ['Get the app', 'iPhone and iPad on the App Store, Android as a direct APK'],
+            ['Code', 'One Home, works once, expires in minutes'],
+            ['Other way round', 'The new phone shows a code, a signed-in device approves it'],
+            ['Get the app', 'iPhone and iPad on the App Store, Android on Google Play or as a direct APK'],
           ],
           cap: 'Your Home on a phone once it has joined.',
           pic: { phone: 'home.phone', alt: 'Happier Home on a phone: 2 sessions working and 1 waiting in the Inbox' },
@@ -993,7 +993,7 @@ export default {
       items: [
         [
           'Where do I get Happier for iPhone, iPad and Android?',
-          'Happier for iPhone and iPad is one download on the App Store. On Android, download the Android APK from GitHub Releases, no Google account needed.',
+          'Happier for iPhone and iPad is one download on the App Store. On Android, get it from Google Play, or download the APK from GitHub Releases with no Google account needed. Running happier auth login in a terminal also prints both store links.',
         ],
         [
           'Do Allow and Deny work without opening the app?',
@@ -1021,7 +1021,11 @@ export default {
         ],
         [
           'Do I have to type anything to add my phone?',
-          'No. Scan the QR code your computer shows and your phone joins that Home. The code lasts a few minutes, renews while the panel is open, and you can cancel it at any time.',
+          'No. On your computer, open Settings → Add your phone, then scan its code with Happier on your phone or paste its pairing link. Your phone joins that Home, signed in as you. The code works once and expires after a few minutes.',
+        ],
+        [
+          'How do I restore my account on a new phone?',
+          'Choose Restore account. Scan the code from Settings → Add your phone on a device you already use, or let the new phone show a code and approve it from that device. You can also sign in with your recovery key.',
         ],
         [
           'How do I share diagnostics when reporting an issue?',
@@ -1033,6 +1037,6 @@ export default {
 
   close: {
     title: 'Keep every agent within reach.',
-    text: 'Happier for iPhone and iPad on the App Store, and for Android as a direct APK.',
+    text: 'Happier for iPhone and iPad on the App Store, and for Android on Google Play or as a direct APK.',
   },
 };

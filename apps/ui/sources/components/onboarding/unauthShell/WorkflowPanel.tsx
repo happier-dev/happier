@@ -62,7 +62,7 @@ const DESKTOP_WORDMARK_HEIGHT_PX = 26;
 const CORNER_PILL_HEIGHT_PX = 40;
 const DESKTOP_PANE_BOTTOM_PADDING_PX = 28;
 const FOOTER_CONTROL_SIZE_PX = 28;
-/** The retention disclosure's widest measure on a computer; its words wrap inside it. */
+/** The retention disclosure's widest measure in a phone's column; its words wrap inside it. */
 const RETENTION_NOTE_MAX_WIDTH_PX = 400;
 /** The footer row carries the disclosure only while it reads in this many lines there. */
 const RETENTION_ROW_MAX_LINES = 2;
@@ -146,11 +146,12 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     }, []);
     const noteGap = theme.space.s8;
     const [paneSize, setPaneSize] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
-    // On a computer the disclosure is laid out at one width wherever it stands: at most half the footer row less the
-    // trailing control, so it never reaches the links in the left corner or the centre of the window.
+    // On a computer the disclosure hugs its words, one line while they fit, and is bounded the same wherever it stands:
+    // at most half the footer row less the trailing control, so it never reaches the links in the left corner or the
+    // centre of the window.
     const footerRowWidth = !isMobile && paneSize ? paneSize.width - 2 * DESKTOP_WORDMARK_INSET_PX : null;
-    const noteWidth = footerRowWidth === null ? null : Math.max(0, Math.min(RETENTION_NOTE_MAX_WIDTH_PX,
-        footerRowWidth / 2 - (props.footerAccessory ? FOOTER_CONTROL_SIZE_PX + noteGap : 0)));
+    const noteWidth = footerRowWidth === null ? null
+        : Math.max(0, footerRowWidth / 2 - (props.footerAccessory ? FOOTER_CONTROL_SIZE_PX + noteGap : 0));
     const noteMeasured = noteHeight > 0 && trailHeight !== null && (isMobile || noteWidth !== null);
     const noteRowMaxHeight = RETENTION_ROW_MAX_LINES * RELAY_RETENTION_LINE_PX + 2 * (theme.space.s8 + StyleSheet.hairlineWidth);
     // Beside Updates when it reads in two lines there; otherwise stacked over (or, without room, under) the footer.
@@ -251,7 +252,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
             testID="unauth-shell-retention"
             onLayout={onCornerNoteLayout}
             pointerEvents={noteMeasured ? 'auto' : 'none'}
-            style={[noteWidth === null ? styles.cornerNoteCompact : { width: noteWidth }, noteMeasured ? null : styles.measuringNote]}
+            style={[noteWidth === null ? styles.cornerNoteCompact : { maxWidth: noteWidth }, noteMeasured ? null : styles.measuringNote]}
         >
             <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
                 style={[styles.cornerNoteSurface, { borderColor: theme.colors.border.default }]}>

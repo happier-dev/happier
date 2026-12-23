@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "Comprobar acceso a Agent37",
+  "plugins.machine.agent37.actions.options": "Opciones de máquina de Agent37",
+  "plugins.machine.agent37.actions.acquire": "Crear máquina de Agent37",
+  "plugins.machine.agent37.actions.reconcile": "Recuperar máquina de Agent37",
+  "plugins.machine.agent37.actions.bootstrap": "Preparar instancia invitada de Agent37",
+  "plugins.machine.agent37.actions.inspect": "Inspeccionar máquina de Agent37",
+  "plugins.machine.agent37.actions.power": "Detener o iniciar máquina de Agent37",
+  "plugins.machine.agent37.actions.destroy": "Eliminar máquina de Agent37",
+  "plugins.machine.agent37.actions.prepare-build": "Generar plantilla preparada de Agent37",
+  "plugins.machine.agent37.actions.prepare-inspect": "Inspeccionar plantilla preparada de Agent37",
+  "plugins.machine.agent37.actions.prepare-destroy": "Eliminar plantilla preparada de Agent37",
+  "plugins.machine.agent37.actions.exec": "Ejecutar un comando en la instancia invitada de Agent37",
+  "plugins.machine.agent37.actions.put-file": "Escribir un archivo en la instancia invitada de Agent37"
+}

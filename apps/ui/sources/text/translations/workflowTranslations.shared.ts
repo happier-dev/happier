@@ -1,3 +1,4 @@
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowBuiltinTranslationsEnglish as workflowBuiltinTranslations } from './workflowBuiltinTranslations.shared';
 
@@ -46,6 +47,15 @@ const preExecutionProblemCopy = {
     profileUnavailable: 'The launch profile selected by this workflow is unavailable.',
     engineUnavailable: 'The agent selected for this role is unavailable.',
 };
+
+const prAdmissionReviewCopy = {
+    prAdmissionTitle: 'Approve pull request head',
+    prAdmissionApprove: 'Approve this commit',
+    prAdmissionUnknownAuthor: 'Unknown author',
+    prAdmissionMigrationBlocked: 'Approve or stop the pending pull request workflow before changing Account encryption. After approval, wait for the run to start.',
+    prAdmissionConsequence: 'Happier pins its checkout to this commit. Custom steps that fetch the pull request choose what to fetch.',
+};
+const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
 
 const anomalyConditionCopy = {
     anomalyScore: 'Anomaly score',
@@ -143,10 +153,12 @@ const biCopy = {
 
 type DigestCopyKey = 'digestSchedule' | 'digestName' | 'digestDisclosure';
 
-export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'input' | 'problem'> & Readonly<{
+export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'input' | 'problem' | 'review'> & Readonly<{
     bi: Pick<typeof biCopy, DigestCopyKey> & Partial<Omit<typeof biCopy, DigestCopyKey>>;
     condition: Omit<typeof en.condition, keyof typeof anomalyConditionCopy> & Partial<typeof anomalyConditionCopy>;
-    problem: Omit<typeof en.problem, 'preExecution'> & {
+    review: Omit<typeof en.review, keyof typeof prAdmissionReviewCopy> & Partial<typeof prAdmissionReviewCopy>;
+    problem: Omit<typeof en.problem, 'preExecution' | 'pullRequestHeadUnavailable'> & {
+        pullRequestHeadUnavailable?: string;
         preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
     };
     input: Omit<typeof en.input, keyof typeof workflowReferenceScopeTranslations | keyof typeof workflowValueReferenceTranslations.en>
@@ -164,7 +176,8 @@ export function translated(
         bi: { ...biCopy, ...value.bi },
         condition: { ...anomalyConditionCopy, ...value.condition },
         input: { ...workflowReferenceScopeTranslations, ...valueReferences, ...value.input },
-        problem: { ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
+        review: { ...prAdmissionReviewCopy, ...value.review },
+        problem: { pullRequestHeadUnavailable, ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
     };
 }
 
@@ -211,11 +224,8 @@ export const en = {
     bi: biCopy,
     testRun: {
         title: 'Test run',
-        draftTitle: 'Test draft',
-        draftNotice: 'Runs the current draft for real. Your edits stay unsaved.',
-        draftResultsNotice: 'Results from the draft tested here · latest occurrence.',
-        savedNotice: 'Runs the saved version for real. Unsaved edits stay here.',
-        resultsNotice: 'Results from the saved version · latest occurrence. Unsaved edits were not run.',
+        notice: 'Runs the workflow as it is on this page, for real. The results appear here.',
+        resultsNotice: 'Results of your last test run · latest occurrence.',
         recordedDuration: ({ seconds }: { seconds: number }) => `Recorded elapsed time · ${seconds} s`,
         loading: 'Loading test results…',
     },
@@ -266,6 +276,7 @@ export const en = {
         keptGoing: 'Kept going',
         reviewed: 'Reviewed',
         turns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'turn' : 'turns'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} agent ${count === 1 ? 'turn' : 'turns'}`,
         goalReached: 'Goal reached',
         outOfBudget: 'Out of budget',
         noProgress: ({ count }: { count: number }) => `No progress in ${count} ${count === 1 ? 'check' : 'checks'}`,
@@ -280,6 +291,8 @@ export const en = {
         yes: 'Yes',
         or: 'or',
         notTaken: 'Not taken',
+        reused: 'Reused',
+        replayed: 'Replayed',
         allLanesFinish: ({ count }: { count: number }) => `All ${count} lanes finish`,
         afterTheRun: 'After the run',
         whenRunFails: 'When the run fails',
@@ -305,6 +318,7 @@ export const en = {
         editedNotUsed: 'Edited, not used yet',
         showAgentVersion: "Show the agent’s version",
         generatingAttempt: ({ attempt }: { attempt: string }) => `Generating result · Attempt ${attempt}`,
+        ...prAdmissionReviewCopy,
         openPrTitle: 'Second opinion disagreed',
         openPrWaiting: 'Waiting for you · the pull request is not opened yet',
         openPrContinue: 'Open the pull request anyway',
@@ -908,6 +922,7 @@ export const en = {
     },
 
     run: {
+        attentionSourceRecovery: "Open the source Session to check whether this request still needs your response.",
         title: 'Run',
         frozenVersion: "This run uses the version it started with. Edits change future runs only.",
         selectOccurrence: 'Choose a step',
@@ -939,13 +954,15 @@ export const en = {
         waitsForMachineOnline: ({ machine }: { machine: string }) => `Waits for ${machine} to come online`,
         waitsForMachineOnlineUnknown: 'Waits for its Machine to come online',
         waitsForMachineStartSlot: ({ machine }: { machine: string }) => `Waits for a free start slot on ${machine}`,
-        cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cleanup didn’t run (${machine ?? 'Machine'} offline)`,
+        cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancelled · ${machine ?? 'the Machine'} was offline, so any cleanup steps didn’t run`,
+        machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'The Machine'} was stopped or removed before this finished`,
         stoppedByMachineOwner: 'Stopped by the Machine owner',
         stopWhenMachineReconnectsUnknown: 'Stops when the Machine reconnects',
         stopRequested: ({ machine }: { machine: string }) => `Stop requested. Waiting for ${machine} to confirm.`,
         /** One occurrence of a repeated step, by its 1-based position. */
         occurrenceItem: ({ number }: { number: string }) => `Item ${number}`,
         occurrenceRound: ({ number }: { number: string }) => `Round ${number}`,
+        confirmingWaitDetails: 'Checking that this step is still waiting for your answer…',
         evidenceStale: 'Showing the last known details. Happier could not confirm they are current.',
         pauseAtBoundary: 'Pause at boundary',
         pause: 'Pause',
@@ -955,6 +972,7 @@ export const en = {
         runAgain: 'Run workflow again',
         retryStep: 'Retry step',
         attempt: ({ attempt }: { attempt: string }) => `Attempt ${attempt}`,
+        attemptOfTotal: ({ attempt, total }: { attempt: string; total: string }) => `Attempt ${attempt} of ${total}`,
         untitled: 'Untitled run',
         openResult: 'Open result',
         stepComposerPlaceholder: 'Reply in this step…',
@@ -986,6 +1004,7 @@ export const en = {
             output: "Output",
             restore: "Restore",
             renameStep: "Rename step",
+            editedSinceRun: "Edited since the run",
             testStep: "Test step",
             previousStep: "Previous step",
             nextStep: "Next step",
@@ -998,13 +1017,18 @@ export const en = {
             noValues: "No earlier step or trigger gives this step a value.",
             noMatch: "No values match.",
             noRunValue: "No run yet",
-            triggerNoPayload: "This trigger starts the workflow without passing values.",
+            notRecordedInRun: "Not recorded in this run",
+            mightNotHaveRun: "Might not have run",
+            triggerNoPayload: "This trigger has no event payload to browse. Declared Workflow inputs are available to its steps.",
             result: "Result",
+            editJsonSchema: "Edit as JSON Schema",
+            invalidJsonSchema: "Enter a valid JSON Schema.",
             lastRun: "Last run",
             earlierRun: ({ number }: { number: number }) => `Run ${number} in history`,
             noOutput: "No output yet. Test this step to see what it returns.",
             outputLoading: "Loading output…",
             useAsReport: "Use as workflow report…",
+            reply: "Reply",
             repliesAsText: "Replies as text",
             prompt: "Prompt",
             whenAndFailure: "When & failure",
@@ -1073,7 +1097,7 @@ export const en = {
         failedSentence: 'Completed work is kept.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' and ')} ${lanes.length === 1 ? 'keeps' : 'keep'} going.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} starts when all ${count} lanes finish.`,
-        reviewing: 'Reviewing',
+        reviewing: 'Review open',
         machineUnavailable: ({ machine }: { machine: string }) => `This run lost contact with ${machine}.`,
         machineUnavailableBody: 'Resume choices will appear when the current state is known.',
         // Follows the word "Completed —", so it never repeats it.
@@ -1134,6 +1158,8 @@ export const en = {
         didNotFinish: 'This step did not finish',
         causeNotRecorded: 'The failure cause was not recorded',
         usageLimitWait: 'Wait for the provider’s usage limit to reset, then try again.',
+        attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
+        stepTimedOut: 'This step exceeded its time limit.',
         agentTimedOut: 'Couldn’t reach the Agent in time',
         replySecretMasked: 'The agent’s answer matched one of your saved secrets, so Happier hid it and couldn’t read the result. Change this step’s answer choices, or use a different value for that secret.',
         agentUnreachable: 'Couldn’t reach the Agent',
@@ -1211,6 +1237,7 @@ export const en = {
         importFailedInvalidYaml: 'That is not valid YAML.',
         importFailedUnsupportedVersion: 'That workflow uses a version this app does not support.',
         importFailedInvalidDocument: 'That is not a Happier workflow.',
+        importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `Invalid YAML at line ${line}, column ${column}.`,
         exportPrivacyNote: 'The exported file contains prompts, settings, and any environment variable values you entered. Review these values before sharing. Run results are not included.',
     },
 
@@ -1233,6 +1260,8 @@ export const en = {
         unsupported_persisted_attachment: 'Attached media must have a durable reference before saving.',
         conversation_workspace_mismatch: 'This conversation and workspace cannot be continued together.',
         target_unavailable: 'Choose an Agent for this workflow before running it.',
+        chooseWorkflowAgent: 'Choose an Agent',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Uses the result of ${step}, which is inside ${repeat}.`,
         emptyPrompt: 'Write what this step should do.',
         emptyWaitPrompt: 'Write what you should check or decide here.',
         fieldMissing: ({ field }: { field: string }) => `${field} is required.`,
@@ -1246,7 +1275,9 @@ export const en = {
      * person.
      */
     problem: {
+        pullRequestHeadUnavailable,
         preExecution: preExecutionProblemCopy,
+        sessionReplyTimedOut: 'The agent didn’t reply in time.',
         commandFailed: 'The command failed.',
         title: 'That did not work',
         waitingTitle: 'Not possible yet',
@@ -1262,6 +1293,7 @@ export const en = {
         workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation.',
         definitionExceedsAuthority: 'The agent cannot save a workflow that could do more than the agent itself can start.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
+        placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
         placementRequiresSessionMachine: 'Choose the Session’s Machine for steps that read its content.',
         legacyConversionUnsupported: 'This workflow cannot be changed here yet. It keeps running as it is.',
         nativeGoalOwner: 'The agent already keeps going toward goals on its own in this session.',
@@ -1324,7 +1356,7 @@ export const en = {
         stepPreparation: 'Happier couldn’t prepare this step. No input was sent to the agent.',
         workspaceUnavailable: 'The selected folder is missing or cannot be accessed on this machine. Choose an accessible folder.',
         workspaceConflict: 'The selected folder no longer matches this workspace. Choose the workspace again.',
-        committedRevisionUnavailable: 'This workflow needs a committed repository revision. Commit the project or choose a repository with a commit.',
+        committedRevisionUnavailable: 'The required commit is unavailable in this repository. Make the commit available and try again.',
         outsideReplayRequiresPerson: 'This Run was started by an outside event. A person has to run it again.',
         waitSelfDependency: 'This would leave the workflow waiting on the conversation that started it.',
         updateRequired: 'The machine running this needs a newer Happier before it can accept this step.',

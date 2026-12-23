@@ -1,0 +1,69 @@
+import * as React from 'react';
+
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
+import { useAccountInventoryDemand, useIsMachineListSettled, useMachineListForServer, useMachineListStatusForServer } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+import { describeMachinePresenceSummary } from '@/utils/sessions/machinePresenceLine';
+
+const NO_MACHINES: readonly string[] = [];
+const MACHINE_INVENTORY = ['machines'] as const;
+
+export type HomeMachineOutage = Readonly<{
+    kind: 'offline' | 'unreachable';
+    sentence: string;
+}>;
+
+type HomeMachine = Readonly<{
+    id: string;
+    presence: MachinePresenceSummary;
+    outage: HomeMachineOutage | null;
+}>;
+
+export type HomeMachineAvailability = Readonly<{ kind: 'loading' | 'unavailable' | 'empty' | 'present' }>
+    | Readonly<{ kind: 'unreachable'; outage: HomeMachineOutage }>;
+
+function describeOutage(presence: MachinePresenceSummary): HomeMachineOutage | null {
+    if (presence.reachability !== 'unreachable') return null;
+    const machine = presence.sentenceName ?? presence.name ?? t('machine.thisMachineInSentence');
+    const { nativeWord } = describeMachinePresenceSummary(presence);
+    if (nativeWord) return { kind: 'unreachable', sentence: `${machine} · ${nativeWord}` };
+    if (presence.presenceOnline === false) return { kind: 'offline', sentence: t('widgetGlances.appUnlistedOffline', { machine }) };
+    return { kind: 'unreachable', sentence: `${machine} · ${t('settingsOverview.machineUnreachableFromHome')}` };
+}
+
+/** Owns Home's roster demand and projects the Machine presence owner's cause for every Home card. */
+export function useHomeMachineReachability(options: Readonly<{ serverId?: string | null; machineId?: string | null; enabled?: boolean }> = {}) {
+    const activeServerId = useActiveServerSnapshot().serverId;
+    const serverId = resolveMachineDaemonReadServerId(options.serverId, activeServerId);
+    const enabled = options.enabled !== false && Boolean(serverId);
+    const presented = useLayoutPresentationActive();
+    useAccountInventoryDemand(MACHINE_INVENTORY, enabled && presented && serverId === resolveMachineDaemonReadServerId(activeServerId));
+    const roster = useMachineListForServer(serverId, enabled, presented);
+    const ids = React.useMemo(() => roster ? selectMachineFleet(roster).map(machine => machine.id) : NO_MACHINES, [roster]);
+    const settled = useIsMachineListSettled(enabled ? serverId : null);
+    const status = useMachineListStatusForServer(enabled ? serverId : '');
+    const presence = useMachinePresenceSummaries(serverId, ids);
+    const machines = React.useMemo<readonly HomeMachine[]>(() => ids.map((id, index) => {
+        const fact = presence[index]!;
+        return { id, presence: fact, outage: describeOutage(fact) };
+    }), [ids, presence]);
+    const availability = React.useMemo<HomeMachineAvailability>(() => {
+        if (!settled) return { kind: status === 'error' || status === 'signedOut' ? 'unavailable' : 'loading' };
+        const first = machines[0];
+        if (!first) return { kind: 'empty' };
+        if (!first.outage || !machines.every(machine => machine.outage !== null)) return { kind: 'present' };
+        const outage = machines.length === 1 ? first.outage : {
+            kind: 'unreachable' as const,
+            sentence: t('widgetGlances.appUnlistedMany', { count: machines.length }),
+        };
+        return { kind: 'unreachable', outage };
+    }, [machines, settled, status]);
+    const outage = options.machineId
+        ? machines.find(machine => machine.id === options.machineId)?.outage ?? null
+        : availability.kind === 'unreachable' ? availability.outage : null;
+    return { machines, availability, outage };
+}

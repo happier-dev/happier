@@ -50,7 +50,7 @@ export const DESIGN_EDITOR_CSS = `
 .dce{${type('label')}${type('body')}${type('meta')}${type('micro')}${controls}
 --dce-regular:${HAPPIER_TYPE_WEIGHT.regular};--dce-medium:${HAPPIER_TYPE_WEIGHT.medium};--dce-semi:${HAPPIER_TYPE_WEIGHT.semiBold};
 --dce-text:var(--happier-plugin-color-text,#1C1C1E);--dce-text2:var(--happier-plugin-color-secondary-text,#6C6C70);--dce-text3:var(--happier-plugin-color-muted-text,#99999D);
---dce-base:var(--happier-plugin-color-surface,#fff);--dce-canvas:var(--happier-plugin-color-canvas,#F5F5F5);--dce-float:var(--happier-plugin-color-elevated-surface,var(--dce-base));
+--dce-base:var(--happier-plugin-color-surface,#fff);--dce-canvas:var(--happier-plugin-color-canvas,#F5F5F5);--dce-float:var(--dce-base);
 --dce-divider:var(--happier-plugin-color-divider,rgba(0,0,0,.06));--dce-border:var(--happier-plugin-color-border,rgba(0,0,0,.07));
 --dce-sel:var(--happier-plugin-color-blue,#007AFF);--dce-accent:var(--happier-plugin-color-accent,#1C1C1E);--dce-on-accent:var(--happier-plugin-color-on-accent,#fff);
 --dce-row-sel:color-mix(in srgb,var(--dce-text) 5.5%,transparent);--dce-field:color-mix(in srgb,var(--dce-text) 5%,transparent);
@@ -61,9 +61,13 @@ export const DESIGN_EDITOR_CSS = `
 --dce-ease:cubic-bezier(.2,0,0,1);
 position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--dce-base);color:var(--dce-text);
 font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce-body-line);-webkit-font-smoothing:antialiased;user-select:none}
+/* On light a floating surface is the page's white, held by its edge and shadow; on dark it stands one step above the page. */
 /* On dark the floating rim is a lighter top corner over a deeper shadow; on light, a breath darker edge (DESIGN.md Materials). */
-.dce[data-appearance=dark]{--dce-rim:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--dce-text) 11%,transparent),0 16px 44px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.3)}
+.dce[data-appearance=dark]{--dce-float:var(--happier-plugin-color-elevated-surface,var(--dce-base));--dce-rim:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--dce-text) 11%,transparent),0 16px 44px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.3)}
 .dce[data-appearance=dark] .dce-seg button.on,.dce[data-appearance=dark] .dce-dir button.on{background:var(--dce-float);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 8%,transparent),0 1px 2px rgba(0,0,0,.32)}
+/* On a dark floating surface the track sinks to the page and the thumb rises above the surface. */
+.dce[data-appearance=dark] :is(.dce-flt,.dce-sheet) .dce-seg{background:var(--dce-base)}
+.dce[data-appearance=dark] :is(.dce-flt,.dce-sheet) .dce-seg button.on{background:color-mix(in srgb,var(--dce-text) 8%,var(--dce-float))}
 .dce *{box-sizing:border-box}
 :where(.dce) button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:inherit}
 .dce .mono{font-family:var(--dce-mono)}
@@ -93,6 +97,46 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-repo-notice input{display:block;width:100%;margin-top:4px;padding:5px 8px;color:inherit;background:var(--dce-field);border:1px solid var(--dce-border);border-radius:var(--dce-control-r);font:inherit}
 .dce-repo-notice-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dce-touch .dce-repo-notice{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 72px) 12px auto;z-index:3;max-height:45%;overflow:auto;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
+.dce-touch[data-main-page] .dce-ttop{position:relative;inset:auto;flex:none;padding:12px calc(12px + var(--dce-ttop-end,0px)) 12px 12px;border-bottom:1px solid var(--dce-divider)}
+/* a repo-backed Work's checkout (lab design-studio-v2-1204 7 · Repo-backed): the folder beside the title, the
+   acknowledged save and Commit… in the band; on a phone the title's second line and a strip under the header */
+.dce-checkout-identity{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;max-width:440px;height:28px;padding:0 10px;border-radius:14px;background:var(--dce-field);color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap;overflow:hidden}
+.dce-checkout-identity svg{flex:none}
+.dce-checkout-identity b{flex:none;max-width:160px;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-checkout-identity code{min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
+.dce-checkout-group{display:inline-flex;align-items:center;gap:4px;flex:none}
+.dce-checkout-status{display:inline-flex;align-items:center;gap:5px;margin-right:4px;color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap}
+.dce-checkout-status code{color:var(--dce-text);font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
+.dce-checkout-status[data-state=unsaved]{color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-checkout-strip{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 68px) 12px auto;z-index:3;display:flex;align-items:center;gap:8px;pointer-events:none}
+.dce-checkout-strip > *{pointer-events:auto}
+.dce-checkout-strip .sp{flex:1}
+.dce-checkout-strip .dce-checkout-status,.dce-checkout-strip .dce-btn{height:32px;margin:0;padding:0 12px;border-radius:16px;background:var(--dce-float);box-shadow:var(--dce-rim)}
+.dce-touch:has(.dce-checkout-strip) .dce-repo-notice{top:calc(env(safe-area-inset-top,0px) + 112px)}
+.dce-store-compare-page{flex:1;min-height:0;overflow:auto;padding:24px 16px}
+.dce-store-compare{max-width:1136px;margin-inline:auto;min-width:0;container-type:inline-size}
+.dce-store-compare h2{margin:0 0 20px;font-size:var(--dce-body-size);font-weight:var(--dce-semi)}
+.dce-store-compare h3{margin:0 0 8px;color:var(--dce-text);font-size:var(--dce-body-size);font-weight:600}
+.dce-store-compare-side{min-width:0;padding:16px;background:var(--dce-canvas);border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
+.dce-store-compare-side.single{padding:6px}
+.dce-store-compare-canvas{--bg:var(--dce-base);--fg:var(--dce-text);--fg3:var(--dce-text3);--fill:var(--dce-canvas);--line:var(--dce-divider);--focus:var(--happier-plugin-color-focus,var(--dce-sel))}
+.dce-store-compare-guidelines{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;user-select:text}
+.dce-store-compare-details{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;margin-top:8px}
+.dce-store-compare-details section{min-width:0}
+.dce-store-compare-details p{margin:2px 0;color:var(--dce-text2)}
+.dce-store-compare-details ul{margin:0;padding:0;list-style:none}
+.dce-store-compare-details li + li{border-top:1px solid var(--dce-divider);margin-top:8px;padding-top:8px}
+.dce-store-compare-details strong{color:var(--dce-text);font-weight:600}
+.dce-store-compare-kind,.dce-store-compare-conflict{color:var(--dce-text2);font-size:var(--dce-meta-size);font-weight:600}
+.dce-store-compare-apply{align-self:start;padding:16px;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
+.dce-store-compare-footer{display:flex;align-items:center;gap:8px;margin-top:12px}
+.dce-store-compare-footer p{flex:1;min-width:0;font-size:var(--dce-meta-size)}
+.dce-store-compare-footer-buttons{display:flex;flex:none;gap:8px;margin-left:auto}
+@container (max-width:640px){
+  .dce-store-compare-details{grid-template-columns:minmax(0,1fr)}
+  .dce-store-compare-footer{flex-wrap:wrap}
+  .dce-store-compare-footer p{flex-basis:100%}
+}
 
 /* header band (Studio): title, linked Session, presence, Share, Export / Code */
 .dce-studio{container-type:inline-size}
@@ -100,24 +144,42 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band .sp{flex:1}
 .dce-band .dce-btn{flex:none}
 .dce-band .dce-band-more{display:none}
+/* The title is the first to shorten; every action keeps its place. */
+.dce-band>.dce-crumbw:has(>.dce-title){flex:0 1 auto;min-width:0}
+/* the Machine this plugin runs on, drawn by Studio for the host (a canvas page has no host header) */
+/* With room it keeps its width (the title gives way first) up to 240px; a longer name ends in an ellipsis after the glyph, and the
+   button's title and accessible name carry it whole. A button is a flex box, so the words sit in their own clipping span. */
+.dce-band .dce-btn.dce-machine{flex:none;max-width:240px;color:var(--dce-text2)}
+.dce-machine svg{flex:none}
+.dce-machine-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dce-machine-note{color:var(--dce-text3)}
+.dce-machine-note::before{content:'·';margin:0 4px}
 .dce-title{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:0 4px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);white-space:nowrap}
-.dce-title > span,.dce-propchip{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dce-title > span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-title svg{width:12px;height:12px;color:var(--dce-text3);flex:none}
 button.dce-title{height:32px;max-width:min(360px,40vw);padding:0 6px 0 8px;border-radius:8px;color:var(--dce-text)}
 button.dce-title:hover,button.dce-title[aria-expanded=true]{background:var(--dce-row-sel)}
 button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
 .dce-studio-more{inset:52px 12px auto auto;margin:0;padding:4px;border:0;border-radius:12px;color:var(--dce-text)}
 .dce-studio-more .dce-btn{display:flex;width:100%}
-@container (width < 1100px){
+/* The row with every word (title, Machine chip, Edit with an agent, History, Share, Play, Export / Code) needs about 1200px.
+   Below that the rarer actions move into "…" and the Machine chip keeps only its glyph. */
+@container (width < 1240px){
   .dce-band .dce-band-secondary{display:none}
   .dce-band .dce-band-more{display:inline-grid}
+  .dce-band .dce-btn.dce-machine{width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
-@container (width >= 1100px){
+@container (width >= 1240px){
   .dce-studio-more{display:none}
+}
+/* A waiting proposal adds about 290px, so the other words give way sooner. */
+@container (width < 1540px){
+  .dce-band:has(.dce-propchip) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
 /* Below the band's full width (title, Undo and redo, Edit with an agent, Share, More, Play, Export / Code: about 860px),
    a ghost action with a glyph keeps only the glyph; its words stay its accessible name. */
 @container (width < 880px){
+  .dce-band .dce-checkout-status code,.dce-band .dce-checkout-identity code{display:none}
   .dce-band .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
 .dce input[type=file][hidden],.dce .dce-tools[hidden]{display:none}
@@ -171,7 +233,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-canvas{position:relative;flex:1;min-width:0;overflow:hidden;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px;background-position:10px 10px;touch-action:none;outline:none}
 .dce-canvas[data-tool=hand]{cursor:grab}
 .dce-canvas.play{background-image:none}
-.dce-canvas-empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;z-index:4}
+.dce-canvas-empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:max-content;max-width:calc(100% - 32px);text-wrap:balance;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;z-index:4}
 .dce-canvas-empty b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
 .dce-canvas-empty span{color:var(--dce-text2);margin-bottom:8px}
 .dce-world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
@@ -204,6 +266,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-ov{position:absolute;left:0;top:0;pointer-events:none;z-index:5}
 .dce-selbox{position:absolute;left:0;top:0;border:1.5px solid var(--dce-sel);border-radius:2px;pointer-events:none;display:none}
 .dce-snap-guide{display:none;position:absolute;pointer-events:none;background:var(--dce-sel);z-index:1}
+.dce-selbox[data-feedback] em{top:auto;bottom:calc(100% + 6px)}
 .dce-selbox.twin{border-style:dashed;border-color:color-mix(in srgb,var(--dce-sel) 70%,transparent)}
 .dce-selbox .h{position:absolute;width:7px;height:7px;background:var(--dce-handle);border:1.5px solid var(--dce-sel);border-radius:1px;pointer-events:auto}
 .dce-canvas[data-readonly] .dce-selbox .h{display:none}
@@ -226,11 +289,18 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-crumbw{position:relative;display:inline-flex;align-items:center}
 .dce-lmenu{top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-lmenu .h{padding:6px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
-.dce-mi2{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}
+/* A menu that scrolls keeps every row at its own height: a shrunk row would let its second line take the next row's press. */
+.dce-mi2{display:flex;flex-shrink:0;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}
 .dce-mi2:hover,.dce-mi2.on{background:var(--dce-row-sel)}
 .dce-mi2 .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-mi2 .c{color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-mi2 .dce-mit{display:flex;flex-direction:column;min-width:0}
+.dce-mit b{font-weight:var(--dce-medium);overflow:hidden;text-overflow:ellipsis}
+.dce-mit em{font-style:normal;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);overflow:hidden;text-overflow:ellipsis}
+.dce-mi2:has(.dce-mit){height:auto;min-height:30px;padding-top:6px;padding-bottom:6px;align-items:flex-start}
+.dce-mi2:has(.dce-mit)>svg{margin-top:2px}
 .dce-mi2 svg{color:var(--dce-text3);flex:none}
+@media (pointer:coarse){.dce-mi2,.dce-mi2:has(.dce-mit){min-height:44px}}
 .dce-mi2:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:-2px}
 /* the Studio title's menu: rename in place, then the Project the Work is linked to */
 .dce-workmenu{width:288px;padding:6px;gap:2px}

@@ -8,7 +8,11 @@ export type SocketLike = Readonly<{
   connect?(): unknown; open?(): unknown; disconnect?(): unknown; close?(): unknown;
   removeAllListeners?(): unknown; offAny?(): unknown;
 };
-export type SocketTransportAdapterOptions = Readonly<{ connectTimeoutMs?: number }>;
+export type SocketTransportAdapterOptions = Readonly<{
+  connectTimeoutMs?: number;
+  prepareConnect?: (signal: AbortSignal) => Promise<void>;
+  mapTransportError?: (error: unknown) => unknown;
+}>;
 function connectionError(message: string, code: string): Error { return Object.assign(new Error(message), { code }); }
 
 export function createSocketTransportAdapter(socket: SocketLike, options: SocketTransportAdapterOptions = {}): ManagedConnectionTransport {
@@ -21,13 +25,20 @@ export function createSocketTransportAdapter(socket: SocketLike, options: Socket
   let connecting: Promise<void> | null = null;
   const onConnect = () => connected.forEach((listener) => listener());
   const onDisconnect = (...args: unknown[]) => {
-    const event = { intentional, reason: typeof args[0] === 'string' ? args[0] : undefined };
+    const cause = args[1];
+    const mapped = options.mapTransportError?.(cause);
+    const event = {
+      intentional,
+      reason: typeof args[0] === 'string' ? args[0] : undefined,
+      ...(mapped instanceof Error && mapped !== cause ? { error: mapped } : {}),
+    };
     intentional = false;
     disconnected.forEach((listener) => listener(event));
   };
   const onError = (error: unknown) => {
-    attemptErrors.forEach((listener) => listener(error));
-    if (socket.connected === true) errors.forEach((listener) => listener(error));
+    const mapped = options.mapTransportError?.(error) ?? error;
+    attemptErrors.forEach((listener) => listener(mapped));
+    if (socket.connected === true) errors.forEach((listener) => listener(mapped));
   };
   socket.on('connect', onConnect);
   socket.on('disconnect', onDisconnect);
@@ -45,9 +56,11 @@ export function createSocketTransportAdapter(socket: SocketLike, options: Socket
       const attempt = new Promise<void>((resolve, reject) => {
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const preparation = options.prepareConnect ? new AbortController() : undefined;
         const settle = (error?: unknown) => {
           if (settled) return;
           settled = true;
+          preparation?.abort();
           if (timer !== undefined) clearTimeout(timer);
           connected.delete(ready);
           disconnected.delete(disconnect);
@@ -61,7 +74,13 @@ export function createSocketTransportAdapter(socket: SocketLike, options: Socket
         disconnected.add(disconnect);
         attemptErrors.add(failed);
         if (options.connectTimeoutMs !== undefined) timer = setTimeout(() => failed(connectionError(`Socket connect timeout after ${options.connectTimeoutMs}ms`, 'socket_connect_timeout')), options.connectTimeoutMs);
-        try { connect.call(socket); } catch (error) { failed(error); }
+        try {
+          if (options.prepareConnect && preparation) {
+            void options.prepareConnect(preparation.signal).then(() => {
+              if (!settled) connect.call(socket);
+            }).catch(failed);
+          } else connect.call(socket);
+        } catch (error) { failed(error); }
       });
       connecting = attempt;
       void attempt.then(() => { connecting = null; }, () => { connecting = null; });

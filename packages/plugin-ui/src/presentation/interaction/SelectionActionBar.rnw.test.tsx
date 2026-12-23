@@ -455,6 +455,21 @@ describe('resolveHappierSelectionActionBarLayout', () => {
     expect(layout.overflow).toEqual([]);
   });
 
+  it('moves an answer that does not fit whole into ⋯ when asked, and keeps the chosen one on the bar', () => {
+    const rare = { id: 'task', label: 'Create task', renderIcon: glyph('task'), placement: 'menu', onPress: () => undefined } as const;
+    const fold = (chosen?: string) => resolveHappierSelectionActionBarLayout({
+      actions: [...list.map(action => ({ ...action, selected: action.id === chosen })), rare],
+      containerWidth: 358, labeledWidth: 404, glyphWidth: 200, canHideLabels: false, glyphSlotWidth: 46, overflowBehavior: 'more',
+      labeledVerbWidths: new Map([['copy', 126], ['send', 88], ['ask', 126]]),
+    });
+    const ids = (actions: readonly { id: string }[]) => actions.map(action => action.id);
+    expect(fold()).toMatchObject({ labels: 'shown', scrolling: false });
+    expect(ids(fold().inline)).toEqual(['copy', 'send']);
+    expect(ids(fold().overflow)).toEqual(['ask', 'task']);
+    expect(ids(fold('ask').inline)).toEqual(['copy', 'ask']);
+    expect(ids(fold('ask').overflow)).toEqual(['send', 'task']);
+  });
+
   it('shows labels and folds nothing before the widths are known', () => {
     expect(resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 0, labeledWidth: 0, glyphWidth: 0, canHideLabels: true }))
       .toMatchObject({ labels: 'shown', scrolling: false });

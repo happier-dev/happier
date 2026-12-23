@@ -1,31 +1,49 @@
 import * as React from 'react';
-import type { ReviewEngineInventory, ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import type { ReviewEngineInventory, ReviewEngineProfileSelection, ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { listReviewEngines } from '@/sync/ops/reviews/reviewWalkthrough';
 import { captureMachineContributionRegistryProjectionScope } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readReviewLauncherSteps } from './reviewLauncherSelection';
 
 type InventoryState =
     | Readonly<{ status: 'idle' | 'loading' }>
     | Readonly<{ status: 'ready'; inventory: ReviewEngineInventory }>
     | Readonly<{ status: 'error'; error: string; failure?: ActionExecuteFailure }>;
 
+const NO_PROFILE_SELECTIONS: readonly ReviewEngineProfileSelection[] = Object.freeze([]);
+
 /** Subscribe only while editing a Review draft; a changed target retires the previous read. */
 export function useReviewEngineInventory(params: Readonly<{
     enabled: boolean;
     scope?: ReviewEngineScope;
+    actionInput?: Record<string, unknown>;
     sessionId: string | null;
     machineId?: string;
     serverId: string | null;
     accountBinding: ServerCredentialAccountScopeBinding | null;
 }>) {
     const { enabled, scope, sessionId, machineId, serverId, accountBinding } = params;
+    const steps = params.actionInput?.steps;
+    const reviewers = params.actionInput?.reviewers;
+    const selections = React.useMemo(() => enabled ? readReviewLauncherSteps({ steps, reviewers }).flatMap(step =>
+        step.reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.profileId
+            ? [{ engineId: reviewer.engineId, profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }]
+            : [])) : NO_PROFILE_SELECTIONS, [enabled, steps, reviewers]);
+    const retainedSelections = React.useRef<readonly ReviewEngineProfileSelection[]>(NO_PROFILE_SELECTIONS);
+    if (retainedSelections.current !== selections
+        && !sameStrictJsonValue(retainedSelections.current, selections, { omitUndefinedObjectMembers: true })) {
+        retainedSelections.current = selections;
+    }
+    const profileSelections = retainedSelections.current;
     const targetKey = enabled && machineId && accountBinding
-        ? JSON.stringify([serverId, machineId, sessionId, scope, accountBinding.accountId, accountBinding.revision]) : null;
-    const [state, setState] = React.useState<Readonly<{ targetKey: string; result: InventoryState }> | null>(null);
+        ? JSON.stringify([serverId, machineId, sessionId, scope, accountBinding.accountId, accountBinding.revision, profileSelections]) : null;
+    const [state, setState] = React.useState<Readonly<{ targetKey: string; authorityRevision: number; result: InventoryState }> | null>(null);
     const [revision, refresh] = React.useReducer(value => value + 1, 0);
     const projection = React.useMemo(() => targetKey && machineId
         ? captureMachineContributionRegistryProjectionScope({ serverId, machineId }) : null,
@@ -33,6 +51,7 @@ export function useReviewEngineInventory(params: Readonly<{
     const subscribeProjection = React.useCallback((listener: () => void) => projection?.subscribe(listener) ?? (() => {}), [projection]);
     const readProjectionRevision = React.useCallback(() => projection?.readRevision() ?? 0, [projection]);
     const projectionRevision = React.useSyncExternalStore(subscribeProjection, readProjectionRevision, readProjectionRevision);
+    const authorityRevision = projection?.readAuthorityRevision() ?? 0;
     React.useEffect(() => {
         if (!targetKey || !accountBinding) return;
         const controller = new AbortController();
@@ -40,22 +59,29 @@ export function useReviewEngineInventory(params: Readonly<{
             controller.abort();
             setState(null);
         });
-        setState({ targetKey, result: { status: 'loading' } });
-        void listReviewEngines({ scope, includeDisabled: true, sessionId, machineId, serverId, expectedAccountId: accountBinding.accountId, signal: controller.signal }).then(result => {
+        // Same-authority refreshes keep the ready inventory while the new answer is in flight.
+        setState(previous => previous?.result.status === 'error' ? null : previous);
+        const publish = (result: InventoryState) => {
             if (controller.signal.aborted) return;
-            setState({ targetKey, result: result.ok ? { status: 'ready', inventory: result.inventory }
-                : { status: 'error', error: result.error, failure: readActionFailureEnvelope(result) ?? undefined } });
+            const next = { targetKey, authorityRevision, result };
+            setState(previous => previous?.targetKey === targetKey && previous.authorityRevision === authorityRevision
+                ? retainDeep(previous, next) : next);
+        };
+        void listReviewEngines({ scope, includeDisabled: true, sessionId, machineId, serverId, profileSelections,
+            expectedAccountId: accountBinding.accountId, signal: controller.signal }).then(result => {
+            publish(result.ok ? { status: 'ready', inventory: result.inventory }
+                : { status: 'error', error: result.error, failure: readActionFailureEnvelope(result) ?? undefined });
         }, cause => {
             if (controller.signal.aborted) return;
             const failure = { ok: false as const, ...normalizeActionExecutorThrownError(cause, 'review.engines.list') };
-            setState({ targetKey, result: { status: 'error', error: failure.error, failure } });
+            publish({ status: 'error', error: failure.error, failure });
         });
         return () => {
             retirement?.dispose();
             controller.abort();
         };
-    }, [accountBinding, machineId, projectionRevision, revision, scope, serverId, sessionId, targetKey]);
-    const result: InventoryState = state && state.targetKey === targetKey ? state.result
+    }, [accountBinding, authorityRevision, machineId, profileSelections, projectionRevision, revision, scope, serverId, sessionId, targetKey]);
+    const result: InventoryState = state && state.targetKey === targetKey && state.authorityRevision === authorityRevision ? state.result
         : { status: enabled ? 'loading' : 'idle' };
     return { ...result, refresh };
 }

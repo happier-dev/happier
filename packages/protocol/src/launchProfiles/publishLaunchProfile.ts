@@ -1,9 +1,13 @@
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactSavedByV1 } from '../artifacts/artifactBinaryV1.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
+import type { ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
+import type { ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
+import type { LaunchProfileV2 } from '../profiles/v2/schema.js';
 import { ProfileRecordIdV1Schema, StoredProfileRecordV1Schema, type ProfileRecordV1 } from '../profiles/profileRecordSchemaV1.js';
 import {
   LaunchProfileArtifactReferenceV1Schema, LaunchProfileArtifactV1Schema,
@@ -59,6 +63,18 @@ export function createLaunchProfilePublisherV1(deps: LaunchProfilePublisherDepsV
   };
 }
 
+/** Creates a value-free launch profile that belongs to a Team from the start. There is no private row: its secrets are chosen by whoever uses it. */
+export async function createTeamLaunchProfileV1(input: Readonly<{ owner: Extract<ArtifactOwnerV1, { kind: 'team' }>; profile: LaunchProfileV2 }>,
+  deps: Readonly<{ context: ActionExecutorContext;
+    create: (input: Readonly<{ owner: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1; signal?: AbortSignal }>)
+      => Promise<Readonly<{ artifactId: string; revision: ArtifactRevisionV1 }>> }>) {
+  const { context } = deps;
+  const content = preparePublishedContent(input.profile);
+  const { artifactId, revision } = await deps.create({ owner: input.owner, header: buildLaunchProfileArtifactHeaderV1(content),
+    body: JSON.stringify(content), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
+  return { artifactId, revision };
+}
+
 function preparePublishedContent(profile: z.output<typeof PublishableLaunchProfileV1Schema>) {
   const variables = 'v' in profile ? profile.extraEnvironmentVariables : profile.environmentVariables;
   if (variables.some((variable) => variable.value.length > 0)) fail('profile_contains_secret_values');
@@ -68,7 +84,7 @@ function preparePublishedContent(profile: z.output<typeof PublishableLaunchProfi
       requirements.push({ name: variable.name, kind: variable.isSecret === false ? 'config' : 'secret', required: false });
     }
   }
-  return LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
+  return LaunchProfileArtifactV1Schema.parse({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
     profile: { ...profile, ...('v' in profile ? { extraEnvironmentVariables: [] } : { environmentVariables: [] }), envVarRequirements: requirements },
     secretBindings: {} });
 }

@@ -1,3 +1,5 @@
+import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
@@ -16,7 +18,7 @@ import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/ag
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
-import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
@@ -86,7 +88,7 @@ import { createWidgetAreaReadFailureV1, isSameWidgetDefinitionV1, widgetCandidat
 import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home';
+import { createHomeHubArtifactPortV1, projectHomeHubDefaultUsageBasisV1 } from '@happier-dev/protocol/home';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavoritesV1';
@@ -108,7 +110,8 @@ import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, project
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation } from '@/sync/api/externalActionAccountTransport';
@@ -124,10 +127,11 @@ import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExec
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
+import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
+import { carriedAskForeignCustodyInput, createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionSessionAddress } from '@happier-dev/protocol/actions/executor/types';
@@ -143,10 +147,10 @@ import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/data
 import { HostedDataViewRemoveInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createUiSessionCapabilityActionDeps } from './sessionCapabilityActionDeps';
 import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
@@ -193,6 +197,7 @@ import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileReco
 import { readProfileCatalogProjectionInContext, writeProfileRecordInContext } from '@/sync/api/account/apiProfileCatalog';
 import { AcpCatalogOperationError, readAcpCatalogInContext, updateAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
@@ -207,6 +212,8 @@ import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Sc
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createAccountCertificateIdentityPort } from './accountCertificateIdentityPort';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -233,7 +240,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
-import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import type { ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { buildMachineAgentInventoryDescriptors } from '@/agents/machineAgents/machineAgentCatalog';
@@ -265,13 +272,14 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput, projectSessionSpawnHome,
-  readOriginalAccountActionAuthentication, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+  readOriginalAccountActionAuthentication, executeAccountHomeCloudAction, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { settleTypedAppFailure } from './typedAppFailure';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
@@ -284,7 +292,7 @@ import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orches
 import { captureLazyActionAccountContext, captureApprovalSettlementAccount, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
-import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
+import { projectRequesterSessionSpawnRefusal, readRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { askBeforeFirstMachineUse } from '@/sync/ops/account/requesterMachineNotice';
 import { MachineAccessMutationResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
@@ -314,13 +322,14 @@ import { invokeSessionTerminalAction } from '@/components/sessions/terminal/sess
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { scmReviewComparisonOfSource, scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
+import { readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { applyWorkspaceFileViewerPreferenceMutationV1 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
 import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
 import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isVoiceHistoryActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { admittedAccountActionRequester, areServerAccountScopesEqual, type AdmittedAccountActionRequester, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
@@ -397,6 +406,7 @@ import {
     resumeSession,
 } from '@/sync/ops/sessions';
 import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
 import { resolveConfiguredAcpBackendId } from '@/agents/runtime/resumeCapabilities';
@@ -479,6 +489,7 @@ import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREM
 import { createProjectSourceActionDeps, type ListedProjectSourceRequirements } from '@/sync/api/projects/projectSourceActions';
 import { createUiProjectSourceRecipientDelivery } from '@/sync/api/deployments/deploymentContentRecipients';
 import { createUiProjectSessionDefaultsActionDeps, createUiManagedSessionDefaultsContextLoader } from '@/sync/api/projects/projectSessionDefaultsActions';
+import { openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
@@ -573,6 +584,7 @@ import {
   createDefaultRuntimeActionExecutor,
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createUiActionExecutionOriginContextPreparer } from './prepareActionExecutionOriginContext';
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
@@ -734,25 +746,6 @@ export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly
   }));
 }
 
-async function settleAccountSecurityAction<T>(operation: () => Promise<T>) {
-  try {
-    return await operation();
-  } catch (error) {
-    const failure = parseActionExecuteFailure(error);
-    if (failure) return failure;
-    if (error instanceof HappyError && error.code) {
-      return { ok: false as const, errorCode: error.code, error: error.message };
-    }
-    // Not reaching the Home is its own typed outcome. Left untyped it would settle as a generic
-    // failure, which the form copy could not tell apart from a refusal of the person's credentials.
-    // An issued mutation never reaches here as a transport error: it settles as `outcome_unknown`.
-    if (isTransientConnectivityError(error)) {
-      return { ok: false as const, errorCode: 'server_unreachable', error: 'server_unreachable' };
-    }
-    throw error;
-  }
-}
-
 export type UiSessionTargetPreview = SessionTargetPreviewV1;
 type UiProtocolActionExecutor = Pick<ReturnType<typeof createActionExecutor>, 'prepare' | 'execute' | 'replayApprovedApprovalRequest' | 'executeAdmittedClientAction'> & Readonly<{
   executeConfirmed: ReturnType<typeof createActionExecutor>['execute'];
@@ -805,6 +798,8 @@ function deferActionPort<T>(create: () => T): () => T {
   admittedVoiceBinding?: VoiceActionExecutorBinding;
   /** Mounted draft destination; Action policy and draft settlement remain canonical. */
   sessionAuthoringPresentation?: import('@/components/sessions/new/newSessionSeedNavigation').SessionAuthoringPresentation;
+  /** One mounted browser gesture. Only the admitted Clipboard Action supplies its text. */
+  writeReservedClipboardText?: (text: string) => Promise<boolean>;
   /** A mounted draft invokes its children through the ordinary captured Account executor. */
   useCapturedWorkflowDraftChildren?: true;
   /** One captured Voice editor intent; never serialized into Action input or approval. */
@@ -829,6 +824,7 @@ function deferActionPort<T>(create: () => T): () => T {
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
   /** Private HTTP Artifact delivery for the mounted Deployment inventory. */
   deliverDeploymentInventoryArtifacts?: import('@/sync/api/deployments/deploymentActions').DeploymentInventoryArtifactDelivery;
+  debounceRegistryQuery?: true;
   workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
   /** Admitted for one preset Save and consumed by its host-only Action preparation. */
   admittedPresetAuthorCensus?: Parameters<typeof prepareUiManagedProvisionerAdmission>[2];
@@ -868,7 +864,7 @@ function deferActionPort<T>(create: () => T): () => T {
   onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
-  hostActionApprovalLifetime?: Readonly<{ actionId: ActionId; signal: AbortSignal; surface: 'ui' }>;
+  hostActionApprovalLifetime?: Extract<NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>, { actionId: ActionId }>;
   /** Exact mounted view command target; policy and raw terminal remain canonical. */
   scopeActionOwner?: import('./scopeActionFamily').MountedScopeActionOwner;
   /** Original mounted Pending editor; retained with this executor, never serialized for approval replay. */
@@ -939,6 +935,7 @@ function deferActionPort<T>(create: () => T): () => T {
   homePairingDelivery?: import('./machineConnectionActionDeps').UiHomePairingDelivery;
   /** Home connection prompts and remediation stay with the mounted view. */
   homeAddressDelivery?: import('./machineConnectionActionDeps').UiHomeAddressDelivery;
+  homeCertificateDelivery?: import('./machineConnectionActionDeps').UiHomeCertificateDelivery;
   personalHomeSshDraftSecrets?: import('@/components/personalHome/bootstrap/personalHomeCreateAction').PersonalHomeSshDraftSecrets;
   /** Original mounted Account administration intent retained by the incumbent approval waiter. */
   pluginAccountAdministrationIsCurrent?: () => boolean;
@@ -983,6 +980,8 @@ function deferActionPort<T>(create: () => T): () => T {
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: ArtifactSignedInLinkOpenSink;
   artifactView?: ArtifactViewCapture;
+  /** Mounted key-delivery progress and Retry result; never serialized in an Action. */
+  sharedFolderKeyPreparation?: import('@/sync/api/artifacts/apiArtifactSharedFolders').SharedFolderKeyPreparationPresentation;
   hostedArtifactBinary?: import('@/sync/api/plugins/data/hostedWebArtifactBinary').HostedWebArtifactBinary;
   openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;
   openedReviewHumanState?: Readonly<{ scope: ServerAccountScope; state: import('@happier-dev/protocol/reviews/reviewHumanV1').ReviewHumanStateV1 }>;
@@ -1119,7 +1118,7 @@ function deferActionPort<T>(create: () => T): () => T {
   });
   const readForwardedSpawnResult = (value: unknown) => {
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
-    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(value));
+    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(value));
   };
   // Public selections are forwarded unchanged to the sole receiving admission owner.
   // Prepared private birth continuations keep their existing host-owned path.
@@ -1178,6 +1177,7 @@ function deferActionPort<T>(create: () => T): () => T {
         readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
           input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true, includeGrantAccessClass: true },
           context: context ?? {}, ...(signal ? { signal } : {}) }) });
+      if (disposition?.kind === 'refused' && 'failure' in disposition) return disposition.failure;
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
       let startsScoped = disposition?.kind === 'requester' && disposition.sessionStart === 'scoped';
@@ -1270,7 +1270,7 @@ function deferActionPort<T>(create: () => T): () => T {
       code: 'target_unavailable' as const, retryable: false as const,
       failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error',
         errorCode: 'multi_provider_pool_launch_admission_unavailable', httpStatus: null } };
-    const rpcInput = SessionSpawnNewActionInputV2Schema.parse(materializeSessionCreationActionInput(
+    const rpcInput = SessionSpawnNewMachineActionInputV2Schema.parse(materializeSessionCreationActionInput(
       'session.spawn_new', wireInput, context,
     ));
     const result = await dispatchSessionSpawnNewWithManagerPreparation({
@@ -1347,7 +1347,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const pluginInput = args.actionId === 'approval.request.create' && args.input !== null && typeof args.input === 'object'
       && 'actionArgs' in args.input ? args.input.actionArgs : args.input;
     const presetArchive = args.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1;
-    const machineOwnedAction = isMachineOwnedAdmissionAction(args.actionId, args.input) || presetArchive;
+    const machineOwnedAction = isMachineOwnedAdmissionAction(args.actionId, args.input, args.context) || presetArchive;
     const relationshipWrite = isWorkspaceSyncRelationshipWriteActionId(args.actionId);
     // A person's service Move runs at the SOURCE workspace's Machine, addressed exactly like a Sync write.
     const serviceMove = args.actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1;
@@ -1435,12 +1435,16 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     const reviewStart = args.actionId === REVIEW_START_ACTION_ID_V1;
     const sessionRollback = args.actionId === SESSION_ROLLBACK_ACTION_ID_V1;
-    // A control of one existing Session: that Session, not the mounted one, names the Machine.
-    const sessionControl = !reviewStart && !sessionRollback && originalSpec.success && getActionSpec(originalSpec.data).executionPlacement === 'session'
-      && hasDeclaredActionDaemonIngress(getActionSpec(originalSpec.data), 'ui');
+    // The addressed Session names the Machine for an Action placed on that Session.
+    const actionSpec = originalSpec.success ? getActionSpec(originalSpec.data) : undefined;
+    const crewRun = readCrewRunRowSelectorV1(args.actionId, pluginInput) !== undefined;
+    const sessionControl = crewRun || !reviewStart && !sessionRollback && actionSpec !== undefined
+      && hasDeclaredActionDaemonIngress(actionSpec, 'ui')
+      && resolveActionExecutionPlacementForInput(actionSpec, pluginInput, args.context.actionCaller, args.context.surface ?? 'ui') === 'session';
     const mountedMachineId = sessionControl ? undefined : args.context.executionRunTargetMachineId
       ?? (!relationshipWrite && !presetArchive && args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
-    const sessionId = sessionControl ? resolveSessionIdFromInput(pluginInput, args.context) ?? undefined
+    const sessionId = crewRun ? demand?.target.kind === 'session' ? demand.target.sessionId : undefined
+      : sessionControl ? resolveSessionIdFromInput(pluginInput, args.context) ?? undefined
       : (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
     const requiresSessionTarget = sessionControl || sessionRollback;
     if (requiresSessionTarget && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -1452,8 +1456,13 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     if (sessionId && accountContext) {
-      requestedMachineId = (await readAccountSessionControlTarget(accountContext, sessionId, args.context.signal)).target?.machineId;
-      if (!requestedMachineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      try {
+        requestedMachineId = (await readAccountSessionControlTarget(accountContext, sessionId, args.context.signal)).target?.machineId;
+      } catch (error) {
+        if (!(error instanceof SessionSnapshotReadError)) throw error;
+        return { ok: false, errorCode: error.errorCode, error: error.errorCode, effectAttempted: false };
+      }
+      if (!requestedMachineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
     }
     const explicitMachineId = externalTarget?.kind === 'machine' ? externalTarget.machineId : undefined;
     if (requestedMachineId && (mountedMachineId && requestedMachineId !== mountedMachineId
@@ -1471,7 +1480,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId });
     const addressedContext = { ...args.context, externalActionTarget: address };
-    const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewActionInputV2Schema.safeParse(args.input) : null;
+    const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewMachineActionInputV2Schema.safeParse(args.input) : null;
     if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
       const result = completeSpawnActionResult(await forwardSessionSpawnNew(
@@ -1546,7 +1555,23 @@ function deferActionPort<T>(create: () => T): () => T {
       return execution.ok ? execution.result : execution;
     }
   };
-    type AgentsBackendsListArgs = Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0];
+  type AgentsBackendsListArgs = Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0];
+  const readAgentCatalogInventory = async (args: AgentsBackendsListArgs, defaultTargetPolicy?: 'account-preference') => {
+    const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args;
+    if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
+    const [rawSettings, { catalog }] = await Promise.all([
+      accountContext.readRawSettings(), readAcpCatalogInContext(accountContext),
+    ]);
+    const preferences = settingsParse(rawSettings);
+    accountContext.assertCurrent();
+    return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey,
+      serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
+      backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null, defaultTargetPolicy });
+  };
+  const resolveDefaultSessionAgentTarget = async (machineId: string | undefined) => {
+    const inventory = await readAgentCatalogInventory({ machineId, sessionCreateOnly: true }, 'account-preference');
+    return inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
+  };
   const resolveNativeInventoryProbeTarget = async (args: Readonly<{
     agentId?: string; machineId?: string; serverId?: string; backendTargetKey?: string; signal?: AbortSignal;
   }>): Promise<AgentInventoryProbeTarget | null> => {
@@ -1593,7 +1618,8 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   const deliverSessionMessage = createSessionMessageDelivery({ account: accountContext,
-    composerSubmission: opts?.sessionMessageComposerSubmission, readTarget: readAccountSessionControlTarget,
+    composerSubmission: opts?.sessionMessageComposerSubmission,
+    authoredInApp: opts?.sessionMessageAuthoringInput !== undefined, readTarget: readAccountSessionControlTarget,
     assertExpectedAccount: assertExpectedActionAccount });
 
   const readAccountAcpCatalog: NonNullable<ActionExecutorDeps['readAccountAcpCatalog']> = async ({ signal }) => {
@@ -1603,7 +1629,7 @@ function deferActionPort<T>(create: () => T): () => T {
     return catalog;
   };
   const resumeAccountSession = async ({
-    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt,
+    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt, waitForReady,
   }: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionOpen']>>[0],
     'actionRequestId' | 'approvedNewDirectoryCreation' | 'resumeRequest' | 'signal'> & Readonly<{
     account: LazyActionAccountContext;
@@ -1611,6 +1637,8 @@ function deferActionPort<T>(create: () => T): () => T {
     machineTarget: NonNullable<Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target']>;
     context?: ActionExecutorContext;
     heldOriginalQueuedAt?: number;
+    /** The caller talks to the runtime next, so an accepted start is not enough. */
+    waitForReady?: true;
   }>) => {
     const sessionId = session.id;
     const target = resolveSessionActionDefaultBackend({ session });
@@ -1649,7 +1677,7 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     // Admitted Resume outlives its caller; Account retirement still fences it.
     return await resumeSession({
-      ...base, ...(resumeRequest ? resumeRequest : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
+      ...base, ...(resumeRequest ? resumeRequest : {}), ...(waitForReady ? { waitForReady, spawnNonce: randomUUID() } : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
       actionContext: context,
       executionAuthority: heldOriginalQueuedAt !== undefined ? 'present_user' : context?.authority ?? 'account_automation',
       executionAuthorization: { provenance: 'user_request', requestId: actionRequestId ?? randomUUID(),
@@ -1689,47 +1717,53 @@ function deferActionPort<T>(create: () => T): () => T {
       isCurrent: async () => accountContext.credentialAuthorityKind === 'account' && accountContext.accountLifetime.isCurrent(),
     } } : {}) };
   };
-  const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
-    request: accountContext.request,
-    readTransport: accountContext.readTransport,
-    accountId: accountContext.accountId,
-    serverId: accountContext.serverId,
-    credentials: accountContext.credentials,
-    principalScope: accountContext.prepareRequest ? null : `authority:${accountContext.credentialAuthorityKind}`,
-    resolveReviewResourceContext: async (reviewId, signal) => {
-      if (opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)) {
-        const artifact = await opened.read(signal);
-        if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
-          throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+  const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => {
+    const borrowed = opened && accountContext && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)
+      ? opened : undefined;
+    return createReviewCommentsHttpActionExecutor(accountContext ? {
+      request: accountContext.request,
+      readTransport: accountContext.readTransport,
+      accountId: accountContext.accountId,
+      serverId: accountContext.serverId,
+      credentials: accountContext.credentials,
+      principalScope: accountContext.prepareRequest ? null : `authority:${accountContext.credentialAuthorityKind}`,
+      openedReviewId: borrowed?.artifactId,
+      resolveReviewResourceContext: async (reviewId, signal) => {
+        if (borrowed?.artifactId === reviewId) {
+          const artifact = await borrowed.read(signal);
+          if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
+            throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+          }
+          return { accountId: accountContext.accountId, resource: {
+            reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
+            commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+              REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
+          } };
         }
+        const resource = await accountContext.resolveReviewResourceContext(reviewId, signal);
         return { accountId: accountContext.accountId, resource: {
-          reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
-          commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+          reviewId, mode: resource.mode, open: resource.open, seal: resource.seal,
+          commitment: (purpose, canonicalInput) => resource.associatedContentCommitment(
             REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
         } };
-      }
-      const resource = await accountContext.resolveReviewResourceContext(reviewId, signal);
-      return { accountId: accountContext.accountId, resource: {
-        reviewId, mode: resource.mode, open: resource.open, seal: resource.seal,
-        commitment: (purpose, canonicalInput) => resource.associatedContentCommitment(
-          REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
-      } };
-    },
-    resolveEventStorageContext: async (usage, signal) => {
-      const captured = usage === 'identity' ? await accountContext.resolveAccountEncryption(signal) : undefined;
-      const identity = captured?.identity;
-      const context = await resolveReviewCommentEventStorageContext(accountContext.accountId, accountContext.credentials, {
-        request: accountContext.request, readTransport: accountContext.readTransport,
-        serverId: accountContext.serverId, encryption: captured?.encryption, signal, usage,
-        ...(identity ? { readIdentity: async () => identity } : {}),
-      });
-      accountContext.assertCurrent();
-      return context;
-    },
-  } : undefined);
+      },
+      resolveEventStorageContext: async (usage, signal) => {
+        const captured = usage === 'identity' ? await accountContext.resolveAccountEncryption(signal) : undefined;
+        const identity = captured?.identity;
+        const context = await resolveReviewCommentEventStorageContext(accountContext.accountId, accountContext.credentials, {
+          request: accountContext.request, readTransport: accountContext.readTransport,
+          serverId: accountContext.serverId, encryption: captured?.encryption, signal, usage,
+          ...(identity ? { readIdentity: async () => identity } : {}),
+        });
+        accountContext.assertCurrent();
+        return context;
+      },
+    } : undefined);
+  };
   const executePluginPermissionGrantAction = createPluginPermissionGrantHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const executePluginWebhookAction = createPluginWebhookEndpointHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const approvalCoordinator = getSharedBlockingApprovalCoordinator();
+  const holdsLiveApprovalWaiter = (artifactId: string) => approvalCoordinator.getLiveWaiterCount(artifactId) > 0;
   const notifyBlockingApprovalPending = (
     { artifactId, request, signal }: Readonly<{ artifactId: string; request: ApprovalRequest; signal?: AbortSignal | undefined }>,
     scope: ServerAccountScope,
@@ -1748,6 +1782,7 @@ function deferActionPort<T>(create: () => T): () => T {
     readAdmittedSettings: readAccountSettingsSnapshot,
     workflowTriggerArmingPreset: opts?.workflowTriggerArmingPreset,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
+    resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
   })) : undefined;
   const readWorkflowAction = () => opts?.workflowAction ?? readOwnedWorkflowAction?.();
   const readProjectSourceTeamMove = deferActionPort(() => {
@@ -1799,18 +1834,20 @@ function deferActionPort<T>(create: () => T): () => T {
     readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),
   }) : null);
 
+  const readCertificateIdentity = accountContext && deferActionPort(() => createAccountCertificateIdentityPort(accountContext));
   const readConfirmationPresenter = deferActionPort((): ActionExecutorDeps['presentUserActionConfirmation'] => {
-    if (!accountContext) return undefined;
+    if (!accountContext || !readCertificateIdentity) return undefined;
     const present = createActionConfirmationPresenter(accountContext, {
       presentUserActionConfirmation: opts?.presentUserActionConfirmation, accountRoleAction: readAccountRoleAction(),
     });
     const mountedSignal = opts?.nativeConfirmationSignal;
-    if (!mountedSignal) return present;
     return async input => {
+      const confirm = input.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 ? readCertificateIdentity().confirm(present) : present;
+      if (!mountedSignal) return await confirm(input);
       const review = mergeAbortSignals([mountedSignal, input.context.signal]);
       try {
         if (review.signal.aborted) return false;
-        return await present({ ...input, context: { ...input.context, signal: review.signal } });
+        return await confirm({ ...input, context: { ...input.context, signal: review.signal } });
       } finally {
         review.dispose();
       }
@@ -1838,19 +1875,17 @@ function deferActionPort<T>(create: () => T): () => T {
   }>) => {
     // Only the known Home-open ACK and a decided terminal outcome may outlive their
     // invoking presentation/intent; target decisions keep their captured Account lifetime.
-    const settlement = accountContext && request.v === 2
-      ? await captureApprovalSettlementAccount(accountContext, request) : null;
-    const artifactAccount = settlement ?? accountContext;
     const basis = approvalArtifacts.takeWriteBasis(artifactId);
-    const acquired = artifactAccount === accountContext ? basis : null;
-    const readFreshApproval = (id: string) => artifactAccount
-      ? artifactAccount.fetchArtifact(id, { fresh: true, prepareRecipientKeys: false })
-      : sync.fetchArtifactWithBody(id, { fresh: true, prepareRecipientKeys: false });
+    let settlement = accountContext && request.v === 2
+      ? await captureApprovalSettlementAccount(accountContext, request, basis) : null;
+    const acquired = settlement ? null : basis;
     try {
       let writeAttempted = false;
-      const attemptWrite = (cachedBasis: typeof acquired) => writeApprovalRequestArtifact({
+      const attemptWrite = (cachedBasis: typeof acquired, artifactAccount = settlement ?? accountContext) => writeApprovalRequestArtifact({
         artifactId, request, expectedStatus,
-        read: async id => cachedBasis ?? await readFreshApproval(id),
+        read: async id => cachedBasis ?? (artifactAccount
+          ? await artifactAccount.fetchArtifact(id, { fresh: true, prepareRecipientKeys: false })
+          : await sync.fetchArtifactWithBody(id, { fresh: true, prepareRecipientKeys: false })),
         write: async (writeBasis, header, body) => {
           writeAttempted = true;
           if (artifactAccount) {
@@ -1881,13 +1916,23 @@ function deferActionPort<T>(create: () => T): () => T {
           }
         },
       });
-      let written = await attemptWrite(acquired);
-      if (acquired && !writeAttempted && !written.ok) {
+      let written: Awaited<ReturnType<typeof attemptWrite>>;
+      try {
+        written = await attemptWrite(acquired);
+        if (acquired && !writeAttempted && !written.ok) written = await attemptWrite(null);
+      } catch (error) {
+        if (settlement || !accountContext || request.v !== 2
+          || !(error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed')) throw error;
+        // The incumbent write may be the first to observe external vault replacement.
+        // Settle the already executed claim through its CAS, without replaying the Action.
+        settlement = await captureApprovalSettlementAccount(accountContext, request, basis, 'after_scope_refusal');
+        if (!settlement) throw error;
         written = await attemptWrite(null);
       }
       if (written.ok) {
         approvalCoordinator.notifyApprovalUpdated({ artifactId, request });
         // Background Home readers observe consent through the existing feed.
+        const artifactAccount = settlement ?? accountContext;
         if (artifactAccount) publishHomeAccountChange(artifactAccount.serverId, [artifactId], { changeKinds: ['artifact'] });
       }
       return written;
@@ -1895,7 +1940,7 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   const readUsageActions = deferActionPort(() => accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
     ...(opts?.reviewUsageRecapPreview ? { reviewRecapPreview: opts.reviewUsageRecapPreview } : {}),
-    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}),
+    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead, queryPresentation: opts.usageQueryRead } : {}),
     ...(opts?.usageExportDocument ? { receiveExportDocument: opts.usageExportDocument } : {}) } : undefined);
   const readPublicProfileActions = deferActionPort<ActionExecutorDeps['publicProfileActions']>(() => {
     const home = readRawHomeDomainAction();
@@ -1991,7 +2036,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const readProfileAction = deferActionPort(() => accountContext
     ? createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }) : undefined);
   const readRegistryAction = deferActionPort(() => accountContext && promptLibraryStore?.organization
-    ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) : undefined);
+    ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization, opts?.debounceRegistryQuery) : undefined);
   const readPersonalSavedSecretAction = deferActionPort(() => {
     const home = readRawHomeDomainAction();
     return accountContext && home ? createUiPersonalSavedSecretActionExecute(accountContext, home,
@@ -2105,14 +2150,24 @@ function deferActionPort<T>(create: () => T): () => T {
           accountContext.assertCurrent();
           const disclosures = [];
           for (const machineId of new Set(machineIds)) {
-            const access = await machineAccessAction({ actionId: 'machines.access.grants.list',
-              input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context, ...(context.signal ? { signal: context.signal } : {}) });
+            const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
+              machineId, publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+                input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context,
+                ...(context.signal ? { signal: context.signal } : {}) }) });
             accountContext.assertCurrent();
-            const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId, access });
+            if (disposition.kind === 'refused') {
+              if (actionId !== 'workflow.run.start' && 'accessRefusal' in disposition
+                && disposition.accessRefusal?.code === 'access_denied') {
+                const refusal = disposition.accessRefusal;
+                return normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false,
+                  errorCode: refusal.code, error: refusal.code, effectAttempted: false }), undefined, true, actionId);
+              }
+              return projectRequesterSessionSpawnRefusal(disposition);
+            }
             // The class the person reviews is the one their confirmation carries to the Home.
             if (disposition.kind === 'requester') {
               requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
-                machine: { access: null, accessClass: disposition.accessClass?.effective } });
+                machine: { access: disposition.machineAccess, accessClass: disposition.machineAccess.effectiveAccessClass } });
               disclosures.push({ ...disposition.disclosure,
                 ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
             }
@@ -2125,9 +2180,9 @@ function deferActionPort<T>(create: () => T): () => T {
           }).description).join('\n\n');
           return { ...defaultPreview, requesterCredentialDisclosure: disclosure, requesterDisclosureSummary,
             summary: [defaultPreview.summary, requesterDisclosureSummary].join('\n\n') };
-        } catch (error) { return normalizeWorkflowActionThrownError(error, undefined, true); }
+        } catch (error) { return parseActionExecuteFailure(error) ?? normalizeWorkflowActionThrownError(error, undefined, true); }
       }
-      const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
+      const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
       if (!parsed.success || !parsed.data.executionTarget || !parsed.data.agentTarget
         || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
       const machineId = parsed.data.executionTarget.machineId;
@@ -2135,7 +2190,9 @@ function deferActionPort<T>(create: () => T): () => T {
       const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId,
         publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
           input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) }) });
+      if (disposition.kind === 'refused' && 'failure' in disposition) return disposition.failure;
       accountContext.assertCurrent();
+      if (disposition.kind === 'refused') return projectRequesterSessionSpawnRefusal(disposition);
       if (disposition.kind !== 'requester') return defaultPreview;
       const [{ AGENT_IDS }, { projectSessionCredentialSignInPurposes },
         { projectConnectedServiceRegistryEntries }, { resolveQualifiedConnectedServiceRegistryDisplayName },
@@ -2198,7 +2255,7 @@ function deferActionPort<T>(create: () => T): () => T {
         bindings: parsed.data.connectedServices, resolveServiceTitle, suppressedServiceIds,
         formatNativeTitle: service => t('machineRequester.nativeSignInPurpose', { service }) }));
       return { ...defaultPreview, requesterCredentialDisclosure: disposition.disclosure,
-        summary: [t('machineRequester.fullSignIn', { machine: machineId }),
+        summary: [t(disposition.disclosure.fullSignIn ? 'machineRequester.fullSignIn' : 'machineRequester.scopedSignIn', { machine: machineId }),
           t('machineRequester.osVisibility', { owner: disposition.disclosure.custodian.displayName
             || disposition.disclosure.custodian.accountId, machine: machineId }),
           ...(signInPurposes.length ? [t('machineRequester.signInPurposes', { purposes: [...new Set(signInPurposes)].join(', ') })] : []),
@@ -2303,9 +2360,25 @@ function deferActionPort<T>(create: () => T): () => T {
         // The Account socket authenticates a present user; autonomous callers
         // retain the Session host's authenticated provenance path.
         if (args.context.authority !== 'present_user') return { ok: false, errorCode: 'role_rpc_origin_unavailable', error: 'role_rpc_origin_unavailable' };
-        const result = await actionSessionRpc<unknown, typeof input>({
+        const invoke = () => actionSessionRpc<unknown, typeof input>({
           serverId: accountContext.serverId, sessionId: input.sessionId, method: args.actionId,
           payload: input, signal: args.context.signal,
+        });
+        const result = await invoke().catch(async (error: unknown) => {
+          const code = readRpcFailureCode(error);
+          if (code !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && code !== 'target_unavailable') throw error;
+          // The live Session serves these edits. One that stopped to free memory wakes for them, as a message does.
+          const stopped = await readAccountSessionControlTarget(accountContext, input.sessionId, args.context.signal).catch(() => null);
+          const target = stopped?.target;
+          if (!target || stopped.session.active !== false) throw error;
+          const { session } = stopped;
+          // A person's Stop holds: only they continue it.
+          if (isSessionHeldByPersonStop(session)) return { ok: false as const, errorCode: 'held_by_person', error: 'held_by_person' };
+          const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
+            signal: args.context.signal, context: args.context, waitForReady: true });
+          if (!resumed) throw error;
+          if (resumed.type === 'error') return { ok: false as const, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage };
+          return invoke();
         });
         accountContext.assertCurrent();
         if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
@@ -2438,7 +2511,9 @@ function deferActionPort<T>(create: () => T): () => T {
     clipboardWrite: async ({ signal, ...content }) => {
       throwIfAborted(signal);
       accountContext?.assertCurrent();
-      const copied = await setClipboardStringSafe(content);
+      const copied = opts?.writeReservedClipboardText && content.html === undefined
+        ? await opts.writeReservedClipboardText(content.text)
+        : await setClipboardStringSafe(content);
       throwIfAborted(signal);
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
@@ -2590,13 +2665,16 @@ function deferActionPort<T>(create: () => T): () => T {
         setClientEncryptionRequirement(accountContext, enabled) } : {}),
       writeAccountSettings: async (delta, actionRequestId) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
+        await sync.sendWaitingAccountSettings(accountContext.accountLifetime.scope);
         await accountContext.mutateRawSettings((raw) => ({ ...raw, ...delta }), { actionRequestId });
       },
       mutateAccountSettings: async (mutate, options) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
+        await sync.sendWaitingAccountSettings(accountContext.accountLifetime.scope);
         return await accountContext.mutateRawSettings(mutate, options);
       },
       ...(accountContext ? { readAccountSettingsSnapshot: accountContext.readRawSettingsSnapshot,
+        applyOwnAccountSetting: change => sync.applyOwnAccountSetting(accountContext.accountLifetime.scope, change),
         accountScope: accountContext.accountLifetime.scope } : {}),
       readLocalSettings: () => storage.getState().localSettings,
       writeLocalSettings: (delta) => {
@@ -2686,7 +2764,9 @@ function deferActionPort<T>(create: () => T): () => T {
     get mcpServerAction() { return readMcpServerAction(); },
     get providerActionExecute() { return readProviderAction(); },
     get remoteHostActionExecute() { return readRemoteHostAction(); },
-    ...(accountContext ? { artifactAccessAction: createArtifactAccessActionsV1({
+    ...(accountContext ? {
+      sharedArtifactFolderAction: createUiSharedArtifactFolderAction(accountContext, opts?.sharedFolderKeyPreparation),
+      artifactAccessAction: createArtifactAccessActionsV1({
       read: (artifactId, options) => accountContext.readArtifactPublicLinkResource(artifactId, options?.signal),
       transport: accountContext.artifactAccessGrants,
       prepareSharing: (resource, signal) => prepareWidgetAreaSharingV1(accountContext, resource, signal),
@@ -2836,6 +2916,10 @@ function deferActionPort<T>(create: () => T): () => T {
       homeHubArtifacts: createHomeHubArtifactPortV1(accountContext.homeHubArtifactTransport, {
       accountId: accountContext.accountId,
       shouldContinue: accountContext.accountLifetime.isCurrent,
+      readDefaultUsageBasis: async () => {
+        const { readConfirmedUsagePlanCount } = await import('@/sync/api/account/usageQueryInvalidation');
+        return projectHomeHubDefaultUsageBasisV1(readConfirmedUsagePlanCount(accountContext));
+      },
       readWidgets: async (signal, layout) => {
         accountContext.assertCurrent();
         const { readWidgetActionCandidatesV1, canReadActiveWidgetCatalogV1 } = await import('./widgetCatalogActionDeps');
@@ -2938,6 +3022,29 @@ function deferActionPort<T>(create: () => T): () => T {
         const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
         return isSessionModeActionAvailable(session);
       },
+    readCrewRecipientChoices: accountContext ? async (crewId, context) => {
+      assertExpectedActionAccount(accountContext, context);
+      accountContext.assertCurrent();
+      const { crewRecipientChoicesV1 } = readAccountSettingsSnapshot();
+      return readCrewRecipientChoicesForIdV1(crewRecipientChoicesV1, crewId);
+    } : undefined,
+    readPersonSessionCrewStart: accountContext ? async (sessionId, context) => {
+      assertExpectedActionAccount(accountContext, context);
+      const opened = await readAccountSessionControlTarget(accountContext, sessionId, context.signal).catch(error => {
+        if (!(error instanceof SessionSnapshotReadError)) throw error;
+        if (error.httpStatus === 403 || error.httpStatus === 404) return undefined;
+        return { ok: false as const, errorCode: error.errorCode, error: error.errorCode, effectAttempted: false };
+      });
+      if (!opened || 'ok' in opened) return opened;
+      const { session, target } = opened;
+      if (!isSessionAccessOwner(session.access, session.accessLevel)) return undefined;
+      const roles = readSessionRolesV1(readSessionOwnerMetadataView(session));
+      if (!roles?.crew) return undefined;
+      const agentTarget = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })) ?? undefined;
+      return { roles, parent: { agentTarget, ...(target ? {
+        executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
+      } : {}) } };
+    } : undefined,
     readApprovalProfile: accountContext ? (id, context) => readBoundApprovalProfile(accountContext, id, context.signal) : undefined,
     readActionApprovalProfileId: async context => {
       const caller = context.actionCaller;
@@ -3124,7 +3231,8 @@ function deferActionPort<T>(create: () => T): () => T {
           && context.authority !== 'present_user' && executeOrdinaryChildAction) {
         const parent = opts.admittedClientActionParent;
         context = { ...context, executeOrdinaryChildAction: (actionId, input, operation) => {
-          if (!isMountedTeamCredentialUsageChildActionV1(request.actionId, actionId)) {
+          if (!isMountedTeamCredentialUsageChildActionV1(request.actionId, actionId)
+              && !isPinnedCurrentUiContributedChildActionV1(request.actionId, actionId, request.context.sideChatUiRouteV1)) {
             return executeOrdinaryChildAction(actionId, input, operation);
           }
           // The answering App can send operands back only to the same Home and
@@ -3134,7 +3242,9 @@ function deferActionPort<T>(create: () => T): () => T {
             return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
           }
           return executeAdmittedClientActionChildAtMachine({ parent, serverId, accountId: runtimeAccountId,
-            sessionId: actionCaller.sessionId, actionId, input, signal: operation.signal });
+            sessionId: actionCaller.sessionId, actionId, input, signal: operation.signal,
+            ...(operation.externalActionTarget?.kind === 'machine' ? { targetMachineId: operation.externalActionTarget.machineId } : {}),
+          });
         } };
       }
       return opts?.uiCurrentContextAction
@@ -3220,6 +3330,11 @@ function deferActionPort<T>(create: () => T): () => T {
       input,
       { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) },
     ),
+    accountApiTokenApprovalProfileAction: async ({ input, kind, signal }) => {
+      if (!accountContext) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const { executeUiApiTokenApprovalProfileAction } = await import('@/sync/engine/settings/approvalProfileConnections');
+      return executeUiApiTokenApprovalProfileAction(accountContext, input, kind, signal);
+    },
     accountApiTokensUpdateAction: async ({ input, signal, context }) => {
       const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
       const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value: input, context,
@@ -3228,34 +3343,40 @@ function deferActionPort<T>(create: () => T): () => T {
         ? { ...prepared.body, deployment: { ...prepared.body.deployment, serverId: accountContext.serverIdentityId } } : prepared.body;
       return await updateCurrentAccountApiToken(body, { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) });
     },
-    ...(accountContext ? {
+    ...(accountContext && readCertificateIdentity ? {
+      accountIdentityConnectAction: args => readCertificateIdentity().execute(args),
       accountSecurityGetAction: async ({ signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => fetchAccountSecurity(accountContext.request, signal));
+        const result = await settleTypedAppFailure(() => fetchAccountSecurity(accountContext.request, signal));
         accountContext.assertCurrent();
         return result;
       },
+      accountPasswordRequestAction: async ({ input, signal }) => {
+        const { presentAccountPasswordApproval } = await import('@/components/settings/account/presentAccountPasswordApproval');
+        accountContext.assertCurrent();
+        return await presentAccountPasswordApproval(input.operation, accountContext.accountLifetime.scope, signal);
+      },
       accountPasswordEnrollAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => enrollAccountPassword(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => enrollAccountPassword(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.password.enroll').sideEffectClass);
         return result;
       },
       accountPasswordChangeAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => submitAccountPasswordChange(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => submitAccountPasswordChange(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.password.change').sideEffectClass);
         return result;
       },
       accountPasswordRemoveAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => submitAccountPasswordRemove(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => submitAccountPasswordRemove(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.password.remove').sideEffectClass);
         return result;
       },
       accountEmailChangeRequestAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => requestAccountSignInEmailChange(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => requestAccountSignInEmailChange(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.email.change.request').sideEffectClass);
         return result;
       },
@@ -3299,9 +3420,11 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
       throwIfAborted(signal);
       const scope = createSessionOrganizationMutationScopeForAccount(accountContext);
-      if ('sessionId' in input) await writeSessionOrganizationAppearance({ scope, sessionId: input.sessionId, color: input.color });
-      else await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: input.workspaceKey, patch: { color: input.color } });
-      return { status: 'applied' as const };
+      return await settleTypedAppFailure(async () => {
+        if ('sessionId' in input) await writeSessionOrganizationAppearance({ scope, sessionId: input.sessionId, color: input.color });
+        else await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: input.workspaceKey, patch: { color: input.color } });
+        return { status: 'applied' as const };
+      });
     },
     sessionOrganizationPinSet: async ({ sessionIds, request, serverId, signal }) => {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
@@ -3309,18 +3432,11 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       }
       throwIfAborted(signal);
-      try {
-        return await writeSessionOrganizationPins({
-          scope: createSessionOrganizationMutationScopeForAccount(accountContext),
-          sessionIds,
-          ...request,
-        });
-      } catch (error) {
-        if (error instanceof HappyError && error.code === 'session_not_bot') {
-          return { ok: false, errorCode: error.code, error: error.message };
-        }
-        throw error;
-      }
+      return await settleTypedAppFailure(() => writeSessionOrganizationPins({
+        scope: createSessionOrganizationMutationScopeForAccount(accountContext),
+        sessionIds,
+        ...request,
+      }));
     },
     composerIngress: executeComposerIngressAction,
     sessionInputHandoffCompose: composeSessionInputHandoff,
@@ -3459,6 +3575,17 @@ function deferActionPort<T>(create: () => T): () => T {
         if (admittedTarget && (machineTarget?.machineId !== admittedTarget.machineId
           || admittedTarget.serverId && !areServerProfileIdentifiersEquivalent(admittedTarget.serverId, accountContext.serverId))) {
           return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
+        }
+        if (session.runtimePlacement?.kind === 'home') {
+          if (resumeRequest || approvedNewDirectoryCreation) {
+            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
+          }
+          const input = { sessionId, intent: 'resume' };
+          const execution = await executeAccountHomeCloudAction({
+            account: accountContext, actionId: SESSION_OPEN_ACTION_ID_V1, input,
+            sessionEncryptionMode: session.encryptionMode, requestId: actionRequestId ?? randomUUID(), context, signal,
+          });
+          return execution.ok ? execution.result : execution;
         }
         if (session.archivedAt != null) {
           const restored = await sessionUnarchiveWithServerScope(sessionId, {
@@ -3602,7 +3729,7 @@ function deferActionPort<T>(create: () => T): () => T {
       try {
         const result = await withAccountLifetime(signal, signal => sessionStopWithServerScope(sessionId, { serverId, stopIntent, signal, actionContext: context,
           ...(accountContext ? { scope: accountContext.accountLifetime.scope,
-            isCurrent: accountContext.accountLifetime.isCurrent } : {}) }));
+            isCurrent: accountContext.accountLifetime.isCurrent, account: accountContext } : {}) }));
         if (!result.success && operation) finishOwnedSessionArchive(operation);
         if (result.holdRecorded === false && result.holdFailure) {
           if (result.ok === false) {
@@ -4037,9 +4164,9 @@ function deferActionPort<T>(create: () => T): () => T {
       createLoader: context => createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context),
       readSettings: async () => readAccountSettingsSnapshot(),
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
+      readDefaultSubagentsCrewId: () => readAccountSettingsSnapshot().defaultSubagentsCrewId,
       resolveDefaultAgentTarget: async executionTarget => {
-        const inventory = await deps.agentsBackendsList!(executionTarget ? { machineId: executionTarget.machineId } : {});
-        const selected = inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
+        const selected = await resolveDefaultSessionAgentTarget(executionTarget?.machineId);
         if (!selected) throw createActionExecuteFailureError({ ok: false,
           errorCode: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, error: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE,
           details: { reason: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, recoveryAction: 'open_settings' }, effectAttempted: false });
@@ -4058,6 +4185,10 @@ function deferActionPort<T>(create: () => T): () => T {
         if (bound.kind === 'refused') throw createActionExecuteFailureError({ ok: false, errorCode: bound.code, error: bound.code, effectAttempted: false });
         return { input: bound.input, ...(bound.controllerAccess ? { controllerAccess: bound.controllerAccess } : {}) };
       },
+      readSetupConnectedServiceFacts: async (choices, target, executionTarget, context, overrides) => {
+        const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
+        return readSessionStartConnectedServiceFactsInContext(accountContext, choices, target, executionTarget, context, overrides);
+      },
       resolveConnectedServices: async (intent, target, executionTarget, context) => {
         if (intent.kind === 'default') return undefined;
         const args = { agentId: resolveBundledAgentIdFromContributionIdentity(target.identity) ?? undefined,
@@ -4070,6 +4201,10 @@ function deferActionPort<T>(create: () => T): () => T {
       },
     }) } : {}),
     sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(accountContext ?? null),
+    ...(accountContext ? { sessionSpawnNewHome: (input, context) => executeAccountHomeCloudAction({
+      account: accountContext, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input, requestId: context.actionRequestId ?? randomUUID(),
+      context, signal: context.signal,
+    }) } : {}),
     sessionSpawnNew: async (args, continuation) => {
       const {
         context,
@@ -4097,10 +4232,19 @@ function deferActionPort<T>(create: () => T): () => T {
 
     get presentUserActionConfirmation() { return readConfirmationPresenter(); },
 
-    admitOpenApprovalDecision: ({ request }) => {
+    admitOpenApprovalDecision: ({ artifactId, request }) => {
       if (!accountContext) return null;
+      // This App holds the original waiter: the decision resolves it here, whichever Machine the Ask names.
+      if (holdsLiveApprovalWaiter(artifactId)) return { kind: 'local' };
       const executor = resolveApprovalExecutor(request);
       if (executor.kind === 'app') return { kind: 'local' };
+      // An unsigned blocking Ask that names no Machine is finished only by the window that waits on it (a signed one
+      // is held by its daemon; a live terminal has its own route). Another window refuses before it records
+      // consent, so the Ask stays open there.
+      if (executor.kind === 'live_invocation' && !executor.daemonMachineId && request.approval?.flow === 'blocking'
+        && !request.executionOriginV1.externalActionExecutionAuthorization && readLiveCliApprovalOriginScope(request) === null) {
+        return { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
+      }
       // Leave the Ask open when the exact daemon needs an Account credential.
       if (accountContext.credentialAuthorityKind !== 'account' && executor.kind === 'daemon'
         && !(request.actionId === 'plugins.install' && readPluginInstallApprovalPendingReview(request.preview))) {
@@ -4114,8 +4258,9 @@ function deferActionPort<T>(create: () => T): () => T {
       const machineId = resolveApprovalResultPublicationMachineIdV1(origin);
       if (!machineId || !accountContext || accountContext.credentialAuthorityKind !== 'account'
         || context.externalActionCredential || context.rpcSessionAuthorization) return null;
-      // Signed app proposals deliver through the Session input owner directly.
-      if (origin.externalActionExecutionAuthorization && resolveApprovalExecutor(request).kind === 'app') return null;
+      // Only finished requests arrive here, with their inputs already cleared. A signed one has no daemon
+      // carrier for its answer, so the Session input owner delivers it.
+      if (origin.externalActionExecutionAuthorization) return null;
       return withAccountLifetime(context.signal, signal => replayApprovedApprovalRequestAtExactDaemon({
         artifactId,
         executionTarget: { serverId: accountContext.serverId, accountId: accountContext.accountId, machineId },
@@ -4158,13 +4303,14 @@ function deferActionPort<T>(create: () => T): () => T {
       if (request.v !== 2) return null;
       const executor = resolveApprovalExecutor(request);
       const decidingOpenRequest = decision === 'approve' && request.status === 'open';
-      if (decidingOpenRequest && executor.kind !== 'daemon') return null;
+      if (decidingOpenRequest && executor.kind !== 'daemon'
+        && !(executor.kind === 'live_invocation' && request.approval?.flow === 'blocking')) return null;
       if (executor.kind === 'unavailable') {
         return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
       }
       if (executor.kind === 'live_invocation') {
         if (decision === 'reject' || decision === 'cancel') return null;
-        if (approvalCoordinator.getLiveWaiterCount(artifactId) > 0
+        if (holdsLiveApprovalWaiter(artifactId)
           && accountContext && (context.surface === 'ui' || context.surface === 'voice') && context.authority === 'present_user'
           && !context.externalActionCredential && !context.externalActionExecutionAuthorization
           && !context.rpcSessionAuthorization && (!context.actionCaller || context.actionCaller.kind === 'host')) return null;
@@ -4217,13 +4363,16 @@ function deferActionPort<T>(create: () => T): () => T {
         if (!requestId || (context.surface !== 'ui' && context.surface !== 'voice') || context.authority !== 'present_user') {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
+        const decideInput = { artifactId, decision: decision ?? 'approve',
+          serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId,
+          ...(triggerConsent ? { triggerConsent } : {}),
+          ...(narrowedInput === undefined ? {} : { narrowedInput }) };
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
           actionId: 'approval.request.decide', requestId, machineId,
           onTransportIssued: () => onReplayDispatched?.(),
-          input: { artifactId, decision: decision ?? 'approve',
-            serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId,
-            ...(triggerConsent ? { triggerConsent } : {}),
-            ...(narrowedInput === undefined ? {} : { narrowedInput }) },
+          input: decideInput,
+          // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
+          foreignCustodyInput: carriedAskForeignCustodyInput(accountContext, artifactId, decideInput),
           ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
         if (execution) return execution;
@@ -4280,8 +4429,12 @@ function deferActionPort<T>(create: () => T): () => T {
       if (accountContext && args.serverId !== undefined && args.serverId !== accountContext.serverId) {
         return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
       }
-      const rows = await createUiProjectAccountRowsClient(accountContext).read(context?.signal);
-      return listProjectsForActions(args, rows);
+      const projectRows = createUiProjectAccountRowsClient(accountContext);
+      const [rows, keywordLists] = await Promise.all([
+        projectRows.read(context?.signal),
+        args.includeKeywordListIds ? projectRows.readKeywordLists(context?.signal) : undefined,
+      ]);
+      return listProjectsForActions(args, rows, keywordLists);
     },
     projectsPagesList: createUiProjectPagesList(accountContext),
     projectWorkspaceRefs: async (args, context) => {
@@ -4381,7 +4534,9 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     ...(accountContext ? createProjectSourceActionDeps(accountContext, {
       listedRequirements: opts?.listedProjectSourceRequirements,
-      prepareDeploymentRecipients: (input, context) => readProjectSourceRecipients()?.(input, context) ?? Promise.resolve(),
+      prepareDeploymentRecipients: (input, context) => readProjectSourceRecipients()?.prepareDeploymentRecipients(input, context) ?? Promise.resolve(),
+      prepareTelemetryCollectorGrant: (input, context) =>
+        readProjectSourceRecipients()?.prepareTelemetryCollectorGrant(input, context) ?? Promise.resolve(undefined),
     }) : {}),
     ...(accountContext && homeDomainAction
       ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),
@@ -4451,6 +4606,7 @@ function deferActionPort<T>(create: () => T): () => T {
     } } satisfies Pick<ActionExecutorDeps, 'machineActivityList'> : {}),
     ...createMachineConnectionActionDeps({ ...(accountContext ? { account: accountContext } : {}), runner: opts?.homeRuntimeRunner,
       homePairingDelivery: opts?.homePairingDelivery, homeAddressDelivery: opts?.homeAddressDelivery,
+      homeCertificateDelivery: opts?.homeCertificateDelivery,
       personalHomeSshDraftSecrets: opts?.personalHomeSshDraftSecrets, afterClientActionResponse: opts?.afterClientActionResponse }),
     serversList: async ({ limit }) => await listServersForVoiceTool({ limit }),
     readAccountAcpCatalog,
@@ -4477,7 +4633,9 @@ function deferActionPort<T>(create: () => T): () => T {
             ?? (await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)).target?.machineId;
         } catch (error) {
           if (error instanceof SessionSnapshotReadError) {
-            return { ok: false, errorCode: error.errorCode, errorMessage: error.errorCode };
+            // A Session the Home does not know, or this Account cannot open, is one typed cause for the person.
+            const errorCode = error.errorCode === 'not_found' || error.errorCode === 'forbidden' ? 'session_not_found' : error.errorCode;
+            return { ok: false, errorCode, errorMessage: errorCode };
           }
           throw error;
         }
@@ -4573,13 +4731,17 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     get homeRuntimeActionExecute() { return readHomeRuntimeActionExecute(); },
     ...(accountContext ? { readAccountErasureReview: createUiAccountErasureReviewReader(accountContext), accountLifecycleAction: (args: Parameters<NonNullable<ActionExecutorDeps['accountLifecycleAction']>>[0]) =>
-      settleAccountSecurityAction(() => createUiAccountLifecycleAction(accountContext, async path => {
+      settleTypedAppFailure(() => createUiAccountLifecycleAction(accountContext, async path => {
         if (opts?.openRoute) await opts.openRoute(path);
         else {
-          const [{ router }, { openWorkspaceHrefOrElse }] = await Promise.all([
+          // Account departure replaces the app root before Auth removes credentials. In a browser the workspace owns
+          // the address and would undo Expo's own move. A phone's Home sits outside its workspace tabs.
+          const [{ router }, { captureMountedWorkspaceAction }] = await Promise.all([
             import('expo-router'), import('@/components/appShell/workspace/workspaceActionRuntime'),
           ]);
-          await openWorkspaceHrefOrElse(path, () => router.replace(path as never));
+          const opened = await captureMountedWorkspaceAction()?.({ actionId: 'workspace.tabs.open', input: { href: path } });
+          if (!opened || (!opened.ok && opened.errorCode === 'workspace_destination_unavailable')) router.replace(path as never);
+          else if (!opened.ok) throw new Error(opened.errorCode);
         }
       })(args)) } : {}),
     ...(opts?.workspaceSyncConflictResolve ? { workspaceSyncConflictResolve: opts.workspaceSyncConflictResolve } : {}),
@@ -4714,16 +4876,7 @@ function deferActionPort<T>(create: () => T): () => T {
         : await executePluginWebhookAction(publicEndpointActionId, input);
     },
     formatAgentReadinessDescription: formatMachineAgentExecutionState,
-    agentsBackendsList: async (args) => {
-      const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args as AgentsBackendsListArgs;
-      if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
-      const preferences = settingsParse(await accountContext.readRawSettings());
-      const { catalog } = await readAcpCatalogInContext(accountContext);
-      accountContext.assertCurrent();
-      return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey, serverId: accountContext.serverId,
-        accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
-        backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
-    },
+    agentsBackendsList: readAgentCatalogInventory,
     sessionWorkspaceReturn: async ({ actionId, input, context }) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
       return await createUiAccountAction({ account: accountContext })({ actionId, input,
@@ -4812,8 +4965,7 @@ function deferActionPort<T>(create: () => T): () => T {
         .filter(({ agentId, definitionId }) => (!args.agentId
           || buildMachineAgentInventoryKey({ agentId: args.agentId, definitionId }) === buildMachineAgentInventoryKey({ agentId, definitionId }))
           && (!args.definitionId || args.definitionId === definitionId));
-      const inventory = { definitions, ...('definitionCatalog' in catalog && catalog.definitionCatalog
-        ? { definitionCatalog: catalog.definitionCatalog } : {}) };
+      const inventory = { ...catalog, definitions };
       if (agents.length === 0) return { items: [], ...('definitionCatalog' in inventory
         ? { definitionCatalog: inventory.definitionCatalog } : {}) };
       try {
@@ -4841,26 +4993,28 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId: request.agentId,
-        lifetime: accountContext.accountLifetime, launchId: request.launchId, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
+        definitionId: request.definitionId, lifetime: accountContext.accountLifetime, launchId: request.launchId, signal,
+        ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
     },
-    machineAgentSignInStatus: async ({ machineId, serverId, signal, agentId }) => {
-      if (!accountContext) return await checkAgentSignInRpc({ machineId, serverId, signal }, agentId);
+    machineAgentSignInStatus: async ({ machineId, serverId, signal, agentId, definitionId }) => {
+      if (!accountContext) return await checkAgentSignInRpc({ machineId, serverId, signal }, agentId, definitionId);
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, signal }, 'status');
+        definitionId, lifetime: accountContext.accountLifetime, signal }, 'status');
     },
-    machineAgentSignInCancel: async ({ machineId, signal, agentId, terminalId }) => {
+    machineAgentSignInCancel: async ({ machineId, signal, agentId, definitionId, terminalId }) => {
       if (!accountContext) return { ok: false, errorCode: 'sign_in_unavailable', error: 'An exact Home Account is required.' };
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, signal }, 'cancel', terminalId);
+        definitionId, lifetime: accountContext.accountLifetime, signal }, 'cancel', terminalId);
     },
-    machineAgentSignInRestart: async ({ machineId, signal, agentId, terminalId, launchId }, context) => {
+    machineAgentSignInRestart: async ({ machineId, signal, agentId, definitionId, terminalId, launchId }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'sign_in_unavailable', error: 'An exact Home Account is required.' };
       const { reviewNativeSignInLaunch } = context;
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, launchId, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
+        definitionId, lifetime: accountContext.accountLifetime, launchId, signal,
+        ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
     },
     machineAgentInstallStart: async ({ machineId, signal, context, ...request }) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
@@ -5008,14 +5162,9 @@ function deferActionPort<T>(create: () => T): () => T {
     },
 
     sessionAttentionSet: async ({ sessionIds, request, serverId }) => {
-      try {
-        return accountContext
-          ? await setSessionAttentionStandings({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionIds, ...request })
-          : await executeSessionAttentionSetAction({ sessionIds, request, serverId: serverId ?? null });
-      } catch (error) {
-        if (error instanceof HappyError && error.code) return { ok: false, errorCode: error.code, error: error.message };
-        throw error;
-      }
+      return await settleTypedAppFailure(async () => accountContext
+        ? await setSessionAttentionStandings({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionIds, ...request })
+        : await executeSessionAttentionSetAction({ sessionIds, request, serverId: serverId ?? null }));
     },
 
     sessionApprovalReviewerSet: async ({ sessionId, enabled, serverId }) => {
@@ -5214,6 +5363,7 @@ function deferActionPort<T>(create: () => T): () => T {
     get sessionCapabilities() { return readSessionCapabilities().sessionCapabilities; },
     get sessionCapabilitiesGet() { return readSessionCapabilities().sessionCapabilitiesGet; },
     get spawnCapabilitiesPreview() { return readSessionCapabilities().spawnCapabilitiesPreview; },
+    get readPortableSpawnCapabilities() { return readSessionCapabilities().readPortableSpawnCapabilities; },
     sessionConnectedServicesAuthSet: setSessionConnectedServiceAuthBinding,
     sessionConnectedServicesAuthOptions: readSessionConnectedServiceAuthOptions,
     sessionModelUnarm: async ({ sessionId, serverId, context }) => {
@@ -5877,11 +6027,11 @@ function deferActionPort<T>(create: () => T): () => T {
       },
     }) : undefined,
 
-    approvalsCreate: async ({ request }) => {
+    approvalsCreate: async ({ request, prepareNewRequest }) => {
       const scope = accountContext?.accountLifetime.scope ?? getActiveServerAccountScope();
       if (!scope) throw new Error('approval_origin_unavailable');
       const context = accountContext ?? await captureLazyActionAccountContext(scope.serverId);
-      const created = await createApprovalArtifact({ request, accountId: scope.accountId,
+      const created = await createApprovalArtifact({ request, accountId: scope.accountId, prepareNewRequest,
         read: artifactId => context.readArtifact(artifactId, { fresh: true, ownerOnly: true }),
         create: async (artifactId, header, body, idScope) => (await context.createArtifactDocument({ artifactId, header, body, idScope })).artifact,
       });
@@ -5895,7 +6045,7 @@ function deferActionPort<T>(create: () => T): () => T {
 
     targetActionApprovalReplay: createUiTargetActionApprovalReplay({
       account: accountContext ?? null,
-      hasLocalInvocation: artifactId => approvalCoordinator.getLiveWaiterCount(artifactId) > 0,
+      hasLocalInvocation: holdsLiveApprovalWaiter,
       read: async (artifactId, initialRead) => {
         const parsed = TargetActionApprovalRequestV1Schema.safeParse(initialRead
           ? initialRead.request : await deps.approvalsGet?.({ artifactId, serverId: null }));
@@ -6108,7 +6258,8 @@ function deferActionPort<T>(create: () => T): () => T {
   // app client's entrypoint, so an unattributed caller is a `ui` caller — a `voice` or `plugin`
   // caller stamps its own surface and still wins. Without this the surface reaches the catalog
   // gate nullish, which now fails closed (INV-1 / DEC-2).
-  const resolveContext = (context: Parameters<typeof executor.execute>[2], input: unknown, actionId?: ActionId): ActionExecutorContext => {
+  const resolveContext = (context: Parameters<typeof executor.execute>[2], input: unknown,
+    actionId?: ActionId): ActionExecutorContext & AdmittedAccountActionRequester => {
     const voiceInvocation = opts?.admittedVoiceBinding?.readInvocation?.();
     const surface = opts?.admittedVoiceBinding?.readInvocation ? voiceInvocation?.surface ?? 'voice' : context?.surface ?? 'ui';
     const installedAuth = getCurrentAuth();
@@ -6145,17 +6296,25 @@ function deferActionPort<T>(create: () => T): () => T {
     // execute/prepare reaches the strict approval-origin owner.
     const creationKey = typeof input === 'object' && input !== null && 'creationKey' in input
       && typeof input.creationKey === 'string' ? input.creationKey.trim() : undefined;
-    return {
+    const resolved: UiActionExecutorContext & AdmittedAccountActionRequester = {
       ...(context ?? {}),
       actionsSettings: resolveActionsSettingsV1FromState({ settings }),
       surface,
       authority,
       ...(actionCaller ? { actionCaller } : {}),
-      ...(captured ? { managedMachineCreationEnabled: captured.settings.managedMachineCreationEnabled } : {}),
+      ...(captured ? {
+        managedMachineCreationEnabled: captured.settings.managedMachineCreationEnabled,
+        paidAutomaticWorkV1: captured.settings.paidAutomaticWorkV1,
+      } : {}),
       ...((surface === 'ui' || surface === 'voice' || surface === 'plugin' || surface === 'agent') && (credential === 'account' || credential === 'terminal')
         ? { actionRequestId: context?.actionRequestId ?? (creationKey || randomUUID()) }
         : {}),
     };
+    if (accountContext && !resolved[admittedAccountActionRequester] && !resolved.approvedActionReplay
+      && !resolved.actionRequestAttributionV1 && isPresentUserHostInvocation(resolved)) {
+      return { ...resolved, [admittedAccountActionRequester]: accountContext.accountLifetime.scope };
+    }
+    return resolved;
   };
 
   // A confirmed re-execution after a receiving executor's refusal re-sends the same exact input, bound (at each
@@ -6169,8 +6328,21 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     return { ...context, actionRequestId };
   };
+  /** The daemon holds a prepared plugin change until its review is answered; a "no" answers it too. */
+  const declinePluginInstallReview = async (input: unknown, context: ActionExecutorContext, preview: unknown): Promise<void> => {
+    const pendingChangeId = readPluginInstallApprovalPendingReview(preview)?.pendingChangeId;
+    if (!pendingChangeId) return;
+    const machineId = readRecord(input).machineId;
+    try {
+      // The person's answer outlives the surface that asked, so it does not travel on that surface's signal.
+      await executeMachineAction('plugins.change.decline', { pendingChangeId, ...(typeof machineId === 'string' ? { machineId } : {}) },
+        { ...context, signal: undefined, actionRequestId: randomUUID() });
+    } catch {
+      // The canceled result stands. A change still held reports itself as busy on the next request.
+    }
+  };
   const executeMachineAction = async (actionId: ActionId, input: unknown,
-    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false) => {
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false): Promise<ActionExecuteResult> => {
     // Direct Machine ingress shares the canonical Home normalization used by the core executor,
     // before input-bound consent and the signed receiving request are created.
     if (isDeploymentActionIdV1(actionId)) {
@@ -6185,18 +6357,30 @@ function deferActionPort<T>(create: () => T): () => T {
       // Settle omissions once; a carried review reuses these same captured facts.
       if (!reviewDigest && isSessionSpawnNewActionIdV1(actionId)) {
         try {
-          const authoring = SessionSpawnNewActionInputV2Schema.parse(actionInput);
+          const authoring = SessionSpawnNewMachineActionInputV2Schema.parse(actionInput);
           const prepare = deps.prepareSessionSpawnNewInput;
+          let opened: Awaited<ReturnType<typeof openPersonSessionStartV1>> | undefined;
+          if (prepare && isPresentUserHostInvocation(context) && (authoring.profileId || authoring.roleId
+            || authoring.crewId || authoring.crewRowId || authoring.keepRunningAsBot)) {
+            opened = await openPersonSessionStartV1(authoring, {
+              profileActionExecute: deps.profileActionExecute, roleActionExecute: deps.roleActionExecute, artifactAction: deps.artifactAction,
+              readPersonSessionCrewStart: deps.readPersonSessionCrewStart, readCrewRecipientChoices: deps.readCrewRecipientChoices,
+            }, context);
+          }
+          if (opened && !opened.ok) return opened;
+          if (opened) context = opened.context;
+          const documents = opened?.documents;
           if (authoring.spokenModelName !== undefined) {
             const named = await prepareVoiceNamedModelSpawn(authoring, authoring.spokenModelName,
-              context, prepare, (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
+              context, prepare && ((input, context) => prepareSessionStartActionInvocationV1(prepare, input, context, deps, documents)),
+              (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
             if (!named.ok) return named;
             preparedSpawnInput = named.input;
             context = named.context;
           } else if (prepare) {
-            const prepared = await prepare(authoring, context);
+            const prepared = await prepareSessionStartActionInvocationV1(prepare, authoring, context, deps, documents);
             preparedSpawnInput = prepared.input;
-            context = { ...context, sessionCreationDefaults: prepared.defaults };
+            context = prepared.context;
           }
         } catch (error) {
           const failure = parseActionExecuteFailure(error);
@@ -6219,7 +6403,8 @@ function deferActionPort<T>(create: () => T): () => T {
         reviewDigest, reviewedDeploymentInput,
         ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
           originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });
-    }, deps.presentUserActionConfirmation, deps.buildApprovalPreview);
+    }, deps.presentUserActionConfirmation, deps.buildApprovalPreview,
+      actionId === 'plugins.install' ? preview => declinePluginInstallReview(input, context, preview) : undefined);
   };
 
   // Bind review and transport to the same portable Home before terminal approval is prepared.
@@ -6261,8 +6446,9 @@ function deferActionPort<T>(create: () => T): () => T {
       publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
         input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true }, context,
         ...(context.signal ? { signal: context.signal } : {}) }) });
+    if (disposition.kind === 'refused' && 'failure' in disposition) return disposition.failure;
     accountContext.assertCurrent();
-    return disposition.kind === 'refused' ? projectSessionSpawnNewRefusalFailureV1(disposition.result) : disposition.kind;
+    return disposition.kind === 'refused' ? projectRequesterSessionSpawnRefusal(disposition) : disposition.kind;
   };
 
   /** An open Session answers its own Goal and usage-limit controls; its Machine runs them once nothing else can. */
@@ -6279,7 +6465,7 @@ function deferActionPort<T>(create: () => T): () => T {
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
-    if (isMachineOwnedAdmissionAction(actionId, input)) {
+    if (isMachineOwnedAdmissionAction(actionId, input, context)) {
       if (isAnsweredByLiveSession(actionId, input, context)) return null;
       // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
       // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
@@ -6438,6 +6624,8 @@ export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionE
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & Readonly<{
   expectedAccountId?: string;
+  /** Subsequent keystrokes may defer an uncached Open VSX HTTP read inline with Universal Search. */
+  debounceRegistryQuery?: true;
   /** Exact-read transport for one inventory refresh. Never serialized. */
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
   /** Private HTTP Artifact delivery for the mounted Deployment inventory. */
@@ -6466,7 +6654,7 @@ type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare
     options?: import('@happier-dev/protocol/actions/executor/types').ActionPrepareOptions) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
 }>;
 type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'
-  | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset'> & Readonly<{
+  | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset' | 'debounceRegistryQuery'> & Readonly<{
   archiveInput?: unknown;
   serverId: string;
   signal?: AbortSignal;
@@ -6559,6 +6747,8 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       request: account.request,
       requestWithResponse: account.requestHomeAction,
       credentials: account.credentials,
+      expectedServerUrl: account.endpointUrl,
+      ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
       ...(account.readTransport ? { readTransport: account.readTransport } : {}),
       assertCurrent: account.assertCurrent,
       isAccountCurrent: account.accountOnlyLifetime.isCurrent,
@@ -6605,8 +6795,8 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     savedSecretRepairAction: async ({ input }) => {
       account.assertCurrent();
       const { repairApprovedSavedSecretResourceEnvelopesBestEffort } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-      const complete = await repairApprovedSavedSecretResourceEnvelopesBestEffort({ scope, ...input });
-      return { resourceId: input.resourceId, revision: input.expectedRevision, status: complete ? 'complete' : 'incomplete' };
+      const { preparation } = await repairApprovedSavedSecretResourceEnvelopesBestEffort({ scope, ...input });
+      return { resourceId: input.resourceId, revision: input.expectedRevision, status: preparation ? 'incomplete' : 'complete' };
     },
     savedSecretReadAction: async ({ actionId, input, context }) => {
       account.assertCurrent();
@@ -6740,6 +6930,13 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     homeDomainAction: async (args) => {
       account.assertCurrent();
       if (isSessionOrganizationResourceAction(args.actionId)) return await organizationResourceAction(args);
+      if (isCommunityIndexPublisherActionIdV1(args.actionId)) {
+        const connected = splitCommunityIndexPublisherRequestV1(args.input);
+        if (connected) {
+          const { executeConnectedCommunityIndexPublisherAction } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+          return await executeConnectedCommunityIndexPublisherAction(account, connected.destination, { ...args, input: connected.payload });
+        }
+      }
       if (args.actionId === HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 && args.context?.surface === 'ui' && args.context.authority === 'present_user') {
         const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
         const { viewArtifactId } = HostedDataViewRemoveInputV1Schema.parse(args.input);
@@ -6867,6 +7064,7 @@ export async function withDefaultActionExecuteContext<TResult>(
       const result = await work(buildDefaultActionExecutor({ ...opts, archiveInvocation,
         managedMachineGetBatchMember: context.managedMachineGetBatchMember,
         deliverDeploymentInventoryArtifacts: context.deliverDeploymentInventoryArtifacts,
+        debounceRegistryQuery: context.debounceRegistryQuery,
         workflowTriggerArmingPreset: context.workflowTriggerArmingPreset,
         listedProjectSourceRequirements: executedActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
           ? opts?.listedProjectSourceRequirements : undefined,
@@ -7221,7 +7419,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       input = parsed.data;
     }
     const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember,
-      deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, ...actionContext } = context ?? {};
+      deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, debounceRegistryQuery, ...actionContext } = context ?? {};
     const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
     if (custodyFailure) return custodyFailure;
     const api = await apiTokenTransport(context);
@@ -7239,7 +7437,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     }
     try {
       const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource,
-        managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, archiveInput: input, serverId }, async (executor, account, settings) => {
+        managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, debounceRegistryQuery,
+        archiveInput: input, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);
           if (!prepared.ok) return prepared;

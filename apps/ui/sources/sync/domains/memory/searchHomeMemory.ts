@@ -10,6 +10,7 @@ import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { applyMemorySearchSessionEligibility } from './applyMemorySearchSessionEligibility';
+import { isAbortError } from '@/sync/http/abortError';
 
 /**
  * Home-local memory search adapter for the plain Personal Home derived index.
@@ -120,7 +121,7 @@ export async function searchHomeMemory(args: Readonly<{
     } catch (error) {
         // Cancellation is supersession, not a failed search: the caller owns the
         // next query and must not publish a failure for the abandoned one.
-        if (args.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        if (args.signal?.aborted || isAbortError(error)) {
             throw createHomeMemorySearchAbortError();
         }
         return {

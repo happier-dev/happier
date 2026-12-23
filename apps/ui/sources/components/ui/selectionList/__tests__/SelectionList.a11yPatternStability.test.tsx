@@ -91,8 +91,7 @@ function bodyRole(screen: Screen): unknown {
 
 /**
  * HOST elements only. A composite that forwards `role` down to its own host
- * View (`SelectionListScrollOffsetFrame` does) otherwise matches twice, and the
- * duplicate would silently satisfy a count.
+ * View otherwise matches twice, and the duplicate would silently satisfy a count.
  */
 function hasHostRole(node: { type: unknown; props?: Record<string, unknown> }, role: string): boolean {
     return typeof node.type === 'string' && node.props?.role === role;

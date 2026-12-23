@@ -263,6 +263,8 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
         ok: false,
         errorCode: 'approvals_not_supported',
         error: 'approvals_not_supported',
+        failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode: 'approvals_not_supported',
+          httpStatus: null, nativeErrorReason: 'request_creation_unavailable' },
       });
 
       await expect(executor.execute('plugin.webhook.endpoint.retarget', {
@@ -282,6 +284,8 @@ describe('createActionExecutor (plugin webhook endpoints)', () => {
         ok: false,
         errorCode: 'approvals_not_supported',
         error: 'approvals_not_supported',
+        failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode: 'approvals_not_supported',
+          httpStatus: null, nativeErrorReason: 'request_creation_unavailable' },
       });
 
       expect(pluginWebhookAction).not.toHaveBeenCalled();

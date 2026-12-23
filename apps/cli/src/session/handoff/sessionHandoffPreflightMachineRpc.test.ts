@@ -27,7 +27,8 @@ describe('sessionHandoffPreflightMachineRpc (W4-LOCAL-2)', () => {
       callMachine: async ({ machineId, method }) => {
         calls.push({ machineId, method });
         peak = Math.max(peak, ++inFlight);
-        await Promise.resolve();
+        // One network turn: sequential calls would never overlap.
+        await new Promise(resolve => setImmediate(resolve));
         inFlight -= 1;
         if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
           return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true };

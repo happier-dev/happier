@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Platform } from 'react-native';
+import { Platform, type Alert } from 'react-native';
 import { createDeferred, createSessionFixture, waitForTestEvent } from '@/dev/testkit';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -24,7 +25,15 @@ const ORIGINAL_PLATFORM_OS = Platform.OS;
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 const vendor = vi.hoisted(() => ({ startSession: vi.fn(), setAudioModeAsync: vi.fn(async () => undefined), requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: true, canAskAgain: true })) }));
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'ios' } }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+  Platform: { OS: 'ios' },
+  Alert: {
+    alert: ((_title, _message, buttons) => {
+      // These cases start with a retained Voice selection; an unexpected native confirmation is dismissed.
+      buttons?.find(button => button.style === 'cancel')?.onPress?.();
+    }) satisfies typeof Alert.alert,
+  },
+}));
 const nativeAudio = createNativeVoicePcmCaptureHarness();
 const configureNativeAudioSession = (() => {
   const implementation = nativeAudio.nativeModule.configureAudioSession.getMockImplementation();
@@ -256,7 +265,7 @@ async function withNativePcmBridge(run: (fixture: Readonly<{
   const contribution = { pluginId: entry.pluginId, localId: entry.declaration.id };
   const saved = saveAndUseAccountVoiceCredential({ settings: settingsParse({
     ...previousState.settings,
-    ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice, providerId: entry.providerId } }, previousState.settings),
+    ...normalizeVoiceSettingsLocalDelta({ voice: acceptHostedVoiceProcessing({ ...voice, providerId: entry.providerId }) }, previousState.settings),
   }),
     contribution, credentialSlotId: recipientContract.credentialSlot.id, expectedSettingsVersion: 1, currentDeclaration: entry.declaration,
     value: 'xai_native_bridge', generateId: () => 'native-bridge-secret', now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,

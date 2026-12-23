@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTimeV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { HOME_AUDIT_PAGE_LIMIT_DEFAULT_V1, HomeAdministrationTargetKindV1Schema, parseHomeAdministrationEventDetailV1, type HomeAdministrationActorKindV1, type HomeAdministrationEventDetailV1, type HomeAdministrationEventV1, type HomeAdministrationTargetKindV1, type HomeAuditListResultV1 } from '@happier-dev/protocol/home/governance';
 
@@ -180,7 +181,9 @@ export async function listHomeAdministrationEventsInTx(
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,
         }));
     }
-    const profiles = new Map(accounts.map((account) => [account.id, projectAccountDisplayProfileV1(account)]));
+    const supporterEnabled = accounts.some((account) => account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
+    const profiles = new Map(accounts.map((account) => [account.id, projectAccountDisplayProfileV1(account, supporterEnabled)]));
 
     const items: HomeAdministrationEventV1[] = [];
     for (const row of page) {

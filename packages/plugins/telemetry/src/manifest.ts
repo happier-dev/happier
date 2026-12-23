@@ -137,7 +137,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   [DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1]: { ...captureView, hostAccess: ['account-storage'],
    runtime: createCaptureResourceRuntime({ ...captureSelection, worktreeSetup: true }) },
  },
- actions: { ...createCaptureActions(capture), ...createAnalyticsActions(admitActionCaptureSource), ...telemetryHealthActions, ...telemetryRegressionActions, ...telemetryExceptionManifestParts.actions, ...productionFindingEventParts.actions,
+ actions: { ...TELEMETRY_ACCOUNT_DEFINITION.actions, ...createCaptureActions(capture), ...createAnalyticsActions(admitActionCaptureSource), ...telemetryHealthActions, ...telemetryRegressionActions, ...telemetryExceptionManifestParts.actions, ...productionFindingEventParts.actions,
   [DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1.localId]: createDatabaseFindingCheckpointAction(localCaptureBackground.acquireRuntime),
  },
  accountCollections: telemetryExceptionManifestParts.accountCollections,

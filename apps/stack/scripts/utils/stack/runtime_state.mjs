@@ -3,6 +3,7 @@ import { unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { usesCommittedToolingInstall } from '../../../bin/localToolingPackagePin.mjs';
 import { getRepoDir, resolveStackEnvPath } from '../paths/paths.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
 import { isPidAlive, observePidLiveness } from '../proc/pids.mjs';
@@ -22,8 +23,11 @@ export { getStackRuntimeProcessEntries, getStackRuntimeProcessInstanceFingerprin
 export { isPidAlive };
 
 export function getStackRuntimeStatePath(stackName) {
-  const { baseDir } = resolveStackEnvPath(stackName);
-  return join(baseDir, 'stack.runtime.json');
+  return resolveStackRuntimeStatePath(resolveStackEnvPath(stackName).baseDir);
+}
+
+export function resolveStackRuntimeStatePath(stackBaseDir) {
+  return join(stackBaseDir, 'stack.runtime.json');
 }
 
 export async function readStackRuntimeStateFile(statePath) {
@@ -134,7 +138,7 @@ export function createStackServerLifecycleProjection({
   return projection;
 }
 
-function resolveStackRuntimeStateLockPath(statePath) {
+export function resolveStackRuntimeStateLockPath(statePath) {
   return `${statePath}.lock`;
 }
 
@@ -170,6 +174,7 @@ async function retainStackProcessGenerations(statePath, state) {
     .map(normalizeRuntimePid).filter(pid => pid && !retainedStackProcesses.has(pid) && isPidAlive(pid));
   if (!pids.length) return;
   const installDir = await resolveStackRuntimeInstallDir(statePath, process.env);
+  if (!installDir) return;
   for (const pid of pids) {
     try {
       retainDependencyGenerationForProcess({ installDir, pid });
@@ -555,15 +560,21 @@ async function assertNoDifferentLiveRuntimeOwner(existing, { stackName, ownerPid
 /** A start records its runtime only after the Stack checkout's dependency
  * writer has published; a restart awaits the same readiness before retiring. */
 async function resolveStackRuntimeInstallDir(statePath, env) {
+  const toolingRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  // The placed runtime already owns the committed install. Its source mirror
+  // supplies neither the launcher nor a dependency generation to retain.
+  if (env.HAPPIER_DEV_TARGET_EXECUTION === '1' && usesCommittedToolingInstall(toolingRoot, env)) return null;
   const configuredRepoDir = await readEnvValueFromFile(join(dirname(statePath), 'env'), 'HAPPIER_STACK_REPO_DIR');
-  const repoDir = getRepoDir(fileURLToPath(new URL('../../../../../', import.meta.url)),
+  const repoDir = getRepoDir(toolingRoot,
     configuredRepoDir ? { ...env, HAPPIER_STACK_REPO_DIR: configuredRepoDir } : env);
   return resolveDependencyInstallRoot(repoDir);
 }
 
 export async function waitForStackRuntimeDependencies(statePath, options) {
   const env = options.env ?? process.env;
-  await waitForDependencyRefresh({ installDir: await resolveStackRuntimeInstallDir(statePath, env), env, signal: options.signal });
+  const installDir = await resolveStackRuntimeInstallDir(statePath, env);
+  if (!installDir) return options.signal?.throwIfAborted();
+  await waitForDependencyRefresh({ installDir, env, signal: options.signal });
 }
 
 async function recordStackRuntimeStartUnlocked(
@@ -734,6 +745,16 @@ export async function recordStackRuntimeUpdate(statePath, patch = {}) {
   return await updateStackRuntimeStateFile(statePath, {
     ...(patch ?? {}),
     updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function recordStackRuntimeRelay(statePath, irohRelay, { signal } = {}) {
+  return await withStackRuntimeStateMutationLock(statePath, async () => {
+    const existing = (await readStackRuntimeStateFile(statePath)) ?? {};
+    signal?.throwIfAborted();
+    return await writeStackRuntimeStateFileUnlocked(statePath, {
+      ...existing, irohRelay, updatedAt: new Date().toISOString(),
+    });
   });
 }
 
@@ -1177,12 +1198,14 @@ async function finalizeStackRuntimeStopUnlocked(statePath, {
     // step; stale placement/ports must not advertise a running local Stack.
     const next = { version: current.version ?? 1, stackName: current.stackName, ownerPid: null,
       ...(portAllocations ? { portAllocations } : {}),
+      ...(current.irohRelay ? { irohRelay: current.irohRelay } : {}),
       processes: {}, remoteTargets, stopRequest: null, updatedAt: new Date().toISOString() };
     await writeStackRuntimeStateFileUnlocked(statePath, next);
     return { finalized: true, reason: 'remote_retirement_pending', runtimeState: next };
   }
   if (portAllocations) {
     const next = { version: current.version ?? 1, stackName: current.stackName, ownerPid: null,
+      ...(current.irohRelay ? { irohRelay: current.irohRelay } : {}),
       portAllocations, processes: {}, stopRequest: null, updatedAt: new Date().toISOString() };
     await writeStackRuntimeStateFileUnlocked(statePath, next);
     return { finalized: true, reason: 'ports_retained', runtimeState: next };

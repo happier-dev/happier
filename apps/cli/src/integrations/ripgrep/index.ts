@@ -30,6 +30,8 @@ export interface RipgrepOptions {
     collectStdout?: boolean
     /** Supplied by the containing operation; returns captured partial output at expiry. */
     deadlineAtMs?: number
+    /** Lower CPU and disk I/O priority for background workspace scans. */
+    scheduling?: 'background'
 }
 
 function createRipgrepAbortError(): Error {
@@ -115,12 +117,22 @@ export function run(args: string[], options?: RipgrepOptions): Promise<RipgrepRe
             }
             let spawned: WorkspaceChildProcess;
             try {
-                spawned = source.spawn({ command: launch.command, args: launch.args, ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}) });
+                spawned = source.spawn({
+                    command: launch.command,
+                    args: launch.args,
+                    ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+                    ...(options?.scheduling ? { scheduling: options.scheduling } : {}),
+                });
             } catch (error) {
                 rejectSpawnError(error);
                 return;
             }
             child = spawned;
+            if (settled || options?.signal?.aborted) {
+                void spawned.terminateTree().catch(() => {});
+                if (!settled) rejectOnce(createRipgrepAbortError());
+                return;
+            }
 
             let stdoutTruncated = false;
             let stderrTruncated = false;

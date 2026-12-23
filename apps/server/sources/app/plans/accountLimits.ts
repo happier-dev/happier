@@ -238,8 +238,8 @@ export function resolveLimitTableForConfig(env: NodeJS.ProcessEnv, configured: P
 }
 
 /**
- * 90-day grace protects history/read retention only; paid operational allowances
- * revert immediately to the base tier once `planEndsAt` passes.
+ * The grace protects history only: how long it is kept, and its pins. Every other paid allowance,
+ * stored files included, reverts to the base tier once `planEndsAt` passes.
  */
 function graceRetentionOnlyLimits(planLimits: AccountLimitsV1, baseLimits: AccountLimitsV1): AccountLimitsV1 {
     return {
@@ -248,7 +248,6 @@ function graceRetentionOnlyLimits(planLimits: AccountLimitsV1, baseLimits: Accou
         subagentRetentionDays: planLimits.subagentRetentionDays,
         toolOutputRetentionDays: planLimits.toolOutputRetentionDays,
         pinnedSessions: planLimits.pinnedSessions,
-        artifactStorageBytes: planLimits.artifactStorageBytes,
     };
 }
 

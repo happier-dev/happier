@@ -52,21 +52,21 @@ describe('Encryption fixed data-key envelope contract', () => {
         const [envelope] = await sealDataKeys(encryption, [dataKey]);
         const open = vi.spyOn(envelopes, 'openEncryptedDataKeyEnvelopeV1');
         try {
-            const first = await encryption.decryptEncryptionKeys([envelope!, envelope!]);
+            const first = await encryption.decryptEncryptionKeys([envelope!, envelope!], { dataKeyPurpose: undefined });
             expect(first).toEqual([dataKey, dataKey]);
             first[0]!.fill(0);
             const signal = new AbortController();
-            expect(await encryption.decryptEncryptionKeys([envelope!], { signal: signal.signal })).toEqual([dataKey]);
-            expect(await encryption.decryptEncryptionKeys([envelope!])).toEqual([dataKey]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined, signal: signal.signal })).toEqual([dataKey]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined })).toEqual([dataKey]);
             expect(open).toHaveBeenCalledTimes(1);
             signal.abort();
             // A stopped opening is cancellation, never a refusal (null).
-            await expect(encryption.decryptEncryptionKeys([envelope!], { signal: signal.signal })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
-            await expect(encryption.decryptEncryptionKeys([envelope!], { shouldContinue: () => false })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+            await expect(encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined, signal: signal.signal })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+            await expect(encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined, shouldContinue: () => false })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
             const other = await Encryption.create(new Uint8Array(32).fill(18));
             other.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-            expect(await other.decryptEncryptionKeys([envelope!])).toEqual([null]);
-            expect(await encryption.decryptEncryptionKeys([envelope!], { serverId: 'another-home' })).toEqual([dataKey]);
+            expect(await other.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined })).toEqual([null]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined, serverId: 'another-home' })).toEqual([dataKey]);
             expect(open).toHaveBeenCalledTimes(3);
         } finally { open.mockRestore(); }
     });
@@ -84,18 +84,18 @@ describe('Encryption fixed data-key envelope contract', () => {
         const open = vi.spyOn(envelopes, 'openEncryptedDataKeyEnvelopeV1');
         const signal = new AbortController().signal;
         try {
-            expect(await encryption.decryptEncryptionKeys([envelope!, envelope!], { signal })).toEqual([dataKey, dataKey]);
-            expect(await encryption.decryptEncryptionKeys([envelope!], { signal })).toEqual([dataKey]);
+            expect(await encryption.decryptEncryptionKeys([envelope!, envelope!], { dataKeyPurpose: undefined, signal })).toEqual([dataKey, dataKey]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined, signal })).toEqual([dataKey]);
             expect(open).toHaveBeenCalledTimes(1);
             encryption.configureNativeCryptoWorker({ scope: { accountId: 'local', serverId: null, generation: 1 } });
-            expect(await encryption.decryptEncryptionKeys([envelope!])).toEqual([dataKey]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined })).toEqual([dataKey]);
             expect(open).toHaveBeenCalledTimes(2);
             const privateKey = encryption.getContentPrivateKey();
             const original = privateKey.slice();
             privateKey.fill(0);
-            expect(await encryption.decryptEncryptionKeys([envelope!])).toEqual([null]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined })).toEqual([null]);
             privateKey.set(original);
-            expect(await encryption.decryptEncryptionKeys([envelope!])).toEqual([dataKey]);
+            expect(await encryption.decryptEncryptionKeys([envelope!], { dataKeyPurpose: undefined })).toEqual([dataKey]);
             expect(open).toHaveBeenCalledTimes(4);
         } finally { open.mockRestore(); }
     });
@@ -116,7 +116,7 @@ describe('Encryption fixed data-key envelope contract', () => {
         ];
         const envelopes = await sealDataKeys(encryption, dataKeys);
 
-        expect(await encryption.decryptEncryptionKeys(envelopes)).toEqual([null, dataKeys[1], null]);
+        expect(await encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: undefined })).toEqual([null, dataKeys[1], null]);
     });
 
     it('refuses to seal an envelope around a key that is not exactly 32 bytes', async () => {

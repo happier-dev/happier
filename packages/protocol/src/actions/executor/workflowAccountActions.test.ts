@@ -227,7 +227,7 @@ describe('workflow Action refusal classification', () => {
     expect(result).toMatchObject({ ok: true, result: { definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
       document: { kind: 'happier.workflow', version: 1, definition }, json: expect.any(String) } });
     if (!result.ok || !result.result || typeof result.result !== 'object' || !('json' in result.result)) throw new Error('missing_export');
-    expect(JSON.parse(String(result.result.json))).toEqual({ kind: 'happier.workflow', version: 1, definition });
+    expect(JSON.parse(String(result.result.json))).toEqual({ kind: 'happier.workflow', version: 1, title: 'Saved Wait', definition });
     await expect(createActionExecutor({ workflowAction: executor(true) } as unknown as ActionExecutorDeps)
       .execute('workflow.definition.export', { definitionId }, { surface: 'mcp' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
@@ -245,11 +245,12 @@ describe('workflow Action refusal classification', () => {
   it('exports an unsaved mounted draft through the same Action codec without reading or saving an Artifact', async () => {
     const actions = createActionExecutor({ workflowAction: executor(false, new Error('must_not_read_saved_content')) } as unknown as ActionExecutorDeps);
     const draft = { ...definition, blocks: [{ ...definition.blocks[0]!, document: { text: 'Unsaved changes', references: [], attachments: [] } }] };
-    const result = await actions.execute('workflow.definition.export', { draft }, { surface: 'agent' });
-    expect(result).toMatchObject({ ok: true, result: { document: { kind: 'happier.workflow', version: 1, definition: draft } } });
+    const details = { title: 'Unsaved review', description: 'Read this before continuing.' };
+    const result = await actions.execute('workflow.definition.export', { draft, ...details }, { surface: 'agent' });
+    expect(result).toMatchObject({ ok: true, result: { document: { kind: 'happier.workflow', version: 1, ...details, definition: draft } } });
     if (!result.ok || !result.result || typeof result.result !== 'object' || !('json' in result.result)) throw new Error('missing_export');
     expect(parseWorkflowDocumentJsonIngressV1(String(result.result.json))).toEqual({ ok: true,
-      document: { kind: 'happier.workflow', version: 1, definition: draft } });
+      document: { kind: 'happier.workflow', version: 1, ...details, definition: draft } });
     await expect(actions.execute('workflow.definition.export', { draft: { ...draft, blocks: [draft.blocks[0], draft.blocks[0]] } }, { surface: 'agent' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
   });

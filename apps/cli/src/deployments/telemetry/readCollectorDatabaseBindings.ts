@@ -8,6 +8,7 @@ import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-s
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSet';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -35,6 +36,41 @@ export function projectCollectorDatabaseFindingDemand(definitions: readonly Auto
         if (subject.serverId === serverId) bindingIds.add(subject.target.bindingId);
     }
     return bindingIds;
+}
+
+type CollectorAdoptedDefinitionSet = Pick<AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
+    'readPublicProjection' | 'reconcileCatalog'>;
+
+/** The collector owns which adopted source arms database attribution and which changes invalidate it. */
+export function createCollectorDatabaseFindingDemand(resolveAdoptedDefinitionSet: (pluginId: string) => CollectorAdoptedDefinitionSet | null) {
+    const listeners = new Set<() => void>();
+    let initialReconciliations = 0;
+    return {
+        async read(serverId: string, machineId: string, signal: AbortSignal): Promise<DatabaseFindingDemand> {
+            const owner = resolveAdoptedDefinitionSet(DATABASE_FINDING_EVENT_REF.pluginId);
+            if (!owner) return new Set();
+            let adopted = owner.readPublicProjection();
+            if (adopted.kind === 'initializing') {
+                // The initializing read consumes this adoption itself. A reset would abort that read.
+                initialReconciliations += 1;
+                try {
+                    await owner.reconcileCatalog(signal);
+                } finally {
+                    initialReconciliations -= 1;
+                }
+                adopted = owner.readPublicProjection();
+            }
+            return adopted.kind === 'available' ? projectCollectorDatabaseFindingDemand(adopted.definitions, serverId, machineId) : new Set();
+        },
+        notifyChanged(pluginIds: readonly string[]): void {
+            if (initialReconciliations > 0 || !pluginIds.includes(DATABASE_FINDING_EVENT_REF.pluginId)) return;
+            for (const listener of listeners) listener();
+        },
+        subscribeChanged(listener: () => void): () => void {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+    };
 }
 
 function defaultDatabasePort(engine: string): number {

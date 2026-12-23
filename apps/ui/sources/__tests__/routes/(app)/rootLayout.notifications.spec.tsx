@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
 import * as Notifications from 'expo-notifications';
+import { router as expoRouter } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { PUSH_NOTIFICATION_ACTION_IDS} from '@happier-dev/protocol/push/pushNotificationActions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -30,25 +32,14 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
 import { initializeRootLayoutRuntimeForTests, installRootLayoutRouteCommonModuleMocks, renderRootLayoutRoute } from './rootLayoutRouteTestHelpers';
 
 const nativeNotifications = vi.hoisted(() => ({ response: null as Notifications.NotificationResponse | null }));
-const routerBoundary = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() }));
+const routerBoundary = { push: vi.mocked(expoRouter.push), replace: vi.mocked(expoRouter.replace),
+    back: vi.mocked(expoRouter.back), setParams: vi.mocked(expoRouter.setParams) };
 // Static transport consumers must see the genuine Socket.IO boundary before import.
 vi.mock('socket.io-client', async (importOriginal) => {
     const { createSocketIoClientBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
     return createSocketIoClientBoundary(importOriginal);
 });
-vi.mock('expo-notifications', async () => ({
-    ...await import('@/dev/expoNotificationsStub'),
-    DEFAULT_ACTION_IDENTIFIER: 'expo.modules.notifications.actions.DEFAULT',
-    getLastNotificationResponseAsync: vi.fn(async () => nativeNotifications.response),
-    clearLastNotificationResponseAsync: vi.fn(async () => {}),
-    addNotificationResponseReceivedListener: vi.fn(() => ({ remove: vi.fn() })),
-    setBadgeCountAsync: vi.fn(async () => {}),
-}));
-installRootLayoutRouteCommonModuleMocks({
-    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        pathname: '/', segments: ['(app)'], router: routerBoundary,
-    }).module,
-});
+installRootLayoutRouteCommonModuleMocks();
 
 type RpcObservation = Readonly<{ origin: string; event: unknown; payload: unknown }>;
 const rpcObservations: RpcObservation[] = [];
@@ -127,6 +118,16 @@ async function renderNotification(data: Record<string, unknown>, actionIdentifie
     await vi.waitFor(() => expect(routerBoundary.push).toHaveBeenCalled());
     await flushHookEffects();
 }
+async function renderNotificationHomeReview(data: Record<string, unknown>, address: string) {
+    nativeNotifications.response = response(data);
+    const screen = await renderRootLayoutRoute(RootLayout, credentials);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    // b7649622bc9b made signed-in notification Home review a sheet over the current page.
+    await vi.waitFor(() => {
+        expect(screen.findHostByTestId('add-home-sheet')).not.toBeNull();
+        expect(screen.findHostByTestId('already-use-happier.home-address')?.props.value).toBe(address);
+    });
+}
 async function renderLiveNotification(data: Record<string, unknown>, actionIdentifier: string) {
     let listener: ((response: Notifications.NotificationResponse) => void) | undefined;
     vi.spyOn(Notifications, 'addNotificationResponseReceivedListener').mockImplementation(callback => {
@@ -163,6 +164,7 @@ function expectPendingNavigation(serverUrl: string, route: string) {
 }
 async function captureSavedHomeInventoryBaseline(foreignOrigin: string) {
     const screen = await renderRootLayoutRoute(RootLayout, credentials);
+    await act(async () => { await vi.dynamicImportSettled(); });
     await vi.waitFor(() => expect(httpObservations).toContainEqual({ origin: foreignOrigin, pathname: '/v2/session-organization', method: 'GET' }));
     await flushHookEffects();
     await screen.unmount();
@@ -178,6 +180,12 @@ async function captureSavedHomeInventoryBaseline(foreignOrigin: string) {
     routerBoundary.replace.mockClear();
     return baseline;
 }
+beforeEach(() => {
+    // Both concurrent SDK loads share the canonical native boundary. A separate
+    // manual factory is bypassed by Vitest's concurrent dynamic-import callstack.
+    vi.spyOn(Notifications, 'getLastNotificationResponseAsync').mockImplementation(async () => nativeNotifications.response);
+    vi.spyOn(Notifications, 'clearLastNotificationResponseAsync').mockResolvedValue(undefined);
+});
 afterEach(async () => {
     try {
         await standardCleanup();
@@ -305,10 +313,11 @@ describe('App RootLayout notifications', () => {
         const savedProfiles = listServerProfiles();
         const credentialSet = vi.spyOn(SecureStore, 'setItemAsync');
         const credentialDelete = vi.spyOn(SecureStore, 'deleteItemAsync');
-        await renderNotification({ sessionId: 's_shared', serverUrl: 'https://shared.example.test' });
+        await renderNotificationHomeReview({ sessionId: 's_shared', serverUrl: 'https://shared.example.test' }, 'https://shared.example.test');
         expect(getActiveServerSnapshot().serverId).toBe('srv_server_1');
         expect(getDeviceDefaultServerId()).toBe('srv_server_1');
-        expect(routerBoundary.push).toHaveBeenCalledWith('/settings/server/add?address=https%3A%2F%2Fshared.example.test&source=notification');
+        expect(routerBoundary.push).not.toHaveBeenCalled();
+        expect(routerBoundary.replace).not.toHaveBeenCalled();
         expect(httpObservations.filter(request => request.origin !== activeUrl && !baselineReads.has(JSON.stringify(request)))).toEqual([]);
         expect(httpObservations.filter(request => request.origin !== activeUrl).every(request => request.method === 'GET')).toBe(true);
         expect(listServerProfiles()).toEqual(savedProfiles);
@@ -404,11 +413,12 @@ describe('App RootLayout notifications', () => {
         expect(listServerProfiles().map(home => home.serverUrl)).toContain('https://new.example.test');
         expect(routerBoundary.push).toHaveBeenCalledWith('/session/s_allow_5?serverId=' + getActiveServerSnapshot().serverId);
     });
-    it('routes to Home settings with a prefilled address when profiles already exist', async () => {
+    it('presents Add Home with a prefilled address when profiles already exist', async () => {
         await arrangeHomes();
-        await renderNotification({ sessionId: 's_999', serverUrl: 'https://unknown2.example.test' });
+        await renderNotificationHomeReview({ sessionId: 's_999', serverUrl: 'https://unknown2.example.test' }, 'https://unknown2.example.test');
         expectNoTargetMutation();
-        expect(routerBoundary.push).toHaveBeenCalledWith('/settings/server/add?address=https%3A%2F%2Funknown2.example.test&source=notification');
+        expect(routerBoundary.push).not.toHaveBeenCalled();
+        expect(routerBoundary.replace).not.toHaveBeenCalled();
         expectPendingNavigation('https://unknown2.example.test', '/session/s_999');
     });
 });

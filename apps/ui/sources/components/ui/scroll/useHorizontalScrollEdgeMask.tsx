@@ -12,9 +12,9 @@ import { HorizontalScrollEdgeMask } from './HorizontalScrollEdgeMask';
 import { resolveHorizontalScrollEdgeMaskRamps, resolveHorizontalScrollEdgeMaskStyle, type ResolveHorizontalScrollEdgeMaskStyleOptions } from './resolveScrollEdgeMaskStyle';
 import { useScrollEdgeFades } from './useScrollEdgeFades';
 
-export type HorizontalScrollEdgeMaskBinding = Readonly<{
+export type HorizontalScrollEdgeMaskBinding<Style extends StyleProp<ViewStyle> = StyleProp<ViewStyle>> = Readonly<{
   /** Replaces the scroller's own style: a wrapper that masks natively takes its place in the row. */
-  scrollerStyle: StyleProp<ViewStyle>;
+  scrollerStyle: Array<Style | ReturnType<typeof resolveHorizontalScrollEdgeMaskStyle> | undefined> | null;
   wrapScroller: (scroller: React.ReactElement) => React.ReactElement;
   onScroll: (event: Readonly<{ nativeEvent: unknown }>) => void;
   onViewportLayout: (event: LayoutChangeEvent) => void;
@@ -29,14 +29,14 @@ const FADE_EDGES = { left: true, right: true } as const;
  * A sideways-scrolling row's edge fade: the mask fades the row's own pixels at the edge that hides more, so a
  * cut-off item reads as more on every surface the row sits on (web: a CSS mask; native: `HorizontalScrollEdgeMask`).
  */
-export function useHorizontalScrollEdgeMask(input: Readonly<{
+export function useHorizontalScrollEdgeMask<Style extends StyleProp<ViewStyle>>(input: Readonly<{
   fadePx?: number;
-  style?: StyleProp<ViewStyle>;
+  style?: Style;
   /** Keeps a retained or virtual scroller mounted when horizontal overflow changes on native. */
   keepNativeMaskMounted?: boolean;
   /** Content-coordinate item boxes, in visual order, for bars that keep a half-item peek or hide a sliver. */
   getItems?: () => readonly Readonly<{ x: number; width: number }>[];
-}>): HorizontalScrollEdgeMaskBinding {
+}>): HorizontalScrollEdgeMaskBinding<Style> {
   const { fadePx = DEFAULT_SCROLL_EDGE_MASK_SIZE, style, getItems, keepNativeMaskMounted } = input;
   const fades = useScrollEdgeFades({ enabledEdges: FADE_EDGES, overflowThreshold: 4, edgeThreshold: 2 });
   const [nativeViewportWidth, setNativeViewportWidth] = React.useState(0);

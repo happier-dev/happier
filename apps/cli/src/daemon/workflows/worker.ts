@@ -3,6 +3,7 @@ import type {
   AutomationRunCause,
 } from '@happier-dev/protocol';
 import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 
@@ -33,6 +34,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   }>);
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */
   definitionEnvelope?: string;
+  /** A frozen v1 Action materialized by the Automation worker before moving into Workflow custody. */
+  inlineAutomationAction?: Readonly<{ actionId: string; input: JsonObject; triggerEvidence: unknown }>;
   /** Automation-owned live source and optional session scope, copied from the claim receipt. */
   workflowDefinitionId?: string | null;
   scopeSessionId?: string | null;

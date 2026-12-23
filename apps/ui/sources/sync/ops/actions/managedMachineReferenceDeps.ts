@@ -3,7 +3,7 @@ import { MachineDeploymentReferencesPageV1Schema, readMachineReferenceCensusV1, 
     type MachineDeploymentReferencesInputV1, type MachineDeploymentReferencesPageV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { unwrapManagedMachineReadV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readProfileCatalogInContext } from '@/sync/api/account/apiProfileCatalog';
-import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
+import { listAutomationDefinitions, requireEveryAutomationRow } from '@/sync/api/automations/apiAutomations';
 import { createManagedMachineActionClient } from '@/sync/api/machines/managedMachineActions';
 import { createMachinePoolActionClient } from '@/sync/api/machines/machinePoolActions';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -55,7 +55,9 @@ export function createUiManagedMachineReferenceReader(account: LazyActionAccount
                     view, labels: poolLabels, signal,
                 }))) };
             },
-            readAssignments: cursor => listAutomationDefinitions(account.credentials, cursor ? { cursor } : {}, account),
+            // A reference census that skipped an unreadable Automation would under-count; it refuses instead.
+            readAssignments: async cursor => requireEveryAutomationRow(
+                await listAutomationDefinitions(account.credentials, cursor ? { cursor } : {}, account)),
             readDeployments: selection => readDeploymentReferences(selection, signal),
         });
         account.assertCurrent();

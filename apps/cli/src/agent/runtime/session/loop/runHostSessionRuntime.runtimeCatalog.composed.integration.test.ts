@@ -1,8 +1,9 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -51,7 +52,7 @@ import type { SessionModelTransitionProviderTargetAuthorizer } from '@/providers
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
-import { createSessionModelIntentCandidate, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, createSessionModelIntentCandidate, SessionOwnerRuntimeFactsSchema, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { codexNativeStartupAuthFailureCases, withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import * as daemonControl from '@/daemon/controlClient';
@@ -230,8 +231,8 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { AgentPermissionIntentV1Schema } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { publishSessionFollowWakeInvalidation, readSessionFollowWakeInvalidationGeneration, waitForSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
-import type { HostProviderInputOutcomeEvidence } from '@/agent/runtime/session/input/providerInputOutcome';
-import type { RuntimeConfigUpdateOutcomeV1, RuntimeTurnConfigUpdate, RuntimeTurnSessionOpenIntent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
+import type { RuntimeConfigUpdateOutcomeV1, RuntimeTurnConfigUpdate, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
   CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH,
   ConnectedServiceAppliedParentSelectionRequestSchema,
@@ -587,7 +588,6 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
       },
     },
     setSessionRuntimeControls: vi.fn(),
-    setOwnerActivityDelivery: vi.fn(),
     sendAgentMessage: vi.fn(),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
     sendSessionEvent: vi.fn(),
@@ -1717,7 +1717,7 @@ describe('runHostSessionRuntime', () => {
     const pending = new Set<string>();
     harness.session.hasPendingProviderInput = (localId?: string) => localId === undefined ? pending.size > 0 : pending.has(localId);
     const rejected: unknown[] = [];
-    harness.session.observeProviderInputSettlement = async (outcome: import('@/agent/runtime/session/input/providerInputOutcome').SessionProviderInputOutcome) => {
+    harness.session.observeProviderInputSettlement = async (outcome: import('@happier-dev/agent-session-host/providerInputOutcome').SessionProviderInputOutcome) => {
       rejected.push(outcome);
       if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) pending.delete(outcome.localId);
       return false;
@@ -2022,10 +2022,10 @@ describe('runHostSessionRuntime', () => {
           return { status: 200, data: { status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: key === 'role-overrides' && settledTurns === 1 ? 2 : 1,
               content: { t: 'plain', v: key === 'role-overrides' && settledTurns === 1
-                ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: 'ROLE_SECOND_CONTEXT' } } } }
+                ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('ROLE_SECOND_CONTEXT') } } } }
                 : key === 'role-overrides' && (loadingRole || destinationRoleRead)
                   ? { key, value: { v: 1, overrides: { builder: { roleId: 'builder',
-                    instructionsOverride: destinationRoleRead ? 'ROLE_DESTINATION_CONTEXT' : 'ROLE_ACCOUNT_CONTEXT' } } } }
+                    instructionsOverride: roleInstructionsFromTextV1(destinationRoleRead ? 'ROLE_DESTINATION_CONTEXT' : 'ROLE_ACCOUNT_CONTEXT') } } } }
                 : key === 'skill-rules' ? skillRules : emptyPromptLibraryRecordV1(key) } })),
           } };
         }
@@ -2037,7 +2037,7 @@ describe('runHostSessionRuntime', () => {
             id: selectedRoleId, ownerAccountId: 'optional-account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({
-              ...BUILT_IN_ROLES_V1.builder, instructions: 'CM_B3_ARTIFACT_ROLE',
+              ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('CM_B3_ARTIFACT_ROLE'),
             }) }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
           } };
@@ -2108,7 +2108,7 @@ describe('runHostSessionRuntime', () => {
           // receiver, rather than leaving that receiver to construct another.
           const bound = applyRunnerMcpSessionContext(params.session, {}).getSessionRoleContext?.();
           expect(await bound?.readAccountOverrides()).toMatchObject({ status: 'ready', overrides: {
-            builder: { instructionsOverride: 'ROLE_ACCOUNT_CONTEXT' },
+            builder: { instructionsOverride: roleInstructionsFromTextV1('ROLE_ACCOUNT_CONTEXT') },
           } });
           expect(bound?.readOperationContext?.()).toBeDefined();
         }
@@ -3480,7 +3480,7 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
-  it('admits a fresh OpenCode Start from the hosted OpenRouter Codex caller over internal MCP', async () => {
+  it.each(['opencode', 'codex'] as const)('admits a fresh %s Start from the hosted OpenRouter Codex caller over internal MCP', async (targetId) => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions');
@@ -3506,7 +3506,8 @@ describe('runHostSessionRuntime', () => {
     const machineId = 'machine-1';
     const receiverId = 'opencode-machine';
     const callerTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
-    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+    const agentTarget = targetId === 'codex' ? callerTarget
+      : { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
     const directory = '/tmp/workspace';
     const modelSelection = { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
       agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: 'pc_deepseek', modelId: 'deepseek-flash' } };
@@ -3644,10 +3645,11 @@ describe('runHostSessionRuntime', () => {
       try {
         await mcp.mcp.connect(endpoint);
         await client.connect(transport);
-        const start = async (creationKey: string) => {
+        const start = async (creationKey: string, supplyModel = true) => {
           const response = await client.callTool({ name: 'action_execute', arguments: {
             actionId: 'session.spawn_new', input: { creationKey, executionTarget,
-              directory: { kind: 'path', path: directory }, agentTarget, modelSelection, terminal: { mode: 'plain' }, permissionMode: 'default' },
+              directory: { kind: 'path', path: directory }, agentTarget, ...(supplyModel ? { modelSelection } : {}),
+              terminal: { mode: 'plain' }, permissionMode: 'default' },
           } });
           const block = Array.isArray(response.content) ? response.content.find(value => value.type === 'text') : undefined;
           if (block?.type !== 'text') throw new Error('MCP Action returned no text result');
@@ -3660,6 +3662,13 @@ describe('runHostSessionRuntime', () => {
 
         recipient = false;
         V2SessionByIdResponseSchema.parse(readHomeSession());
+        if (targetId === 'codex') {
+          expect(await start('inherit-model', false)).toMatchObject({
+            errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' },
+          });
+          expect(homeAuthorization).not.toHaveBeenCalled();
+          expect(launch).not.toHaveBeenCalled();
+        }
         const result = await start('owner');
         expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
           reason: 'model_transition_unavailable', transitionPhase: 'before_connected_services', transitionReason: 'runtime_model_unconfirmed',
@@ -8778,6 +8787,85 @@ describe('runHostSessionRuntime', () => {
     expect(createSessionRuntime).toHaveBeenCalledOnce();
   });
 
+  it.each(['admitted', 'refused'] as const)(
+    'preserves the retired native writer until persisted Takeover is %s', async decision => {
+      const directory = await mkdtemp(join(tmpdir(), 'happier-persisted-takeover-'));
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: directory });
+      reloadConfiguration();
+      onTestFinished(async () => {
+        env.restore();
+        reloadConfiguration();
+        await rm(directory, { recursive: true, force: true });
+      });
+      const { buildPlainRunnerNativeWriterStopEvidence } = await import('@/daemon/sessions/plainRunnerRetirement');
+      const { clearTerminalControlServiceabilityProjection } = await import('@/daemon/startup/terminalControlServiceabilityProjection');
+      const harness = createHarness('takeover-existing-session');
+      const sessionId = harness.session.sessionId;
+      const machineId = 'machine-1';
+      const remoteSessionId = 'stopped-native-session';
+      const source = { kind: 'claudeConfig' as const, configDir: directory, projectId: 'stopped-project' };
+      const oldRunner = { pid: 321, startTimeMs: 200 };
+      const retired = createTestMetadata({ path: directory, machineId, flavor: 'claude', claudeSessionId: remoteSessionId,
+        hostPid: oldRunner.pid, hostProcessStartTimeMs: oldRunner.startTimeMs, lifecycleState: 'stopped', terminal: { mode: 'plain' },
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {}, nativeExternalTranscriptSource: { machineId, remoteSessionId, source } },
+      });
+      let metadata = clearTerminalControlServiceabilityProjection({
+        metadata: retired,
+        retiredAt: 300,
+        terminalMode: 'plain',
+        nativeWriterStop: buildPlainRunnerNativeWriterStopEvidence({ metadata: retired, sessionId, runner: oldRunner, hostedSessionEndReported: true }),
+      }) as typeof retired;
+      expect(metadata.terminal?.controlServiceabilityV1?.nativeWriterSessionEndV1).toMatchObject({
+        kind: 'happier_managed_process_state', sessionId, pid: oldRunner.pid,
+      });
+      const originalStop = metadata;
+      harness.opts.startedBy = 'daemon';
+      harness.opts.existingSessionId = sessionId;
+      harness.opts.sessionAttachSecret = { encryptionMode: 'plain', snapshot: {
+        metadata, metadataVersion: 1, agentState: null, agentStateVersion: 1,
+      } };
+      harness.opts.persistedTakeoverAdmission = { mode: 'persisted', operationId: 'takeover-op', attemptId: 'takeover-attempt' };
+      harness.session.ensureMetadataSnapshot = async () => metadata;
+      harness.session.getMetadataSnapshot = () => metadata;
+      harness.session.updateMetadata.mockImplementation(async (update: Parameters<ApiSessionClient['updateMetadata']>[0]) => {
+        metadata = update(metadata);
+      });
+      const report = vi.fn(async () => undefined);
+      const runner = { hostPid: 432, hostProcessStartTimeMs: 400 };
+      harness.deps.initializeBackendRunSessionFn = (params: InitializeBackendRunSessionOptions) => initializeBackendRunSession({
+        ...params,
+        credentials: undefined,
+        api: { sessionSyncClient: () => harness.session },
+        metadata: createTestMetadata({ ...params.metadata, ...runner, flavor: 'claude', startedBy: 'daemon' }),
+      }, {
+        reportSessionToDaemonIfRunningFn: report,
+        persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+        sendTerminalFallbackMessageIfNeededFn: () => undefined,
+      });
+      const refusal = new Error('Current native owner still controls the source');
+      const admit = vi.fn(async () => {
+        expect(report).toHaveBeenCalledOnce();
+        expect(metadata).toEqual(originalStop);
+        if (decision === 'refused') throw refusal;
+        metadata = { ...metadata, externalHistoryImportV1: {
+          v: 1, agentId: 'claude', remoteSessionId, source, importedAtMs: 500,
+        } };
+      });
+      harness.deps.admitPersistedTakeoverBeforeRuntimeFn = admit;
+      harness.deps.reportPersistedTakeoverRuntimeBoundFn = async () => undefined;
+      const run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      if (decision === 'refused') {
+        await expect(run).rejects.toBe(refusal);
+        expect(metadata).toEqual(originalStop);
+      } else {
+        await run;
+        expect(metadata).toMatchObject({ ...runner, externalHistoryImportV1: { remoteSessionId } });
+      }
+      expect(admit).toHaveBeenCalledOnce();
+    },
+  );
+
   it('waits for exact external-linked admission before runtime-side effects', async () => {
     const harness = createHarness();
     const sessionCreationTag = deriveSessionCreationTagV1({
@@ -9307,7 +9395,7 @@ describe('runHostSessionRuntime', () => {
       }));
     };
 
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
 
     expect(initialSession.getMetadataSnapshot()).not.toHaveProperty('fromRuntimeSession');
     expect(swappedSession.getMetadataSnapshot()).toMatchObject({ fromRuntimeSession: true });
@@ -9714,7 +9802,7 @@ describe('runHostSessionRuntime', () => {
     if (code === 'team_credential_provider_selection_not_current') pending.add('undeliverable-original');
     harness.session.hasPendingProviderInput = (localId?: string) => localId === undefined ? pending.size > 0 : pending.has(localId);
     const rejected: unknown[] = [];
-    harness.session.observeProviderInputSettlement = async (outcome: import('@/agent/runtime/session/input/providerInputOutcome').SessionProviderInputOutcome) => {
+    harness.session.observeProviderInputSettlement = async (outcome: import('@happier-dev/agent-session-host/providerInputOutcome').SessionProviderInputOutcome) => {
       rejected.push(outcome);
       if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) pending.delete(outcome.localId);
       return false;
@@ -11561,6 +11649,37 @@ describe('runHostSessionRuntime', () => {
   });
 
 
+  it('retains the initial and pushed native modes through the protected Session daemon writer', async () => {
+    const harness = createHarness('protected-native-modes');
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    let metadata = harness.session.getMetadataSnapshot();
+    harness.session.getMetadataSnapshot = () => metadata;
+    const modes = [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }];
+    let snapshot: { modes: typeof modes | null; currentModeId: string; observedAt: number } = { modes, currentModeId: 'build', observedAt: 10 };
+    let publishMode: ((value: typeof snapshot) => void) | undefined;
+    harness.runtime.modes = {
+      read: () => snapshot,
+      subscribe: listener => {
+        publishMode = listener;
+        return { dispose: () => { publishMode = undefined; } };
+      },
+    };
+    harness.config.createSessionRuntime = () => ({
+      operations: harness.runtime,
+      nativeRuntime: harness.runtime,
+      publishOwnerRuntimeFacts: async facts => {
+        metadata = applySessionOwnerRuntimeFacts(metadata, SessionOwnerRuntimeFactsSchema.parse(facts));
+      },
+    });
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      expect(metadata.sessionModesV2).toMatchObject({ currentModeId: 'build', updatedAt: 10, availableModes: modes });
+      snapshot = { modes: null, currentModeId: 'plan', observedAt: 20 };
+      publishMode?.(snapshot);
+      await vi.waitFor(() => expect(metadata.sessionModesV2).toMatchObject({ currentModeId: 'plan', updatedAt: 20, availableModes: modes }));
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+  });
+
   it.each(['runtime_apply', 'runtime_readback'] as const)('hands a protected Session active model to its daemon and keeps input open (%s)', async evidence => {
     const harness = createHarness(`protected-model-${evidence}`);
     const opened = { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'opened-model' } as const;
@@ -12326,7 +12445,7 @@ describe('runHostSessionRuntime', () => {
       ]);
     };
 
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
   });
 
   it('exposes native activity through the production input consumer and activity RPC independently of child runs', async () => {
@@ -13933,11 +14052,11 @@ describe('runHostSessionRuntime', () => {
     harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
     resetActiveAccountSettingsSnapshotForTests();
     const roleId = 'requester-role';
-    const requesterRole = { roleId, role: { ...BUILT_IN_ROLES_V1.builder, instructions: 'REQUESTER_ROLE' },
+    const requesterRole = { roleId, role: { ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('REQUESTER_ROLE') },
       revision: { headerVersion: 1, bodyVersion: 1 }, shared: false, viewOnly: false, migratedFromV0_2: false };
     const readAdmittedFacts: NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']> = async demand => {
       const facts = demand.kind === 'role_overrides' ? { kind: demand.kind, accountId: projection.accountId,
-        overrides: { status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: 'REQUESTER_OVERRIDE' } } } }
+        overrides: { status: 'ready', overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('REQUESTER_OVERRIDE') } } } }
         : demand.kind === 'role_sources' ? { kind: demand.kind, inventory: { status: 'ready', diagnostics: [],
           entries: !demand.roleIds || demand.roleIds.includes(roleId) ? [requesterRole] : [] } } : null;
       if (!facts || demand.kind === 'role_sources' && decision === 'withheld') {
@@ -13969,7 +14088,7 @@ describe('runHostSessionRuntime', () => {
     if (!installed) throw new Error('Expected the installed Account sign-in');
     const installedRole = { id: roleId, ownerAccountId: 'installation', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       header: encodePlainArtifactStoredContent({ kind: 'role.v1' }),
-      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, instructions: 'MACHINE_OWNER_ROLE' }) }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('MACHINE_OWNER_ROLE') }) }),
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const artifactReads: Array<'installed' | 'other'> = [];
     const openArtifacts = (request: Parameters<typeof axios.get>[1]) => {
@@ -14012,7 +14131,7 @@ describe('runHostSessionRuntime', () => {
       const { signal } = new AbortController();
       // Control: this launch already receives its requester's Role overrides.
       expect(await toolSession?.getSessionRoleContext?.()?.readAccountOverrides(signal)).toMatchObject({
-        status: 'ready', overrides: { builder: { instructionsOverride: 'REQUESTER_OVERRIDE' } },
+        status: 'ready', overrides: { builder: { instructionsOverride: roleInstructionsFromTextV1('REQUESTER_OVERRIDE') } },
       });
       const inventory = toolSession!.readRoleSources!(signal);
       if (decision === 'withheld') {
@@ -14037,7 +14156,7 @@ describe('runHostSessionRuntime', () => {
     const installedInventory = await createRoleSourceReader({ accountId: 'installation', readPluginRoles: () => [],
       artifactStore: createCredentialedAccountArtifactStore(installed) })(undefined, { roleIds: [roleId] });
     expect(installedInventory.entries).toEqual([expect.objectContaining({ roleId,
-      role: expect.objectContaining({ instructions: 'MACHINE_OWNER_ROLE' }) })]);
+      role: expect.objectContaining({ instructions: roleInstructionsFromTextV1('MACHINE_OWNER_ROLE') }) })]);
     expect(artifactReads).toContain('installed');
   });
 
@@ -16210,7 +16329,7 @@ describe('runHostSessionRuntime', () => {
     expect(keysDuringRuntime).toEqual(settingsSecretsReadKeys);
   });
 
-  it('lets a restricted runtime truthfully declare that Activity owner delivery requires the Home', async () => {
+  it('passes the absence of a local push sender through a restricted runtime', async () => {
     const harness = createHarness();
     const createProviderEnforcedPermissionHandlerFn = vi.fn(() => ({
       setPermissionMode: () => undefined,
@@ -16225,7 +16344,6 @@ describe('runHostSessionRuntime', () => {
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
-    expect(harness.session.setOwnerActivityDelivery).toHaveBeenCalledWith('home_required');
     expect(createProviderEnforcedPermissionHandlerFn).toHaveBeenCalledWith(
       expect.objectContaining({ pushSender: null }),
     );
@@ -16890,6 +17008,253 @@ describe('runHostSessionRuntime', () => {
     expect(harness.session.confirmUserMessageLocallyConsumed).not.toHaveBeenCalled();
   });
 
+  async function exerciseMatchingRunFollow(limitedContext: boolean): Promise<void> {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-follow-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ ExecutionRunHostBridge }, { SessionFollowInputV1Schema },
+        { renderWorkerUpdatePromptBlockV1 }, { renderRunFollowNotice }] = await Promise.all([
+        import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'),
+        import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1'),
+        import('@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1'),
+        import('@/agent/runtime/session/follow/sessionFollowNotice'),
+      ]);
+      const harness = createHarness();
+      if (limitedContext) {
+        harness.opts.modelSelection = {
+          v: 1, updatedAt: 1,
+          ref: { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'budget-model' },
+        };
+      }
+      const runId = 'followed-parent-run';
+      const terminalEventId = 'same-terminal-occurrence';
+      const result = 'Richer result available only in the parent report';
+      const compactResult = 'Compact Follow outcome.';
+      const registry = await import('@/daemon/executionRunRegistry');
+      const { composeExecutionRunWorkerUpdate } = await import('@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate');
+      const run = { runId, callId: 'call', sidechainId: 'sidechain',
+        sessionId: harness.session.sessionId, depth: 0, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true,
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+        terminalOccurrenceId: terminalEventId,
+        latestToolResult: limitedContext ? { summary: result, deviations: 'Additional report detail. '.repeat(180) } : result,
+      } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+      const update = composeExecutionRunWorkerUpdate(run, terminalEventId);
+      if (!update) throw new Error('Expected the direct route to be selected');
+      await registry.retainExecutionRunState(run, update);
+      const bridge = new ExecutionRunHostBridge({
+        parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
+      });
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      harness.session.takeExecutionRunWorkerUpdate = (signal: AbortSignal) => bridge.takeWorkerUpdate(harness.session.sessionId, signal);
+      harness.session.prepareExecutionRunWorkerUpdates = (input: Readonly<{ signal: AbortSignal }>) => bridge.prepareWorkerUpdates(harness.session.sessionId, input);
+      harness.session.waitForExecutionRunWorkerUpdateChange = (signal: AbortSignal) => bridge.waitForWorkerUpdateChange(harness.session.sessionId, signal);
+      const source = { kind: 'execution_run', sessionId: harness.session.sessionId, runId };
+      const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
+        original: { source, terminalEventId }, event: { kind: 'finished' } });
+      const localInputId = 'admitted-follow-original';
+      harness.session.getCommittedUserMessageSeq = id => id === 'human-input' ? 1 : id === localInputId ? 2 : null;
+      const dispatchPending = vi.spyOn(harness.session, 'markPendingProviderInputDispatched');
+      const { composeExecutionRunWorkerUpdateV1 } = await import('@happier-dev/protocol/sessions/relations/workerUpdateV1');
+      const workerUpdate = composeExecutionRunWorkerUpdateV1({ runId, sessionId: source.sessionId,
+        status: 'succeeded', canInspect: false, ...(limitedContext ? { result: compactResult } : {}) });
+      harness.session.observePendingSessionFollow = vi.fn(async () => ({
+        ok: true as const, publisherGeneration: '1', currentSourceSessionIds: [], sessionId: source.sessionId,
+        observations: [{ kind: 'admitted_run_input' as const, localInputId, destinationSessionId: source.sessionId,
+          delivery, effectiveDelivery: 'next_turn' as const, workerUpdate }],
+      }));
+      const acknowledgeFollow = vi.fn(async () => ({ ok: true as const, v: 1 as const,
+        destinationSessionId: source.sessionId, localInputId, original: delivery.original }));
+      harness.session.acknowledgeSessionFollow = acknowledgeFollow;
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+      queue.pushIsolate({ text: 'Continue the parent Session.', localId: 'human-input',
+        followDeliveries: [{ delivery, localInputId, userMessageSeq: 2, followMatches: [{ kind: 'relation', relation: 'follower' }] }] },
+        { permissionMode: 'default' });
+      harness.deps.createPermissionModeQueueStateFn = () => ({
+        messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined,
+      });
+      const events: unknown[] = [];
+      harness.session.enqueueAgentMessageCommitted = vi.fn(async (_provider: string, body: unknown) => {
+        events.push(body);
+        return { persisted: true, delivered: false };
+      });
+      const prompts: string[] = [];
+      harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
+      harness.runtime.setOnPromptDeliveryOutcome = handler => { providerOutcome = handler; };
+      harness.runtime.sendTurnPrompt = async (prompt: string, meta?: { localId?: string }) => {
+        prompts.push(prompt);
+        if (!meta?.localId || !providerOutcome) throw new Error('Expected the input identity and provider acceptance port');
+        providerOutcome({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: 1,
+          delivery: { kind: 'newTurn', turnId: 'followed-run-turn' } });
+      };
+      let completed = false;
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        const prepareHostContext = params.prepareHostContext!;
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+          ...(limitedContext ? { prepareHostContext: async request => {
+            const modelId = params.readActiveModelSelection?.().modelId ?? null;
+            expect(modelId).toBe('budget-model');
+            const optionalBytes = Buffer.byteLength(`${renderWorkerUpdatePromptBlockV1(workerUpdate)}\n\n${renderRunFollowNotice(delivery)}\n`);
+            const windowTokens = 128_000;
+            // Supply real usage at the provider boundary. The remaining window fits the compact Follow
+            // block plus framing, while the parent report's fixed detail exceeds the allowance.
+            const usedTokens = windowTokens - Buffer.byteLength(request.requiredPrompt) - optionalBytes - 16;
+            harness.runtime.emitRuntimeMessage({
+              kind: 'usage-observed', sequence: 1, sessionId: harness.session.sessionId, emittedAtMs: 1,
+              observationId: 'follow-run-context-usage', source: 'provider', scope: 'session_cumulative', modelId,
+              context: { v: 1, modelId, usedTokens, windowTokens,
+                totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
+                categories: null, observedAtMs: 1, source: 'provider_live' },
+            });
+            return prepareHostContext(request);
+          } } : {}),
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason === 'turn_completed') completed = true;
+          } });
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(limitedContext ? compactResult : result);
+      if (limitedContext) expect(prompts[0]).not.toContain(result);
+      expect(dispatchPending).toHaveBeenCalledWith(expect.arrayContaining([localInputId]));
+      expect(prompts[0]?.match(/<worker_update>/gu)).toHaveLength(1);
+      expect(events.filter(event => JSON.stringify(event).includes('worker-update'))).toHaveLength(1);
+      await vi.waitFor(() => expect(acknowledgeFollow).toHaveBeenCalledWith(expect.objectContaining({ localInputId,
+        original: delivery.original, acceptance: { kind: 'admitted_input', localInputId, userMessageSeq: 2 } })));
+      await vi.waitFor(async () => expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([]));
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('delivers one completion to the provider when the parent explicitly follows its own Run', async () => {
+    await exerciseMatchingRunFollow(false);
+  });
+
+  it('settles a matching direct Run report when only its Follow outcome fits', async () => {
+    await exerciseMatchingRunFollow(true);
+  });
+
+  async function exerciseLateRunFollow(direct: boolean): Promise<void> {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-late-follow-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ SessionFollowInputV1Schema }, { composeExecutionRunWorkerUpdate }, registry] = await Promise.all([
+        import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1'),
+        import('@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate'),
+        import('@/daemon/executionRunRegistry'),
+      ]);
+      const harness = createHarness();
+      const runId = 'late-followed-run';
+      const terminalEventId = 'late-terminal-occurrence';
+      const result = 'Result the parent already received directly';
+      const state = { runId, callId: 'call', sidechainId: 'sidechain',
+        sessionId: harness.session.sessionId, depth: 0, intent: 'agent' as const,
+        backendTarget: { kind: 'builtInAgent' as const, agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Implement the change.', permissionMode: 'read_only' as const, retentionPolicy: 'resumable' as const,
+        runClass: 'bounded' as const, ioMode: 'request_response' as const, notifyParentOnCompletion: direct,
+        status: 'succeeded' as const, startedAtMs: 1, finishedAtMs: 2,
+        terminalOccurrenceId: terminalEventId, latestToolResult: result };
+      const directUpdate = composeExecutionRunWorkerUpdate(state, terminalEventId);
+      await registry.retainExecutionRunState(state, directUpdate ?? undefined);
+      if (direct) {
+        // The direct report reached the parent's provider on an earlier Turn: the real owner ACK retires it.
+        if (!directUpdate) throw new Error('Expected the direct route to be selected');
+        expect(await registry.acknowledgeExecutionRunWorkerUpdate(directUpdate)).toBe(true);
+      }
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      const source = { kind: 'execution_run', sessionId: harness.session.sessionId, runId };
+      const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+        original: { source, terminalEventId }, event: { kind: 'finished' } });
+      const localInputId = 'admitted-late-follow-original';
+      harness.session.getCommittedUserMessageSeq = id => id === localInputId ? 2 : null;
+      const { composeExecutionRunWorkerUpdateV1 } = await import('@happier-dev/protocol/sessions/relations/workerUpdateV1');
+      const workerUpdate = composeExecutionRunWorkerUpdateV1({ runId, sessionId: source.sessionId,
+        status: 'succeeded', result, canInspect: true });
+      harness.session.observePendingSessionFollow = vi.fn(async () => ({
+        ok: true as const, publisherGeneration: '1', currentSourceSessionIds: [], sessionId: source.sessionId,
+        observations: [{ kind: 'admitted_run_input' as const, localInputId, destinationSessionId: source.sessionId,
+          delivery, effectiveDelivery: 'wake' as const, workerUpdate }],
+      }));
+      harness.session.acknowledgeSessionFollow = vi.fn(async () => ({ ok: true as const, v: 1 as const,
+        destinationSessionId: source.sessionId, localInputId, original: delivery.original }));
+      let completed = false;
+      const withdrawn: string[] = [];
+      harness.session.withdrawSessionInputBeforeProviderDispatch = vi.fn(async ({ localId }: { localId: string }) => {
+        withdrawn.push(localId);
+        completed = true;
+        return true;
+      });
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+      queue.pushIsolate({ text: '', localId: localInputId,
+        followDeliveries: [{ delivery, localInputId, userMessageSeq: 2, followMatches: [{ kind: 'relation', relation: 'follower' }] }] },
+        { permissionMode: 'default' });
+      harness.deps.createPermissionModeQueueStateFn = () => ({
+        messageQueue: queue, ...createLifecycleQueueControls(queue), rebindSession: () => undefined,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionModeUpdatedAt: () => undefined,
+      });
+      harness.session.enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: false }));
+      const prompts: string[] = [];
+      harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
+      harness.runtime.setOnPromptDeliveryOutcome = handler => { providerOutcome = handler; };
+      harness.runtime.sendTurnPrompt = async (prompt: string, meta?: { localId?: string }) => {
+        prompts.push(prompt);
+        if (!meta?.localId || !providerOutcome) throw new Error('Expected the input identity and provider acceptance port');
+        providerOutcome({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: 2,
+          delivery: { kind: 'newTurn', turnId: 'late-follow-turn' } });
+      };
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason === 'turn_completed') completed = true;
+          } });
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      if (direct) {
+        // One completion, one parent Turn: the late Wake is withdrawn before any provider Turn.
+        expect(prompts).toEqual([]);
+        expect(withdrawn).toEqual([localInputId]);
+      } else {
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain(result);
+        expect(withdrawn).toEqual([]);
+      }
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('withdraws a late Follow Wake for its own Run after the direct report reached the provider', async () => {
+    await exerciseLateRunFollow(true);
+  });
+
+  it('still wakes the parent with a Follow-only Run completion that had no direct report', async () => {
+    await exerciseLateRunFollow(false);
+  });
+
   it('includes another retained execution completion when the taken wake already owns its optional allowance', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-allowance-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -17014,14 +17379,6 @@ describe('runHostSessionRuntime', () => {
           runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
           ...(repairFirstPublication ? { runReportPolicy: { preset: 'everything' as const } } : {}),
         };
-        if (repairFirstPublication) {
-          // This is the durable state at the owner-loss cut, before the
-          // independently published WorkerUpdate file exists.
-          const terminalEventId = 'repaired-terminal-occurrence';
-          await registry.retainExecutionRunState({ ...run, status: 'succeeded', finishedAtMs: 2,
-            terminalOccurrenceId: terminalEventId, latestToolResult: { output: `RESULT_${runId}` } }, terminalEventId);
-          return;
-        }
         await finishExecutionRun({
           runId, next: { status: delivery === 'newTurn' ? 'succeeded' : 'failed', finishedAtMs: 2 }, toolResult: { output: `RESULT_${runId}` },
           runs: new Map([[runId, run]]), controllers: new Map(), budgetRegistry: null,
@@ -17034,6 +17391,11 @@ describe('runHostSessionRuntime', () => {
       const signal = controller.signal;
       if (repairFirstPublication) {
         await finishSiblings();
+        const markerDir = join(directory, 'tmp', 'daemon-execution-runs');
+        const reports = (await readdir(markerDir)).filter(entry => entry.startsWith('worker-update-'));
+        expect(reports).toHaveLength(1);
+        // Leave the exact checkpoint that an interruption before report publication retains.
+        await unlink(join(markerDir, reports[0]!));
         const [runId] = runIds;
         const committed = await registry.readRetainedExecutionRunRecord(runId!);
         expect(committed?.state.status).toBe('succeeded');

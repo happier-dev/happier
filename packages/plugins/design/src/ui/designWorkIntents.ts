@@ -1,11 +1,17 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
+import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
-import type { DesignLintIssueV1 } from '../artifacts/designLint.js';
+import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
+import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
+import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
 /**
@@ -112,6 +118,21 @@ export function designToggledViewports(
   return [...work.viewports, { id: presetId, name, width, height }];
 }
 
+/** Redesign and Draw use the same source-owned destination and delivery defaults. */
+export function designHandoffDefaults(redesignSessionId?: string) {
+  const destination: { kind: 'existing'; session: string } | { kind: 'new'; seed: Record<string, never> } = redesignSessionId
+    ? { kind: 'existing', session: redesignSessionId }
+    : { kind: 'new', seed: {} };
+  return { destination, delivery: 'compose' } satisfies NonNullable<SessionInputHandoffInputV1['defaults']>;
+}
+
+export type DesignMarkupImage = Readonly<{
+  pngBase64: string;
+  title: string;
+  revision: number | DesignRepoSaveBasis;
+  frames: readonly Readonly<{ frameId: string; title: string; frameRevision: number }>[];
+}>;
+
 /** Draw → Send: the person's note and the marked regions (design pixels) as one Session handoff for this Work. */
 export function designMarkupHandoff(
   input: Readonly<{
@@ -119,6 +140,8 @@ export function designMarkupHandoff(
     artifactId?: string;
     note: string;
     strokes: readonly DesignMarkupStroke[];
+    image: DesignMarkupImage;
+    redesignSessionId?: string;
   }>,
 ): Readonly<{
   actionId: typeof SESSION_INPUT_HANDOFF_ACTION_ID_V1;
@@ -138,7 +161,8 @@ export function designMarkupHandoff(
     ? `"${input.title}" (Design Work ${input.artifactId})`
     : `"${input.title}"`;
   const text = [
-    `Change ${work}: ${input.note.trim() || 'see the marked areas.'}`,
+    `Feedback on ${work}, revision ${typeof input.image.revision === 'number' ? input.image.revision : JSON.stringify(input.image.revision)}: ${input.note.trim() || 'see the marked areas.'}`,
+    `Frames: ${input.image.frames.map(frame => `${frame.title} (${frame.frameId}, revision ${frame.frameRevision})`).join('; ')}.`,
     ...(regions.length
       ? [
           `Marked areas (x,y width×height in design pixels): ${regions.join('; ')}.`,
@@ -151,7 +175,9 @@ export function designMarkupHandoff(
       v: 1,
       sessionChoice: { kind: 'configured' },
       delivery: 'configured',
-      input: { text },
+      defaults: designHandoffDefaults(input.redesignSessionId),
+      input: { text, mediaSource: { kind: 'suppliedImage', pngBase64: input.image.pngBase64,
+        name: `${input.title} — ${input.image.frames.map(frame => frame.title).join(', ')} — revision ${typeof input.image.revision === 'number' ? input.image.revision : input.image.revision.manifestHash}.png` } },
       idempotencyKey: `design-markup:${globalThis.crypto.randomUUID()}`,
     },
   };
@@ -209,24 +235,24 @@ export function readDesignCaptureReceipt(result: unknown) {
 
 /**
  * Send to Social: each `screenshot` capture saved as an Artifact, with the digest and MIME type the capture reported
- * (`designRenderActions.ts`), its alt text, and its preflight warnings as the Posts page's launch input. Social attaches them through
+ * (`designRenderActions.ts`), its alt text, and its preflight report as the Posts page's launch input. Social attaches them through
  * `media/prepare` without reading the images again. `null` when a capture is not an exact saved Artifact with its
  * digest, so nothing is handed over that Social would have to download and hash. `text` is the post text Social's
  * Design visual carried in (`readDesignSocialDraft`); the new post opens with it.
  */
 export function designSocialLaunch(
-  captures: readonly Readonly<{ result: unknown; altText?: string; designChecks?: readonly DesignLintIssueV1[] }>[],
+  captures: readonly Readonly<{ result: unknown; altText?: string; designReport?: DesignLintResultV1 }>[],
   text?: string,
 ): JsonValue | null {
   const media: JsonValue[] = [];
-  for (const { result, altText, designChecks } of captures) {
+  for (const { result, altText, designReport } of captures) {
     const receipt = readDesignCaptureReceipt(result);
     if (!receipt) return null;
     const alt = altText?.trim();
     media.push({
       ...receipt,
       ...(alt ? { altText: alt } : {}),
-      ...(designChecks === undefined ? {} : { designChecks: designChecks.filter(issue => issue.severity === 'warning') }),
+      ...(designReport === undefined ? {} : { designReport }),
     });
   }
   if (!media.length) return null;
@@ -236,21 +262,23 @@ export function designSocialLaunch(
 /** Start a Design panel (`panel/start`): the brief, this Work's frame at its current revision, and the chosen models. */
 export function designPanelStartInput(
   input: Readonly<{
-    sessionId: string;
+    sessionId?: string;
     brief: string;
+    mode?: DesignExplorationMode;
     ref: Readonly<{ serverId: string; artifactId: string }>;
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
     frame: Readonly<{ frameId: string; frameRevision: number }>;
-    engines: readonly string[];
-    judge?: string;
+    engines: readonly JsonValue[];
+    judge?: JsonValue;
   }>,
-): JsonValue {
+): Record<string, JsonValue> {
   const { serverId, artifactId } = input.ref;
   const { headerVersion, bodyVersion } = input.revision;
   return {
     runId: globalThis.crypto.randomUUID(),
-    sessionId: input.sessionId,
+    ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
     brief: input.brief.trim(),
+    ...(input.mode ? { mode: input.mode } : {}),
     target: {
       ref: { serverId, artifactId },
       revision: { headerVersion, bodyVersion },
@@ -261,8 +289,58 @@ export function designPanelStartInput(
   };
 }
 
+export type DesignPanelProject = Extract<SelectActionInputResult, { kind: 'workflowPlacement' }>['project'];
+
 /** A model the panel can run, from the Session's enabled backends (`execution.backends.enabled`). */
-export type DesignPanelEngine = Readonly<{ value: string; label: string; description?: string; disabled?: boolean }>;
+export type DesignPanelEngine = Readonly<{
+  value: string; label: string; description?: string; disabled?: boolean;
+  /** The exact Agent, model and connection this row starts; without it, `value` is the Agent on its own default. */
+  selection?: JsonValue;
+  /** What this Session runs on. */
+  session?: true;
+}>;
+
+/** What a chosen row hands to `panel/start`: its exact model when it names one. */
+export function designPanelEngineInput(rows: readonly DesignPanelEngine[], value: string): JsonValue {
+  return rows.find((row) => row.value === value)?.selection ?? value;
+}
+
+const sameEngine = (left: unknown, right: unknown) => {
+  // One model over one connection is the same engine whichever selection version wrote it, and whenever it was picked.
+  const [a, b] = [left, right].map((engine) => {
+    const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
+    if (!parsed.success) return undefined;
+    const { data } = parsed;
+    if (!('agentTarget' in data) || !data.modelSelection) return data;
+    const { ref } = data.modelSelection;
+    if (!('source' in ref) || (ref.source !== 'account_provider_connection' && ref.source !== 'native')) return { ...data, modelSelection: ref };
+    const { source: _source, ...model } = ref;
+    return { ...data, modelSelection: model };
+  });
+  return a !== undefined && b !== undefined && pluginJsonValuesEqual(a, b);
+};
+
+/**
+ * Lists an engine the Session or a Run already uses. The enabled backends name Agents only, so one that also chose its
+ * model and connection gets its own row before that Agent's default; an Agent that isn't enabled here adds nothing.
+ */
+export function withDesignPanelEngine(rows: readonly DesignPanelEngine[], engine: unknown, session?: true): readonly DesignPanelEngine[] {
+  const listed = designPanelEngineFor(rows, engine);
+  if (listed) return session ? rows.map((row) => row === listed ? { ...row, session } : row) : rows;
+  const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
+  if (!parsed.success) return rows;
+  const { data } = parsed;
+  if (!('agentTarget' in data) || !data.modelSelection) return rows;
+  const at = rows.findIndex((row) => sameEngine(row.value, { agentTarget: data.agentTarget }));
+  const agent = rows[at];
+  if (!agent) return rows;
+  const row: DesignPanelEngine = {
+    value: JSON.stringify(data), label: `${agent.label} · ${data.modelSelection.ref.modelId}`, selection: data,
+    ...(agent.disabled ? { disabled: true, ...(agent.description ? { description: agent.description } : {}) } : {}),
+    ...(session ? { session } : {}),
+  };
+  return [...rows.slice(0, at), row, ...rows.slice(at)];
+}
 
 export function designPanelEngines(result: unknown): readonly DesignPanelEngine[] {
   if (!isRecord(result) || !Array.isArray(result.options)) return [];
@@ -277,11 +355,18 @@ export function designPanelEngines(result: unknown): readonly DesignPanelEngine[
 }
 
 /**
- * The models a panel in this Session can run: the core options resolver over the panel's `engines` source
- * (`execution.backends.enabled`, read for the Session's Machine). The id is the SDK's typed host Action.
+ * The listed model a Panel run accepted. A run keeps each engine as the Workflow owner parsed it, so a row matches when the
+ * same parser reads its option key to the same selection; a model no longer listed has no row.
  */
-export function designPanelEnginesRequest(sessionId: string): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
-  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', sessionId } };
+export function designPanelEngineFor(rows: readonly DesignPanelEngine[], accepted: unknown): DesignPanelEngine | undefined {
+  return rows.find((row) => sameEngine(row.selection ?? row.value, accepted));
+}
+
+/** Read the models for the Panel’s Session or selected Machine. */
+export function designPanelEnginesRequest(
+  placement: Readonly<{ sessionId: string }> | Readonly<{ machineId: string }>,
+): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
+  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', ...placement } };
 }
 
 /** The frames a panel can start from, by the title the canvas shows. */

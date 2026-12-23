@@ -1,4 +1,6 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import fsSync, { writeFileSync, readFileSync, watch } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -11,6 +13,7 @@ import { createMinimalMonorepoFixture } from '../../testkit/core/minimal_monorep
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { run } from '../proc/proc.mjs';
 import { BuildInputDriftError } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { publishCommittedMigrationSelection } from '../../build/committed_migrations.mjs';
 
 import {
   createDevDependencyReload,
@@ -1139,11 +1142,11 @@ test('a later daemon build failure does not block or terminalize the server refr
   );
 });
 
-function startCoordinator({ descriptors, executors, calls, logger = { error() {} }, coordinatorBoundary = {} }) {
+function startCoordinator({ descriptors, executors, calls, logger = { error() {} }, coordinatorBoundary = {}, coordinatorOptions = {} }) {
   let onChange = null;
   let onObservation = null;
   const watcher = startDevReloadCoordinator(
-    { enabled: true, descriptors, executors, logger },
+    { enabled: true, descriptors, executors, logger, ...coordinatorOptions },
     {
       watchDebouncedImpl: ({ paths, onChange: captured, onObservation: capturedObservation, readSignature, pollIntervalMs }) => {
         calls.push(`watch:${paths.sort().join('|')}:${typeof readSignature}:${pollIntervalMs}`);
@@ -1753,6 +1756,49 @@ test('an unexpected active-server exit restores admitted prior availability befo
   await onChange.watcher.close();
 });
 
+test('only the committed serving ref switches Server and daemon while Metro keeps its owner', async () => {
+  const calls = [];
+  const origin = descriptor({ id: 'source-producer:revision', target: 'source-runtime', signature: 'origin-A' });
+  const serving = descriptor({ id: 'serving-ref', target: 'server', signature: 'serving-A' });
+  const shared = descriptor({ id: 'shared:protocol', target: 'shared' });
+  const cuts = [];
+  const start = target => executor(target, calls, {
+    async build({ sourceRevision }) {
+      if (target === 'server' && sourceRevision?.rev === 'refused-cut') throw new Error('trial readiness refused');
+      if (target === 'daemon' && sourceRevision?.rev === 'failed-daemon-cut') throw new Error('daemon preparation refused');
+    },
+    async restart({ sourceRevision }) { cuts.push([target, sourceRevision?.rev]); },
+  });
+  const onChange = startCoordinator({
+    descriptors: [origin, shared],
+    executors: [start('source-runtime'), start('server'), start('daemon'), start('expo')],
+    calls,
+    coordinatorOptions: {
+      readSourceRevision: () => ({ rev: 'origin-B' }),
+      servingRevision: { descriptor: serving, initial: { server: 'serving-A', daemon: 'serving-A' } },
+    },
+  });
+  try {
+    await onChange({ eventType: 'change', filename: null }); // Establish the incumbent baselines.
+    origin.set('origin-B');
+    shared.set('shared-B');
+    await onChange({ eventType: 'change', filename: null });
+    assert.deepEqual(cuts, [['source-runtime', 'origin-B']]);
+    serving.set('serving-B');
+    await onChange({ eventType: 'change', filename: null });
+    assert.deepEqual(cuts, [['source-runtime', 'origin-B'], ['server', 'serving-B'], ['daemon', 'serving-B']]);
+    await onChange({ eventType: 'change', filename: null });
+    assert.equal(cuts.length, 3);
+    serving.set('refused-cut');
+    await onChange({ eventType: 'change', filename: null });
+    await onChange({ eventType: 'change', filename: null });
+    assert.equal(cuts.length, 3, 'a refused trial leaves both serving selections in place');
+    serving.set('failed-daemon-cut');
+    await onChange({ eventType: 'change', filename: null });
+    assert.equal(cuts.length, 3, 'a failed daemon preparation leaves both serving selections in place');
+  } finally { await onChange.watcher.close(); }
+});
+
 test('a pathless no-delta observation does not supersede an active forced reload', async () => {
   const calls = [];
   const server = descriptor({ id: 'server:app', target: 'server' });
@@ -2207,6 +2253,84 @@ test('an explicit forced target still revokes a completed generation before acti
   await onChange({ eventType: 'change', filename: 'app.ts' });
   assert.deepEqual(calls.slice(1), ['server:build:1', 'server:build:2', 'server:restart:2']);
   await onChange.watcher.close();
+});
+
+test('a committed publication admits one revision for both serving roles', async t => {
+  const fixture = await createTempFixture(t);
+  const eventPath = fixture.path('head');
+  await fs.writeFile(eventPath, 'first');
+  let head = 'first';
+  let reads = 0;
+  const phases = [];
+  const watcher = startDevReloadCoordinator({
+    descriptors: [{ id: 'published-revision', target: 'source-runtime', paths: [eventPath] }],
+    readSourceRevision: () => { reads++; return { rev: head }; },
+    executors: [
+      { target: 'source-runtime', build({ sourceRevision }) {
+        phases.push(['publish', sourceRevision.rev]);
+        head = 'next';
+      } },
+      ...['server', 'daemon'].map(target => ({ target, restart({ sourceRevision }) {
+        phases.push([target, sourceRevision.rev]);
+      } })),
+    ],
+    observeChanges: false,
+  });
+  t.after(() => watcher.close());
+  await watcher.requestReload('source-runtime');
+  assert.deepEqual(phases, [['publish', 'first'], ['server', 'first'], ['daemon', 'first']]);
+  assert.equal(reads, 1);
+});
+
+test('a committed app edit activates the first prepared server despite migration selection republication', async t => {
+  const fixture = await createMinimalMonorepoFixture(t, { prefix: 'hstack-reload-committed-server-' });
+  const serverDir = fixture.path('apps/server');
+  const source = join(serverDir, 'src/index.ts');
+  const migration = join(serverDir, 'prisma/migrations/initial');
+  await fs.mkdir(migration, { recursive: true });
+  await fs.mkdir(join(serverDir, 'src'), { recursive: true });
+  await fs.writeFile(join(migration, 'migration.sql'), 'SELECT 1;\n');
+  await fs.writeFile(source, 'export const value = 0;');
+  const git = (...args) => execFileSync('git', ['-C', fixture.root, ...args]);
+  const commit = (message) => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+  git('init', '-q');
+  git('add', 'apps/server');
+  commit('initial server');
+
+  const publish = () => publishCommittedMigrationSelection({ repoDir: fixture.root, env: {} });
+  await publish();
+  const attempts = [];
+  const activations = [];
+  let prepared;
+  const onChange = startCoordinator({
+    descriptors: await createDevServerReloadDescriptors({ serverDir }),
+    executors: [
+      {
+        target: 'server',
+        createPlan: createDevServerReloadPlan,
+        async build({ generation }) {
+          prepared = await fs.readFile(source, 'utf8');
+          attempts.push(generation);
+          await publish();
+        },
+        restart({ generation }) {
+          activations.push([generation, prepared]);
+        },
+      },
+    ],
+    calls: [],
+  });
+  t.after(() => onChange.watcher.close());
+  await onChange.readSignature();
+
+  const nextSource = 'export const value = 1;';
+  await fs.writeFile(source, nextSource);
+  git('add', 'apps/server/src/index.ts');
+  commit('app-only server change');
+  await onChange({ eventType: 'change', filename: 'index.ts', watchPath: join(serverDir, 'src') });
+
+  assert.deepEqual(activations, [[1, nextSource]]);
+  assert.deepEqual(attempts, [1]);
 });
 
 test('the server descriptor producer preserves migration-plan safety during source capture', async t => {

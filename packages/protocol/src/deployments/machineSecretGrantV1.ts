@@ -42,13 +42,16 @@ const connectorSubject = z.strictObject({ ...recipient, kind: z.literal('connect
     provider: AccessProviderRefV1Schema, connectorId: id });
 /**
  * One credential selected when a Session starts, delivered to its admitted Machine
- * installation for that Session only: an exact Saved Secret revision or one
- * qualified connected-service account. A second Session gets its own subject.
+ * installation for that Session only: an exact Saved Secret revision, one
+ * qualified connected-service account, or one Team credential resource revision
+ * the member receives by direct delivery. A second Session gets its own subject.
  */
 const sessionCredential = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), resourceId: id, resourceRevision: revision }),
     z.strictObject({ kind: z.literal('connectedService'),
         service: z.strictObject({ pluginId: id, localId: id }), accountId: id }),
+    z.extend(TeamCredentialResourceRefV1Schema, { kind: z.literal('teamCredential'),
+        resourceRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
     credential: sessionCredential });
@@ -90,11 +93,14 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
         case 'connectorToken': return 'kind' in subject.provider
             ? JSON.stringify([...recipientKey, { kind: subject.provider.kind, id: subject.provider.id }, subject.connectorId])
             : JSON.stringify([...recipientKey, subject.provider.pluginId, subject.provider.localId, subject.connectorId]);
-        case 'session': return subject.credential.kind === 'savedSecret'
-            ? JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
-                subject.credential.resourceId, subject.credential.resourceRevision])
-            : JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+        case 'session': switch (subject.credential.kind) {
+            case 'savedSecret': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+                subject.credential.resourceId, subject.credential.resourceRevision]);
+            case 'connectedService': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.service.pluginId, subject.credential.service.localId, subject.credential.accountId]);
+            case 'teamCredential': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+                subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
+        }
     }
 }
 

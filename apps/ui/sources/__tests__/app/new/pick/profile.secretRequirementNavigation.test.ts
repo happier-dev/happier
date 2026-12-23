@@ -27,7 +27,7 @@ import {
     resetProfileSecretRequirementHarness,
 } from './profileSecretRequirementTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
@@ -97,7 +97,7 @@ const picker = await installPickerCommonModuleMocks({
 async function renderProfilePicker() {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const profile = LaunchProfileV2Schema.parse({
-        v: 2, id: 'deepseek', name: 'DeepSeek', extraEnvironmentVariables: [],
+        v: SESSION_PRESET_BODY_VERSION, id: 'deepseek', name: 'DeepSeek', extraEnvironmentVariables: [],
         envVarRequirements: [{ name: missingRequiredSecretScenario.secretEnvVarName, kind: 'secret', required: true }],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
         compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,

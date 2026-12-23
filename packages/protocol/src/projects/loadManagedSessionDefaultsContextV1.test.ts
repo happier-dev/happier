@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
+import { resolveManagedSessionDefaults } from '../teams/managedDefaults.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 
 describe('demanded project Session defaults context', () => {
@@ -81,6 +82,7 @@ describe('demanded project Session defaults context', () => {
 
   it('loads only selected addresses and uses the linked owner Team even without a defaults leaf', async () => {
     const reads: string[] = [];
+    const crew = { purpose: 'crew' as const, ref: { kind: 'crew' as const, artifactId: 'release' } };
     // Storage and governance I/O are the loader's boundaries. Context and
     // precedence remain the real shared owners under those boundary adapters.
     const ports: ManagedSessionDefaultsContextLoaderV1 = {
@@ -88,7 +90,10 @@ describe('demanded project Session defaults context', () => {
       readSource: async source => {
         reads.push(`source:${source.sourceId}`);
         return { ok: true, source: { id: source.sourceId, name: 'Selected', revision: 1,
-          owner: { kind: 'team', teamId: 'owner-team' } }, canManage: false };
+          owner: { kind: 'team', teamId: 'owner-team' }, attachments: [
+            { purpose: 'dashboard' as const, ref: { kind: 'doc' as const, artifactId: 'dashboard' } },
+            crew,
+          ] }, canManage: false };
       },
       readTeam: async teamId => { reads.push(`team:${teamId}`); return { id: teamId, policy: {} }; },
       readHome: async () => { reads.push('home'); return { homeDefaults: null }; },
@@ -99,16 +104,19 @@ describe('demanded project Session defaults context', () => {
     }, ports);
     expect(loaded.context.primaryTeamId).toBe('owner-team');
     expect(loaded.context.projectDefaults).toBeNull();
+    expect(ProjectSessionDefaultsGetOutputV1Schema.parse(loaded)).toMatchObject({ crewAttachments: [crew] });
     expect(reads).toEqual(['personal:selected', 'source:linked', 'team:owner-team']);
   });
 
   it('uses explicit Team selection without discarding the admitted Project Source layer', async () => {
+    const personalDefaults = { startAsPresetId: 'my-web-review' };
+    const sharedDefaults = { startAsPresetId: 'web-review', subagentsCrewId: 'release' };
     const ports: ManagedSessionDefaultsContextLoaderV1 = {
-      readPersonalDefaults: async () => ({ revision: 4, defaults: {} }),
+      readPersonalDefaults: async () => ({ revision: 4, defaults: personalDefaults }),
       readSource: async () => ({ ok: true, source: { id: 'linked', name: 'Selected', revision: 1,
         owner: { kind: 'team', teamId: 'owner-team' } },
         // An audience Team admin manages metadata but never the owner side's defaults.
-        canManage: true, canManageSessionDefaults: false, sessionDefaults: { revision: 2, defaults: {} } }),
+        canManage: true, canManageSessionDefaults: false, sessionDefaults: { revision: 2, defaults: sharedDefaults } }),
       readTeam: async teamId => ({ id: teamId, policy: {} }),
       readHome: async () => { throw new Error('Team context must not load Home independently'); },
     };
@@ -118,8 +126,13 @@ describe('demanded project Session defaults context', () => {
     expect(loaded.context.primaryTeamId).toBe('explicit-team');
     // Owner ruling 2026-11-16: Source admission determines project defaults;
     // selecting a different Team changes only the general Team/Group context.
-    expect(loaded.context.projectDefaults).toEqual({});
-    expect(loaded.personalDefaultsRow).toEqual({ revision: 4, defaults: {} });
+    expect(ProjectSessionDefaultsGetOutputV1Schema.parse(loaded)).toEqual(loaded);
+    expect(loaded.context.projectDefaults).toEqual(sharedDefaults);
+    expect(loaded.personalDefaultsRow).toEqual({ revision: 4, defaults: personalDefaults });
+    expect(resolveManagedSessionDefaults({ ...loaded.context, agentTargetKey: '' })).toMatchObject({
+      startAsPresetId: { value: 'my-web-review', source: 'personal-project' },
+      subagentsCrewId: { value: 'release', source: 'project' },
+    });
     expect(loaded.canManageSource).toBe(false);
   });
 

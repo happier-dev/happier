@@ -1,10 +1,12 @@
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetRoleResultV1ProtocolSchema as output,
-  PluginError, settleDeploymentTargetResourceRemovalV1, type DeploymentTargetDeployInputV1, type DeploymentTargetRoleFailureV1,
+  DeploymentTargetFindPreviewResultV1ProtocolSchema as findPreviewOutput,
+  PluginError, settleDeploymentTargetResourceRemovalV1, type DeploymentTargetDeployInputV1, type DeploymentTargetFindPreviewInputV1,
+  type DeploymentTargetRoleFailureV1,
   type DeploymentTargetRoleResultV1, type DeploymentTargetObserveInputV1, type DeploymentTargetUploadDeployInputV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
 import { failure, refuseCloudflareRole, request, requestTeardownResource, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
-import { observePagesDeployment, pagesDeploymentResult } from './pages.js';
+import { findPagesPreviewDeployment, observePagesDeployment, pagesDeploymentResult } from './pages.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
 
@@ -98,6 +100,14 @@ export const pagesLifecycleActions = {
       const io = pagesIo(context);
       if (input.operation === 'teardown') return teardownPages(input, io, true);
       return pagesResult(await observePagesDeployment(input, io));
+    } },
+  'pages-find-preview': { ...pagesCommon, title: 'Find a matching Cloudflare Pages preview deployment', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+    inputSchema: cloudflareRoleSchema(inputs.findPreview.jsonSchema, 'pages'), resultSchema: findPreviewOutput.jsonSchema,
+    async run(value: JsonValue, context: CloudflareAccountIo) {
+      const input = value as unknown as CloudflareRoleInput<DeploymentTargetFindPreviewInputV1, PagesSelection>;
+      const outcome = await findPagesPreviewDeployment(input, pagesIo(context));
+      if ('code' in outcome) refuseCloudflareRole(outcome);
+      return outcome;
     } },
   'pages-teardown': { ...pagesCommon, title: 'Delete the linked Cloudflare Pages project', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Delete this Cloudflare Pages project and all of its deployments?' },

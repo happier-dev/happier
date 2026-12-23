@@ -32,8 +32,11 @@ export const ACCOUNT_CLIENT_VIEW_ACTION_IDS = [
   'shell.column.get', 'shell.column.set',
 ] as const;
 
+export const FILE_VIEW_GET_ACTION_ID_V1 = 'file.view.get';
+export const FILE_VIEW_SET_ACTION_ID_V1 = 'file.view.set';
+
 export const SCOPE_ACTION_IDS = [
   ...ACCOUNT_CLIENT_VIEW_ACTION_IDS,
-  'file.view.get', 'file.view.set', 'file.view.preference.set',
+  FILE_VIEW_GET_ACTION_ID_V1, FILE_VIEW_SET_ACTION_ID_V1, 'file.view.preference.set',
   'file.editor.save', 'file.editor.resolve',
 ] as const;

@@ -574,9 +574,10 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     let memberCanReadSession = true;
     const sessionReads: unknown[] = [];
     let memberCanUse = true;
+    let custodianCanManage = true;
     const f = await fixture({
       sourceRuntimeIsolation: 'disabled',
-      admissionCurrent: actorAccountId => actorAccountId !== accountId || memberCanUse,
+      admissionCurrent: actorAccountId => actorAccountId === accountId ? memberCanUse : custodianCanManage,
       actionExecutor: { execute: (actionId, input, context) =>
         (context.actionCaller?.kind === 'session' ? sessionReceiver : receiver).execute(actionId, input, context) },
     });
@@ -680,6 +681,43 @@ it('uses the admitted Member’s own comparison through detached Review and Work
           machineId: f.machineId, installationId: f.installationId }, verifyMachineAdmissionCurrent: isCurrent,
       } satisfies ActionExecutorContext;
     };
+    const baseOid = git(cwd, 'rev-parse', 'HEAD').trim();
+    await writeFile(join(cwd, 'range.txt'), 'retained range\n');
+    git(cwd, 'add', 'range.txt');
+    git(cwd, 'commit', '-qm', 'range head');
+    const headOid = git(cwd, 'rev-parse', 'HEAD').trim();
+    const range = { kind: 'revisionRange', baseOid, headOid } as const;
+    const rangeCapture = ScmComparisonCaptureOutputSchema.parse(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      { cwd, source: range, projection: { kind: 'index' } }, custodianAccountId, 'manage'));
+    if (!rangeCapture.success) throw new Error(JSON.stringify(rangeCapture));
+    const savedRange = { cwd, comparisonId: rangeCapture.comparison.id };
+    const localOwner = {
+      authority: 'present_user', actionCaller: { kind: 'host' },
+      authenticatedLocalRootCustody: { accountId: custodianAccountId, machineId: f.machineId,
+        installationId: f.installationId, serverIdentityId: f.home },
+      runtimeAccountId: custodianAccountId,
+    } as const satisfies NonNullable<RpcHandlerContext['localActionContext']>;
+    const reopenLocally = (selection: unknown, localActionContext: RpcHandlerContext['localActionContext'] = localOwner) =>
+      f.manager.invokeLocal(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, selection, {
+        rpcContext: { callerAuthority: 'present_user' }, localActionContext,
+      });
+    for (const selection of [savedRange, { ...savedRange, projection: { kind: 'index' } },
+      { ...savedRange, source: range, projection: { kind: 'index' } }]) {
+      const reopened = await reopenLocally(selection);
+      expect.soft(reopened, JSON.stringify(reopened)).toMatchObject({ success: true, comparison: {
+        id: rangeCapture.comparison.id, source: range, endpoints: { before: baseOid, after: headOid },
+        inventory: { files: [{ path: 'range.txt' }] },
+      } });
+    }
+    expect(await reopenLocally(savedRange, {
+      ...localOwner, surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: memberSessionId, starterDepth: 0, turnDepth: 0 },
+    })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+    custodianCanManage = false;
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, savedRange, custodianAccountId, 'manage', undefined, localOwner))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+    custodianCanManage = true;
+
     const source = { kind: 'workingTree', area: 'included' } as const;
     await writeFile(join(cwd, 'changed.txt'), 'custodian evidence\n');
     git(cwd, 'add', 'changed.txt');
@@ -706,6 +744,10 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     const capture = ScmComparisonCaptureOutputSchema.parse(captured);
     if (!capture.success) throw new Error('Member capture did not save its comparison');
     expect(capture.comparison.id).not.toBe(managerCapture.comparison.id);
+    const memberRead = { cwd, comparisonId: capture.comparison.id, projection: { kind: 'index' } } as const;
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, memberRead, accountId, 'use'))
+      .toMatchObject({ success: true, comparison: { id: capture.comparison.id } });
+    expect(await reopenLocally(memberRead)).toMatchObject({ success: false, errorCode: 'DIFF_UNAVAILABLE' });
     const input = {
       cwd, target: { kind: 'detached' }, instructions: 'Review the fixture.',
       reviewers: [{ kind: 'person', principal: { kind: 'account', accountId }, required: true }],

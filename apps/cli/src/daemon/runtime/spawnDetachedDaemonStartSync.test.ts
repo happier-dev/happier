@@ -11,7 +11,19 @@ const resolveDaemonLaunchSpecMock = vi.fn(async (..._args: any[]) => ({
 }));
 const systemdScopeMocks = vi.hoisted(() => ({
   execFileWithDeadline: vi.fn(async () => ({ stdout: '', stderr: '' })),
+  selfCgroup: '0::/user.slice/user-501.slice/session-3.scope\n',
 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) =>
+      args[0] === '/proc/self/cgroup'
+        ? Promise.resolve(systemdScopeMocks.selfCgroup)
+        : actual.readFile(...args),
+  };
+});
 
 vi.mock('child_process', () => ({
   spawn: (...args: any[]) => spawnMock(...args),
@@ -36,6 +48,7 @@ describe('spawnDetachedDaemonStartSync', () => {
     resolveDaemonLaunchSpecMock.mockClear();
     systemdScopeMocks.execFileWithDeadline.mockReset();
     systemdScopeMocks.execFileWithDeadline.mockResolvedValue({ stdout: '', stderr: '' });
+    systemdScopeMocks.selfCgroup = '0::/user.slice/user-501.slice/session-3.scope\n';
     vi.resetModules();
     if (originalPlatformDescriptor) {
       Object.defineProperty(process, 'platform', originalPlatformDescriptor);
@@ -58,14 +71,15 @@ describe('spawnDetachedDaemonStartSync', () => {
     );
   });
 
-  it('launches a future Linux daemon in the provisioned critical user slice', async () => {
+  it('launches the Linux daemon in the critical slice before MemoryLow is provisioned', async () => {
     Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
     const daemonEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/501/bus',
+      XDG_RUNTIME_DIR: '/run/user/501',
+      DBUS_SESSION_BUS_ADDRESS: undefined,
     };
     systemdScopeMocks.execFileWithDeadline.mockResolvedValue({
-      stdout: 'LoadState=loaded\nMemoryLow=4294967296\n',
+      stdout: 'ControlGroup=/user.slice/user-501.slice/user@501.service\nVersion=253\n',
       stderr: '',
     });
 
@@ -101,9 +115,8 @@ describe('spawnDetachedDaemonStartSync', () => {
       [
         '--user',
         'show',
-        'happier-critical.slice',
-        '--property=LoadState',
-        '--property=MemoryLow',
+        '--property=ControlGroup',
+        '--property=Version',
       ],
       expect.objectContaining({
         env: expect.objectContaining({
@@ -111,6 +124,16 @@ describe('spawnDetachedDaemonStartSync', () => {
         }),
       }),
     );
+  });
+
+  it('refuses to start a Linux daemon inside the jobs slice when the user manager is unavailable', async () => {
+    Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
+    systemdScopeMocks.selfCgroup = '0::/user.slice/user-501.slice/user@501.service/happier.slice/happier-jobs.slice/dev-job.scope\n';
+    systemdScopeMocks.execFileWithDeadline.mockRejectedValue(new Error('No user manager'));
+
+    const mod = await import('./spawnDetachedDaemonStartSync');
+    await expect(mod.spawnDetachedDaemonStartSync()).rejects.toMatchObject({ code: 'DAEMON_SCOPE_UNAVAILABLE' });
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it('retains launcher failure diagnostics delivered after exit', async () => {

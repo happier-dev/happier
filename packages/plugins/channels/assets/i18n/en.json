@@ -536,6 +536,8 @@
   "plugins.channels.surface.technicalDetails": "Technical details",
   "plugins.channels.surface.providerPluginId": "Provider plugin ID",
   "plugins.channels.surface.selectedMachineId": "Selected machine ID",
+  "plugins.channels.surface.updateRequired": "Update Happier on this machine to manage its connections.",
+  "plugins.channels.surface.contractConflict": "Your Channels data is still saved, but another Happier version saved it in a format this version can’t read. This needs a fixed Happier release; updating this machine alone may not help.",
   "plugins.channels.surface.updateUnavailableTitle": "Editing is unavailable during deletion",
   "plugins.channels.surface.updateUnavailableDescription": "This connection is reconciling its stop or deletion state. Refresh for its current status.",
   "plugins.channels.surface.enabledPolicy": "Enabled",
@@ -698,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Open Channels",
   "plugins.channels.surface.openInChannels": "Open in Channels",
   "plugins.channels.widget.loading": "Loading conversations",
+  "plugins.channels.widget.summaryOne": "conversation linked",
+  "plugins.channels.widget.summaryMany": "conversations linked",
   "plugins.channels.widget.noBotsAnyProvider": "Connect a bot to talk to your sessions from a chat, a mailbox, a channel or an issue.",
   "plugins.channels.widget.noConversations": "Link a conversation to a session.",
   "plugins.channels.widget.paused": "Paused · {provider}",
@@ -915,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Chats linked to your sessions",
   "plugins.channels.settings.conversationsNoneYet": "Once something is connected, link its chats and issues to a session in Channels.",
   "plugins.channels.surface.connectionFix": "Fix",
-  "plugins.channels.settings.conversationsMore": "{count} more in Channels"
+  "plugins.channels.settings.conversationsMore": "{count} more in Channels",
+  "plugins.channels.actions.connection.list-v1": "List conversation connections",
+  "plugins.channels.actions.binding.list-v1": "List conversation bindings",
+  "plugins.channels.actions.ingress.attention-v1": "Read conversation ingress attention",
+  "plugins.channels.actions.delivery.attention-v1": "Read conversation delivery attention",
+  "plugins.channels.actions.delivery.read-v1": "Read conversation delivery",
+  "plugins.channels.actions.connection.pairing-read-v1": "Read conversation pairing",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Read session pull request relationships",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Manage session pull request binding",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Manage pull request watch"
 }

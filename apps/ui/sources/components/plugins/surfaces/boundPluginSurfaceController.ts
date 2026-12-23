@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectDeploymentReadAdmissionV1, isEnvironmentDatabaseAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
-import { readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { projectTelemetryCaptureTrendDemandV1, readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { readDeploymentEnvironmentTelemetryRoute } from '@/components/projects/deployments/deploymentReadTransport';
 import { createMachineServiceResourceEntry } from '@/components/machines/resources/useMachineServiceResource';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PopoverAnchor } from '@/components/ui/popover';
@@ -14,6 +15,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { PluginUiWatchPresenceRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { watchArtifactHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { t } from '@/text';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { createPluginWidgetAreaHostHandler } from './pluginWidgetAreaHost';
 import { createPluginOpenAutomationEventHostApiHandler } from './pluginOpenAutomationEventHostApi';
 import { createPluginWorkspaceFilePicker } from './pluginWorkspaceFilePicker';
@@ -23,7 +25,8 @@ import { createPluginSurfaceMachineDisplayNameHandler } from './pluginSurfaceMac
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { createPluginDeclaredResourceStore, resolveMountedPluginResourceContext } from './PluginContextualResourceStoreProvider';
 import { createPluginSurfaceHostReadStore } from './pluginSurfaceHostReadStore';
-import { getAccountPluginHostReadEntry } from './accountPluginHostReadResources';
+import { getAccountPluginHostReadEntry, awaitAccountPluginOperationRequestSnapshot } from './accountPluginHostReadResources';
+import { createPluginSurfaceApprovalResultStore } from './pluginSurfaceApprovalResultStore';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
@@ -84,17 +87,18 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import {
     useEndpointOnlineVerdict,
-    useMachineCliDetectionTarget,
     useServerScopedMachine,
 } from '@/sync/domains/state/storage';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { storage } from '@/sync/domains/state/storageStore';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { PluginMachineExecutionOriginStateV1, PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRefusal, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import type { HomeMachineAvailability, HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { EMPTY_PLUGIN_UI_PROJECTION, isPluginProjectedActionExecutable, readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -174,41 +178,29 @@ import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNotice, type WidgetFr
  * surface.
  */
 
-/**
- * "Can this mount reach its addressed daemon?" — one rule, so two placements
- * cannot answer it differently. `endpointOnline` and `hasAddressedMachine` let
- * the mount distinguish a local-only facade from an offline exact target;
- * `daemonReachable` is their endpoint-plus-addressed-machine transport fact.
- * `enabled` additionally requires projection admission for daemon-owned
- * Action/Resource semantics. `daemonStateVersion` is runtime metadata;
- * declaration currentness belongs to the supplying occurrence and source.
- */
+const sameDaemonReachability = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
+    (left.reachability === 'reachable') === (right.reachability === 'reachable');
+
+/** Transport readiness for the exact daemon, independent of declaration admission. */
 export function usePluginSurfaceDaemonInteraction(input: Readonly<{
     machineId?: string | null;
     serverId?: string | null;
-    projectionInteractionEnabled?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Readonly<{
     endpointOnline: boolean;
     hasAddressedMachine: boolean;
     daemonReachable: boolean;
-    enabled: boolean;
-    daemonStateVersion: number;
 }> {
     const endpointOnline = useEndpointOnlineVerdict();
     const machineId = typeof input.machineId === 'string' && input.machineId.trim().length > 0
         ? input.machineId
         : null;
-    const machineTarget = useMachineCliDetectionTarget(machineId, input.serverId);
+    const presence = useMachinePresenceSummary(input.serverId, machineId, input.accountLifetime, sameDaemonReachability);
     const hasAddressedMachine = machineId !== null;
-    const daemonReachable = hasAddressedMachine
-            && endpointOnline
-            && machineTarget.isOnline;
     return {
         endpointOnline,
         hasAddressedMachine,
-        daemonReachable,
-        enabled: daemonReachable && input.projectionInteractionEnabled !== false,
-        daemonStateVersion: machineTarget.daemonStateVersion,
+        daemonReachable: endpointOnline && presence.reachability === 'reachable',
     };
 }
 
@@ -240,10 +232,9 @@ export type BoundPluginSurfaceFacts = Readonly<{
     machineId?: string | null;
     /** Presentation-only label from the existing machine display projection. */
     machineDisplayName?: string | null;
-    /** Whether this Home has any machine at all, so "none can run it" is not worded as "add a machine". */
-    homeHasMachines?: boolean;
-    /** False when this Home's machines are all known offline, so that is the cause named, not a missing install. */
-    homeHasOnlineMachine?: boolean;
+    /** Machine/Your Home reachability owner, for presentation only. */
+    homeMachineAvailability?: HomeMachineAvailability;
+    homeMachineOutage?: HomeMachineOutage | null;
     /** The plugin's display name, for sentences that name it. */
     pluginDisplayName?: string | null;
     /** Presentation consumes Administration's decision; absence of a pin is not a decision. */
@@ -1569,6 +1560,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 return () => isInteractionCurrent() && authorityKey === readMachineAuthorityKey(readActionInputFacts());
             },
         }) : undefined;
+    let approvalResultStore: ReturnType<typeof createPluginSurfaceApprovalResultStore> | undefined;
     const hostReadResourceStore = accountLifetime && homeFamilyScope && callerBinding && hostAction.execute.prepare && !isOpenableContentViewer
         ? createPluginSurfaceHostReadStore({
             isCurrent: isInteractionCurrent,
@@ -1578,8 +1570,27 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // Account host-read entries stay incumbent while the optional
             // Machine-backed declaration facade is admitted in place.
             get declaredStore() { return declaredResourceStore ?? (ordinaryResourceStore ??= createOrdinaryResourceStore()); },
-            nativeEntry(reference) {
-                if (surfaceContext.pluginId !== DATABASE_PLUGIN_ID_V1 || reference.hostRead !== 'telemetry.capture') return;
+            nativeEntry(reference, signal) {
+                if (reference.hostRead === 'approval.result') {
+                    approvalResultStore ??= createPluginSurfaceApprovalResultStore(accountLifetime, surfaceContext.pluginId);
+                    return approvalResultStore.getEntry(reference);
+                }
+                if (reference.hostRead !== 'telemetry.capture') return;
+                if (surfaceContext.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId) {
+                    const trend = projectTelemetryCaptureTrendDemandV1(reference);
+                    if (!trend) return;
+                    const { environmentId, serverId } = trend.input;
+                    if (!areServerProfileIdentifiersEquivalent(homeFamilyScope.serverId, serverId)) {
+                        throw new PluginError({ code: 'plugin_resource_request_invalid' });
+                    }
+                    return readDeploymentEnvironmentTelemetryRoute({ lifetime: accountLifetime, environmentId, signal }).then(route => {
+                        if (!route.ok) throw new PluginError({ code: route.failure.code });
+                        if (!route.value) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+                        return createMachineServiceResourceEntry({ accountLifetime, reference,
+                            targetMachineId: route.value.collectorMachineId }).entry;
+                    });
+                }
+                if (surfaceContext.pluginId !== DATABASE_PLUGIN_ID_V1) return;
                 const target = readAllRetainedWorkbenchQueriesTarget(reference);
                 if (!target) return;
                 const { workspace } = target;
@@ -1608,7 +1619,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                         if (!requestIdentity || parseQualifiedPluginContributionKey(requestIdentity.actionId)?.pluginId !== surfaceContext.pluginId) {
                             throw new PluginError({ code: 'plugin_action_caller_forbidden' });
                         }
-                        const machineId = readActionInputFacts().machineId ?? daemon?.machineId;
+                        // First publication supplies the admitted target; an offline mount must not replace it.
+                        const operation = await awaitAccountPluginOperationRequestSnapshot(accountLifetime, requestIdentity, signal);
+                        const machineId = operation.scope.machineId;
                         if (!machineId) throw new PluginError({ code: 'plugin_resource_unavailable' });
                         actionId = ACTION_OPERATION_LIST_ACTION_ID_V1;
                         admittedReference = { hostRead: 'action.operations.get',
@@ -1633,8 +1646,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     if (reference.hostRead === 'machines.services.logs') {
                         throw Object.assign(new Error('Host Resource caller is unavailable'), { code: 'plugin_action_caller_forbidden' });
                     }
-                    return getAccountPluginHostReadEntry(accountLifetime, admittedReference)
+                    const entry = getAccountPluginHostReadEntry(accountLifetime, admittedReference)
                         ?? getUsageQueryResourceStore(account).getEntry(reference);
+                    return reference.hostRead === 'action.operations.get' && reference.input && typeof reference.input === 'object'
+                        && 'requestIdentity' in reference.input ? { entry, admission: 'operation' as const } : entry;
                 } finally { account.dispose(); }
             },
         }) : null;
@@ -1719,6 +1734,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (input.facts.daemonConnectionFailure) {
             return { sentence: resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: input.facts.daemonConnectionFailure.reasonCode }).body };
         }
+        const { daemonReachable, homeMachineAvailability, homeMachineOutage } = readActionInputFacts();
         // The plugin is installed somewhere but Administration refused it: say why, never "install it".
         const refusal = input.facts.executionOriginRefusal;
         const refusedPlugin = input.facts.pluginDisplayName?.trim();
@@ -1726,24 +1742,26 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             const machine = refusal.machineDisplayName === undefined ? undefined
                 : refusal.machineDisplayName?.trim() || input.facts.machineDisplayName?.trim() || t('machine.thisMachineInSentence');
             const explained = describePluginExecutionOriginRefusal({ reasons: refusal.reasons, plugin: refusedPlugin, machine,
-                machineShared: refusal.machineShared });
+                machineShared: refusal.machineShared, machineUnavailableSentence: homeMachineOutage?.sentence });
             if (explained) return explained.manage
                 ? { sentence: explained.sentence, managePluginId: input.facts.pluginId }
                 : { sentence: explained.sentence };
         }
         // A reachable daemon can still refuse declaration admission. Its
         // transport is not the cause of that refusal.
-        if (readActionInputFacts().daemonReachable === true) return undefined;
+        if (daemonReachable === true) return undefined;
+        if (homeMachineOutage) return { sentence: homeMachineOutage.sentence };
         const machineId = machineBindingFacts.machineId?.trim();
         if (!machineId) {
             const kind = input.facts.executionOriginSelectionKind;
             if (kind === 'selectionRequired' || kind === 'conflict') return { sentence: t('settingsPlugins.targetSelection.selectionRequired') };
             // Machines exist but none runs this plugin: name that and lead to the plugin, not to adding a machine.
             const plugin = input.facts.pluginDisplayName?.trim();
-            if (kind === 'unavailable' && input.facts.homeHasMachines === true && plugin) {
-                if (input.facts.homeHasOnlineMachine === false) return { sentence: t('settingsPlugins.surfaces.noMachineOnline', { plugin }) };
+            if (kind === 'unavailable' && homeMachineAvailability?.kind === 'present' && plugin) {
                 return { sentence: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin }), managePluginId: input.facts.pluginId };
             }
+            if (homeMachineAvailability?.kind === 'loading') return undefined;
+            if (homeMachineAvailability?.kind === 'unavailable') return { sentence: t('common.unavailable') };
             // No Machine can run it at all: say what to do, and lead to doing it, not "this machine" cannot.
             if (kind === 'unavailable') return { sentence: t('settingsPlugins.targetSelection.noMachine'), addMachine: true };
         }
@@ -1829,19 +1847,31 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ...(interactionRequester ? { interactionRequester } : {}),
         isMethodAvailable,
         resolveUnavailableError: (error, request) => {
-            const sentence = describeMachineUnavailable(error.diagnostics, request);
+            const notice = describeMachineNotice(error.diagnostics, request);
+            const sentence = notice?.sentence;
             if (sentence && !machineNoticeLent) {
                 machineNoticeLent = true;
                 input.facts.onMachineUnavailable?.(() => describeMachineNotice(error.diagnostics, request));
             }
-            const failure = !isConnectionPending(error.diagnostics, request) && isMachineUnavailable(error.diagnostics, request)
-                ? input.facts.daemonConnectionFailure : undefined;
+            const settledMachineRefusal = !isConnectionPending(error.diagnostics, request)
+                && isMachineUnavailable(error.diagnostics, request);
+            const failure = settledMachineRefusal ? input.facts.daemonConnectionFailure : undefined;
             if (failure) return { code: failure.reasonCode,
                 diagnostics: [...error.diagnostics, failure.reasonCode],
                 ...(failure.layer === undefined ? {} : { layer: failure.layer }),
                 ...(failure.phase === undefined ? {} : { phase: failure.phase }),
                 ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
                 ...(sentence ? { message: sentence } : {}) };
+            if (settledMachineRefusal && request.method === 'executeAction' && error.code === 'unavailable') {
+                const { machineId, daemonReachable, homeMachineOutage } = readActionInputFacts();
+                if (machineId && daemonReachable !== true && homeMachineOutage) {
+                    return { ...error, code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable',
+                        message: error.message ?? sentence ?? homeMachineOutage.sentence };
+                }
+            }
+            if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
+                return { ...error, message: error.message ?? notice.sentence, remediation: { kind: 'openSettings', path: MACHINES_ADD_ROUTE } };
+            }
             return error.message || !sentence ? undefined : { ...error, message: sentence };
         },
         isConnectionPending: (error, request, options) => isConnectionPending(error.diagnostics, request, options),
@@ -1954,6 +1984,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         parentRetirement?.dispose();
         hostApi.dispose?.();
         resourceStore?.dispose();
+        approvalResultStore?.dispose();
         resourceInvalidationListeners.clear();
     };
     accountRetirement = accountLifetime?.onRetire(dispose);
@@ -2277,8 +2308,8 @@ export function useBoundPluginSurfaceController(input: Readonly<{
     const currentAccountLifetime = facts.accountLifetime;
     // No Machine can run this mount and it is not connecting: nothing it asks will answer, so a glance that asks
     // nothing still has its frame say what to do (add a machine, or open the plugin), as a refused call would.
-    const machineSettledUnavailable = facts.executionOriginSelectionKind === 'unavailable' && !connectionPending
-        && !facts.daemonInteractionEnabled;
+    const machineSettledUnavailable = (facts.executionOriginSelectionKind === 'unavailable' || Boolean(facts.homeMachineOutage))
+        && !connectionPending && !facts.daemonInteractionEnabled;
     // It leaves when that stops holding (connecting again, or the mount can interact): the frame re-reads the wording
     // only on store changes, never on this mount's own facts.
     React.useEffect(() => {
@@ -2286,7 +2317,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         if (!machineSettledUnavailable || !describe) return;
         lendMachineNoticeRef.current?.(describe);
         return () => lendMachineNoticeRef.current?.(null);
-    }, [controller, machineSettledUnavailable]);
+    }, [controller, facts.homeMachineAvailability, facts.homeMachineOutage, machineSettledUnavailable]);
     React.useLayoutEffect(() => {
         let compositionUnsubscribe: (() => void) | null = null;
         const syncCompositionObserver = (

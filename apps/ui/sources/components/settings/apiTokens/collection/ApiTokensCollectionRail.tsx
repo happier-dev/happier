@@ -18,7 +18,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ApiTokenRow } from '../ApiTokenRow';
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
-import { useApiTokenGrantNames } from '../grant/useApiTokenGrantCatalogs';
+import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from '../grant/useApiTokenGrantCatalogs';
 import { useApiTokenOperations } from '../useApiTokenOperations';
 import { useApiTokenSettingsClock } from '../useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from '../useApiTokenSettingsControllerState';
@@ -39,6 +39,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const pathname = usePathname().replace(/\/+$/, '');
     const selectedId = resolveSelectedApiTokenId(pathname);
     const names = useApiTokenGrantNames(state.tokens.some(token => token.grant.automationIds?.length === 1));
+    const profileNameOf = useApiTokenGrantProfileNames(state.tokens.map(token => token.grant));
     const nowMs = useApiTokenSettingsClock(state.tokens, useHostActivelyViewed());
     const operations = useApiTokenOperations(controller);
     const busy = state.phase === 'loading' || state.createPending || state.operation !== null;
@@ -110,6 +111,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                     token={token}
                                     multiSelection={selection}
                     names={names}
+                    profileName={profileNameOf(token.grant)}
                     nowMs={nowMs}
                     variant="rail"
                     selected={selectedId === token.tokenId}

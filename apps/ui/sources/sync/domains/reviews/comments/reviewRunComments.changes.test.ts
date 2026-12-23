@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { loadReviewRunComments, readReviewRunComments, recordReviewCommentWrites, resetReviewRunCommentsForTests } from './reviewRunComments';
+import { loadReviewRunComments, readReviewRunComments, recordReviewCommentWrites, resetReviewRunCommentsForTests, subscribeReviewRunComments } from './reviewRunComments';
 const comment = (accountId: string, overrides: Partial<ReviewCommentV1> = {}) => buildReviewCommentFixture({ id: 'finding', accountId,
     sessionId: 'sess_1', runId: 'run_1', serverRevision: 3, ...overrides });
 afterEach(() => resetReviewRunCommentsForTests());
@@ -125,4 +125,47 @@ it('reads the later appearance when its push arrives during an earlier targeted 
         await vi.waitFor(() => expect(readReviewRunComments(target).comments[0]?.appearances).toEqual(latest.appearances));
         expect(reads).toHaveBeenCalledTimes(2);
     } finally { completeFirst(); release(); }
+});
+
+it.each([2, 20])('reconciles %i pushed findings with one selected read and one window publication', async (size) => {
+    const scope = { serverId: 'finding-wave-home', accountId: 'reader' };
+    const target = { scope, reviewId: 'finding-wave-review' };
+    const held = Array.from({ length: size }, (_, i) => comment('author', {
+        id: `finding-${i}`, reviewId: target.reviewId,
+    }));
+    const current = held.map((item, index) => index % 2 === 0
+        ? { ...item, serverRevision: item.serverRevision + 1 }
+        : { ...item, appearances: [{ roundOrdinal: 2, runId: 'later-run', reviewerId: 'reviewer' }] });
+    await loadReviewRunComments({ ...target, execute: async () => ({ items: held, cursor: 'next-page' }) });
+    const publish = vi.fn();
+    const unsubscribe = subscribeReviewRunComments(target, publish);
+    const execute = vi.fn(async (action: string, input: unknown) =>
+        action === 'reviews.comments.get'
+            ? { comment: current.find(item => item.id === (input as { commentId: string }).commentId) }
+            : { items: current, cursor: null });
+    const reload = vi.fn(async () => {});
+    const observe = () => observeReviewCommentChanges({ ...target, execute, reload,
+        readComments: () => readReviewRunComments(target).comments });
+    const releases = [observe(), observe()];
+    const push = () => publishHomeAccountChange(scope.serverId, [target.reviewId], {
+        changeKinds: ['artifact'],
+        reviewCommentChanges: current.map(item => ({ reviewId: target.reviewId, commentId: item.id,
+            serverRevision: item.serverRevision, state: item.state, appearanceCount: item.appearances?.length })),
+    });
+    try {
+        push();
+        await vi.waitFor(() => expect(readReviewRunComments(target)).toMatchObject({ comments: current, cursor: 'next-page' }));
+        expect(execute.mock.calls).toEqual([['reviews.comments.list', expect.objectContaining({
+            reviewId: target.reviewId, commentIds: current.map(item => item.id), includeHistory: true,
+        })]]);
+        expect(publish).toHaveBeenCalledTimes(1);
+        push();
+        await Promise.resolve();
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(reload).not.toHaveBeenCalled();
+    } finally {
+        releases.forEach(release => release());
+        unsubscribe();
+    }
 });

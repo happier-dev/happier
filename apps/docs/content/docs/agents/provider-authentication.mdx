@@ -113,6 +113,17 @@ Machine-local auth is not synced across machines. Either sign in on the second m
 
 Confirm the variable is exported in the environment used to start the Happier daemon, then start a test session. In released 0.2, you can also choose **Check now**.
 
+### A run doesn't use the keys set on this machine
+
+In 0.3 development, a run uses the machine's own environment variables only when it's recorded as started by the machine's owner. These runs aren't, so they don't get them:
+
+- a run started from a session while a 0.3 machine is connected to a 0.2 server
+- an older run that was saved without its owner and is then resumed
+
+The Agent's own login still works from its default folder. A login in a folder set with `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, or one kept only in the Linux keyring, may not be found. Connect an account, or add the key to the profile you use for the run.
+
+A key set in a session's profile also applies to the runs its owner starts in that session, and to nobody else's runs.
+
 ## Related
 
 - [Agents](/agents)

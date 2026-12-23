@@ -128,6 +128,8 @@ describe('Action before checks on the approval card', () => {
         checks={pending}
         actionTitle="Deploy"
         serverId={null}
+        canAllow
+        requestedByAgent
         onOpenRoute={() => undefined}
         testID="checks"
       />,
@@ -145,6 +147,24 @@ describe('Action before checks on the approval card', () => {
     // A check that asks again because its steps changed opens them in place.
     expect(screen.findByTestId('checks:review-steps')).not.toBeNull();
     await screen.unmount();
+  });
+
+  it('names the other execution Account for a viewer who can only skip a changed check', async () => {
+    const screen = await renderScreen(<ApprovalAutomaticChecks
+      checks={checks({ consents: [{ ...ref, decision: 'pending', review: { reason: 'steps' } }] })}
+      actionTitle="Deploy"
+      serverId={null}
+      canAllow={false}
+      automaticChecksExecutionAccountName="Deployment owner"
+      testID="checks"
+    />);
+
+    expect(screen.findByTestId('checks:consent')).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text).toContain('workflows.triggers.checks.consentOnlyExecutionAccount');
+    expect(text).not.toContain('workflows.triggers.checks.consentOnlyYou');
+    expect(text).not.toContain('workflows.triggers.checks.consentChangedSteps');
+    expect(text).not.toContain('workflows.triggers.checks.consentFacts');
   });
 
   it('keeps a passed check and its Run on the executed approval', async () => {
@@ -191,6 +211,19 @@ describe('Action before checks on the approval card', () => {
       results: [{ ...run, outcome: 'failed', reason: 'source_unavailable' }] })}
       actionTitle="Deploy" serverId={null} onOpenRoute={() => undefined} testID="source-check" />);
     expect(screen.findByTestId('source-check:reason')?.props.children).toBe('workflows.problem.sourceUnavailable');
+  });
+
+  it('names the agent on the override card only when an agent asked', async () => {
+    const run = { ...ref, runId: 'run-person' };
+    const failed = checks({ phase: 'override', runs: [run], results: [{ ...run, outcome: 'failed' }] });
+    const render = (requestedByAgent: boolean) => renderScreen(<ApprovalAutomaticChecks checks={failed}
+      actionTitle="Install" serverId={null} requestedByAgent={requestedByAgent} onOpenRoute={() => undefined} />);
+    const person = await render(false);
+    expect(person.getTextContent()).not.toContain('workflows.triggers.checks.overrideNote');
+    await person.unmount();
+    const agent = await render(true);
+    expect(agent.getTextContent()).toContain('workflows.triggers.checks.overrideNote');
+    await agent.unmount();
   });
 
   it('names the failed check and explains its command failure on a declined Team Deploy approval', async () => {

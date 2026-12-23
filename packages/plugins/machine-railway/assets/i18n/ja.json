@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Railway へのアクセスを確認",
+  "plugins.machine.railway.actions.options": "Railway の環境を選択",
+  "plugins.machine.railway.actions.acquire": "Railway のサンドボックスを作成",
+  "plugins.machine.railway.actions.reconcile": "Railway のサンドボックスを復旧",
+  "plugins.machine.railway.actions.bootstrap": "Railway のゲスト環境を準備",
+  "plugins.machine.railway.actions.inspect": "Railway のサンドボックスを確認",
+  "plugins.machine.railway.actions.power": "Railway のサンドボックスの稼働状態を変更",
+  "plugins.machine.railway.actions.destroy": "Railway のサンドボックスを削除",
+  "plugins.machine.railway.actions.observe-cleanup": "Railway の削除状況を確認",
+  "plugins.machine.railway.actions.prepare-build": "Railway の準備済みチェックポイントを作成",
+  "plugins.machine.railway.actions.prepare-inspect": "Railway の準備済みチェックポイントを確認",
+  "plugins.machine.railway.actions.prepare-destroy": "Railway の準備済みチェックポイントを削除",
+  "plugins.machine.railway.actions.exec": "Railway のゲスト環境で実行",
+  "plugins.machine.railway.actions.put-file": "Railway のゲスト環境にファイルを書き込む"
+}

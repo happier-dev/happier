@@ -17,6 +17,14 @@ export const sessionHooks: SessionHooksCopy = {
     confirmOn: ({ hook }) => `Включить ${hook}?`,
     confirmOff: ({ hook }) => `Выключить ${hook}?`,
     confirmBody: "Это меняет собственные настройки хуков агента, поэтому могут измениться и другие сессии, которые их используют.",
+    allHooksSetting: "Все хуки",
+    readOnlyReason: {
+        policy: "Заблокировано администратором",
+        unreadable: "Не удалось прочитать этот файл",
+        allHooksSetting: "Переопределено настройкой всех хуков",
+        editInFile: "Измените это в его файле",
+        legacyFile: "Устаревший файл. Измените его напрямую",
+    },
     scope: {
         session: "Эта сессия",
         workspace: "Этот проект",

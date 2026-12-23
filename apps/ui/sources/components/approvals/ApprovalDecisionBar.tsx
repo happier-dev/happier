@@ -12,11 +12,13 @@ import type { HappierHitReach } from '@happier-dev/plugin-ui/environment';
 
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 
 type ApprovalDecisionAction = Omit<HappierDecisionAction, 'label'> & Readonly<{ label?: string }>;
 
-export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 'approve' | 'reject' | 'dismiss'> & Readonly<{
+export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 'approve' | 'reject' | 'dismiss' | 'compact'> & Readonly<{
   /** The approved Action declares it cannot be undone: the approval reads as destructive and says so once. */
   irreversible?: boolean;
   /** Apply the destructive button tone independently of the consequence note. */
@@ -69,8 +71,10 @@ function QuietIrreversibleApprovalDecisionButton(props: HappierDecisionButtonPro
 }
 
 /** Localized host defaults; request-specific consequence labels remain with their existing owners. */
-export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, note, noteTestID, hideIrreversibleNote, hitReach, quiet, ...props }: ApprovalDecisionBarProps) {
-  const decisionBar = <HappierDecisionBar {...props} Button={quiet
+export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, note, noteTestID, hideIrreversibleNote, hitReach, quiet, layout, ...props }: ApprovalDecisionBarProps) {
+  const stacked = useIsBottomSheet() || layout === 'stacked';
+  const compact = useDeviceType(!stacked) === 'phone';
+  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : 'inline'} compact={compact} Button={quiet
       ? (destructive || irreversible ? QuietIrreversibleApprovalDecisionButton : QuietApprovalDecisionButton)
       : (destructive || irreversible ? IrreversibleApprovalDecisionButton : ApprovalDecisionButton)}
     approve={approve ? { ...approve, label: approve.label ?? t('approvals.approve') } : undefined}

@@ -1,4 +1,9 @@
 import * as React from 'react';
+import {
+    DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, UI_DATABASE_OPEN_ACTION_ID_V1,
+    databaseActionLocalIdV1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginSearchQueryV1Schema, PluginSearchResultV1Schema } from '@happier-dev/protocol/plugins/contributions/search-providers';
 import {
@@ -21,11 +26,13 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { resolvePluginUiClientActionRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { t } from '@/text';
 import { comparePluginContributionOrder } from '@/sync/domains/plugins/contributionOrder';
 import { resolvePluginUiText, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import {
     createPluginUiProjectedActionResolver,
     isPluginProjectedActionExecutable,
+    type PluginUiActionProjection,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
 import {
@@ -96,6 +103,12 @@ export type BuildPluginSearchProviderSectionsInput = Readonly<{
     isOccurrenceCurrent?: ((pluginId: string, occurrenceId: string) => boolean) | null;
     /** Controller-local presentation revision derived from Account retirement. */
     accountLifetimeRevision?: number;
+    /** The same Account projection from which the palette presents Open database. */
+    catalogueProjection?: Readonly<{
+        projection: PluginUiProjectionModel | null;
+        scope: PluginSurfaceScopedLaunchFacts;
+        readCurrent(): PluginUiProjectionModel | null;
+    }>;
     execute?: PluginSurfaceContributedActionTransport;
     openSurface?: PluginSurfaceOpenHandler;
     readCurrentUiContext?: () => CurrentUiContextSnapshotV1 | null | undefined;
@@ -103,8 +116,14 @@ export type BuildPluginSearchProviderSectionsInput = Readonly<{
      * Universal Search commits this exact activation before its host dismisses,
      * then awaits it and presents the returned outcome through its one error owner.
      */
-    onCommitActivation: (activate: () => Promise<PluginSearchActivationOutcome>) => void;
+    onCommitActivation: (activate: () => Promise<PluginSearchActivationOutcome>, machineClientPluginId?: string) => void;
 }>;
+
+function machineClientPluginId(action: PluginUiActionProjection | null): string | undefined {
+    return action?.execution.target === 'client' && readPluginUiContributionOrigin(action)?.executionOrigin
+        ? action.pluginId
+        : undefined;
+}
 
 function readProviderRowLimit(rowLimit: number | undefined): number {
     if (rowLimit === undefined || !Number.isInteger(rowLimit) || rowLimit < 1) {
@@ -189,14 +208,118 @@ function originsMatch(
         && arePluginMachineExecutionOriginsEqual(left.executionOrigin, right.executionOrigin);
 }
 
+const databaseCatalogueAction = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
+};
+const openDatabaseAction = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: databaseActionLocalIdV1(UI_DATABASE_OPEN_ACTION_ID_V1),
+};
+
+function buildDatabaseCatalogueSection(
+    input: BuildPluginSearchProviderSectionsInput,
+): SelectionListDynamicSection | null {
+    const projection = input.catalogueProjection === undefined ? input.projection : input.catalogueProjection.projection;
+    if (!projection) return null;
+    const resolve = createPluginUiProjectedActionResolver(projection.actionsById);
+    const listAction = resolve(databaseCatalogueAction);
+    const openAction = resolve(openDatabaseAction);
+    if (!isPluginProjectedActionExecutable(listAction) || !isPluginProjectedActionExecutable(openAction)) return null;
+    const scopedLaunchFacts = resolveCurrentProviderScope(projection, listAction, input.catalogueProjection?.scope ?? input.scopedLaunchFacts);
+    if (!scopedLaunchFacts) return null;
+    const id = toSectionId(DATABASE_PLUGIN_ID_V1, databaseCatalogueAction.localId);
+    const readProjection = input.catalogueProjection?.readCurrent ?? (() => projection);
+    const scopeIsCurrent = () => {
+        if (input.accountLifetime?.isCurrent() === false) return false;
+        const resolveCurrent = createPluginUiProjectedActionResolver(readProjection()?.actionsById);
+        return isPluginProjectedActionExecutable(resolvePluginUiExecutionDeclaration(listAction, {
+            current: resolveCurrent(databaseCatalogueAction),
+        })) && isPluginProjectedActionExecutable(resolvePluginUiExecutionDeclaration(openAction, {
+            current: resolveCurrent(openDatabaseAction),
+        }));
+    };
+    const invoke = async (
+        action: typeof databaseCatalogueAction | typeof openDatabaseAction,
+        operand: ReturnType<typeof projectNativeJsonValueForTransport>,
+        signal?: AbortSignal,
+    ) => {
+        const current = readProjection();
+        if (!current || !scopeIsCurrent()) {
+            return { ok: false as const, code: 'stale_surface' as const, reason: 'plugin_ui_generation_retired' };
+        }
+        return dispatchPluginResolvedSemanticCommand({
+            projection: current,
+            callerPluginId: DATABASE_PLUGIN_ID_V1,
+            command: { kind: 'executeAction', action, input: operand },
+            expectedAction: action === databaseCatalogueAction ? listAction : openAction,
+            scopedLaunchFacts,
+            accountLifetime: input.accountLifetime,
+            scopeIsCurrent,
+            signal,
+            execute: input.execute,
+            openSurface: input.openSurface,
+            readCurrentUiContext: input.readCurrentUiContext,
+        });
+    };
+    return {
+        id,
+        title: t('projects.deployments.services.databases'),
+        resolverKey: [id, input.accountLifetimeRevision, scopedLaunchFacts.serverId, scopedLaunchFacts.machineId,
+            listAction.occurrenceId, openAction.occurrenceId].join('|'),
+        // Empty query is a UI state, not a wire request.
+        visibleWhen: (value: string) => value.trim().length > 0,
+        seedFromInput: () => '',
+        refreshOnInputChange: false,
+        debounceMs: 0,
+        loadingSkeletonRows: 0,
+        resultTransition: 'none',
+        async resolve(_, signal) {
+            const [{ DatabaseTargetsListResultV1Schema }, { databaseFacts, workbenchTargetKey }] = await Promise.all([
+                import('@happier-dev/plugin-sdk/database'),
+                import('@happier-dev/plugins-database-workbench/navigation'),
+            ]);
+            const options: SelectionListOption[] = [];
+            let cursor: string | undefined;
+            let incomplete = false;
+            do {
+                signal.throwIfAborted();
+                const outcome = await invoke(databaseCatalogueAction, projectNativeJsonValueForTransport({
+                    scope: { kind: 'catalog', ...(cursor ? { cursor } : {}) },
+                }), signal);
+                if (!scopeIsCurrent()) return { options: [] };
+                if (!outcome.ok) throw new Error(`${outcome.code}: ${outcome.reason}`);
+                if (!('result' in outcome)) throw new Error('plugin_search_result_invalid');
+                const page = DatabaseTargetsListResultV1Schema.parse(outcome.result);
+                if (!page.completeness.complete && (page.completeness.reason !== 'page' || !page.nextCursor)) incomplete = true;
+                for (const descriptor of page.targets) {
+                    options.push({
+                        id: `${id}${PLUGIN_SEARCH_ROW_ID_SEPARATOR}${workbenchTargetKey(descriptor.target)}`,
+                        label: descriptor.databaseName ?? descriptor.label,
+                        subtitle: databaseFacts(descriptor),
+                        icon: () => <Icon name="database" size={16} />,
+                        onSelect: () => input.onCommitActivation(
+                            () => invoke(openDatabaseAction, projectNativeJsonValueForTransport({ descriptor })),
+                            machineClientPluginId(openAction),
+                        ),
+                    });
+                }
+                cursor = page.nextCursor;
+            } while (cursor);
+            return { options, ...boundedReplyHints({ rowCount: options.length, incomplete }) };
+        },
+    };
+}
+
 export function buildPluginSearchProviderSections(
     input: BuildPluginSearchProviderSectionsInput,
 ): readonly SelectionListDynamicSection[] {
     const projection = input.projection;
-    if (!projection) return [];
+    const catalogue = buildDatabaseCatalogueSection(input);
+    if (!projection) return catalogue ? [catalogue] : [];
     const resolveContributedAction = createPluginUiProjectedActionResolver(projection.actionsById);
     const rowLimit = readProviderRowLimit(input.rowLimit);
-    return Object.freeze(Object.values(projection.searchProvidersById)
+    const providers = Object.values(projection.searchProvidersById)
         .slice()
         .sort(comparePluginContributionOrder)
         .flatMap((provider): SelectionListDynamicSection[] => {
@@ -370,14 +493,19 @@ export function buildPluginSearchProviderSections(
                                 // closed icon token and the host's own primitive
                                 // renders it. No provider component crosses here.
                                 : { icon: () => <Icon name={resolvePluginUiIconName(item.icon)} size={16} /> }),
-                            onSelect: () => { input.onCommitActivation(() => activate(command, scopedLaunchFacts)); },
+                            onSelect: () => input.onCommitActivation(
+                                () => activate(command, scopedLaunchFacts),
+                                command.kind === 'executeAction' ? machineClientPluginId(resolveContributedAction(command.action)) : undefined,
+                            ),
                         };
                     });
                 const failedMachineIds = new Set(queryScopes.flatMap((scope, index) =>
                     replies[index]?.status === 'rejected' && scope.machineId ? [scope.machineId] : []));
-                const missingMachines = homeMachines.filter(machine => !machine.reachable || failedMachineIds.has(machine.machineId));
-                const missingHint = missingMachines.length > 0
-                    ? machineNotAnsweringFailure(missingMachines.map(machine => machine.name).join(', ')).hint : undefined;
+                const missingNames = homeMachines.flatMap(machine =>
+                    !machine.reachable || failedMachineIds.has(machine.machineId) ? [machine.name] : []);
+                const [firstMissing, ...otherMissing] = missingNames;
+                const missingHint = firstMissing !== undefined
+                    ? machineNotAnsweringFailure([firstMissing, ...otherMissing]).hint : undefined;
                 return Object.freeze({
                     options: Object.freeze(options),
                     // A bounded empty reply proves no match only in the work
@@ -399,5 +527,6 @@ export function buildPluginSearchProviderSections(
                 resultFiltering: 'provider' as const,
                 resolve,
             })];
-        }));
+        });
+    return Object.freeze(catalogue ? [...providers, catalogue] : providers);
 }

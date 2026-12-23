@@ -166,7 +166,7 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
             credential: params.credentials,
             session: { ...sessionBefore, dataEncryptionKey: sessionRow.dataEncryptionKey },
         });
-        if (opened) candidateSecrets.push(opened);
+        if (opened) candidateSecrets.push(opened.key);
     } else {
         const envelope = new Uint8Array(Buffer.from(sessionRow.dataEncryptionKey, 'base64'));
         if (envelope.length === 32) candidateSecrets.push(envelope);

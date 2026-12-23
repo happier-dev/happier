@@ -95,8 +95,10 @@ export function useHappierTextSelectability(selectable?: boolean): boolean {
 export type HappierTextPresentation = Readonly<{
   /** Explicit props override defaults unless selection is suppressed by a scope. */
   selectable: boolean;
-  /** The resolved scale for manually scaled style metrics. */
+  /** The scale the text is drawn at: layout reserves its lines with it. */
   metricScale: number;
+  /** The scale applied to the text's own style metrics; 1 where the host's stylesheet scales text itself. */
+  styleScale: number;
   /** Whether the native host may apply a second accessibility scale. */
   allowHostFontScaling: boolean;
 }>;
@@ -115,22 +117,26 @@ export function useHappierTextPresentation({
   textScale,
 }: HappierTextPresentationInput): HappierTextPresentation {
   const environmentAccessibility = useOptionalHappierUiAccessibility();
+  const stylesScaledByHost = useOptionalHappierUiTypography()?.stylesScaledByHost === true;
   const resolvedSelectable = useHappierTextSelectability(selectable);
   const scaleOwnership = resolveHappierTextScaleOwnership({
     ...(textScale === undefined ? {} : { explicitTextScale: textScale }),
     ...(environmentAccessibility === null
       ? {}
       : { environmentTextScale: environmentAccessibility.textScale }),
+    stylesScaledByHost,
   });
 
   return useMemo(() => ({
     selectable: resolvedSelectable,
     metricScale: scaleOwnership.metricScale,
+    styleScale: scaleOwnership.styleScale,
     allowHostFontScaling: scaleOwnership.allowHostFontScaling,
   }), [
     resolvedSelectable,
     scaleOwnership.allowHostFontScaling,
     scaleOwnership.metricScale,
+    scaleOwnership.styleScale,
   ]);
 }
 
@@ -201,7 +207,7 @@ export const HappierText = memo(forwardRef<unknown, HappierTextProps>(function H
   const theme = useOptionalHappierUiTheme();
   const hostTypography = useOptionalHappierUiTypography();
   const presentation = useHappierTextPresentation({ selectable, textScale });
-  const resolvedScale = presentation.metricScale;
+  const resolvedScale = presentation.styleScale;
 
   const semanticStyle = useMemo<HappierPortableStyle | null>(() => {
     if (variant === undefined && tone === undefined) return null;

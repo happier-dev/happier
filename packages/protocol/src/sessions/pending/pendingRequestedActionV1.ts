@@ -6,6 +6,7 @@ import { QualifiedConnectedServiceUsageSourceV4Schema } from '../../connect/qual
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageHistoryWitnessV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { SessionPendingWithdrawInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../messages/sessionStoredMessageContent.js';
+import type { PendingProviderAction } from './pendingProviderAction.js';
 
 export const PendingRequestedActionKindV1Schema = lazyZodSchema(() => z.enum([
   'enqueue',
@@ -102,6 +103,34 @@ export type PendingResetStartsReadResultV1 = z.infer<typeof PendingResetStartsRe
 
 export type PendingRequestedActionKindV1 = z.infer<typeof PendingRequestedActionKindV1Schema>;
 export type PendingRequestedActionV1 = z.infer<typeof PendingRequestedActionV1Schema>;
+
+export const PENDING_FOREGROUND_STATES = ['ready', 'active_steerable', 'active_unsteerable'] as const;
+export type PendingForegroundState = (typeof PENDING_FOREGROUND_STATES)[number];
+
+export function isPendingForegroundState(value: unknown): value is PendingForegroundState {
+    return PENDING_FOREGROUND_STATES.some(state => state === value);
+}
+
+/** Project an exact provider invocation from the requested action and current foreground. */
+export function resolvePendingPriorityInvocation(
+  kind: PendingRequestedActionV1['kind'],
+  foregroundState: PendingForegroundState,
+  ordinaryWaitsForRuntimeIdle: boolean,
+): PendingProviderAction | null {
+  switch (kind) {
+    case 'send_now':
+      return foregroundState === 'ready' ? 'send' : 'interrupt_and_send';
+    case 'steer_now':
+      return foregroundState === 'ready' ? 'send' : 'steer';
+    case 'steer_if_active':
+      if (foregroundState === 'active_steerable') return 'steer';
+      return foregroundState === 'ready' && ordinaryWaitsForRuntimeIdle ? 'send' : null;
+    case 'recover_execution_run':
+      return foregroundState === 'ready' ? 'send' : null;
+    default:
+      return null;
+  }
+}
 
 export const DEFAULT_PENDING_REQUESTED_ACTION_V1 = Object.freeze({
   v: 1,

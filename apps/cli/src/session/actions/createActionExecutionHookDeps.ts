@@ -8,6 +8,7 @@ import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionI
 
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { clonePluginPlainData } from '@/plugins/runtime/plainData';
+import { matchesActionHookFilter } from '@/plugins/projection/hooks/matchesHookRegistrationFilters';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import {
   interceptActionExecutionThroughRuntimeRegistry,
@@ -111,7 +112,7 @@ export function createActionExecutionHookDeps(): Pick<
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
       if (!lease) return { status: 'unchanged' as const };
       try {
-        if (!hasActionHookConsumer(lease.registry, 'action.execute.before')) {
+        if (!hasActionHookConsumer(lease.registry, 'action.execute.before', request.actionId)) {
           return { status: 'unchanged' as const };
         }
         let payload: ActionExecuteBeforeHookPayload;
@@ -146,7 +147,7 @@ export function createActionExecutionHookDeps(): Pick<
       const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
       if (!lease) return;
       try {
-        if (!hasActionHookConsumer(lease.registry, 'action.execute.after')) return;
+        if (!hasActionHookConsumer(lease.registry, 'action.execute.after', observation.actionId)) return;
         await observeActionExecutionThroughRuntimeRegistry({
           runtimeRegistry: lease.registry,
           payload: buildAfterPayload(observation),
@@ -163,10 +164,17 @@ export function createActionExecutionHookDeps(): Pick<
 function hasActionHookConsumer(
   registry: NonNullable<ReturnType<typeof tryAcquireAuthoritativePluginRuntimeRegistryLease>>['registry'],
   hookId: 'action.execute.before' | 'action.execute.after',
+  actionId: string,
 ): boolean {
   // Declared hooks may still need on-demand activation. Dispatch retains the
-  // authoritative filter matching, activation and failure decisions.
-  return Boolean(registry.hookHandlersByHookId.get(hookId)?.length)
-    || registry.contributes.activationTargets.some(target =>
-      target.manifest.contributes.hooks.some(hook => hook.on === hookId));
+  // authoritative filter matching, activation and failure decisions; actionIds
+  // is checked here via the same canonical filter owner so unrelated Actions
+  // avoid cloning payloads or activating unrelated plugins.
+  const activeHandlers = registry.hookHandlersByHookId.get(hookId);
+  if (activeHandlers?.some(handler => matchesActionHookFilter(handler.registration?.definition?.filters, actionId))) {
+    return true;
+  }
+  return registry.contributes.activationTargets.some(target =>
+    target.manifest.contributes.hooks.some(hook =>
+      hook.on === hookId && matchesActionHookFilter(hook.filters, actionId)));
 }

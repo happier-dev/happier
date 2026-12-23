@@ -111,6 +111,31 @@ describe('remote self-download first-party installer command', () => {
     expect(guestCommands).toBe(0);
   });
 
+  it.skipIf(process.platform === 'win32')('does not publish an executable guest payload whose native loader exits 127', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-guest-loader-'));
+    const run = promisify(execFile);
+    try {
+      const payload = join(root, 'payload');
+      const home = join(root, 'home');
+      const archivePath = join(root, 'payload.tar.gz');
+      await mkdir(payload);
+      await writeFile(join(payload, 'package.json'), '{"name":"@happier-dev/cli","version":"0.3.0"}');
+      // OS executable boundary: an ELF loader fails before the CLI can dispatch.
+      // Keep promotion, extraction, hashing and cleanup real.
+      await writeFile(join(payload, 'happier'), '#!/bin/sh\nprintf "%s\\n" "happier: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory" >&2\nexit 127\n', { mode: 0o755 });
+      await run('tar', ['-czf', archivePath, '-C', root, 'payload']);
+      const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
+        componentId: 'happier-cli', channel: 'stable', versionId: '0.3.0', archivePath,
+        expectedSha256: createHash('sha256').update(await readFile(archivePath)).digest('hex'), managedGuest: true, os: 'linux',
+      });
+      await expect(run('/bin/sh', ['-c', command], { env: { ...process.env, HOME: home } }))
+        .rejects.toMatchObject({ code: 127, stderr: expect.stringContaining('libatomic.so.1') });
+      await expect(lstat(join(home, '.happier/cli/current'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(lstat(join(home, '.happier/cli/current.version'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await readdir(join(home, '.happier/cli'))).filter(name => name.startsWith('bootstrap-extract.'))).toEqual([]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('builds an install command that verifies a locally resolved checksum without remote minisign', async () => {
     const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
       componentId: 'happier-cli',

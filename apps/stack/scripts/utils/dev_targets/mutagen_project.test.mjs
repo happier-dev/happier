@@ -8,6 +8,7 @@ import { parseDevTargetsConfig } from './config.mjs';
 
 import {
   buildMutagenProjectArgs,
+  DEV_TARGET_SYNC_EXECUTOR_REPO,
   DEV_TARGET_MUTAGEN_IGNORE_PATHS,
   renderMutagenProject,
   resolveMutagenSessionName,
@@ -70,6 +71,22 @@ test('alpha watching follows service roles while command and captured-build work
   assert.equal(Object.values(renderModes(local)).filter(mode => mode !== 'no-watch').length, 0);
   const legacy = parseDevTargetsConfig({ version: 1, targets: configuredTargets });
   assert.deepEqual(renderModes(legacy), { server: 'portable', expo: 'portable', daemon: 'portable', qa: 'portable', worker: 'portable', unused: 'portable' });
+});
+
+test('an opted-in target watches the primary checkout without adding idle watches to sibling replicas', () => {
+  const config = parseDevTargetsConfig({
+    version: 3,
+    targets: [{ ...targets[0], watchPrimarySource: true }, targets[1]],
+  });
+  const primary = renderMutagenProject({ sourceDir: DEV_TARGET_SYNC_EXECUTOR_REPO, targets: config.targets, config });
+  const sibling = renderMutagenProject({ sourceDir: '/another-checkout', targets: config.targets, config });
+  assert.equal(primary.match(/mode: "portable"/g)?.length, 1);
+  assert.match(primary, /^  happier-linux:\n    alpha: .+\n    beta: .+\n    configurationAlpha:\n      watch:\n        mode: "portable"$/m);
+  assert.equal(primary.match(/configurationBeta:\n\s+watch:\n\s+mode: "no-watch"/g)?.length, 2);
+  assert.doesNotMatch(sibling, /mode: "portable"/);
+  assert.throws(() => parseDevTargetsConfig({
+    version: 3, targets: [{ ...targets[0], watchPrimarySource: 'true' }],
+  }), /watchPrimarySource/);
 });
 
 test('renderMutagenProject creates one-way source replicas while retaining target-local build state', () => {
@@ -199,8 +216,17 @@ test('renderMutagenProject creates one-way source replicas while retaining targe
   for (const replicaOwnedProjection of [
     'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js',
     'apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js',
+    'apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts',
+    'apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts',
+    'apps/ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js',
   ]) {
-    assert.ok(rendered.includes(`- "${replicaOwnedProjection}"`));
+    assert.ok(rendered.includes(`- "${replicaOwnedProjection}"`), replicaOwnedProjection);
+  }
+  for (const trackedViewerSource of [
+    'apps/ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.d.ts',
+    'apps/ui/sources/components/artifacts/artifactReadOnlyViewerIds.generated.ts',
+  ]) {
+    assert.ok(!rendered.includes(`- "${trackedViewerSource}"`), trackedViewerSource);
   }
   for (const retiredProjection of [
     'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginArtifacts.ts',

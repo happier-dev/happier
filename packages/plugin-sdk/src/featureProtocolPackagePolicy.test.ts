@@ -328,8 +328,17 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'parseSavedSecretRefV1',
     'ProtocolDeploymentDeploySemanticInputV1Schema',
     'ProtocolDeploymentCorrelationV1Schema',
+    'ProtocolDeploymentDomainHeaderV1Schema',
+    'ProtocolDeploymentEnvironmentCapabilitiesV1Schema',
+    'ProtocolDeploymentEnvironmentContentStoredReadV1Schema',
+    'ProtocolDeploymentEnvironmentV1Schema',
     'ProtocolDeploymentEnvironmentHeaderV1Schema',
     'ProtocolDeploymentReceiptHeaderV1Schema',
+    'ProtocolDeploymentTargetLinkHeaderV1Schema',
+    'ProtocolDeploymentTargetLinkV1Schema',
+    'ProtocolDeploymentTargetV1Schema',
+    'ProtocolDeploymentStateV1Schema',
+    'ProtocolDeploymentV1Schema',
     'ProtocolDeploymentVariableBindingV1Schema',
     'ProtocolDeploymentSecretBindingSourceV1Schema',
     // Deployment facts are admitted by name; host schemas and services stay outside this seam.
@@ -339,12 +348,25 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'DeploymentReceiptFailureV1',
     'DeploymentDeploySemanticInputV1',
     'DeploymentCorrelationV1',
+    'DeploymentDomainContentV1',
+    'DeploymentDomainHeaderV1',
+    'DeploymentEnvironmentContentV1',
     'DeploymentEnvironmentHeaderV1',
+    'DeploymentEnvironmentV1',
     'DeploymentReceiptHeaderV1',
+    'DeploymentTargetLinkHeaderV1',
+    'DeploymentTargetLinkV1',
+    'DeploymentTargetV1',
+    'DeploymentStateV1',
+    'DeploymentV1',
     'EnvironmentVariableBindingV1',
     'DeploymentSecretBindingSourceV1',
+    'DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1',
     'DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1',
     'DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1',
+    'readDeploymentDomainArtifactV1',
+    'readDeploymentEnvironmentArtifactHeaderV1',
+    'readDeploymentEnvironmentArtifactV1',
     'readDeploymentReceiptArtifactV1',
     'readDeploymentTargetLinkArtifactV1',
     'ProtocolDeploymentPreviewProvenanceV1Schema',
@@ -533,6 +555,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1',
         'TELEMETRY_METRICS_READ_ACTION_ID_V1',
         'TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1',
+        'TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1',
         'TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1',
         'TelemetryEnvironmentMetricsReadInputV1',
         'TelemetryEnvironmentMetricsReadInputV1Schema',
@@ -604,6 +627,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'parsePluginManifest',
     ]),
     [`${SDK_PACKAGE_NAME}/webhooks`]: new Set([
+        'PluginWebhookConversationOriginV1Schema',
         'PluginWebhookEndpointIdV1',
         'PluginWebhookEndpointIdV1JsonSchema',
         'PluginWebhookEndpointIdV1Schema',
@@ -1779,6 +1803,23 @@ describe('feature-protocol package policy', () => {
         });
         expect(() => assertFeatureProtocolPackageBoundary(source('ScmHostingRepositoryIdentityV1'))).not.toThrow();
         expect(() => assertFeatureProtocolPackageBoundary(source('PluginScmRegistrationApi'))).toThrow('PluginScmRegistrationApi');
+    });
+
+    describe('Channels webhook custody', () => {
+        const packageName = '@happier-dev/channels-protocol';
+        const sourcePath = 'src/v1/core/ingress.ts';
+        const specifier = '@happier-dev/plugin-sdk/webhooks';
+
+        it('admits the published custody schema', () => {
+            assertFeatureProtocolSourceBoundary(packageName, sourcePath,
+                `import { PluginWebhookConversationOriginV1Schema } from '${specifier}';`);
+        });
+
+        it('refuses the neighboring webhook Action input schema', () => {
+            expect(() => assertFeatureProtocolSourceBoundary(packageName, sourcePath,
+                `import { PluginWebhookActionInputSchema } from '${specifier}';`))
+                .toThrow(`${packageName} imports unapproved SDK symbol PluginWebhookActionInputSchema from ${specifier}`);
+        });
     });
 
     it('admits portable Saved Secret reference parsing through the public SDK', () => {

@@ -14,6 +14,8 @@ export async function readTargetCatalogue(
     const result: Awaited<ReturnType<WorkbenchClient['targets']>> = selectedTarget
         ? { targets: [selectedTarget], completeness: { complete: true } }
         : await client.targets({ scope }, signal);
+    // The descriptor map serves subsequent target opens independently of the visible catalogue snapshot.
+    signal.throwIfAborted();
     const targets = result.targets.map(descriptor => {
         const targetKey = workbenchTargetKey(descriptor.target);
         descriptors.set(targetKey, descriptor);
@@ -27,7 +29,8 @@ export async function readTargetCatalogue(
                 ? { variable: source.variable, place: descriptor.origin.label } : null,
             endpointLabel: descriptor.endpointLabel ?? null };
     });
-    return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness, dotenvUnavailable: result.dotenvUnavailable };
+    return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness,
+        dotenvUnavailable: result.dotenvUnavailable };
 }
 
 function equalJsonStructure(left: unknown, right: unknown): boolean {

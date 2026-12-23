@@ -53,6 +53,11 @@ type PluginSettingsGroupCandidate = Readonly<{
 export type ResolvedPluginSettingsPageDestination = Readonly<{
     page: PluginUiSettingsPageProjection;
     title: string;
+    /**
+     * Where the Settings tree places the page: `host` stands it among the hub's own pages (Settings → Channels),
+     * `plugin` under its plugin's group below Plugins.
+     */
+    placement: 'host' | 'plugin';
 }>;
 
 function asRecord(value: unknown): RecordValue | null {
@@ -221,6 +226,19 @@ export function pluginSettingsPageRoute(pluginId: string, pageId: string): strin
     return `/settings/plugins/${encodeURIComponent(pluginId)}/${encodeURIComponent(pageId)}`;
 }
 
+/** Reads a page's identity back from a pathname that route grammar built, or null for any other pathname. */
+export function readPluginSettingsPagePathname(pathname: string): Readonly<{ pluginId: string; pageId: string }> | null {
+    const match = /^\/settings\/plugins\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
+    if (!match) return null;
+    try {
+        const pluginId = decodeURIComponent(match[1]!);
+        const pageId = decodeURIComponent(match[2]!);
+        return pluginId && pageId ? Object.freeze({ pluginId, pageId }) : null;
+    } catch {
+        return null;
+    }
+}
+
 /** The typed Expo route pattern of the one mounted Settings page route. */
 export const PLUGIN_SETTINGS_PAGE_ROUTE = '/(app)/settings/plugins/[pluginId]/[pageId]' as const;
 
@@ -304,7 +322,11 @@ export function resolveAdmittedPluginSettingsPage(params: Readonly<{
         ));
     if (matches.length !== 1) return null;
     const match = matches[0]!;
-    return Object.freeze({ page: match.entry, title: resolveSolePluginGroupTitle(params.projection, match, params.locale, params.localize) ?? match.title });
+    return Object.freeze({
+        page: match.entry,
+        title: resolveSolePluginGroupTitle(params.projection, match, params.locale, params.localize) ?? match.title,
+        placement: match.group.kind,
+    });
 }
 
 /**

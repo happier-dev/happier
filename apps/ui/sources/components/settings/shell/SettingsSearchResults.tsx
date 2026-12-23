@@ -117,9 +117,8 @@ export const SettingsSearchResults = React.memo(function SettingsSearchResults(p
         const bySection = new Map<string, SettingsSearchRow[]>();
         for (const row of settingRows) {
             const section = row.pathLabel ?? '';
-            // Under its section label the row's subtitle keeps only the matching words.
-            const { subtitle: _withPath, ...rest } = row;
-            const shown: SettingsSearchRow = row.pathLabel ? { ...rest, ...(row.matchText ? { subtitle: row.matchText } : {}) } : row;
+            // The group heading already shows the path used when a row has no description.
+            const shown = row.subtitle === section ? { ...row, subtitle: undefined } : row;
             const rows = bySection.get(section);
             if (rows) rows.push(shown);
             else bySection.set(section, [shown]);

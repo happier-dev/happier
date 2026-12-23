@@ -308,7 +308,11 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         if (action?.status === 'running') return { kind: 'incomplete' as const, remaining,
           nativeOperation: { ...resource, deleteActionId: action.id } };
         if (action?.status === 'error') throw new HetznerNativeError('native_action_failed');
-        if ((await inspectServer(resource)).kind !== 'absent') return { kind: 'incomplete' as const, remaining, nativeOperation: resource };
+        // An initial DELETE without an action already returned exact not_found.
+        // A successful action or a later continuation still needs server readback.
+        if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {
+          return { kind: 'incomplete' as const, remaining, nativeOperation: resource };
+        }
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'incomplete' as const, code: codeOf(error), remaining,
         ...(error instanceof HetznerNativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {}) })); }
       remaining.shift();
@@ -335,7 +339,7 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
     },
     async options() {
       const [sizes, images, locations, pricingReply] = await Promise.all([
-        list('/server_types', 'server_types', sizeSchema), list('/images', 'images', imageSchema),
+        list('/server_types', 'server_types', sizeSchema), list('/images', 'images', imageSchema, 'type=system&status=available'),
         list('/locations', 'locations', locationSchema), request('/pricing'),
       ]);
       const { pricing } = decode(mini.object({ pricing: pricingSchema }), pricingReply);

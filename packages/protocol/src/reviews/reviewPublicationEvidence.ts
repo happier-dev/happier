@@ -1,5 +1,6 @@
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { ReviewFindingExtensionsSchema } from './findingExtensions.js';
 import { ReviewQuestionSchema } from './ReviewQuestion.js';
 import { ReviewAssumptionSchema } from './ReviewAssumption.js';
 import { ExecutionRunStructuredRunRefSchema } from '../messages/structured/executionRunStructuredRunRef.js';
@@ -8,10 +9,11 @@ import { z } from '../zodRuntimePolicy.js';
 import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 
-/** Reviewer narrative, questions and assumptions shown by Review detail; no findings or transcript. */
+/** Reviewer narrative, questions, assumptions and result evidence shown by Review detail. */
 export const ReviewQuestionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   runRef: z.strictObject(ExecutionRunStructuredRunRefSchema.shape),
   overviewMarkdown: z.optional(z.string()),
+  extensions: z.optional(ReviewFindingExtensionsSchema),
   questions: z.array(z.strictObject(ReviewQuestionSchema.shape)),
   assumptions: z.array(z.strictObject(ReviewAssumptionSchema.shape)),
 }));
@@ -23,7 +25,8 @@ export function projectReviewQuestionSummaryV1(value: unknown): ReviewQuestionSu
   if (!raw) return undefined;
   const parsed = createStoredReadSchema(ReviewQuestionSummaryV1Schema).safeParse({ runRef: raw.runRef,
     ...(typeof raw.overviewMarkdown === 'string' ? { overviewMarkdown: raw.overviewMarkdown } : {}),
-    questions: raw.questions ?? [], assumptions: raw.assumptions ?? [] });
+    questions: raw.questions ?? [], assumptions: raw.assumptions ?? [],
+    ...(raw.extensions === undefined ? {} : { extensions: raw.extensions }) });
   return parsed.success ? parsed.data : undefined;
 }
 

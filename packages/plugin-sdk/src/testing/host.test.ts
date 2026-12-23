@@ -2301,6 +2301,7 @@ describe('createPluginTestkit', () => {
       throw new Error('unused Provider fixture operation');
     });
     const providers = Object.freeze({
+      batch: Object.freeze({ run: unused }),
       usage: Object.freeze({ refresh: unused }),
       connections: Object.freeze({
         describe,

@@ -3,11 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { act, isValidElement, Profiler, type ReactNode } from 'react';
+import { act, isValidElement, Profiler, useMemo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -24,6 +25,7 @@ import {
   createSurfaceContextFixture,
   createTestResourceInvocationContext,
   type PluginUiTestkitExecuteActionInput,
+  type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as transport from '@happier-dev/plugin-sdk/protocol';
@@ -33,10 +35,16 @@ import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import {
+  ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1,
+  type PluginDynamicResourceRuntime, type ResourcesService,
+} from '@happier-dev/plugin-sdk/resources';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
-import { ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../analytics-views/src/actionIds.js';
+import {
+  ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID,
+} from '../../../../analytics-views/src/actionIds.js';
+import { renderSurface as renderSavedView } from '../../../../analytics-views/src/SavedViewSurface.js';
 import { plugin as analyticsViews } from '../../../../analytics-views/src/manifest.js';
 import {
   createWorkbenchAccountCollectionFixture,
@@ -65,6 +73,7 @@ import { WorkbenchRail } from './WorkbenchRail.js';
 const owner = 'owner-account';
 const connectionRef = { ownerAccountId: owner, connectionId: 'billing' };
 const chosenMachine = { machineId: 'machine', installationId: 'installation' };
+const consoleMountId = 'saved-query-console';
 const ownerCall = {
   requesterAccount: { accountId: owner },
   authority: 'present_user',
@@ -88,7 +97,10 @@ async function settle(rounds = 10) {
 }
 
 /** The daemon side is the real Workbench plugin over in-memory Account Collections and a real SQLite file. */
-async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void) {
+async function daemon(
+  setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void,
+  holdSqliteConnection = false,
+) {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-saved-query-ui-'));
   const path = join(directory, 'billing.sqlite');
   const database = openSqliteDatabaseSync(path);
@@ -162,6 +174,31 @@ async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSyn
   const unexpected = async (): Promise<never> => {
     throw new Error('Unexpected Saved Secret operation');
   };
+  const storage = { ...createMemoryDaemonStorageFixture().storage, account };
+  const secrets = {
+    readSavedSecret: async () => pathToFileURL(path).href,
+    saveShared: unexpected,
+    status: unexpected,
+    get: unexpected,
+    set: unexpected,
+    delete: unexpected,
+  };
+  let connectionDemand: {
+    producer: Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
+    context: ReturnType<typeof createTestResourceInvocationContext>;
+    subscriptionId?: string;
+  } | undefined;
+  const resources: ResourcesService = {
+    ...createTestResourceInvocationContext().resources,
+    async invokeDemand(input, options) {
+      const demand = connectionDemand;
+      if (!demand?.producer.invoke || demand.context.signal.aborted
+        || input.resourceId !== DATABASE_CONNECTION_RESOURCE_ID_V1 || input.subscriptionId !== demand.subscriptionId) {
+        throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+      }
+      return demand.producer.invoke(input.input, { signal: options?.signal ?? demand.context.signal });
+    },
+  };
   const kit = await createPluginTestkit({
     manifest: plugin.manifest,
     module: plugin,
@@ -173,21 +210,46 @@ async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSyn
         error: vi.fn(),
         diagnostic: vi.fn(),
       },
-      storage: { ...createMemoryDaemonStorageFixture().storage, account },
-      secrets: {
-        readSavedSecret: async () => pathToFileURL(path).href,
-        saveShared: unexpected,
-        status: unexpected,
-        get: unexpected,
-        set: unexpected,
-        delete: unexpected,
-      },
+      storage,
+      secrets,
+      ...(holdSqliteConnection ? { resources } : {}),
     },
   });
   cleanups.push(async () => {
-    await kit.dispose();
-    await rm(directory, { recursive: true, force: true });
+    try { await connectionDemand?.producer.dispose(); }
+    finally { await kit.dispose().finally(() => rm(directory, { recursive: true, force: true })); }
   });
+  async function readConnection() {
+    const demand = connectionDemand;
+    if (!demand || demand.context.signal.aborted) {
+      throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+    }
+    const content = await demand.producer.read(demand.context);
+    const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+    return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(bytes)}`, bytes };
+  }
+  async function watchConnection(launchInput: JsonValue | undefined, signal: AbortSignal) {
+    if (connectionDemand && !connectionDemand.context.signal.aborted) {
+      throw new Error('The Console fixture expects one active connection watch');
+    }
+    await connectionDemand?.producer.dispose();
+    connectionDemand = undefined;
+    signal.throwIfAborted();
+    const resource = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1);
+    if (!resource?.createProducer) throw new Error('Expected the Workbench connection producer');
+    const context = createTestResourceInvocationContext({
+      ...ownerCall, signal, secrets, accountStorage: account, daemonStorage: storage.daemon, resources,
+      context: { kind: 'surface', mountInstanceKey: consoleMountId, launchInput: launchInput ?? null },
+    });
+    connectionDemand = { producer: await resource.createProducer(context), context };
+    return { digest: (await readConnection()).digest };
+  }
+  function bindConnectionSubscription(subscriptionId: string) {
+    if (!connectionDemand || connectionDemand.context.signal.aborted) {
+      throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+    }
+    connectionDemand.subscriptionId = subscriptionId;
+  }
   const invoked: { action: string; input: unknown }[] = [];
   /** The transport: every Workbench Action reaches the registered plugin Action as the signed-in owner. */
   async function invoke(action: string, input: unknown): Promise<JsonValue> {
@@ -196,7 +258,7 @@ async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSyn
       await kit.invokeAction(action, input as JsonValue, ownerCall),
     ) as JsonValue;
   }
-  return { invoke, invoked, grants, queryRows };
+  return { invoke, invoked, grants, queryRows, readConnection, watchConnection, bindConnectionSubscription };
 }
 
 function connectionDescriptor(): DatabaseDescriptorV1 {
@@ -232,12 +294,15 @@ async function mountConsole(
     showRail?: boolean;
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
+    descriptor?: DatabaseDescriptorV1;
+    holdSqliteConnection?: true;
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
   }>,
 ) {
-  const remote = await daemon(options.setupDatabase);
-  const descriptor = connectionDescriptor();
+  const { holdSqliteConnection } = options;
+  const remote = await daemon(options.setupDatabase, holdSqliteConnection);
+  const descriptor = options.descriptor ?? connectionDescriptor();
   const snapshot = JSON.stringify({
     descriptor,
     ownWriteRevision: 0,
@@ -272,8 +337,23 @@ async function mountConsole(
     },
   );
   function MountedConsole(context: RenderContext) {
+    const sdkHostApi = context.hostApi;
+    const hostApi = useMemo((): RenderContext['hostApi'] => {
+      if (!holdSqliteConnection) return sdkHostApi;
+      return {
+        ...sdkHostApi,
+        async watchResource(...args) {
+          const watch = await sdkHostApi.watchResource(...args);
+          // The SDK fixture's handler receives the watch lifetime; its acknowledgement carries the ID.
+          if (args[0] === DATABASE_CONNECTION_RESOURCE_ID_V1) {
+            remote.bindConnectionSubscription(watch.subscriptionId);
+          }
+          return watch;
+        },
+      };
+    }, [holdSqliteConnection, remote, sdkHostApi]);
     mounted = useWorkbenchMount(
-      context,
+      { ...context, hostApi },
       { scope, descriptor } as never,
       {
         targetKey,
@@ -305,8 +385,8 @@ async function mountConsole(
     renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
   const page = await createPluginUiTestkit({
     identity: {
-      instanceId: 'saved-query-console',
-      mountNonce: 'saved-query-console',
+      instanceId: consoleMountId,
+      mountNonce: consoleMountId,
     },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
     surface: defineUiSurface((context: RenderContext) => options.phone
@@ -325,12 +405,14 @@ async function mountConsole(
     }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     handlers: {
-      readResource: async () => ({
-        contentType: 'application/json',
-        digest,
-        bytes: new TextEncoder().encode(snapshot),
-      }),
-      watchResource: async () => ({ digest }),
+      readResource: async ({ resource }) => {
+        if (holdSqliteConnection && resource === DATABASE_CONNECTION_RESOURCE_ID_V1) {
+          return remote.readConnection();
+        }
+        return { contentType: 'application/json', digest, bytes: new TextEncoder().encode(snapshot) };
+      },
+      watchResource: async ({ resource, input, signal }) => holdSqliteConnection && resource === DATABASE_CONNECTION_RESOURCE_ID_V1
+        ? remote.watchConnection(input, signal) : { digest },
       deviceState: (request) => {
         if (!request.key?.includes('database-console'))
           return { status: 'ready', value: null };
@@ -376,9 +458,9 @@ async function mountConsole(
   return { consoleReads: () => consoleReads, page, control, remote, instance, targetKey };
 }
 
-function typeInto(label: string, value: string) {
+function typeInto(label: string, value: string, exclude?: ReadonlySet<Element>) {
   const input = [...document.querySelectorAll('input, textarea')].find(
-    (node) => node.getAttribute('aria-label') === label,
+    (node) => node.getAttribute('aria-label') === label && !exclude?.has(node),
   ) as HTMLInputElement | undefined;
   if (!input) throw new Error(`No field named ${label}`);
   const setter = Object.getOwnPropertyDescriptor(
@@ -406,6 +488,34 @@ describe('saved queries in the Console', () => {
       }
       expect(badge).toHaveBeenCalledTimes(20);
     } finally { badge.mockRestore(); }
+  });
+
+  it('saves and reopens BigQuery query revisions without a billed-byte ceiling', async () => {
+    const sql = 'SELECT 42 AS value';
+    const descriptor: DatabaseDescriptorV1 = { ...connectionDescriptor(), engine: 'bigquery',
+      capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }] };
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, descriptor });
+    const revision = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'BigQuery query', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...revision, sql }); });
+    await settle();
+    expect(control.presentation('Estimate bytes')).toBeDefined();
+
+    await act(async () => console.setText('SELECT 43 AS value'));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(console.saved.get('saved'));
+    expect(saved).toMatchObject({ queryId: revision.queryId, revision: revision.revision + 1 });
+    const next = await remote.invoke('queries/read', {
+      ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision,
+    });
+    expect(next).toMatchObject({ queryId: revision.queryId, revision: 2, sql: 'SELECT 43 AS value', parameters: [] });
+    expect(next).not.toHaveProperty('maximumBytesBilled');
   });
 
   it('saves a default-only edit as a draft without changing the prior verified revision', async () => {
@@ -437,7 +547,7 @@ describe('saved queries in the Console', () => {
 
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {
     const sql = 'SELECT ?1 AS original';
-    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
     const defaultValue = { type: 'text', value: 'monthly' };
     const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Parameterized answer', connectionRef, sql, parameters: [{ name: '?1', defaultValue }],
@@ -460,6 +570,51 @@ describe('saved queries in the Console', () => {
       provenance: { savedQuery: { revision: 2 } },
       results: [{ rows: [{ cells: [defaultValue] }] }],
     });
+  });
+
+  it('keeps an existing saved query usable by a date-range View after editing a default', async () => {
+    const sql = 'SELECT ?1 AS end_ms, ?2 AS start_ms, ?3 AS label';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Report range', connectionRef, sql,
+      parameters: [
+        { name: 'to', defaultValue: { type: 'integer', value: '2' } },
+        { name: 'from', defaultValue: { type: 'integer', value: '1' } },
+        { name: 'label', defaultValue: { type: 'text', value: 'Monthly' } },
+      ],
+    }));
+    const from = Date.UTC(2026, 11, 1);
+    const to = Date.UTC(2026, 11, 2);
+    const runRange = async (query: typeof original) => remote.invoke(
+      databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
+      {
+        operation: 'statement.run', mode: 'read', range: { from, to }, parameters: [],
+        savedQuery: { ownerAccountId: query.ownerAccountId, rowId: query.rowId, revision: query.revision },
+      },
+    );
+    const expectedRows = (label: string) => ({
+      ok: true,
+      results: [{ rows: [{ cells: [
+        { type: 'integer', value: String(to) },
+        { type: 'integer', value: String(from) },
+        { type: 'text', value: label },
+      ] }] }],
+    });
+    await expect(runRange(original)).resolves.toMatchObject(expectedRows('Monthly'));
+
+    await act(async () => { await instance.console(targetKey).openSaved({ ...original, sql }); });
+    await settle();
+    const consoleInputs = new Set(document.querySelectorAll('input, textarea'));
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    await act(async () => typeInto('Value of ?3', 'Weekly', consoleInputs));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const revision = SavedDatabaseQueryReadResultV1Schema.parse(instance.console(targetKey).saved.get('saved'));
+    expect(revision).toMatchObject({ queryId: original.queryId, revision: 2 });
+    await expect(runRange(revision)).resolves.toMatchObject(expectedRows('Weekly'));
   });
 
   it('saves the full statement and its parameter definitions with a fragment selected', async () => {
@@ -532,6 +687,7 @@ describe('saved queries in the Console', () => {
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql: 'SELECT 42 AS value;',
       showRail: true,
+      holdSqliteConnection: true,
     });
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
@@ -566,6 +722,7 @@ describe('saved queries in the Console', () => {
       operation: 'statement.run',
       mode: 'read',
       savedQuery: { ownerAccountId: owner, revision: 1 },
+      subscriptionId: expect.any(String),
     });
     expect(run?.input).not.toHaveProperty('statement');
     expect(
@@ -663,18 +820,24 @@ describe('saved queries in the Console', () => {
     });
   });
 
-  it('lets the person choose a chart before creating a View from an exact saved query revision', async () => {
+  it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
-    const sql = "SELECT day AS period, ?1 AS orders, 'unknown' AS description FROM report_days";
+    const sql = "SELECT day AS period, ?1 AS orders, ?1 * 2 AS total, 'unknown' AS description FROM report_days";
     const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
     cleanups.push(() => kit.dispose());
     const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
-    const revision = { headerVersion: 1, bodyVersion: 1 };
+    let revision = { headerVersion: 1, bodyVersion: 1 };
     let saved: { header: Record<string, unknown>; body: string } | undefined;
     const writes: unknown[] = [];
     const reads: ReturnType<typeof kit.invokeAction>[] = [];
     let readResponseGate: Promise<void> | undefined;
+    const readArtifact = () => ArtifactActionOutputSchemasV1['artifact.get'].parse({
+      artifact: saved ? {
+        ...saved, artifactId, revision, ownerAccountId: owner, access: 'owner',
+        publicAudience: 'none', seq: revision.bodyVersion, createdAt: 1, updatedAt: revision.bodyVersion,
+      } : null,
+    });
     async function invokeAnalyticsView(localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) {
       const execute = async (action: string | { localId: string }, operand: unknown) => {
         if (typeof action === 'object') return remote.invoke(action.localId, operand);
@@ -683,12 +846,16 @@ describe('saved queries in the Console', () => {
           saved = operand as typeof saved;
           return { artifactId, revision };
         }
-        if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({
-          artifact: saved ? {
-            ...saved, artifactId, revision, ownerAccountId: owner, access: 'owner',
-            publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
-          } : null,
-        });
+        if (action === 'artifact.get') return readArtifact();
+        if (action === 'artifact.update') {
+          const update = ArtifactActionInputSchemasV1['artifact.update'].parse(operand);
+          expect(update).toMatchObject({ artifactId, expectedRevision: revision });
+          if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected the edited View definition');
+          writes.push(update);
+          saved = { header: update.header, body: update.body };
+          revision = { headerVersion: revision.headerVersion + 1, bodyVersion: revision.bodyVersion + 1 };
+          return { artifactId, revision };
+        }
         throw new Error(`Unexpected fixture Action ${action}`);
       };
       const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
@@ -715,16 +882,19 @@ describe('saved queries in the Console', () => {
     });
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Daily orders', connectionRef, sql,
-      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '4' } }],
+      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '7' } }],
     }));
     await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
     await settle();
     await page.press(await page.getByRole('button', { name: 'More' }));
     await settle();
+    const consoleInputs = new Set(document.querySelectorAll('input, textarea'));
     await page.press(await page.getByRole('button', { name: 'Create Data View' }));
     await settle();
 
     expect(await page.getByText('Presentation')).toBeTruthy();
+    await act(async () => typeInto('Value of ?1', '4', consoleInputs));
+    await settle();
     expect(writes).toHaveLength(0);
     async function select(label: string, option: string) {
       await page.press(await page.getByRole('button', { name: label }));
@@ -809,6 +979,186 @@ describe('saved queries in the Console', () => {
         ],
       } } }),
     ]));
+
+    const detail = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+    if (!detail) throw new Error('The saved-view detail is unavailable');
+    const readDetail = async (mountInstanceKey: string) => {
+      const text = String(await detail.read(createTestResourceInvocationContext({
+        context: { kind: 'surface', mountInstanceKey, launchInput: { artifactId } },
+        readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
+      })));
+      return { digest: `sha256:${computeSha256HexDigest(text)}`, contentType: 'application/json', bytes: new TextEncoder().encode(text) };
+    };
+    const viewControl = createPluginUiActionControlTestHost(async ({ action, input }) => {
+      if (typeof action !== 'object' || action.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID) {
+        throw new Error('Expected a View Action');
+      }
+      return { ok: true, result: await invokeAnalyticsView(action.localId, input, remote) };
+    });
+    const mountSavedView = async (key: string, olderApp = false) => {
+      const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(({ presentation }) => {
+        // The closed request of an App from before 680e33e85c2 knows only `window`.
+        if (olderApp && presentation !== undefined && presentation !== 'window') throw new PluginError({ code: 'invalid_payload' });
+      });
+      let pendingContent: ReturnType<typeof readDetail> | undefined;
+      let readContent: Awaited<ReturnType<typeof readDetail>> | undefined;
+      const admitContent = () => pendingContent ??= readDetail(key);
+      const opened = await createPluginUiTestkit({
+        identity: { instanceId: key, mountNonce: key },
+        authorPlugin: { id: ANALYTICS_VIEWS_PLUGIN_ID, version: '0.0.0' },
+        surface: renderSavedView,
+        surfaceContext: createSurfaceContextFixture({
+          mount: { kind: 'destination', destination: {
+            pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID,
+          }, container: 'appPage' },
+          target: { kind: 'app' },
+        }),
+        launchInput: { artifactId },
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        handlers: {
+          readResource: async () => {
+            readContent = await admitContent();
+            return readContent;
+          },
+          watchResource: async () => ({ digest: (await admitContent()).digest }),
+          openSurface,
+          publishCurrentUiContext: () => {},
+        },
+      });
+      cleanups.push(() => opened.dispose());
+      await vi.waitFor(async () => {
+        expect(await opened.queryByRole('button', { name: 'Ask agent' }), 'The saved View has loaded').toBeDefined();
+      });
+      if (!readContent) throw new Error('The saved View did not acquire its detail Resource');
+      return { surface: opened, openSurface, payload: JSON.parse(new TextDecoder().decode(readContent.bytes)) };
+    };
+
+    const openChartEditor = async (view: Awaited<ReturnType<typeof mountSavedView>>, key: string, openerKeepsAWayBack = true) => {
+      await view.surface.press(await view.surface.getByRole('button', { name: 'Edit chart' }));
+      await vi.waitFor(() => expect(view.openSurface, 'Edit chart opens Database Workbench')
+        .toHaveBeenCalledTimes(openerKeepsAWayBack ? 1 : 2));
+      const launch = view.openSurface.mock.calls.at(-1)?.[0];
+      expect(launch).toMatchObject({
+        view: { pluginId: SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId, localId: 'saved-query-chart-editor' },
+        input: { editChartArtifactId: artifactId },
+      });
+      expect(launch?.presentation).toBe(openerKeepsAWayBack ? 'temporary' : undefined);
+      if (!launch || typeof launch.view === 'string') throw new Error('Expected the qualified chart editor destination');
+      expect(plugin.manifest.contributes.ui?.views).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: launch.view.localId, container: 'appPage', target: { kind: 'app' } }),
+      ]));
+      await view.surface.dispose();
+      const returnToView = vi.fn();
+      const unsaved: boolean[] = [];
+      const surface = await createPluginUiTestkit({
+        identity: { instanceId: key, mountNonce: key },
+        authorPlugin: { id: launch.view.pluginId, version: '0.0.0' },
+        surface: renderPage,
+        surfaceContext: createSurfaceContextFixture({
+          mount: { kind: 'destination', destination: launch.view, container: 'appPage' },
+          target: { kind: 'app' },
+        }),
+        launchInput: launch.input,
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        handlers: {
+          setUnsavedChanges: ({ isDirty }) => { unsaved.push(isDirty); },
+          ...(openerKeepsAWayBack ? { pageBack: returnToView } : { openSurface: returnToView }),
+          notify: () => {},
+          actionControl: viewControl.handler,
+          executeAction: ({ action, input }) => {
+            if (action === 'artifact.get') {
+              expect(input).toEqual({ artifactId });
+              return projectNativeJsonValueForTransport(readArtifact());
+            }
+            if (typeof action === 'object'
+              && action.pluginId === SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId
+              && action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+              expect(input).toEqual({ ownerAccountId: owner, rowId: query.rowId, revision: query.revision });
+              return remote.invoke(action.localId, input).then(projectNativeJsonValueForTransport);
+            }
+            if (typeof action !== 'object' || action.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID) {
+              throw new Error('Expected a View Action');
+            }
+            return invokeAnalyticsView(action.localId, input, remote);
+          },
+        },
+      });
+      cleanups.push(() => surface.dispose());
+      return { surface, returnToView, unsaved };
+    };
+
+    const beforeEdit = await mountSavedView('cold-orders-view');
+    expect(beforeEdit.payload.detail.chartSelection.measure).toBe('orders');
+    const { surface: editor, returnToView, unsaved } = await openChartEditor(beforeEdit, 'edit-orders-chart');
+    const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of ?1"]')]
+      .find(input => !consoleInputs.has(input));
+    await vi.waitFor(() => {
+      expect(mountedParameter()?.value,
+        'The standalone editor should open with the saved View parameter').toBe('4');
+    });
+    await act(async () => typeInto('Value of ?1', '6', consoleInputs));
+    await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Read columns' })).toBeDefined());
+    await editor.press(await editor.getByRole('button', { name: 'Read columns' }));
+    await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Measure column: orders' })).toBeDefined());
+    await editor.press(await editor.getByRole('button', { name: 'Measure column: orders' }));
+    await settle();
+    await editor.press(await editor.getByRole('menuitemradio', { name: 'total' }));
+    await settle();
+    const previewReadCount = reads.length;
+    await editor.press(await editor.getByRole('button', { name: 'Preview' }));
+    await vi.waitFor(() => expect(reads).toHaveLength(previewReadCount + 1));
+    await expect(reads[previewReadCount]).resolves.toMatchObject({
+      chart: { rows: [
+        expect.objectContaining({ value: 12, partial: false }),
+        expect.objectContaining({ value: 12, partial: true }),
+      ] },
+    });
+    await vi.waitFor(() => expect(viewControl.presentation('Save changes')?.disabled).toBe(false));
+    expect(writes).toHaveLength(1);
+    expect(unsaved.at(-1), 'Leaving now asks first').toBe(true);
+    returnToView.mockImplementationOnce(() => { throw new PluginError({ code: 'unavailable' }); });
+    await editor.press(await editor.getByRole('button', { name: 'Cancel' }));
+    await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
+    await settle();
+    expect(mountedParameter()?.value, 'A failed return keeps the edits').toBe('6');
+    expect(unsaved.at(-1), 'Leaving asks again after a failed return').toBe(true);
+    returnToView.mockClear();
+    await act(async () => viewControl.press('Save changes'));
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(revision.bodyVersion).toBe(2);
+    expect(saved && JSON.parse(saved.body)).toMatchObject({
+      source: { kind: 'database-query', savedQuery: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision } },
+      presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } },
+      parameters: [{ type: 'integer', value: '6' }],
+    });
+
+    await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
+    expect(unsaved.at(-1), 'Saved edits no longer hold the page').toBe(false);
+    await editor.dispose();
+    const reopened = await mountSavedView('reopened-orders-view', true);
+    expect(reopened.payload).toMatchObject({
+      detail: { chartSelection: { measure: 'total' } },
+      document: { root: { children: expect.arrayContaining([expect.objectContaining({
+        kind: 'chart', label: 'total', data: { kind: 'value', value: {
+          rows: [
+            { key: '2026-12-09T00:00:00.000Z', value: 12, partial: false },
+            { key: '2026-12-10T00:00:00.000Z (to date)', value: 12, partial: true },
+          ],
+        } },
+      })]) } },
+    });
+    const reopenedEditor = await openChartEditor(reopened, 'reopened-orders-chart', false);
+    await vi.waitFor(() => {
+      expect(mountedParameter()?.value,
+        'The same View should reopen with the edited parameter').toBe('6');
+    });
+    await reopenedEditor.surface.press(await reopenedEditor.surface.getByRole('button', { name: 'Cancel' }));
+    // An older App gives the page no way back, so it opens the View again.
+    await vi.waitFor(() => expect(reopenedEditor.returnToView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      view: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID },
+      input: { artifactId },
+    })));
+    expect(writes).toHaveLength(2);
   });
 
   it('shares a new revision view-only with the chosen Team after saving it', async () => {
@@ -898,7 +1248,7 @@ describe('saved queries in the Databases catalogue', () => {
       label: 'Matching query', connectionRef, visibility: 'private', status: 'draft', access: 'owner',
       parameters: [], contentDigest: 'a'.repeat(64),
     };
-    const { page, consoleReads } = await mountConsole({ sql: '', readRailPage: async input => {
+    const { page, consoleReads } = await mountConsole({ sql: '', readRailPage: async (input): Promise<JsonValue> => {
       calls.push(input);
       const { cursor } = input;
       return cursor === undefined

@@ -28,7 +28,7 @@ const { useDraft } = await import('./useDraft');
 const { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-const { SessionDraftDocumentV1Schema } = await import('@happier-dev/protocol/drafts/sessionDrafts');
+const { SessionDraftDocumentV1Schema, SESSION_DRAFT_ROUTE_MUTATE } = await import('@happier-dev/protocol/drafts/sessionDrafts');
 const { createSessionDraftPrivatePayloadV2, SessionDraftRecordV2Schema, SESSION_DRAFT_V2_ROUTE_READ } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
 const { createApiSessionDraftsTransport } = await import('@/sync/api/account/apiSessionDrafts');
 const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
@@ -109,6 +109,46 @@ describe('useDraft retained custody', () => {
         } finally {
             await hook.unmount();
         }
+    });
+
+    it('saves a file reference put into the text by the composer document, without another key press', async () => {
+        const owners = await loadOwners();
+        const scope = owners.lifetime.scope;
+        const session = owners.createSessionFixture({ id: 'attached-draft', serverId: scope.serverId, encryptionMode: 'plain' });
+        sessions.set(session.id, session);
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        getStorage().setState({ sessions: { [session.id]: session } });
+        const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+        const document = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId: session.id } });
+        const textStore = owners.composer.createComposerTextStore('');
+        const hook = await renderHook(() => owners.useDraft(session.id, textStore,
+            { accountLifetime: owners.lifetime, session, active: true, autoSaveInterval: 20,
+                // No draft read of its own: it would replace the Home configured below.
+                presented: { get: () => false, subscribe: () => () => undefined } }));
+        const savedDrafts: Array<Readonly<{ text: unknown; mentions: unknown }>> = [];
+        owners.repository.configureSessionDraftRepository({ scope, syncEnabled: true,
+            transport: createApiSessionDraftsTransport({ request: async (path, init) => {
+                if (path !== SESSION_DRAFT_ROUTE_MUTATE) return new Response('{}', { status: 404 });
+                const { address, content } = JSON.parse(String(init?.body));
+                const { composer: saved } = content.v.document;
+                savedDrafts.push({ text: saved.text.value, mentions: saved.mentions.value });
+                return Response.json({ status: 'updated',
+                    record: { address, content, revision: savedDrafts.length, createdAt: 1, updatedAt: 1 } });
+            } }),
+            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
+                getSessionContext: () => ({ mode: 'plain' }),
+                randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)) }) });
+        await act(async () => textStore.setPrompt('Read '));
+        await act(async () => { await vi.waitFor(() => expect(savedDrafts.at(-1)?.text).toBe('Read '), { timeout: 5_000 }); });
+
+        const ref = 'attachment:00000000-0000-4000-8000-000000000077';
+        const token = `[note.txt](happier-ref:${ref})`;
+        await act(async () => { expect(document.apply(document.read().revision, { text: `Read ${token}`, attachments: [],
+            references: [{ ref, token, label: 'note.txt', kind: 'attachment', start: 5, end: 5 + token.length }] })).toMatchObject({ status: 'applied' }); });
+        expect(textStore.getPrompt()).toBe(`Read ${token}`);
+        await act(async () => { await vi.waitFor(() => expect(savedDrafts.at(-1)?.text).toBe(`Read ${token}`), { timeout: 5_000 }); });
+        expect(savedDrafts.at(-1)?.mentions).toMatchObject([{ ref, label: 'note.txt' }]);
+        await hook.unmount();
     });
 
     it.each([

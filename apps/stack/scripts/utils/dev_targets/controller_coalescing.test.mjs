@@ -1,14 +1,21 @@
+// @happier-test-preparation source
+import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
+import { exactPlacementVersion } from './controller_coalescing.mjs';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
-import { appendFileSync, existsSync, watch } from 'node:fs';
-import { mkdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFileSync, existsSync, readFileSync, watch } from 'node:fs';
+import { mkdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../../../../..');
 const owner = join(import.meta.dirname, 'controller_coalescing.mjs');
@@ -16,7 +23,7 @@ const owner = join(import.meta.dirname, 'controller_coalescing.mjs');
 async function exactSocketPeer(t) {
   const fixture = await createTempFixture(t, { prefix: 'exact-ack-custody-' });
   const { controllerAddress } = await import('./controller_coalescing.mjs');
-  const socketPath = controllerAddress(fixture.root);
+  const socketPath = controllerAddress(fixture.root, { exact: true });
   await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
 
   // Only the Unix peer is substituted. Run the actual live submitter through
@@ -48,7 +55,513 @@ async function exactSocketPeer(t) {
   return { repo: fixture.root, nextPeer, close: () => peers.return() };
 }
 
-test('controller loss fences only the offered exact attempt that its submitter acknowledged', {
+test('a managed exact service waits without Node and reconnects before grant with the same arrival', {
+  skip: process.platform !== 'linux' || !existsSync('/usr/bin/python3'),
+}, async t => {
+  const { repo, nextPeer } = await exactSocketPeer(t);
+  for (const mode of ['disconnect', 'old', 'cancel', 'no-python', 'direct']) {
+    const id = randomUUID();
+    const frame = join(repo, 'submission.json');
+    const arrivedAt = 1700000000000;
+    const focusedWorktree = mode === 'direct' || mode === 'no-python';
+    const auditStackDir = join(repo, mode);
+    await writeFile(frame, JSON.stringify({
+      id, arrivedAt, submittedAt: Date.now(),
+      ...(focusedWorktree && { auditStackDir, route: 'routed-focused', submittedTick: Number(process.hrtime.bigint() / 1_000_000n) }),
+      request: { resourceClass: 'focused-validation', command: ['private-input'.repeat(16000)], focusedWorktree },
+      selection: { repo, workers: [{ name: 'worker' }] },
+      phaseRequests: { GREEN: focusedWorktree ? { focusedWorktree: true } : {} },
+    }), { mode: 0o600 });
+    const child = spawn(process.execPath, [join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame], {
+      env: { ...process.env, HAPPIER_EXACT_TREE_SERVICE: '1', PATH: mode === 'no-python' ? repo : '/usr/bin' },
+    });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    const closed = once(child, 'close');
+    let output = '';
+    const pending = Promise.withResolvers();
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => {
+      output += data;
+      if (output.includes('phase=GREEN pending')) pending.resolve();
+    });
+    const beforeExit = event => Promise.race([event, closed.then(() => assert.fail(output))]);
+    let peer = await beforeExit(nextPeer());
+    peer.publish({ state: 'pending' });
+    await beforeExit(pending.promise);
+    assert.equal(existsSync(frame), false);
+    assert.equal(JSON.stringify(peer.request).includes('private-input'), false);
+    assert.equal(peer.request.arrivedAt, arrivedAt);
+    assert.equal(peer.request.admission.focusedWorktree, focusedWorktree ? true : undefined);
+    if (mode === 'direct') assert.equal(peer.request.parked, true);
+    const exe = await readlink(`/proc/${child.pid}/exe`);
+    assert.equal(exe === process.execPath, mode === 'no-python', mode);
+    if (mode === 'cancel') {
+      const ended = once(peer.socket, 'end');
+      child.kill('SIGTERM');
+      await ended;
+      assert.deepEqual(await closed, [130, null], output);
+      assert.match(output, /result=cancelled/u);
+    } else {
+      if (mode === 'disconnect') {
+        peer.socket.destroy();
+        peer = await beforeExit(nextPeer());
+        assert.equal(peer.request.id, id);
+        assert.equal(peer.request.arrivedAt, arrivedAt);
+      }
+      const attempt = { attemptId: randomUUID(), worker: 'worker' };
+      if (focusedWorktree) assert.equal(peer.request.testStart, true);
+      if (mode !== 'direct') {
+        peer.publish({ state: 'offer', ...attempt });
+        assert.equal((await peer.next()).state, 'accept');
+      }
+      peer.publish({ state: 'granted', ...attempt, facts: { slotId: 'one', admittedAt: Date.now() } });
+      if (focusedWorktree) peer.publish({ state: 'test-start', ...attempt, workerElapsedMs: 200 });
+      peer.publish({ state: 'settled', ...attempt, result: { status: 0 } });
+      assert.deepEqual(await closed, [0, null], output);
+      assert.match(output, /result=0/u);
+      if (focusedWorktree) {
+        const rows = readFileSync(join(auditStackDir, 'dev-target-command-load-native/provenance.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+        assert.deepEqual(rows.map(row => row.phase), ['grant', 'test-start', 'verdict', 'terminal']);
+        assert.equal(rows[1].workerElapsedMs, 200);
+      }
+    }
+    assert.equal(output.match(/settledAt=/gu)?.length, 1, output);
+    assert.equal(output.match(/phase=GREEN phaseRequestedAt=/gu)?.length, 1, output);
+    assert.doesNotMatch(output, /private-input/u);
+  }
+});
+
+test('exact request status finds a draining resident after the new resident reports missing', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'exact-status-' });
+  const { controllerAddress } = await import('./controller_coalescing.mjs');
+  const address = controllerAddress(root, { exact: true });
+  await mkdir(dirname(address), { recursive: true, mode: 0o700 });
+  const residents = [
+    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+      id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
+    { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
+  ];
+  for (const { path, id, turn } of residents) {
+    const server = createServer(socket => {
+      createInterface({ input: socket }).once('line', line => {
+        const request = JSON.parse(line);
+        const exactRequest = request.status && request.requestId === id ? turn : { state: 'missing' };
+        socket.end(JSON.stringify({ status: { exactRequest } }) + '\n');
+      });
+    });
+    t.after(() => server.close());
+    server.listen(path);
+    await once(server, 'listening', { signal: t.signal });
+  }
+  for (const { id, turn } of residents) {
+    const child = spawn(process.execPath, [owner, '--status', root, '--exact', '--request', id], { signal: t.signal });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    assert.deepEqual(JSON.parse(output), turn);
+  }
+});
+
+test('a focused pair only offers GREEN with RED when the same grant can judge both', { skip: process.platform !== 'linux' }, async t => {
+  const { prepareExactTreeSubmission } = await import('../../../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { root: repo } = await createTempFixture(t, { prefix: 'exact-pair-offer-' });
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(launcher), { recursive: true });
+  await writeFile(launcher, "#!/bin/sh\nfor name in nl3 nl4; do printf '%s\\0' \"$name\" worker /config /home /bin '' '' /repo; done\n", { mode: 0o700 });
+  const tree = 'b'.repeat(40);
+  const submissionEnv = { ...process.env, HAPPIER_EXEC_CONFIG_PATH: join(repo, 'targets') };
+  const red = 'a'.repeat(40);
+  const install = { x64: 'same', arm64: 'same' };
+  const pair = { green: tree, component: 'apps/ui', preparationComponent: 'apps/ui',
+    resourceClass: 'focused-validation-ui', command: ['pnpm', 'exec', 'vitest', 'run', 'one.test.ts'],
+    tests: ['one.test.ts'], red, uiPairLayoutChanged: false, focusedTestTrees: [red, tree],
+    revisionInstalls: { [red]: install, [tree]: install } };
+  const prepare = async (overrides, toolingTree) => (await prepareExactTreeSubmission({
+    repo, toolingTree, request: { ...pair, ...overrides }, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 nl4' },
+  })).phaseRequests;
+  for (const incompatible of [{ uiPairLayoutChanged: true }, { focusedTestTrees: [red] }, { baseline: { tree } },
+    { component: 'apps/cli', preparationComponent: 'apps/cli',
+      cliTestPreparations: { [red]: { scope: 'host-native' }, [tree]: { scope: 'host-native' } } },
+    { revisionInstalls: { [red]: install, [tree]: { ...install, x64: 'different' } } }]) {
+    const offered = await prepare(incompatible);
+    assert.deepEqual(Object.keys(offered), ['RED', 'GREEN']);
+    assert.equal(offered.RED.pairedTreeId, undefined);
+  }
+  assert.deepEqual(Object.keys(await prepare({}, '0'.repeat(40))), ['RED', 'GREEN']);
+  const offered = await prepare({});
+  assert.deepEqual(Object.keys(offered), ['RED', 'GREEN']);
+  assert.deepEqual(offered.RED.judgment.treeIds, [red]);
+  assert.equal(offered.RED.pairedTreeId, tree);
+});
+
+test('a paired grant requires both phase records without scheduling a second turn', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+  for (const scenario of ['warm-pair', 'cold', 'old-carrier', 'missing', 'setup', 'cancel']) {
+    const { repo, nextPeer } = await exactSocketPeer(t);
+    const counts = { RED: 0, GREEN: 0 };
+    const stop = new AbortController();
+    const submission = { id: randomUUID(), arrivedAt: Date.now(), request: { red: 'red', green: 'green',
+      resourceClass: 'focused-validation' }, selection: { repo, workers: [{ name: 'worker' }] },
+      phaseRequests: { RED: { pairedTreeId: 'green' }, GREEN: {} } };
+    const result = runExactSubmission(submission, { signal: AbortSignal.any([t.signal, stop.signal]), counts });
+    void result.catch(() => {});
+    const { request, publish, next } = await nextPeer();
+    assert.equal(request.phase, 'RED');
+    const attempt = { attemptId: request.id, worker: 'worker' };
+    publish({ ...attempt, state: 'offer' });
+    assert.equal((await next()).state, 'accept');
+    const combined = scenario !== 'cold' && scenario !== 'old-carrier';
+    publish({ ...attempt, state: 'granted', facts: { slotId: 'one', admittedAt: Date.now(),
+      ...(scenario === 'old-carrier' ? {} : { paired: combined }) } });
+    publish({ ...attempt, stream: 'stdout', data: Buffer.from('[exact-tree] phase-result RED=2\n').toString('base64') });
+    assert.equal((await next()).state, 'output-written');
+    assert.equal(counts.RED, 2, 'the RED record reaches the caller while the worker still owns the grant');
+    if (scenario === 'cancel') {
+      stop.abort();
+      await assert.rejects(result, { name: 'AbortError' });
+      assert.equal(counts.GREEN, undefined);
+      continue;
+    }
+    const emit = async (target, frame, line) => {
+      target.publish({ ...frame, stream: 'stdout', data: Buffer.from(line).toString('base64') });
+      assert.equal((await target.next()).state, 'output-written');
+    };
+    if (combined) {
+      if (scenario === 'warm-pair') {
+        await emit({ publish, next }, attempt, '[exact-tree] phase-res');
+        await emit({ publish, next }, attempt, 'ult GREEN=3\n');
+      }
+      if (scenario === 'setup') {
+        await emit({ publish, next }, attempt, '[exact-tree] phase-error GREEN=exact-tree-test-setup-failed\n');
+      }
+      publish({ ...attempt, state: 'settled', result: { status: Number(scenario === 'setup') } });
+    } else {
+      publish({ ...attempt, state: 'settled', result: { status: 0 } });
+      const green = await nextPeer();
+      assert.equal(green.request.phase, 'GREEN');
+      const promoted = { attemptId: 'separate-green', worker: 'worker' };
+      green.publish({ ...promoted, state: 'offer' });
+      assert.equal((await green.next()).state, 'accept');
+      green.publish({ ...promoted, state: 'granted', facts: { slotId: 'two', admittedAt: Date.now() } });
+      await emit(green, promoted, '[exact-tree] phase-result GREEN=3\n');
+      green.publish({ ...promoted, state: 'settled', result: { status: 0 } });
+    }
+    const settled = combined
+      ? await Promise.race([result, nextPeer().then(() => assert.fail('requested another grant'))])
+      : await result;
+    assert.equal(settled.status, Number(scenario === 'missing' || scenario === 'setup'));
+    if (scenario === 'missing') assert.equal(settled.code, 'exact-tree-phase-result-missing');
+    if (scenario === 'setup') assert.equal(settled.code, 'exact-tree-test-setup-failed');
+    assert.equal(counts.GREEN, ['warm-pair', 'cold', 'old-carrier'].includes(scenario) ? 3 : undefined);
+  }
+});
+
+test('a granted GREEN refused before tests preserves RED and never reports zero executed cases', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { repo, nextPeer } = await exactSocketPeer(t);
+  const frame = join(repo, 'submission.json');
+  const trace = join(repo, 'loaded');
+  const preload = join(repo, 'observe-loader.mjs');
+  await writeFile(trace, '');
+  await writeFile(preload, `import { appendFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+registerHooks({ load(url, context, next) {
+  if (url === 'node:child_process' || url === 'node:util'
+    || ['admission_client', 'remote_commands', 'exactTreeInput', 'commitPackageTypecheck', 'released_spawn', 'command_resources']
+      .some(name => url.endsWith('/' + name + '.mjs'))) {
+    appendFileSync(${JSON.stringify(trace)}, url + '\\n');
+  }
+  return next(url, context);
+} });
+`);
+  await writeFile(frame, JSON.stringify({
+    id: 'refused-green', arrivedAt: 1700000000000, submittedAt: Date.now(),
+    request: { red: 'red', resourceClass: 'focused-validation' },
+    selection: { repo, workers: [{ name: 'worker' }] }, phaseRequests: { RED: {}, GREEN: {} },
+  }));
+  const child = spawn(process.execPath, ['--import', preload, join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame],
+    { signal: t.signal });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+  const closed = once(child, 'close');
+  void closed.catch(() => {});
+  const waiting = await nextPeer();
+  assert.equal(waiting.request.arrivedAt, 1700000000000);
+  assert.equal(await readFile(trace, 'utf8'), '', 'waiting does not load input preparation, routing or admission tooling');
+  waiting.socket.destroy();
+  for (const phase of ['RED', 'GREEN']) {
+    const { request, publish, next } = await nextPeer();
+    assert.equal(request.phase, phase);
+    assert.deepEqual(request, { ...waiting.request, phase });
+    const attempt = { attemptId: phase, worker: 'worker' };
+    publish({ ...attempt, state: 'offer' });
+    assert.equal((await next()).state, 'accept');
+    publish({ ...attempt, state: 'granted', facts: { slotId: phase, admittedAt: Date.now() } });
+    if (phase === 'RED') {
+      publish({ ...attempt, stream: 'stdout', data: Buffer.from('[exact-tree] phase-result RED=137\n').toString('base64') });
+      assert.equal((await next()).state, 'output-written');
+      publish({ ...attempt, state: 'settled', result: { status: 0 } });
+    } else {
+      publish({ ...attempt, state: 'settled', result: { status: 1, code: 'HSTACK_DISK_UNAVAILABLE' } });
+    }
+  }
+  assert.equal((await closed)[0], 1, output);
+  assert.match(output, /result=HSTACK_DISK_UNAVAILABLE/u);
+  assert.match(output, /pair verdict=invalid RED=137 GREEN=unknown/u);
+});
+
+test('a withdrawn worker cannot acquire a queued exact phase and remaining peers retain its arrival', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+  const { repo, nextPeer } = await exactSocketPeer(t);
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(launcher), { recursive: true });
+  await writeFile(launcher, "#!/bin/sh\nfor name in $(cat targets); do printf '%s\\0' \"$name\" worker /config /home /bin '' '' /repo; done\n", { mode: 0o700 });
+  const path = join(repo, 'targets');
+  await writeFile(path, 'nl1 nl2');
+  const selection = { repo, workers: [{ name: 'nl1' }, { name: 'nl2' }],
+    placement: { path, version: exactPlacementVersion(path) } };
+  const submission = { selection, request: { queueFirst: true, resourceClass: 'focused-validation' },
+    id: 'moving', arrivedAt: 1700000000000, phaseRequests: { GREEN: {} } };
+  const result = runExactSubmission(submission, { signal: t.signal });
+  const first = await nextPeer();
+  await writeFile(path, 'nl2 nl3');
+  const accepted = once(first.socket, 'data').then(() => 'accepted withdrawn worker');
+  first.publish({ state: 'offer', attemptId: 'old', worker: 'nl1' });
+  const second = await Promise.race([nextPeer(), accepted, result]);
+  assert.deepEqual(second.request, { ...first.request,
+    placement: { ...first.request.placement, version: exactPlacementVersion(path) },
+    workers: [{ name: 'nl2', connection: {
+    alias: 'worker', config: '/config', cliHomeDir: '/home', remotePath: ['/bin'], executorRepoDir: '/repo',
+  } }] });
+  second.publish({ state: 'offer', attemptId: 'peer', worker: 'nl2' });
+  assert.deepEqual(await second.next(), { state: 'accept', attemptId: 'peer' });
+  second.publish({ state: 'retired', attemptId: 'peer' });
+  await writeFile(path, 'nl3');
+  second.publish({ state: 'offer', attemptId: 'removed', worker: 'nl2' });
+  const parked = await Promise.race([nextPeer(), result]);
+  assert.deepEqual(parked.request?.workers, [], JSON.stringify(parked.request ?? parked));
+  // Only an original pin can resume the request, even if it left before the last one.
+  await writeFile(path, 'nl1 nl3');
+  parked.publish({ state: 'placement-changed' });
+  const resumed = await nextPeer();
+  assert.deepEqual(resumed.request.workers.map(w => w.name), ['nl1']);
+  assert.equal(resumed.request.arrivedAt, first.request.arrivedAt);
+  assert.equal(resumed.request.id, first.request.id);
+  resumed.publish({ state: 'offer', attemptId: 'joined', worker: 'nl1' });
+  assert.deepEqual(await resumed.next(), { state: 'accept', attemptId: 'joined' });
+  resumed.publish({ state: 'granted', attemptId: 'joined', facts: { slotId: 'slot', admittedAt: Date.now() } });
+  resumed.publish({ state: 'settled', attemptId: 'joined', result: { status: 0 } });
+  assert.deepEqual(await result, { status: 0 });
+});
+
+test('pre-grant placement refresh preserves one retry only for stale tooling', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { takeStaleArrival } = await import('../../../../../scripts/testing/lib/exactTreeInput.mjs');
+  const diskFloor = new URL('../../../../../scripts/workspaces/commitGateDiskFloor.mjs', import.meta.url);
+  for (const mode of ['stale', 'replacement', 'queue-first', 'broken', 'after-grant']) await t.test(mode, async t => {
+    const { repo, nextPeer } = await exactSocketPeer(t);
+    const path = join(repo, 'placement.json');
+    await writeFile(path, 'old');
+    const preload = join(repo, 'load-old-disk-floor.mjs');
+    // Load the pre-publication export into the submitter's ESM module cache.
+    // In the broken control a fresh process also sees the incompatible source.
+    await writeFile(preload, `
+      import { registerHooks } from 'node:module';
+      const diskFloor = ${JSON.stringify(diskFloor.href)};
+      const legacy = registerHooks({ load(url, context, next) {
+        return url === diskFloor
+          ? { format: 'module', source: 'export const CONTROLLER_DISK_FLOOR_BYTES = 0;', shortCircuit: true }
+          : next(url, context);
+      } });
+      await import(diskFloor);
+      if (${mode !== 'broken'}) legacy.deregister();
+    `);
+    const submittedAt = Date.now();
+    const arrivedAt = mode === 'replacement' ? submittedAt - 60_000 : submittedAt;
+    const id = randomUUID();
+    const frame = join(repo, 'submission.json');
+    const staleFrame = join(tmpdir(), `exact-tree-${id}.stale.json`);
+    t.after(() => rm(staleFrame, { force: true }));
+    const request = { resourceClass: 'focused-validation', green: 'green',
+      queueFirst: mode === 'queue-first',
+      ...(mode === 'after-grant' && { red: 'red' }) };
+    const version = exactPlacementVersion(path);
+    await writeFile(frame, JSON.stringify({
+      repo, id, submittedAt, arrivedAt, request, phaseRequests: { RED: {}, GREEN: {} },
+      selection: { repo, workers: [{ name: 'worker' }], placement: { path, version } },
+    }));
+    const child = spawn(process.execPath, [
+      ...(mode === 'broken' ? [] : ['--import', pathToFileURL(preload).href]),
+      join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame,
+    ], { signal: t.signal, env: { ...process.env,
+      ...(mode === 'broken' && { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' ') }),
+    } });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+    const closed = once(child, 'close');
+    const next = () => Promise.race([nextPeer(), closed.then(() => assert.fail(output))]);
+    let peer = await next();
+    if (mode === 'after-grant') {
+      assert.equal(peer.request.phase, 'RED');
+      const attempt = { attemptId: 'old', worker: 'worker' };
+      peer.publish({ ...attempt, state: 'offer' });
+      assert.equal((await peer.next()).state, 'accept');
+      peer.publish({ ...attempt, state: 'granted', facts: { slotId: 'red', admittedAt: Date.now() } });
+      peer.publish({ ...attempt, stream: 'stdout', data: Buffer.from('[exact-tree] phase-result RED=1\n').toString('base64') });
+      assert.equal((await peer.next()).state, 'output-written');
+      peer.publish({ ...attempt, state: 'settled', result: { status: 0 } });
+      peer = await next();
+    }
+    assert.equal(peer.request.phase, 'GREEN');
+    assert.equal(peer.request.arrivedAt, arrivedAt);
+    await writeFile(path, 'new');
+    let acceptedOffer = false;
+    peer.socket.on('data', () => { acceptedOffer = true; });
+    const disconnected = once(peer.socket, 'close');
+    peer.publish({ state: 'offer', attemptId: 'new', worker: 'worker' });
+    assert.equal((await closed)[0], 1, output);
+    await disconnected;
+    assert.equal(acceptedOffer, false, output);
+    assert.match(output, /does not provide an export named 'COMMIT_GATE_DISK_LOW'/u);
+    if (mode === 'stale' || mode === 'replacement') {
+      assert.match(output, /result=stale-launcher/u);
+      assert.ok(output.includes(`--retry-stale=${id}`), output);
+      assert.throws(() => takeStaleArrival(id, repo, { ...request, green: 'different' }), /identical exact request/u);
+      const recoveredArrival = takeStaleArrival(id, repo, request);
+      assert.equal(recoveredArrival, arrivedAt);
+      assert.throws(() => takeStaleArrival(id, repo, request), { code: 'ENOENT' });
+      if (mode === 'replacement') {
+        const replacementId = randomUUID();
+        const replacementSubmittedAt = Date.now();
+        await writeFile(frame, JSON.stringify({
+          id: replacementId, submittedAt: replacementSubmittedAt, arrivedAt: recoveredArrival, request,
+          selection: { repo, workers: [{ name: 'worker' }] }, phaseRequests: { GREEN: {} },
+        }));
+        const replacement = spawn(process.execPath, [
+          join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame,
+        ], { signal: t.signal });
+        let replacementOutput = '';
+        for (const stream of [replacement.stdout, replacement.stderr]) stream.on('data', data => { replacementOutput += data; });
+        const finished = once(replacement, 'close');
+        const admitted = await Promise.race([nextPeer(), finished.then(() => assert.fail(replacementOutput))]);
+        assert.equal(admitted.request.id, replacementId);
+        assert.equal(admitted.request.arrivedAt, arrivedAt);
+        assert.ok(replacementSubmittedAt > submittedAt);
+        const attempt = { attemptId: 'replacement', worker: 'worker' };
+        admitted.publish({ ...attempt, state: 'offer' });
+        assert.equal((await admitted.next()).state, 'accept');
+        admitted.publish({ ...attempt, state: 'granted', facts: { slotId: 'fresh', admittedAt: Date.now() } });
+        admitted.publish({ ...attempt, state: 'settled', result: { status: 0 } });
+        assert.deepEqual(await finished, [0, null], replacementOutput);
+        assert.ok(replacementOutput.includes(`submittedAt=${replacementSubmittedAt}`), replacementOutput);
+      }
+    } else {
+      if (mode === 'queue-first') assert.match(output, /result=stale-launcher/u);
+      else assert.doesNotMatch(output, /stale-launcher/u);
+      assert.doesNotMatch(output, /--retry-stale=/u);
+      assert.equal(existsSync(staleFrame), false);
+    }
+  });
+});
+
+test('parked Linux workers reoffer the original arrival after atomic placement replacement', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'exact-placement-' });
+  const path = fixture.path('targets');
+  await writeFile(path, 'old');
+  const placement = { path, version: exactPlacementVersion(path) };
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
+const { createInterface } = require('node:readline');
+const send = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+send({ kind: 'baseline', capacityWatchId: 'w', capacityWatchSequence: 0, offerVersion: 2 });
+createInterface({ input: process.stdin }).on('line', line => {
+  const { kind, attemptId, arrivedAt, hostDiskFloorBytes } = JSON.parse(line);
+  if (kind !== 'offer') return;
+  if (hostDiskFloorBytes === 20) {
+    send({ kind: 'settled', attemptId, preGrant: true, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+      capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0 });
+  } else send({ kind: 'settled', attemptId, status: arrivedAt === 1700000000000 && hostDiskFloorBytes === 8 ? 0 : 1 });
+});
+` });
+  const oldPath = process.env.PATH;
+  process.env.PATH = binDir + ':' + oldPath;
+  t.after(() => { process.env.PATH = oldPath; });
+  const workers = floor => [{ name: 'nl2', connection: { alias: 'fixture', cliHomeDir: fixture.root,
+    executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'], hostDiskFloorBytes: floor } }];
+  const original = workers(20);
+  const attached = Promise.withResolvers();
+  const withdrawn = Promise.withResolvers();
+  let current = original;
+  const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+    onPending: attached.resolve,
+    request: { id: 'parked', phase: 'GREEN', arrivedAt: 1700000000000, workers: original, placement, admission: {} },
+    refreshWorkers: () => {
+      const version = exactPlacementVersion(path);
+      if (placement.version === version) return current;
+      placement.version = version;
+      if (readFileSync(path, 'utf8') === 'withdrawn') {
+        withdrawn.resolve();
+        current = [];
+      } else current = workers(8);
+      return current;
+    },
+  });
+  void result.catch(() => {});
+  await attached.promise;
+  // The resident serializes selection per worker. A second offer proves the first retired.
+  const witness = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+    request: { id: 'witness', phase: 'GREEN', arrivedAt: Date.now(), workers: workers(8), admission: {} },
+  });
+  assert.equal((await witness).status, 1);
+  await writeFile(path + '.next', 'withdrawn');
+  await rename(path + '.next', path);
+  await withdrawn.promise;
+  await writeFile(path + '.next', 'new');
+  await rename(path + '.next', path);
+  assert.equal((await result).status, 0);
+});
+
+for (const pin of [undefined, 'nl2']) test(`requalified Linux workers respect ${pin ?? 'automatic'} placement and original arrival`, {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+  const { prepareExactTreeSubmission } = await import('../../../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { repo, nextPeer } = await exactSocketPeer(t);
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(launcher), { recursive: true });
+  await writeFile(launcher, "#!/bin/sh\nfor name in $(cat targets); do printf '%s\\0' \"$name\" worker /config /home /bin '' '' /repo; done\n", { mode: 0o700 });
+  const path = join(repo, 'targets');
+  await writeFile(path, 'nl2');
+  const submission = await prepareExactTreeSubmission({ repo, id: 'returning', arrivedAt: 1700000000000,
+    env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_COMMIT_TYPECHECK_WORKERS: pin },
+    request: { component: '.', resourceClass: 'focused-validation', command: ['node', '--test'], tests: [],
+      green: 'a'.repeat(40) } });
+  const result = runExactSubmission(submission, { signal: t.signal });
+  const first = await nextPeer();
+  await writeFile(path, 'nl2 windows1-linux mac-host');
+  first.publish({ state: 'offer', attemptId: 'original', worker: 'nl2' });
+  const second = await nextPeer();
+  assert.deepEqual(second.request.workers.map(w => w.name), pin ? ['nl2'] : ['nl2', 'windows1-linux']);
+  assert.deepEqual(second.request, { ...first.request, workers: second.request.workers,
+    placement: { ...first.request.placement, version: exactPlacementVersion(path) } });
+  second.publish({ state: 'offer', attemptId: 'fresh', worker: pin ?? 'windows1-linux' });
+  assert.deepEqual(await second.next(), { state: 'accept', attemptId: 'fresh' });
+  second.publish({ state: 'settled', attemptId: 'fresh', result: { status: 0 } });
+  assert.deepEqual(await result, { status: 0 });
+});
+
+test('controller loss requeues an accepted offer before payload delivery at its original position', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {
   const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
@@ -73,8 +586,11 @@ test('controller loss fences only the offered exact attempt that its submitter a
   assert.equal(transfers, 0);
 
   attempted.socket.destroy();
+  const retried = await Promise.race([nextPeer(), attemptedResult]);
+  assert.deepEqual(retried.request, request);
+  retried.socket.end(`${JSON.stringify({ state: 'unavailable', result: { code: 'HSTACK_DISK_UNAVAILABLE' } })}\n`);
+  assert.deepEqual(await attemptedResult, { code: 'HSTACK_DISK_UNAVAILABLE' });
   pending.socket.destroy();
-  assert.deepEqual(await attemptedResult, { worker: 'nl3', code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
   const replacement = await nextPeer();
   assert.deepEqual(replacement.request, pendingRequest);
   replacement.socket.end(`${JSON.stringify({ state: 'unavailable', result: { code: 'HSTACK_DISK_UNAVAILABLE' } })}\n`);
@@ -271,6 +787,611 @@ process.send({ code: result.code, releases }, () => process.disconnect());
   await controller.close();
 });
 
+for (const reportsTurn of [true, false]) test(reportsTurn
+  ? 'the broker gives ordinary focused work first claim and offers aged work its protected turn'
+  : 'a legacy broker still sees protected turns and ordinary focused work before other new validation', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
+  const { prepareExactTreeInput } = await import('../../../../../scripts/testing/lib/exactTreeInput.mjs');
+  const { projectExactAdmission } = await import('../proc/admission_client.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'exact-focused-order-' });
+  const component = 'packages/fixture';
+  await mkdir(fixture.path(component), { recursive: true });
+  await writeFile(fixture.path(component, 'package.json'), '{"name":"fixture"}');
+  const selected = ['one.test.ts', 'two.test.ts'];
+  for (const file of [...selected, 'server.integration.test.ts']) await writeFile(fixture.path(component, file), '');
+  const git = (...args) => execFileSync('git', args, { cwd: fixture.root, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', '--', component);
+  git('-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture');
+
+  const address = fixture.path('carrier');
+  const carrier = createServer();
+  carrier.listen(address);
+  await once(carrier, 'listening', { signal: t.signal });
+  const connected = once(carrier, 'connection', { signal: t.signal });
+  t.after(() => carrier.close());
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
+const { createConnection } = require('node:net');
+const socket = createConnection(${JSON.stringify(address)});
+process.stdin.pipe(socket);
+socket.pipe(process.stdout);
+socket.on('error', () => { process.exitCode = 1; });
+socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); });
+` });
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${binDir}:${originalPath}`;
+  t.after(() => { process.env.PATH = originalPath; });
+  const worker = { name: 'worker', connection: { alias: 'worker', cliHomeDir: fixture.root,
+    executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'] } };
+  const arrivals = Date.now();
+  const selectedArgs = selected.flatMap(file => ['--test', file]);
+  const results = [];
+  const transfers = [];
+  async function submit(id, arrivedAt, args, { queueFirst = false, focusedWorktree = false } = {}) {
+    const request = prepareExactTreeInput(fixture.root, ['--base', 'HEAD', '--component', component, '--red', ...args]);
+    const admission = await projectExactAdmission({ repoDir: fixture.root, request, phase: 'RED' });
+    const pending = Promise.withResolvers();
+    const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal, onPending: pending.resolve,
+      request: { id, phase: 'RED', arrivedAt, queueFirst, workers: [worker],
+        admission: { ...admission, ...(focusedWorktree ? { focusedWorktree } : {}) } },
+      preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
+    });
+    void result.catch(() => {});
+    results.push(result);
+    await Promise.race([pending.promise, result.then(() => assert.fail('settled before the worker became available'))]);
+  }
+  const suite = arrivals - 3;
+  const integration = arrivals - 2;
+  const pair = arrivals - 1;
+  const first = arrivals;
+  const routed = arrivals + 1;
+  const laterRouted = arrivals + 2;
+  const aged = arrivals - 3_600_000;
+  const secondAged = aged + 1;
+  await submit('full-suite', suite, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+  const [scope] = await connected;
+  t.after(() => scope.destroy());
+  const messages = createInterface({ input: scope, signal: t.signal })[Symbol.asyncIterator]();
+  const send = frame => scope.write(JSON.stringify(frame) + '\n');
+  await submit('integration', integration, ['--test', 'server.integration.test.ts']);
+  await submit('focused-pair', pair, selectedArgs);
+  await submit('first', first, ['--', 'pnpm', 'exec', 'vitest', 'run'], { queueFirst: true });
+  await submit('aged', aged, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+  await submit('second-aged', secondAged, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+  await submit('later-routed', laterRouted, selectedArgs, { focusedWorktree: true });
+  await submit('routed', routed, selectedArgs, { focusedWorktree: true });
+  send({ kind: 'baseline', offerVersion: 2, capacityWatchId: 'live', capacityWatchSequence: 0,
+    ...(reportsTurn && { nextServiceClass: 'focused' }) });
+
+  const offers = [];
+  let parked;
+  const grants = new Set();
+  let settled = 0;
+  while (settled < results.length) {
+    const { value, done } = await messages.next();
+    assert.equal(done, false, 'carrier closed before offering each queued phase');
+    const frame = JSON.parse(value);
+    const { kind, attemptId, arrivedAt } = frame;
+    if (kind === 'payload') {
+      assert.ok(grants.delete(attemptId));
+      assert.equal(frame.launch, 'exit 0');
+      send({ kind: 'settled', attemptId, status: 0 });
+      settled++;
+      continue;
+    }
+    if (kind === 'drop-capacity-head') continue;
+    assert.equal(kind, 'offer');
+    offers.push(arrivedAt);
+    if (arrivedAt === pair && !parked) {
+      parked = attemptId;
+      send({ kind: 'settled', attemptId, status: 75, code: 'HSTACK_MEMORY_BUSY', preGrant: true,
+        capacityHeadHeld: true, capacityWatchArmed: true, capacityWatchSequence: 0, capacityReason: 'memory' });
+      continue;
+    }
+    if (arrivedAt === suite) {
+      // Another old client rejoins while the broker is offering the focused turn.
+      await submit('returning', aged + 2, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+      send({ kind: 'edge', capacityWatchId: 'live', capacityWatchSequence: 1,
+        capacityReason: 'memory', capacityOfferIds: [parked] });
+    }
+    send({ kind: 'grant', attemptId, slotId: attemptId, admittedAt: Date.now(),
+      ...(reportsTurn && { capacityWatchId: 'live', capacityWatchSequence: offers.length,
+        nextServiceClass: arrivedAt === routed || arrivedAt === laterRouted ? 'aged' : 'focused' }) });
+    send({ kind: 'transfer', attemptId });
+    grants.add(attemptId);
+  }
+  for (const result of await Promise.all(results)) assert.deepEqual(result, { worker: 'worker', status: 0 });
+  assert.deepEqual(transfers.sort(), ['aged', 'first', 'focused-pair', 'full-suite', 'integration', 'later-routed', 'returning', 'routed', 'second-aged']);
+  assert.deepEqual(offers, reportsTurn
+    ? [first, routed, aged, laterRouted, secondAged, pair, suite, pair, aged + 2, integration]
+    : [first, aged, secondAged, routed, laterRouted, pair, suite, pair, aged + 2, integration]);
+});
+
+const sourceOffer = { focusedWorktree: true, component: 'apps/cli', focusedSourceRepo: 'store/repo.git',
+  revisionInstall: { nodeAbi: '147', x64: 'a'.repeat(64) } };
+for (const [scenario, title, className, expectedWorker, admission] of [
+  ['handback', 'a pre-test build handback keeps one pending arrival and releases staging before peer execution', 'focused-validation-cli'],
+  ['primary', 'ordinary UI waits for its focused primary before looking at a free writer', 'focused-validation-ui', 'primary', { focusedWorktree: true }],
+  ['fallback', 'ordinary CLI opens the compatible pool at one minute of original age after a missing publication', 'focused-validation-cli', 'peer', { focusedWorktree: true }],
+  ['inactive', 'a worker can still grant while the nominee is waiting for its capacity edge', 'focused-validation'],
+  ['reacquire', 'a ready nominee reacquires before a competing disk wake can repeat the offer', 'focused-validation'],
+  ['placement', 'a compiler without a checkout write prefers available memory even when the writer is busy', 'compilation-cli', 'primary'],
+  ['placement', 'a dependency install needs a free writer even before its byte demand is measured', 'dependency-install', 'peer'],
+  ['placement', 'an installed QA browser does not need the free checkout writer', 'qa-browser', 'primary'],
+  ['placement', 'an older offer without a resource class still prefers a free writer', undefined, 'peer'],
+  ['placement', 'a held writer cannot win an exact checkout on a class-default memory estimate', 'focused-validation-ui', 'peer'],
+  ['placement', 'an ordinary CLI checkout still needs a free writer', 'focused-validation-cli', 'peer',
+    { focusedWorktree: true, component: 'apps/cli' }],
+  ['placement', 'a source-only CLI checkout can try a roomier worker with a busy writer', 'focused-validation-cli', 'primary', sourceOffer],
+  ['placement', 'a declared validation class keeps writer precedence for CLI source tests', 'validation', 'peer', sourceOffer],
+  ['cold', 'a source-only CLI checkout falls through to the free writer when reuse is unavailable', 'focused-validation-cli', 'peer', sourceOffer],
+  ['offer-audit', 'focused offers audit each worker and cause once without delaying settlement or the next grant', 'focused-validation-cli'],
+  ['terminal', 'a terminal watch settles its interrupted offer while a granted sibling keeps the carrier open'],
+  ['successor', 'cancelling an exact phase after broker succession drops its adopted turn and leaves a granted sibling running'],
+  ['reopen', 'a later exact arrival reopens a retired worker while an older phase waits on a peer'],
+]) test(title, {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'exact-worker-recovery-' });
+  const carrierPath = fixture.path('carrier');
+  const sockets = new Set();
+  const carrier = createServer(socket => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('close', () => sockets.delete(socket));
+  });
+  const connections = on(carrier, 'connection', { signal: t.signal });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    carrier.close();
+  });
+  carrier.listen(carrierPath);
+  await once(carrier, 'listening', { signal: t.signal });
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
+const { createConnection } = require('node:net');
+const socket = createConnection(${JSON.stringify(carrierPath)}, () => {
+  const name = process.argv.find(arg => ['primary', 'peer', 'third'].includes(arg));
+  socket.write(JSON.stringify({ name }) + '\\n');
+  process.stdin.pipe(socket);
+});
+socket.pipe(process.stdout, { end: false });
+socket.on('error', () => { process.exitCode = 1; });
+socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); });
+` });
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${binDir}:${originalPath}`;
+  t.after(() => { process.env.PATH = originalPath; });
+
+  const endpoint = name => ({ name, connection: { alias: name, cliHomeDir: fixture.root,
+    executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'] } });
+  const primary = endpoint('primary');
+  const peer = endpoint('peer');
+  const status = id => JSON.parse(execFileSync(process.execPath,
+    [owner, '--status', fixture.root, '--exact', '--request', id], { encoding: 'utf8' }));
+  const transfers = [];
+  const submit = (id, arrivedAt, workers, phase = 'GREEN', signal = t.signal) => {
+    const result = runScheduledExactPhase({ repo: fixture.root, signal,
+      request: { id, phase, arrivedAt, workers, queueFirst: scenario === 'reacquire', admission: { className, ...(id === 'fresh' && admission) } },
+      preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
+    });
+    // The test may fail before it reaches every caller's result.
+    void result.catch(() => {});
+    return result;
+  };
+  async function nextCarrier() {
+    const { value: [socket] } = await connections.next();
+    const lines = createInterface({ input: socket, signal: t.signal })[Symbol.asyncIterator]();
+    const next = async () => {
+      const { value, done } = await lines.next();
+      assert.equal(done, false, 'the scope closed before sending the expected frame');
+      return JSON.parse(value);
+    };
+    return { socket, name: (await next()).name, next,
+      send: frame => socket.write(`${JSON.stringify(frame)}\n`) };
+  }
+  const baseline = (scope, watchId) => scope.send({
+    kind: 'baseline', offerVersion: 2, capacityWatchId: watchId, capacityWatchSequence: 0,
+  });
+  async function offer(scope, arrivedAt, watchId) {
+    const event = await scope.next();
+    assert.equal(event.kind, 'offer');
+    assert.equal(event.capacityWatchId, watchId);
+    assert.equal(event.arrivedAt, arrivedAt);
+    return event.attemptId;
+  }
+  const park = (scope, attemptId, capacityHeadHeld = false) => scope.send({ kind: 'settled', attemptId, status: 75,
+    code: 'HSTACK_MEMORY_BUSY', preGrant: true, capacityWatchArmed: true, capacityReason: 'memory',
+    capacityWatchSequence: 0, capacityHeadHeld });
+  const grant = (scope, attemptId) => scope.send({
+    kind: 'grant', attemptId, slotId: attemptId, admittedAt: 1700000000100,
+  });
+  async function transfer(scope, attemptId) {
+    scope.send({ kind: 'transfer', attemptId });
+    assert.deepEqual(await scope.next(), { kind: 'payload', attemptId, launch: 'exit 0' });
+  }
+
+  if (scenario === 'offer-audit') {
+    const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+    const path = fixture.path('dev-targets.json');
+    await writeFile(path, '{}');
+    // Hold the real audit file's first append at the filesystem boundary. Report
+    // completed appends separately so observing the audit never requires a sleep.
+    const log = fixture.path('dev-target-command-load-native/provenance.jsonl');
+    const hook = fixture.path('slow-audit.mjs');
+    await writeFile(hook, `
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { createConnection } from 'node:net';
+import { once } from 'node:events';
+const append = fs.appendFile;
+let gate;
+fs.appendFile = async (path, ...args) => {
+  if (path !== ${JSON.stringify(log)}) return append(path, ...args);
+  if (!gate) {
+    gate = createConnection(${JSON.stringify(carrierPath)});
+    gate.write('{"name":"audit"}\\n');
+    await once(gate, 'data');
+  }
+  await append(path, ...args);
+  gate.write(JSON.stringify({ target: JSON.parse(args[0]).target }) + '\\n');
+};
+syncBuiltinESMExports();
+`);
+    const options = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = [options, '--import=' + pathToFileURL(hook).href].filter(Boolean).join(' ');
+    t.after(() => { if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options; });
+    const arrivedAt = Date.now() - 3000;
+    const id = randomUUID();
+    const result = runExactSubmission({ id, arrivedAt, submittedAt: Date.now(),
+      submittedTick: Number(process.hrtime.bigint() / 1_000_000n), route: 'routed-focused', auditStackDir: fixture.root,
+      request: { resourceClass: className, focusedWorktree: true },
+      phaseRequests: { GREEN: { className, focusedWorktree: true } },
+      selection: { repo: fixture.root, workers: [primary, peer], placement: { path, version: exactPlacementVersion(path) } },
+    }, { signal: t.signal });
+    const [one, two] = await Promise.all([nextCarrier(), nextCarrier()]);
+    baseline(one, 'first');
+    const initial = await offer(one, arrivedAt, 'first');
+    park(one, initial);
+    const audit = await nextCarrier();
+    assert.equal(audit.name, 'audit');
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 1, capacityReason: 'memory' });
+    const retry = await offer(one, arrivedAt, 'first');
+    park(one, retry);
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 2, capacityReason: 'memory' });
+    const disk = await offer(one, arrivedAt, 'first');
+    one.send({ kind: 'settled', attemptId: disk, status: 75, code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true,
+      capacityWatchArmed: true, capacityWatchSequence: 2, capacityReason: 'disk' });
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 3, capacityReason: 'disk' });
+    park(one, await offer(one, arrivedAt, 'first'));
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 4, capacityReason: 'memory' });
+    const last = await offer(one, arrivedAt, 'first');
+    one.send({ kind: 'settled', attemptId: last, status: 75, code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true });
+    baseline(two, 'second');
+    const other = await offer(two, arrivedAt, 'second');
+    const sibling = submit('sibling', arrivedAt + 1, [primary, peer]);
+    park(one, await offer(one, arrivedAt + 1, 'first'));
+    two.send({ kind: 'settled', attemptId: other, status: 75, code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true });
+    t.diagnostic('Audit append blocked, sibling queued, final refusal sent.');
+    assert.equal((await result).code, 'HSTACK_DISK_UNAVAILABLE');
+    assert.equal((await two.next()).kind, 'drop-capacity-head');
+    const next = await offer(two, arrivedAt + 1, 'second');
+    grant(two, next);
+    await transfer(two, next);
+    two.send({ kind: 'settled', attemptId: next, status: 0 });
+    assert.equal((await sibling).status, 0);
+    audit.send({ release: true });
+    // The final worker's distinct result marks the end of the ordered audit writes.
+    while ((await audit.next()).target !== two.name) {}
+    const rows = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.map(row => [row.target, row.result, row.capacityReason]), [
+      [one.name, 'HSTACK_MEMORY_BUSY', 'memory'],
+      [one.name, 'HSTACK_DISK_UNAVAILABLE', 'disk'],
+      [one.name, 'HSTACK_DISK_UNAVAILABLE', undefined], [two.name, 'HSTACK_DISK_UNAVAILABLE', undefined],
+    ]);
+    for (const row of rows) {
+      assert.equal(row.executionId, id);
+      assert.equal(row.arrivedAt, arrivedAt);
+      assert.equal(row.phase, 'offer-refused');
+      assert.equal(row.className, className);
+      assert.ok(row.elapsedMs >= 3000);
+    }
+    return;
+  }
+  const missing = status('older');
+  const cancelOlder = new AbortController();
+  const pool = scenario === 'reacquire' ? [primary, peer, endpoint('third')] : [primary, peer];
+  const original = submit('older', 1700000000000, pool, 'RED', AbortSignal.any([t.signal, cancelOlder.signal]));
+  const scopes = await Promise.all(pool.map(() => nextCarrier()));
+  const first = scopes.find(scope => scope.name === 'primary');
+  const alternate = scopes.find(scope => scope.name === 'peer');
+  assert.ok(first && alternate);
+  if (scenario === 'handback') {
+    for (const scope of scopes) {
+      baseline(scope, scope.name);
+      park(scope, await offer(scope, 1700000000000, scope.name));
+    }
+    primary.connection.focusedPrimaryRepo = 'store/repo.git';
+    const arrivedAt = Date.now();
+    const events = [];
+    const judgment = { treeIds: ['a'.repeat(40)], commandDigest: 'b'.repeat(64) };
+    const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+      request: { id: 'handback', phase: 'GREEN', arrivedAt, workers: pool, admission: { className, ...sourceOffer, judgment } },
+      refreshWorkers: async () => pool,
+      onPending: () => events.push('pending'),
+      onGrant: ({ worker }) => events.push('grant-' + worker),
+      onTestStart: () => events.push('start'),
+      onNeedsBuild: ({ worker }) => events.push('build-' + worker),
+      preparePayload: ({ worker }) => ({ launch: 'exit 0', cleanup: () => events.push('released-' + worker) }),
+    });
+    void result.catch(() => {});
+    const primaryOffer = await first.next();
+    assert.equal(primaryOffer.admission.focusedSourceRepo, sourceOffer.focusedSourceRepo);
+    assert.equal(primaryOffer.admission.requiredFocusedSourceRepo, 'store/repo.git');
+    const firstOffer = primaryOffer.attemptId;
+    grant(first, firstOffer);
+    await transfer(first, firstOffer);
+    first.send({ kind: 'settled', attemptId: firstOffer, status: 80, code: 'HSTACK_FOCUSED_NEEDS_BUILD' });
+    const second = await Promise.race([alternate.next(), result]);
+    assert.equal(second.kind, 'offer', JSON.stringify(second));
+    assert.equal(second.arrivedAt, arrivedAt);
+    assert.equal(second.capacityHeadId, 'handback:GREEN');
+    assert.equal(second.admission.requiredFocusedSourceRepo, undefined);
+    assert.equal(second.admission.focusedSourceRepo, undefined);
+    assert.deepEqual(second.admission.revisionInstall, sourceOffer.revisionInstall);
+    assert.deepEqual(second.admission.judgment, judgment);
+    alternate.send({ kind: 'settled', attemptId: second.attemptId, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+      preGrant: true, capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0 });
+    alternate.send({ kind: 'edge', capacityWatchId: alternate.name, capacityWatchSequence: 1, capacityReason: 'disk' });
+    const retry = await alternate.next();
+    assert.equal(retry.arrivedAt, arrivedAt);
+    assert.deepEqual(retry.admission, second.admission);
+    grant(alternate, retry.attemptId);
+    await transfer(alternate, retry.attemptId);
+    alternate.send({ kind: 'test-start', attemptId: retry.attemptId, workerElapsedMs: 1 });
+    alternate.send({ kind: 'settled', attemptId: retry.attemptId, status: 81 });
+    assert.deepEqual(await result, { worker: 'peer', status: 81 });
+    assert.deepEqual(events, ['pending', 'grant-primary', 'released-primary', 'build-primary', 'grant-peer', 'start', 'released-peer']);
+    // A prior preparation refusal can only advise this same tree and selector.
+    for (const scope of scopes) scope.pending = scope.next();
+    for (const [id, input, expected] of [
+      ['identical', judgment, 'peer'],
+      ['changed-import', { ...judgment, treeIds: ['c'.repeat(40)] }, 'primary'],
+      ['different-test', { ...judgment, commandDigest: 'd'.repeat(64) }, 'primary'],
+    ]) {
+      const probe = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+        request: { id, phase: 'GREEN', arrivedAt, workers: pool, admission: { className, ...sourceOffer, judgment: input } },
+        preparePayload: () => ({ launch: 'exit 0' }),
+      });
+      void probe.catch(() => {});
+      const winner = await Promise.race(scopes.map(async scope => {
+        const attempt = await scope.pending;
+        return { scope, attempt };
+      }));
+      assert.equal(winner.scope.name, expected);
+      assert.equal(winner.attempt.admission.focusedSourceRepo, expected === 'peer' ? undefined : sourceOffer.focusedSourceRepo);
+      assert.deepEqual(winner.attempt.admission.revisionInstall, sourceOffer.revisionInstall);
+      assert.deepEqual(winner.attempt.admission.judgment, input);
+      grant(winner.scope, winner.attempt.attemptId);
+      await transfer(winner.scope, winner.attempt.attemptId);
+      winner.scope.pending = winner.scope.next();
+      winner.scope.send({ kind: 'settled', attemptId: winner.attempt.attemptId, status: 0 });
+      assert.equal((await probe).status, 0);
+    }
+    for (const scope of scopes) void scope.pending.catch(() => {});
+    cancelOlder.abort();
+    await assert.rejects(original, { name: 'AbortError' });
+    return;
+  }
+  if (scenario === 'reacquire' || scenario === 'inactive') {
+    // While the nominee waits for memory, another worker can try this phase.
+    const third = scopes.find(scope => scope.name === 'third');
+    const start = (scope, gib) => scope.send({ kind: 'baseline', offerVersion: 2,
+      capacityWatchId: scope.name, capacityWatchSequence: 0,
+      placement: { writerBusy: false, unreservedMemoryKiB: gib * 1024 * 1024 } });
+    start(alternate, 8);
+    const retained = await offer(alternate, 1700000000000, alternate.name);
+    park(alternate, retained, true);
+    const refuseDisk = (scope, attemptId) => scope.send({ kind: 'settled', attemptId, status: 75,
+      code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true, capacityWatchArmed: true,
+      capacityWatchSequence: 0, capacityReason: 'disk' });
+    start(first, 24);
+    const roomier = await offer(first, 1700000000000, first.name);
+    if (scenario === 'inactive') {
+      grant(first, roomier);
+      assert.deepEqual(await alternate.next(), { kind: 'drop-capacity-head',
+        capacityWatchId: alternate.name, capacityHeadId: 'older:RED' });
+      await transfer(first, roomier);
+      first.send({ kind: 'settled', attemptId: roomier, status: 0 });
+      assert.deepEqual(await original, { worker: 'primary', status: 0 });
+      assert.deepEqual(transfers, ['older']);
+      return;
+    }
+    refuseDisk(first, roomier);
+    start(third, 16);
+    const retiring = await offer(third, 1700000000000, third.name);
+
+    // Earlier arrivals prove both edges have crossed the carriers before
+    // the third refusal settles. No offer can duplicate the in-flight phase.
+    for (const [scope, target, reason, id] of [[first, primary, 'disk', roomier], [alternate, peer, 'memory', retained]]) {
+      scope.send({ kind: 'edge', capacityWatchId: scope.name, capacityWatchSequence: 1,
+        capacityReason: reason, capacityOfferIds: [id] });
+      const sibling = submit(scope.name, 1699999999999, [target]);
+      const siblingAttempt = await offer(scope, 1699999999999, scope.name);
+      grant(scope, siblingAttempt);
+      await transfer(scope, siblingAttempt);
+      scope.send({ kind: 'settled', attemptId: siblingAttempt, status: 0 });
+      assert.deepEqual(await sibling, { worker: scope.name, status: 0 });
+    }
+    refuseDisk(third, retiring);
+    const { scope, frame } = await Promise.race(scopes.map(async scope => ({ scope, frame: await scope.next() })));
+    assert.equal(scope.name, 'peer');
+    assert.equal(frame.capacityHeadId, 'older:RED');
+    grant(scope, frame.attemptId);
+    await transfer(scope, frame.attemptId);
+    scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 0 });
+    assert.deepEqual(await original, { worker: 'peer', status: 0 });
+    assert.deepEqual(transfers, ['primary', 'peer', 'older']);
+    return;
+  }
+  if (['placement', 'cold', 'primary', 'fallback'].includes(scenario)) {
+    // Only the peer can write a checkout. It can fit the measured UI case
+    // below the cold default, but the other payloads need primary's memory.
+    for (const [scope, writerBusy] of [[first, true], [alternate, false]]) {
+      scope.send({ kind: 'baseline', offerVersion: 2, capacityWatchId: scope.name, capacityWatchSequence: 0,
+        placement: { writerBusy, unreservedMemoryKiB: (writerBusy ? 24 : 2) * 1024 * 1024 } });
+      park(scope, await offer(scope, 1700000000000, scope.name));
+    }
+    // A settled peer-only offer proves its previous refusal has retired.
+    // Until then the controller legitimately sees only primary as selectable.
+    const barrier = submit('peer-only', 1700000000001, [peer]);
+    const peerAttempt = await offer(alternate, 1700000000001, alternate.name);
+    grant(alternate, peerAttempt);
+    await transfer(alternate, peerAttempt);
+    alternate.send({ kind: 'settled', attemptId: peerAttempt, status: 0 });
+    assert.deepEqual(await barrier, { worker: 'peer', status: 0 });
+    const now = Date.now() - (scenario === 'fallback' ? 58_000 : 0);
+    if (scenario === 'primary' || scenario === 'fallback') primary.connection.focusedPrimaryRepo = 'store/repo.git';
+    const fresh = submit('fresh', now, ['primary', 'fallback'].includes(scenario) ? [peer, primary] : [primary, peer]);
+    const nextOffer = async scope => ({ scope, frame: await scope.next() });
+    const peerOffer = nextOffer(alternate);
+    let { scope, frame } = await Promise.race([nextOffer(first), peerOffer]);
+    if (scenario === 'primary') {
+      assert.equal(scope.name, 'primary');
+      scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75,
+        code: 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE', preGrant: true, capacityWatchArmed: true,
+        capacityReason: 'checkout', capacityWatchSequence: 0 });
+      scope.send({ kind: 'edge', capacityWatchId: scope.name, capacityWatchSequence: 1, capacityReason: 'checkout' });
+      ({ scope, frame } = await Promise.race([nextOffer(first), peerOffer]));
+      assert.equal(frame.arrivedAt, now);
+      assert.deepEqual(transfers, ['peer-only']);
+    }
+    if (scenario === 'cold' || scenario === 'fallback') {
+      assert.equal(scope.name, 'primary');
+      if (scenario === 'fallback') {
+        assert.equal(frame.admission.requiredFocusedSourceRepo, 'store/repo.git');
+        scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75,
+          code: 'HSTACK_REVISION_INSTALL_UNAVAILABLE', preGrant: true });
+      } else scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+        preGrant: true, capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0, capacityHeadHeld: true });
+      assert.deepEqual(transfers, ['peer-only']);
+      ({ scope, frame } = await peerOffer);
+      assert.equal(frame.arrivedAt, now);
+      if (scenario === 'fallback') assert.ok(Date.now() - now >= 60_000);
+    }
+    assert.equal(scope.name, expectedWorker);
+    assert.equal(frame.admission.requiredFocusedSourceRepo, scenario === 'primary' ? 'store/repo.git' : undefined);
+    assert.equal(frame.kind, 'offer');
+    grant(scope, frame.attemptId);
+    await transfer(scope, frame.attemptId);
+    scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 0 });
+    assert.deepEqual(await fresh, { worker: expectedWorker, status: 0 });
+    assert.deepEqual(transfers, ['peer-only', 'fresh']);
+    for (const s of scopes) s.send({ kind: 'unknown', terminal: true, code: 'fixture-ended-at-offer' });
+    await original;
+    return;
+  }
+  const terminalWatch = scenario === 'terminal';
+  const successorWatch = scenario === 'successor';
+  baseline(first, 'expired-watch');
+  park(first, await offer(first, 1700000000000, 'expired-watch'), terminalWatch || successorWatch);
+  baseline(alternate, 'peer-watch');
+  const parkedPeer = await offer(alternate, 1700000000000, 'peer-watch');
+  park(alternate, parkedPeer);
+
+  const pinned = submit('pinned-before-loss', 1700000000001, [primary]);
+  park(first, await offer(first, 1700000000001, 'expired-watch'));
+  const admitted = submit('admitted-before-loss', 1700000000002, [primary]);
+  const admittedAttempt = await offer(first, 1700000000002, 'expired-watch');
+  const offered = status('admitted-before-loss');
+  grant(first, admittedAttempt);
+  await transfer(first, admittedAttempt);
+  const granted = status('admitted-before-loss');
+  const queued = status('older');
+
+  if (successorWatch) {
+    first.send({ kind: 'unknown', code: 'worker-admission-broker-disconnected' });
+    baseline(first, 'successor-watch');
+    const adopted = await first.next();
+    assert.equal(adopted.kind, 'offer');
+    assert.equal(adopted.arrivedAt, 1700000000000);
+    assert.equal(adopted.capacityHeadId, 'older:RED');
+    park(first, adopted.attemptId, true);
+    // The following offer confirms the adopted waiter is parked again.
+    park(first, await offer(first, 1700000000001, 'successor-watch'));
+
+    const cancelled = new Error('Cancel the original exact request');
+    cancelOlder.abort(cancelled);
+    await assert.rejects(original, error => error === cancelled);
+    assert.deepEqual(await first.next(), { kind: 'drop-capacity-head',
+      capacityWatchId: 'successor-watch', capacityHeadId: 'older:RED' });
+    assert.deepEqual(status('older'), { state: 'missing' });
+    assert.deepEqual(status('admitted-before-loss'), granted);
+    first.send({ kind: 'settled', attemptId: admittedAttempt, status: 0 });
+    assert.deepEqual(await admitted, { worker: 'primary', status: 0 });
+    first.send({ kind: 'unknown', terminal: true, code: 'fixture-ended-at-offer' });
+    assert.deepEqual(await pinned, { worker: 'primary', code: 'fixture-ended-at-offer' });
+    assert.deepEqual(transfers, ['admitted-before-loss']);
+    return;
+  }
+
+  if (terminalWatch) {
+    const interrupted = submit('interrupted-offer', 1700000000003, [primary]);
+    const interruptedAttempt = await offer(first, 1700000000003, 'expired-watch');
+    const code = 'worker-admission-capacity-watch-unsupported';
+    // A terminal watch can leave the carrier open while a granted sibling is running.
+    first.send({ kind: 'unknown', code, terminal: true });
+    assert.deepEqual(await pinned, { worker: 'primary', code });
+    first.send({ kind: 'settled', attemptId: interruptedAttempt, status: 75, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
+    t.diagnostic('Reported the terminal watch and settled the ungranted offer while its granted sibling owns the carrier');
+    assert.deepEqual(await interrupted, { worker: 'primary', code });
+    assert.deepEqual(status('admitted-before-loss'), granted);
+    alternate.send({ kind: 'edge', capacityWatchId: 'peer-watch', capacityWatchSequence: 1,
+      capacityReason: 'memory', capacityOfferIds: [parkedPeer] });
+    const adopted = await alternate.next();
+    assert.equal(adopted.kind, 'offer');
+    assert.equal(adopted.arrivedAt, 1700000000000);
+    assert.equal(adopted.capacityHeadId, 'older:RED', 'the peer can retain the original turn while the dead watch still drains a grant');
+    park(alternate, adopted.attemptId);
+  }
+
+  if (!terminalWatch) {
+    first.socket.end();
+    assert.deepEqual(await admitted, { worker: 'primary', status: 255, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
+    assert.equal((await pinned).code, 'worker-exact-scope-ended');
+  }
+
+  const fresh = submit('fresh', 1700000000004, [primary]);
+  const reopened = await Promise.race([nextCarrier(), fresh]);
+  assert.equal(reopened.name, 'primary', `the new arrival must open a scope: ${reopened.code ?? reopened.name}`);
+  if (terminalWatch) {
+    first.send({ kind: 'settled', attemptId: admittedAttempt, status: 0 });
+    assert.deepEqual(await admitted, { worker: 'primary', status: 0 });
+    first.socket.end();
+  }
+  const detached = status('admitted-before-loss');
+  baseline(reopened, 'recovered-watch');
+  const olderAttempt = await offer(reopened, 1700000000000, 'recovered-watch');
+  grant(reopened, olderAttempt);
+  const freshAttempt = await offer(reopened, 1700000000004, 'recovered-watch');
+  await transfer(reopened, olderAttempt);
+  reopened.send({ kind: 'settled', attemptId: olderAttempt, status: 0 });
+  grant(reopened, freshAttempt);
+  await transfer(reopened, freshAttempt);
+  reopened.send({ kind: 'settled', attemptId: freshAttempt, status: 0 });
+  assert.deepEqual(await original, { worker: 'primary', status: 0 });
+  assert.deepEqual(await fresh, { worker: 'primary', status: 0 });
+  assert.deepEqual(transfers, ['admitted-before-loss', 'older', 'fresh']);
+  assert.deepEqual(queued, { phase: 'RED', state: 'pending' });
+  assert.deepEqual(offered, { phase: 'GREEN', state: 'pending' }, 'an offer alone is not a grant');
+  assert.deepEqual(granted, { phase: 'GREEN', state: 'granted' });
+  assert.deepEqual(detached, { state: 'missing' });
+  assert.deepEqual(missing, { state: 'missing' });
+});
+
 async function readWireRecords(path) {
   // A read can end inside the next append. Only a newline commits a record.
   const lines = (await readFile(path, 'utf8')).split('\n');
@@ -289,7 +1410,9 @@ test('a live worker trace exposes only complete records and rejects malformed li
   await assert.rejects(readWireRecords(path), SyntaxError);
 });
 
-async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = false, mixedOffersOnly = false } = {}) {
+async function exerciseExactWorkerPool(t, {
+  outputOnly = false, ioPlacement = false, writerPlacement = false, mixedOffersOnly = false, lostGrantOnly = false, retiredScopeOnly = false,
+} = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
   const { brokerAddress } = await import('../proc/admission_socket.mjs');
@@ -307,6 +1430,7 @@ async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = fa
   const dockerPayload = 'packages/tests/scripts/run-extended-db-docker.mjs';
   const missingTool = 'happier-exact-fixture-tool-uninstalled';
   const releaseDiskMarker = fixture.path('release-disk');
+  const failFirstWatch = fixture.path('fail-first-watch');
   const diskInitiallyRoomy = fixture.path('disk-initially-roomy');
   const payloadRuns = fixture.path('payload-runs');
   const payloadGate = gates.path('g');
@@ -323,13 +1447,13 @@ async function exerciseExactWorkerPool(t, { outputOnly = false, ioPlacement = fa
   const gib = 1024 * 1024;
   const blockedWorkerBudgetKiB = 1536 * 1024;
   const totalMemoryKiB = 64 * gib;
-  // Leave the broker's physical host margin and a focused turn's envelope
-  // available while changing whether this worker's configured host floor fits.
-  const workerHostHeadroomKiB = 8 * gib;
-  const hostMemoryFloorKiB = workerHostHeadroomKiB + 2 * gib;
-  const partiallyRecoveredHostKiB = workerHostHeadroomKiB + 1792 * 1024;
-  const fallingHostKiB = [1536, 1280].map(mib => workerHostHeadroomKiB + mib * 1024);
+  // Keep the worker's shared headroom below a focused turn. Falling
+  // samples and a partial recovery must not wake parked offers.
+  const focusedTurnFitsKiB = HOST_MEMORY_EMERGENCY_KIB + gib;
+  const partiallyRecoveredHostKiB = HOST_MEMORY_EMERGENCY_KIB + 768 * 1024;
+  const fallingHostKiB = [512, 256].map(mib => HOST_MEMORY_EMERGENCY_KIB + mib * 1024);
   const count = 100;
+  let grantReplyLost = false;
   const arrival = Date.now() - 3_600_000;
 
   const git = (cwd, ...args) => {
@@ -512,7 +1636,8 @@ export const createAdmissionBroker = options => {
     }
     return write.call(this, data, ...args);
   };
-  return create({ ...options, admitDisk: inspect, checkDisk: inspect });
+  return create({ ...options, admitDisk: inspect, checkDisk: inspect,
+    ...(${writerPlacement} ? { readRotationalDisk: () => options.root.endsWith('/nl3-broker') } : {}) });
 };
 `);
   const { installIdentity } = await inspectDependencyInputs({ installDir: fixture.root });
@@ -520,9 +1645,14 @@ export const createAdmissionBroker = options => {
   const firstNomination = mixedOffersOnly ? Promise.withResolvers() : undefined;
   const workers = await Promise.all(['nl1', 'nl3'].map(async name => {
     const home = fixture.path('host', name);
-    const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16,
+    if (writerPlacement) await mkdir(gates.path(name + '-broker'), { mode: 0o700 });
+    // The scenario varies memory and disk on a simulated 16-core worker.
+    // Real controller load would park UI requests on an unrelated CPU wake.
+    const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16, hostLoad: 0,
+      ...(writerPlacement ? { admissionRoot: gates.path(name + '-broker') } : {}),
       admissionBrokerSourcePath: diskBroker });
-    const worker = { name, native, home, storage: join(home, 'storage') };
+    const cliHomeDir = join(home, 'cli');
+    const worker = { name, native, home, storage: resolveRemoteStackStorageDir(cliHomeDir) };
     if (name === 'nl1') await setAvailable(worker, blockedWorkerBudgetKiB, partiallyRecoveredHostKiB);
     else await setAvailable(worker, 768 * 1024);
     await native.brokerStatus();
@@ -563,11 +1693,13 @@ export const createAdmissionBroker = options => {
           assert.equal(front, capacitySubscriber, 'withdrawal must use the active broker watch');
           appendWire({ kind: 'broker-head-dropped', worker: name, capacityHeadId: request.capacityHeadId });
         }
-        if (request.kind === 'acquire') {
+        if (request.kind === 'acquire' || request.kind === 'watch-memory') {
+          const observing = request.kind === 'watch-memory';
+          if (observing) assert.equal(front, capacitySubscriber);
           arrivedAt = request.arrivedAt;
           const forwardAcquire = () => {
             assert.ok(back.writable, `expected the held ${name} acquisition socket`);
-            appendWire({ kind: 'broker-acquire', worker: name, arrivedAt, diskScratch: request.diskScratch,
+            appendWire({ kind: observing ? 'broker-memory' : 'broker-acquire', worker: name, arrivedAt, diskScratch: request.diskScratch,
               capacityWatchId: request.capacityWatchId, capacityHeadId: request.capacityHeadId,
               capacityOfferId: request.capacityOfferId });
             // A retained worker ignores the optional offer ID before choosing a wake.
@@ -601,6 +1733,11 @@ export const createAdmissionBroker = options => {
           appendWire({ kind: 'broker-watch-baseline', worker: name,
             capacityWatchId: result.capacityWatchId, capacityWatchSequence: result.capacityWatchSequence,
             capacityChanged: result.capacityChanged });
+          if (mixedOffersOnly && name === 'nl1') {
+            delete result.capacityMemorySupported;
+            front.write(JSON.stringify(result) + '\n');
+            return;
+          }
         }
         if (capacitySubscriber === front && (result.capacityChanged || result.retiredOfferSlotId)) {
           appendWire({ kind: 'broker-capacity-event', worker: name, capacityReason: result.capacityReason,
@@ -611,7 +1748,8 @@ export const createAdmissionBroker = options => {
             return;
           }
         }
-        const loseGrant = name === 'nl3' && arrivedAt === arrival + count + 5 && result.kind === 'admitted';
+        const loseGrant = !grantReplyLost && name === 'nl3' && arrivedAt === arrival + count + 5 && result.kind === 'admitted';
+        grantReplyLost ||= loseGrant;
         if (result.kind === 'admitted') {
           appendWire({ kind: loseGrant ? 'broker-grant-lost' : 'broker-grant', worker: name, arrivedAt, slotId: result.slotId });
         }
@@ -688,7 +1826,9 @@ require('node:fs').appendFileSync(${JSON.stringify(dockerTrace)}, ${JSON.stringi
 require('node:fs').appendFileSync(${JSON.stringify(wireTrace)}, JSON.stringify({
   kind: 'docker-probe', worker: ${JSON.stringify(name)}, path: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
 }) + '\\n');
-process.exit(${name === 'nl1' ? 1 : 0});
+// Placement may start on either host. Only the peer has a working daemon.
+const first = require('node:fs').readFileSync(${JSON.stringify(dockerTrace)}, 'utf8').split('\\n')[0];
+process.exit(first === ${JSON.stringify(name)} ? 1 : 0);
 ` });
     const remotePath = [docker.binDir, dirname(process.execPath)];
     return { ...worker, proxyHook,
@@ -719,8 +1859,8 @@ process.exit(${name === 'nl1' ? 1 : 0});
         void waiting.catch(() => {}); // A cancelled scenario may never join this wait.
         return waiting;
       },
-      connection: { alias: `${name}-fixture`, config: '/dev/null', cliHomeDir: join(home, 'cli'),
-      executorRepoDir, remotePath, hostMemoryFloorKiB: name === 'nl1' ? hostMemoryFloorKiB : 0, hostDiskFloorBytes: 0 } };
+      connection: { alias: `${name}-fixture`, config: '/dev/null', cliHomeDir,
+      executorRepoDir, remotePath, hostDiskFloorBytes: 0 } };
   }));
 
   const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
@@ -750,6 +1890,14 @@ async function main() {
       : command.startsWith('git-upload-pack ') ? 'git-query' : 'worker-command');
     process.execve('/bin/bash', ['/bin/bash', '-c', command], env);
   }
+  if (${retiredScopeOnly} && worker.name === 'nl3' && existsSync(${JSON.stringify(failFirstWatch)})) {
+    unlinkSync(${JSON.stringify(failFirstWatch)});
+    record('watch-rejected');
+    process.stdout.write(JSON.stringify({
+      kind: 'unknown', code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE', terminal: true,
+    }) + '\\n');
+    return;
+  }
   env.NODE_OPTIONS += ' --import=' + pathToFileURL(worker.proxyHook).href;
   const scope = spawn('/bin/bash', ['-c', command], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   record('scope-start', { workerPid: scope.pid });
@@ -777,7 +1925,7 @@ async function main() {
         ineligible, capacityReason, capacityWatchArmed, capacityWatchSequence, blockingOfferSlotId, retiredOfferSlotId,
         capacityHeadHeld, capacityOfferIds });
       else if (${outputOnly} && stream === 'stdout') record('scope-stdout', { attemptId, bytes: Buffer.byteLength(data, 'base64') });
-      if (kind === 'settled' && (capacityReason === 'disk' || blockingOfferSlotId) && !retiring) {
+      if (!${writerPlacement} && kind === 'settled' && (capacityReason === 'disk' || blockingOfferSlotId) && !retiring) {
         retiring = { attemptId, line, capacityReason, blockingOfferSlotId };
         continue;
       }
@@ -823,7 +1971,8 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
     targets: (ioPlacement ? workers.toReversed() : workers).map(({ name, connection }) => ({
       name, platform: 'posix', ssh: connection.alias, sshConfigFile: connection.config,
       cliHomeDir: connection.cliHomeDir, repoDir: connection.executorRepoDir, remotePath: connection.remotePath,
-      autoHostMemoryFloorKiB: connection.hostMemoryFloorKiB, hostDiskFloorBytes: connection.hostDiskFloorBytes,
+      executorRepoDir: connection.executorRepoDir,
+      hostDiskFloorBytes: connection.hostDiskFloorBytes,
     })),
   };
   await writeFile(executorConfig, JSON.stringify(executionConfig));
@@ -887,8 +2036,14 @@ exit 97
       changes.close();
     }
   }
+  // The submitter can exit before its worker watch. Keep the fixture broker
+  // and proxy alive until the real scope has closed, including on reconnect.
+  const waitForScopesToClose = (from = 0) => waitForWire(rows => {
+    const trace = rows.slice(from);
+    return trace.filter(row => row.kind === 'scope-start').length === trace.filter(row => row.kind === 'scope-closed').length;
+  });
   const getStatus = () => {
-    const result = spawnSync(process.execPath, [owner, '--status', fixture.root], { env, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [owner, '--status', fixture.root, '--exact'], { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -974,7 +2129,14 @@ ${diagnostics.join('\n')}`);
   }
 
   const refused = row => row.kind === 'settled' && row.preGrant === true && row.capacityWatchArmed === true;
-  async function exerciseAlternateWake(smaller, expectedPayloadRuns) {
+  const lightweight = existsSync('/usr/bin/python3') && process.env.PATH.split(':').includes('/usr/bin');
+  async function checkManagedWait({ child }, stage) {
+    if (!lightweight) return;
+    const pss = /^Pss:\s+(\d+)/m.exec(await readFile(`/proc/${child.pid}/smaps_rollup`, 'utf8'))[1];
+    t.diagnostic(`managed PSS ${stage}=${pss} KiB`);
+    assert.match(await readlink(`/proc/${child.pid}/exe`), /\/python3(?:\.\d+)?$/u, stage);
+  }
+  async function exerciseAlternateWake(smaller, expectedPayloadRuns, holder) {
     const beforeAlternateWake = (await readWire()).length;
     const alternateOpened = payloadFor(1);
     const laterLargeArrival = arrival + count + 11;
@@ -983,9 +2145,11 @@ ${diagnostics.join('\n')}`);
       ...callerEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3', HAPPIER_COMMIT_GATE_ARRIVED_AT: String(laterLargeArrival),
     });
     const sendHeldAcquire = await laterLarge.beforeExit(heldAcquire, 'held acquisition');
-    await setAvailable(workers[1], 1536 * 1024);
+    if (holder) holder.release();
+    else await setAvailable(workers[1], 1536 * 1024);
     await waitForWire(rows => rows.slice(beforeAlternateWake).some(row =>
       row.kind === 'edge' && row.worker === 'nl3' && row.capacityReason === 'memory'));
+    if (holder) await checkManagedWait(smaller, 'after capacity edge before reacquire');
     sendHeldAcquire();
     const { socket: activePayload } = await smaller.beforeExit(alternateOpened, 'alternate payload');
     t.after(() => activePayload.destroy());
@@ -1002,9 +2166,14 @@ ${diagnostics.join('\n')}`);
     const records = await readWire();
     const smallRefusal = records.find(row => row.kind === 'offer' && row.arrivedAt === arrival + 1 && row.worker === 'nl3');
     assert.deepEqual(olderEdge.capacityOfferIds, [smallRefusal.attemptId]);
-    const smallAcquire = records.find(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + 1
+    const smallAcquire = records.find(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.arrivedAt === arrival + 1
       && row.worker === 'nl3');
     assert.equal(smallAcquire.capacityOfferId, smallRefusal.attemptId);
+    if (holder) {
+      assert.ok(smallAcquire.capacityHeadId);
+      assert.deepEqual(wake.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + 1)
+        .map(row => row.capacityHeadId), [smallAcquire.capacityHeadId]);
+    }
     const laterRefusal = wake.find(row => refused(row) && row.attemptId === offers[0].attemptId);
     assert.equal(laterRefusal.capacityWatchSequence, olderEdge.capacityWatchSequence);
     assert.ok(wake.indexOf(olderEdge) < wake.findIndex(row => row.kind === 'broker-acquire' && row.arrivedAt === laterLargeArrival));
@@ -1041,14 +2210,27 @@ ${diagnostics.join('\n')}`);
   }
 
   if (mixedOffersOnly) {
-    await setAvailable(worker, 768 * 1024);
-    await rm(diskInitiallyRoomy, { force: true });
+    await setAvailable(worker, 1536 * 1024);
+    const holder = await startHolders(t, worker, { className: 'focused-validation', floorKiB: gib, noWait: true });
     const larger = await submit(0, { large: true, queueFirst: true });
-    const smaller = await submit(1);
+    const smaller = await startClient([publicRunner, '--agent-service', ...inputArgs(1, 'focused-validation').slice(1)], {
+      ...callerEnv, HAPPIER_EXACT_TREE_SERVICE: '1', TMPDIR: fixture.root,
+      HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1 nl3', HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival + 1),
+    });
     const settled = waitForWire(rows => rows.filter(row => row.kind === 'settlement-forwarded').length >= 4);
-    await smaller.beforeExit(settled, 'the two refusals on each worker');
+    const rows = await smaller.beforeExit(settled, 'the two refusals on each worker');
+    const attempts = rows.filter(row => row.kind === 'offer' && row.arrivedAt === arrival + 1);
+    const refusals = rows.filter(row => refused(row) && attempts.some(offer => offer.attemptId === row.attemptId));
+    assert.equal(refusals.length, 2);
+    assert.deepEqual(refusals.filter(row => row.capacityHeadHeld).map(row => row.worker), ['nl3']);
+    const smallWork = rows.filter(row => attempts.some(offer => offer.attemptId === row.attemptId));
+    assert.deepEqual(smallWork.filter(row => row.kind === 'worker-child').map(row => row.worker), ['nl1'],
+      'only the old broker requires a child for a known memory shortfall');
+    assert.equal(workCounts(rows).transfers, 0);
     await waitForParked(2);
-    await exerciseAlternateWake(smaller, 'GREEN\n');
+    await checkManagedWait(smaller, 'after both native refusals');
+    await exerciseAlternateWake(smaller, 'GREEN\n', holder);
+    assert.equal(smaller.output.join('').match(/result=0 settledAt=/gu)?.length, 1);
     const beforeLegacyWake = (await readWire()).length;
     const legacyPayload = payloadFor(0);
     await setAvailable(workers[0], 8 * gib, 16 * gib);
@@ -1065,6 +2247,60 @@ ${diagnostics.join('\n')}`);
     socket.end();
     assert.deepEqual(await larger.closed, [0, null], larger.output.join(''));
     await waitForWire(rows => rows.filter(row => row.kind === 'scope-closed').length === workers.length);
+    return;
+  }
+
+  if (retiredScopeOnly) {
+    await writeFile(failFirstWatch, '');
+    await setAvailable(workers[0], 768 * 1024);
+    const olderPayload = payloadFor(0);
+    const older = await submit(0);
+    await older.beforeExit(waitForWire(rows => rows.some(row => row.kind === 'watch-rejected')
+      && rows.some(row => row.worker === 'nl1' && row.kind === 'settlement-forwarded')), 'the old watch refusal and peer wait');
+
+    const fresh = await startOnSameWorker(t, 1);
+    fresh.socket.end();
+    assert.deepEqual(await fresh.closed, [0, null], fresh.output.join(''));
+
+    // Let the older caller finish even if the recovered worker passed it over.
+    await setAvailable(workers[0], 8 * gib);
+    const { socket } = await older.beforeExit(olderPayload, 'the older caller’s payload');
+    socket.end();
+    assert.deepEqual(await older.closed, [0, null], older.output.join(''));
+
+    const trace = await waitForScopesToClose();
+    const arrivals = new Map(trace.filter(row => row.kind === 'offer').map(row => [row.attemptId, row.arrivedAt]));
+    assert.deepEqual(trace.filter(row => row.kind === 'grant').map(row => [row.worker, arrivals.get(row.attemptId)]),
+      [['nl3', arrival], ['nl3', arrival + 1]]);
+    assert.equal(await readFile(payloadRuns, 'utf8'), 'GREEN\nGREEN\n');
+    return;
+  }
+
+  if (lostGrantOnly) {
+    await setAvailable(workers[0], 8 * gib);
+    // Keep the nl3 carrier active while its broker's one grant reply is lost.
+    const opened = payloadFor(count + 4);
+    const holder = await startClient([publicRunner, ...inputArgs(count + 4, 'focused-validation')], {
+      ...callerEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
+      HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival + count + 4),
+    }, { signal: t.signal });
+    const { socket: holderSocket } = await holder.beforeExit(opened, 'initial carrier grant');
+    t.after(() => holderSocket.destroy());
+    const retryPayload = payloadFor(count + 5);
+    const lost = await submit(count + 5, { config: lossExecutorConfig });
+    const { socket } = await lost.beforeExit(retryPayload, 'retry after a lost grant');
+    t.after(() => socket.destroy());
+    socket.end();
+    assert.deepEqual(await lost.closed, [0, null], lost.output.join(''));
+    const rows = await readWire();
+    const retryArrival = arrival + count + 5;
+    const offers = rows.filter(row => row.kind === 'offer' && row.arrivedAt === retryArrival);
+    assert.deepEqual(offers.map(row => row.worker), ['nl3', 'nl1'], 'retry preserves the original arrival on the eligible peer');
+    assert.equal(rows.filter(row => row.kind === 'broker-grant-lost' && row.arrivedAt === retryArrival).length, 1);
+    assert.equal(rows.filter(row => row.kind === 'payload' && offers.some(offer => offer.attemptId === row.attemptId)).length, 1);
+    holderSocket.end();
+    assert.deepEqual(await holder.closed, [0, null], holder.output.join(''));
+    await waitForScopesToClose();
     return;
   }
 
@@ -1087,6 +2323,7 @@ ${diagnostics.join('\n')}`);
       const grant = client.output.join('').split('\n').find(line => line.includes('grantedObservedAt='));
       assert.deepEqual(grant?.match(/workerPool=(\S+)/u)?.[1].split(',').sort(), client.eligible.split(' ').sort());
       assert.equal(grant?.match(/ioPreferredOver=(\S+)/u)?.[1], preferredOver);
+      return grant;
     };
     const assertPlacement = async (id, name) => {
       const trace = await readWire();
@@ -1099,25 +2336,44 @@ ${diagnostics.join('\n')}`);
 
     // Holding real granted phases keeps both carriers selectable before each
     // new submitter arrives. With no lower comparable sample, nl3 comes first.
-    const busy = await start(-21, 'nl3');
-    const idle = await start(-20, 'nl1');
-    await finish(await start(-19, 'nl3 nl1'));
+    const [busy, idle] = await Promise.all([start(-21, 'nl3'), start(-20, 'nl1')]);
+    if (writerPlacement) {
+      // The pinned payload has finished its checkout and released the writer.
+      const diskScratch = join(workers[1].home, 'holder-scratch');
+      await mkdir(diskScratch, { mode: 0o700 });
+      const holder = await startHolders(t, workers[1], { className: 'gate-entry-loads', floorKiB: 10,
+        noWait: true, diskScratch });
+      const placed = await finish(await start(-19, 'nl3 nl1'), 'nl3');
+      assert.match(placed, /ioDecision=free-writer/);
+      await assertPlacement(-19, 'nl1');
+      await holder.close();
+      await finish(busy);
+      await finish(idle);
+      await waitForScopesToClose();
+      return;
+    }
+    const missing = await finish(await start(-19, 'nl3 nl1'));
+    assert.match(missing, /ioDecision=no-comparison ioSamples=nl3:53\.48:0:front,nl1:missing:unchecked/);
     await assertPlacement(-19, 'nl3');
 
     await writeFile(idleIoSample, 'some avg10=2.24 avg60=1.89 avg300=0.27 total=340000\nfull avg10=1.25 avg60=0.98 avg300=0.21 total=220000\n');
     // Refresh the low-stall carrier through its next real grant and settlement.
+    await writeFile(ioClock, '5000');
     await finish(await start(-18, 'nl1'));
-    await finish(await start(-17, 'nl3 nl1'), 'nl3');
+    const swapped = await finish(await start(-17, 'nl3 nl1'), 'nl3');
+    assert.match(swapped, /ioDecision=lower-pressure ioSamples=nl3:53\.48:5000:front,nl1:1\.25:0:front/);
     await assertPlacement(-17, 'nl1');
 
     await writeFile(ioClock, '10001');
-    await finish(await start(-16, 'nl3 nl1'));
+    const expired = await finish(await start(-16, 'nl3 nl1'));
+    assert.match(expired, /ioDecision=no-comparison ioSamples=nl3:expired:10001:front,nl1:1\.25:5001:unchecked/);
     await assertPlacement(-16, 'nl3');
 
     assert.equal(busy.child.exitCode, null, 'the original high-stall grant stays active');
     assert.equal(idle.child.exitCode, null, 'the original low-stall grant stays active');
     await finish(busy);
     await finish(idle);
+    await waitForScopesToClose();
     return;
   }
 
@@ -1288,10 +2544,7 @@ ${diagnostics.join('\n')}`);
       t.diagnostic(JSON.stringify({ kind: 'exact-independent-worker-offers', ...workCounts(finished) }));
     } finally {
       await closeClients(clients.slice(firstClient));
-      await waitForWire(rows => {
-        const trace = rows.slice(from);
-        return trace.filter(row => row.kind === 'scope-start').length === trace.filter(row => row.kind === 'scope-closed').length;
-      });
+      await waitForScopesToClose(from);
     }
     assert.deepEqual(await sentinel.closed, [130, null], sentinel.output.join(''));
   });
@@ -1411,7 +2664,7 @@ await Promise.all(lifetimes);
       if (alternate) {
         const refused = (await older.beforeExit(waitForWire(rows =>
           rows.slice(from).filter(row => row.kind === 'settled').length === 2, scenario.signal), 'both refusals')).slice(from);
-        const offers = refused.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === olderArrival);
+        const offers = refused.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.arrivedAt === olderArrival);
         assert.equal(offers.length, 2);
         assert.ok(offers[0].capacityHeadId, 'one broker is nominated on the first ordinary offer');
         assert.equal(offers[1].capacityHeadId, undefined, 'the second compatible broker cannot take the same nomination');
@@ -1424,14 +2677,18 @@ await Promise.all(lifetimes);
         const granted = (await waitForWire(rows => rows.slice(from).some(row => row.kind === 'broker-head-dropped' &&
           row.capacityHeadId === offers[0].capacityHeadId && row.worker === offers[0].worker), scenario.signal)).slice(from);
         assert.deepEqual(granted.filter(row => row.kind === 'broker-grant').map(row => row.worker), [offers[1].worker]);
-        assert.deepEqual(granted.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === olderArrival)
+        assert.deepEqual(granted.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.arrivedAt === olderArrival)
           .map(({ worker, capacityHeadId }) => [worker, capacityHeadId]),
         [[offers[0].worker, offers[0].capacityHeadId], [offers[1].worker, undefined], [offers[1].worker, undefined]]);
         assert.equal(workCounts(granted).transfers, 1);
         socket.end();
         assert.deepEqual(await older.closed, [0, null], older.output.join(''));
-        for (const release of occupied) release();
+        // Release publishes the last memory sample before the scopes close.
+        // Set the blocked cohort's real budget before that observation.
         await setAvailable(workers[0], blockedWorkerBudgetKiB, partiallyRecoveredHostKiB);
+        await setAvailable(worker, 768 * 1024);
+        for (const release of occupied) release();
+        await Promise.all(workers.map(candidate => waitForWorkerSlotCount(candidate, 0, scenario.signal)));
         await waitForWire(rows => rows.slice(from).filter(row => row.kind === 'scope-closed').length === 2, scenario.signal);
         return;
       }
@@ -1498,8 +2755,8 @@ await Promise.all(lifetimes);
   }
 
   clients.length = 0;
-  await setAvailable(worker, 768 * 1024);
-  await worker.native.brokerStatus();
+  for (const candidate of workers) assert.ok((await candidate.native.brokerStatus()).unreservedMemoryKiB < gib,
+    'each worker has observed the memory shortage before the parked cohort arrives');
   await rm(diskInitiallyRoomy, { force: true });
   await Promise.all([wireTrace, endpointTrace, selectorTrace, payloadRuns].map(file => writeFile(file, '')));
 
@@ -1518,7 +2775,9 @@ await Promise.all(lifetimes);
   const parked = await readWire();
   assert.equal(parked.filter(refused).length, initialOfferCount);
   const unusedRoots = new Set(parked.filter(row => row.kind === 'broker-acquire').map(row => row.diskScratch));
-  assert.equal(unusedRoots.size, initialOfferCount);
+  // The queued priority pair and the Go probe still need native custody.
+  const nativeOffers = parked.filter(row => row.kind === 'offer' && row.queueFirst);
+  assert.equal(unusedRoots.size, nativeOffers.length);
   for (const root of unusedRoots) {
     assert.ok(root, 'the disk reservation needs its private scratch path before admission');
     assert.equal(existsSync(root), false, 'a refused attempt must release its reserved empty root');
@@ -1531,14 +2790,15 @@ await Promise.all(lifetimes);
   assert.equal(parked.filter(row => row.kind === 'scratch-census' && unusedRoots.has(row.path)).length, 0,
     'an unlaunched exact attempt should not scan all worker processes to release empty scratch');
   assert.deepEqual(workCounts(parked), { offers: initialOfferCount,
-    brokerAcquires: initialOfferCount, workerChildren: initialOfferCount,
+    brokerAcquires: nativeOffers.length, workerChildren: nativeOffers.length,
     transfers: 0, brokerGrants: 0, scopeGrants: 0, newScopeSshStarts: workers.length });
   const attempts = kind => parked.filter(row => row.kind === kind).map(row => `${row.worker}:${row.attemptId}`).sort();
-  assert.deepEqual(attempts('worker-child'), attempts('offer'));
+  assert.deepEqual(attempts('worker-child'), nativeOffers.map(row => `${row.worker}:${row.attemptId}`).sort());
+  assert.equal(parked.filter(row => row.kind === 'broker-memory').length, initialOfferCount - nativeOffers.length);
   const offersByArrival = new Map();
   const forwarded = new Set();
-  const nominations = new Set(parked.filter(row => row.kind === 'broker-acquire' && row.capacityHeadId)
-    .map(row => row.attemptId));
+  const nominations = new Set(parked.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.capacityHeadId)
+    .map(row => row.capacityOfferId));
   const retained = new Set(parked.filter(row => row.kind === 'settled' && row.capacityHeadHeld)
     .map(row => row.attemptId));
   for (const row of parked) {
@@ -1655,7 +2915,7 @@ await Promise.all(lifetimes);
     fallingSamples.push(await observeHostMemory(hostAvailableMemoryKiB));
   }
   assert.ok(fallingSamples.every(sample =>
-    sample.hostAvailableMemoryKiB < hostMemoryFloorKiB && sample.unreservedMemoryKiB >= gib));
+    sample.hostAvailableMemoryKiB < focusedTurnFitsKiB && sample.unreservedMemoryKiB < gib));
   const afterFalling = await readWire();
   const whileFalling = afterFalling.slice(beforeFallingMemory.length);
   const fallingWork = workCounts(whileFalling);
@@ -1704,7 +2964,7 @@ await Promise.all(lifetimes);
 
   const partialRecovery = await observeHostMemory(partiallyRecoveredHostKiB);
   assert.ok(partialRecovery.hostAvailableMemoryKiB > fallingSamples.at(-1).hostAvailableMemoryKiB);
-  assert.ok(partialRecovery.hostAvailableMemoryKiB < hostMemoryFloorKiB);
+  assert.ok(partialRecovery.hostAvailableMemoryKiB < focusedTurnFitsKiB);
   assert.equal((await waitForParked()).pendingExact, count);
   const beforeWake = await readWire();
   const rebound = beforeWake.slice(afterFalling.length);
@@ -1716,16 +2976,16 @@ await Promise.all(lifetimes);
     assert.deepEqual(reboundOffers.map(row => [row.worker, row.arrivedAt]),
       [...expectedOrder, youngerArrival].map(arrivedAt => [blockedWorker.name, arrivedAt]));
   });
-  assert.ok(rebound.filter(row => row.kind === 'broker-acquire')
+  assert.ok(rebound.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind))
     .every(row => row.capacityWatchId === newBaseline.capacityWatchId));
   assert.ok(rebound.every(row => row.kind !== 'broker-wake-emitted'),
-    'reconnect baseline and partial recovery below the host floor emit no named edge');
+    'reconnect baseline and partial recovery below the focused reservation emit no named edge');
   const { attemptId: youngerAttemptId } = reboundOffers.find(row => row.arrivedAt === youngerArrival);
   const isYounger = row => row.attemptId === youngerAttemptId || row.arrivedAt === youngerArrival;
   const youngerWork = workCounts(rebound.filter(isYounger));
   const orderedRebindWork = workCounts(rebound.filter(row => !isYounger(row)));
-  assert.deepEqual(youngerWork, { ...fallingWork, offers: 1, brokerAcquires: 1, workerChildren: 1 });
-  assert.deepEqual(orderedRebindWork, { ...fallingWork, offers: count, brokerAcquires: count, workerChildren: count });
+  assert.deepEqual(youngerWork, { ...fallingWork, offers: 1 });
+  assert.deepEqual(orderedRebindWork, { ...fallingWork, offers: count, brokerAcquires: 2, workerChildren: 2 });
   t.diagnostic(JSON.stringify({ kind: 'exact-ordered-broker-rebind', worker: blockedWorker.name,
     reboundMilliseconds: Math.round(performance.now() - reboundStartedAt),
     partialRecovery, rebound: orderedRebindWork, newCaller: youngerWork }));
@@ -1739,7 +2999,7 @@ await Promise.all(lifetimes);
   const recoveredSample = await observeHostMemory(totalMemoryKiB);
   const { frame, deliver: deliverWake } = await delayedWake;
   assert.equal(frame.capacityReason, 'memory');
-  assert.ok(recoveredSample.hostAvailableMemoryKiB >= hostMemoryFloorKiB
+  assert.ok(recoveredSample.hostAvailableMemoryKiB >= focusedTurnFitsKiB
     && recoveredSample.unreservedMemoryKiB >= gib);
   const beforeDelivery = (await readWire()).slice(beforeWake.length);
   assert.deepEqual(workCounts(beforeDelivery), fallingWork,
@@ -1792,8 +3052,8 @@ await Promise.all(lifetimes);
   const recoveryWork = workCounts(recoveredRows);
   // A younger offer can still be spawning when the first payload connects.
   // Compare only a snapshot with a terminal outcome for each visible offer.
-  assert.equal(recoveryWork.brokerAcquires, recoveryWork.offers);
-  assert.equal(recoveryWork.workerChildren, recoveryWork.offers);
+  assert.equal(recoveryWork.brokerAcquires, 1);
+  assert.equal(recoveryWork.workerChildren, 1);
   assert.equal(recoveryWork.brokerGrants, 1);
   assert.equal(recoveryWork.scopeGrants, 1);
   assert.equal(recoveryWork.transfers, 1);
@@ -1954,33 +3214,9 @@ await Promise.all(lifetimes);
     await waitForWorkerSlotCount(diskWorker, 0, t.signal);
   }
 
-  const beforeLossRows = await readWire();
-  const activeCarrier = beforeLossRows.find(row => row.kind === 'scope-start' && row.worker === 'nl3');
-  assert.ok(activeCarrier);
-  const beforeLoss = beforeLossRows.length;
-  const runsBeforeLoss = await readFile(payloadRuns, 'utf8');
-  const lost = await submit(count + 5, { config: lossExecutorConfig });
-  assert.deepEqual(await lost.closed, [1, null], lost.output.join(''));
-  assert.match(lost.output.join(''), /HSTACK_ADMISSION_OUTCOME_UNKNOWN/u);
-  const loss = (await readWire()).slice(beforeLoss);
-  const isLossRequest = row => row.arrivedAt === arrival + count + 5;
-  const lossOffers = loss.filter(row => row.kind === 'offer' && isLossRequest(row));
-  assert.deepEqual(lossOffers.map(row => row.worker), ['nl3'], 'an ambiguous grant never retries');
-  assert.equal(lossOffers[0].pid, activeCarrier.pid);
-  const lostId = lossOffers[0].attemptId;
-  assert.deepEqual(loss.filter(row => isLossRequest(row) && row.worker === 'nl3' && row.kind.startsWith('broker-'))
-    .map(row => row.kind), ['broker-acquire', 'broker-ready', 'broker-grant-lost']);
-  const lostGrant = loss.findIndex(row => row.kind === 'broker-grant-lost');
-  assert.equal(loss.slice(lostGrant + 1).filter(row => row.kind === 'offer' && isLossRequest(row)).length, 0,
-    'an ambiguous grant never tries an alternate');
-  assert.deepEqual(loss.filter(row => row.attemptId === lostId && row.kind !== 'worker-child')
-    .map(({ kind, code, preGrant }) => [kind, code, preGrant]), [
-    ['offer', undefined, undefined], ['settled', 'HSTACK_ADMISSION_OUTCOME_UNKNOWN', undefined],
-  ]);
-  assert.equal(loss.filter(row => ['git-push', 'payload', 'scope-start', 'scope-closed'].includes(row.kind)).length, 0);
-  assert.equal(await readFile(payloadRuns, 'utf8'), runsBeforeLoss);
-  assert.equal((await workers[1].native.brokerStatus()).activeCount, 0);
-
+  // Undo the synthetic host pressure before testing Docker fallback. Either
+  // peer must fit the small payload when the other's daemon refuses it.
+  await observeHostMemory(totalMemoryKiB);
   assert.equal(await readFile(dockerTrace, 'utf8'), '', 'offers without Docker requirements do not probe the daemon');
   const toolStart = (await readWire()).length;
   const queryCountBeforeTool = (await endpointQueries()).length;
@@ -1992,19 +3228,21 @@ await Promise.all(lifetimes);
   assert.deepEqual(await withTool.closed, [0, null], withTool.output.join(''));
   assert.ok(Buffer.concat(withTool.output).includes(Buffer.from([0xff, 0x0a])));
   const toolWire = (await readWire()).slice(toolStart);
-  assert.equal(await readFile(dockerTrace, 'utf8'), 'nl1\nnl3\n', 'each offered worker checks its own Docker daemon');
   const toolOffers = toolWire.filter(row => row.kind === 'offer' && row.arrivedAt === arrival + count + 1);
-  assert.deepEqual(toolOffers.map(row => row.worker), ['nl1', 'nl3']);
+  const probes = await readFile(dockerTrace, 'utf8');
+  const offered = toolOffers.map(row => row.worker);
+  assert.deepEqual([...offered].sort(), ['nl1', 'nl3']);
+  assert.deepEqual(probes.trim().split('\n'), offered, 'each offered worker checks its own Docker daemon');
   assert.ok(toolWire.some(row => row.attemptId === toolOffers[0].attemptId && row.ineligible
     && row.code === 'HSTACK_COMMAND_REQUIREMENTS_MISSING'));
-  const refusedProbeScratch = toolWire.find(row => row.kind === 'docker-probe' && row.worker === 'nl1')?.path;
+  const refusedProbeScratch = toolWire.find(row => row.kind === 'docker-probe' && row.worker === offered[0])?.path;
   assert.ok(refusedProbeScratch, 'the external readiness probe receives command scratch');
   assert.ok(toolWire.some(row => row.kind === 'scratch-census' && row.path === refusedProbeScratch),
     'an external readiness probe keeps full scratch custody even when the offer cannot run');
   assert.equal(existsSync(refusedProbeScratch), false);
   assert.deepEqual(toolWire.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + count + 1)
-    .map(row => row.worker), ['nl3']);
-  assert.deepEqual(toolWire.filter(row => row.kind === 'git-push').map(row => row.worker), ['nl3']);
+    .map(row => row.worker), [offered[1]]);
+  assert.deepEqual(toolWire.filter(row => row.kind === 'git-push').map(row => row.worker), [offered[1]]);
   assert.deepEqual((await endpointQueries()).slice(queryCountBeforeTool),
     ['--execution-worker-endpoints=focused-validation']);
   assert.equal(await readFile(selectorTrace, 'utf8'), '');
@@ -2017,7 +3255,7 @@ await Promise.all(lifetimes);
   assert.deepEqual(allMissingWire.filter(row => row.ineligible).map(row => row.worker).sort(), ['nl1', 'nl3']);
   assert.equal(allMissingWire.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + count + 2).length, 0);
   assert.equal(allMissingWire.filter(row => ['git-push', 'payload', 'scope-start'].includes(row.kind)).length, 0);
-  assert.equal(await readFile(dockerTrace, 'utf8'), 'nl1\nnl3\n');
+  assert.equal(await readFile(dockerTrace, 'utf8'), probes);
   assert.equal((await readWire()).filter(row =>
     row.kind === 'offer' && row.worker === 'nl3' && row.arrivedAt === arrival + 2).length,
   0, 'a pinned request never broadens to nl3 after a typed refusal');
@@ -2036,6 +3274,12 @@ const exactWorkerPoolOptions = { skip: process.platform !== 'linux' };
 test('100 exact submitters share worker scopes and transfer only after a real grant',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t));
 
+test('a lost native grant retries an eligible peer at the original arrival',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { lostGrantOnly: true }));
+
+test('a watch rejected before its baseline recovers with both arrivals in order',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { retiredScopeOnly: true }));
+
 test('a mixed exact capacity wake retries only fitting arrivals while an old worker stays broad',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { mixedOffersOnly: true }));
 
@@ -2045,9 +3289,12 @@ test('a stopped exact stdout bounds worker output while a sibling on its carrier
 test('interchangeable exact work prefers the less-stalled eligible worker before the grant',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true }));
 
+test('a focused checkout goes directly to the peer with a free writer despite missing pressure data',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true, writerPlacement: true }));
+
 const incumbentController = process.env.HAPPIER_TEST_V3_CONTROLLER_PATH;
 for (const historical of [false, true]) test(historical
-  ? 'a v3 incumbent rejects scoped exact before offer and drains its ordinary work before the successor takes over'
+  ? 'a v3 incumbent keeps its ordinary callers while current exact work uses an independent resident'
   : 'an ordinary controller caller after a source edit receives the edited failing test result', {
   timeout: 15000, skip: process.platform !== 'linux' || (historical && !incumbentController),
 }, async t => {
@@ -2055,23 +3302,33 @@ for (const historical of [false, true]) test(historical
   const fixture = await createTempFixture(t, { prefix: 'ce-' });
   const payload = fixture.path('edited.test.mjs');
   const gatePath = fixture.path('s');
-  const scopeTrace = fixture.path('scope-starts');
+  const exactGatePath = fixture.path('x');
   const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
-const { appendFileSync } = require('node:fs');
+const { createConnection } = require('node:net');
 const { createInterface } = require('node:readline');
-appendFileSync(${JSON.stringify(scopeTrace)}, 'scope\\n');
-const send = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
-send({ kind: 'baseline', capacityWatchId: 'fixture-capacity-watch', capacityWatchSequence: 0, offerVersion: 2 });
-const input = createInterface({ input: process.stdin });
-input.on('line', line => {
-  const { kind, attemptId } = JSON.parse(line);
-  if (kind === 'offer') send({ kind: 'settled', attemptId, status: 64,
-    code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true });
+const scope = createConnection(${JSON.stringify(exactGatePath)});
+scope.on('end', () => {
+  const send = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+  send({ kind: 'baseline', capacityWatchId: 'fixture-capacity-watch', capacityWatchSequence: 0, offerVersion: 2 });
+  const input = createInterface({ input: process.stdin });
+  input.on('line', line => {
+    const { kind, attemptId } = JSON.parse(line);
+    if (kind === 'offer') send({ kind: 'settled', attemptId, status: 64,
+      code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true });
+  });
 });
 ` });
-  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}`, NODE_OPTIONS: undefined,
+  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}`,
     NODE_TEST_CONTEXT: undefined, HAPPIER_TEST_NODE: process.execPath, HAPPIER_TEST_PAYLOAD: payload,
     HAPPIER_TEST_GATE: gatePath, HAPPIER_STACK_STORAGE_DIR: fixture.root };
+  const previousPath = process.env.PATH;
+  process.env.PATH = env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  const exactGate = createServer();
+  const exactStarted = once(exactGate, 'connection', { signal: t.signal });
+  exactGate.listen(exactGatePath);
+  await once(exactGate, 'listening', { signal: t.signal });
+  t.after(() => exactGate.close());
   const connections = [];
   const gate = createServer(socket => { connections.push(socket); });
   await new Promise(resolveListen => gate.listen(gatePath, resolveListen));
@@ -2118,8 +3375,8 @@ test('edited contract', async () => {
   await writeFile(payload, source(false));
   const joiner = start();
   assert.equal(await joiner.joined, true);
-  const readStatus = () => {
-    const observed = spawnSync(process.execPath, [owner, '--status', fixture.root], { env, encoding: 'utf8' });
+  const readStatus = (...args) => {
+    const observed = spawnSync(process.execPath, [owner, '--status', fixture.root, ...args], { env, encoding: 'utf8' });
     assert.equal(observed.status, 0, observed.stderr);
     return JSON.parse(observed.stdout);
   };
@@ -2134,56 +3391,47 @@ test('edited contract', async () => {
     request: { id, phase: 'GREEN', arrivedAt, workers: [worker], admission: {} },
     preparePayload: () => assert.fail('an ineligible worker cannot request the exact payload'),
   });
-  const exact = await runExact('plain-bootstrap');
-  if (historical) {
-    assert.equal(before.pendingExact, undefined);
-    assert.deepEqual(exact, { code: 'worker-controller-exact-unsupported' });
-    await assert.rejects(stat(scopeTrace), { code: 'ENOENT' });
-  } else {
-    assert.equal(exact.status, 64, JSON.stringify(exact));
-    assert.equal(exact.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
-    assert.equal(await readFile(scopeTrace, 'utf8'), 'scope\n');
-  }
+  const exact = runExact('plain-bootstrap');
+  void exact.catch(() => {});
+  const [scope] = await exactStarted;
+  t.after(() => scope.destroy());
+
+  const exactStatus = readStatus('--exact');
+  assert.match(exactStatus.socketPath, /\/v18-/u);
+  assert.notEqual(exactStatus.pid, before.pid);
+  assert.equal(exactStatus.pendingExact, 1);
+  assert.equal(exactStatus.runningDispatches, 0);
   const during = readStatus();
   assert.equal(during.pid, before.pid);
   assert.deepEqual(during.dispatchPids, before.dispatchPids);
   assert.equal(during.queuedFollowers, 1);
   assert.equal(connections.length, 1);
-  const directory = historical && watch(dirname(before.socketPath));
-  const changes = directory && on(directory, 'change', { signal: t.signal });
+
+  const directory = watch(dirname(exactStatus.socketPath));
+  const changes = on(directory, 'change', { signal: t.signal });
   try {
-    connections[0].write('finish');
-    const leaderResult = await leader.result;
-    await joiner.started;
-    connections[1].write('finish');
-    const joinerResult = await joiner.result;
-    assert.deepEqual([leaderResult.code, joinerResult.code], [0, 1]);
-    assert.match(joinerResult.stdout, /ERR_ASSERTION/);
-    assert.equal(connections.length, 2, 'the later caller must execute the edited source');
-    if (!historical) return;
+    scope.end();
+    const result = await exact;
+    assert.equal(result.status, 64, JSON.stringify(result));
+    assert.equal(result.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
     for (;;) {
-      try { await stat(before.socketPath); }
+      try { await stat(exactStatus.socketPath); }
       catch (error) { if (error.code === 'ENOENT') break; throw error; }
       await changes.next();
     }
   } finally {
-    directory && directory.close();
-    if (changes) await changes.return();
+    directory.close();
+    await changes.return();
   }
-
-  const successor = start();
-  await successor.started;
-  const upgraded = readStatus();
-  assert.equal(upgraded.socketPath, before.socketPath);
-  assert.notEqual(upgraded.pid, before.pid);
-  assert.deepEqual([upgraded.runningDispatches, upgraded.attachedCallers, upgraded.queuedFollowers], [1, 1, 0]);
-  assert.deepEqual([upgraded.pendingExact, upgraded.exactWorkers, upgraded.exactAttempts], [0, 0, 0]);
-  const newExact = await runExact('after-drain');
-  assert.equal(newExact.status, 64, JSON.stringify(newExact));
-  assert.equal(newExact.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
-  assert.equal(await readFile(scopeTrace, 'utf8'), 'scope\n');
-  connections[2].write('finish');
-  assert.equal((await successor.result).code, 1);
+  assert.equal(readStatus().pid, before.pid, 'ordinary callers keep the v3 resident while exact work exits');
+  connections[0].write('finish');
+  const leaderResult = await leader.result;
+  await joiner.started;
+  connections[1].write('finish');
+  const joinerResult = await joiner.result;
+  assert.deepEqual([leaderResult.code, joinerResult.code], [0, 1]);
+  assert.match(joinerResult.stdout, /ERR_ASSERTION/);
+  assert.equal(connections.length, 2, 'the later caller must execute the edited source');
 });
 
 for (const cancelFirst of [false, true]) test(`same current-source entry-load requests share one execution${cancelFirst ? ' after one caller leaves' : ' with every caller'}`, {
@@ -2436,7 +3684,9 @@ esac
     HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_HSTACK_DISPATCH_CONTROL: '1',
     PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`,
     HAPPIER_TEST_LAUNCHER: join(repoRoot, 'apps/stack/bin/hstack-exec') };
+  // This child must select its own target even when the suite runs inside a granted slot.
   for (const name of ['HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_HSTACK_EXECUTION',
+    'HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN',
     'HAPPIER_CONTROLLER_COALESCED', 'HSTACK_EXEC_CONTROLLER_LIFELINE', 'control_input_pid', 'CI']) delete environment[name];
   // A cold projection execs a fresh shell and clears its background-job table;
   // the live fleet's warm projection must be exercised without that re-entry.
@@ -2499,7 +3749,7 @@ socket.resume();
   const connected = new Promise(resolveConnection => gate.once('connection', resolveConnection));
   t.after(() => gate.close());
   const caller = spawn(process.execPath, [owner, fixture.root, repoRoot, '0', '',
-    '"$HAPPIER_TEST_LAUNCHER" --local -- "$HAPPIER_TEST_NODE" "$HAPPIER_TEST_PAYLOAD" "$HAPPIER_TEST_GATE"'], {
+    '"$HAPPIER_TEST_LAUNCHER" --local --local-reason=fixture-owned-controller-socket -- "$HAPPIER_TEST_NODE" "$HAPPIER_TEST_PAYLOAD" "$HAPPIER_TEST_GATE"'], {
     env: { ...process.env, HAPPIER_TEST_LAUNCHER: join(repoRoot, 'apps/stack/bin/hstack-exec'),
       HAPPIER_TEST_NODE: process.execPath, HAPPIER_TEST_PAYLOAD: payload, HAPPIER_TEST_GATE: gatePath },
     stdio: ['ignore', 'pipe', 'pipe'],

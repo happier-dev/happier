@@ -52,6 +52,9 @@ includes a catalog app and the existing repository, Docker image, and Compose
 paths. Those paths continue through Details and Review without opening a build
 Session. For a catalog app, fill in the addresses and variables its template
 requires. Review becomes available once those inputs are complete.
+If the app requires you to create its first administrator, **Setup** shows a
+warning before you choose **Create**. Follow the app’s first-run instructions
+when it opens.
 
 In 0.3 development, running Setup again for the same Project, place, Environment
 name, and protection opens the saved Environment. An unlinked draft still shows
@@ -67,13 +70,28 @@ connected or the provider's plan cannot be matched, the dated declared facts sta
 visible without a personal plan line. These are reference facts for choosing a
 setup, not a live quote.
 
+## Deploy an online GitHub repository without a Machine
+
+In unreleased 0.3 development, paste the HTTPS address of an online GitHub
+repository in **New app**, then choose a hosted platform in **Where it
+runs**. Connect the deployment provider, choose the target and branch, and
+review the deployment. Happier saves the new Project Source when you confirm.
+The deployment provider must have access to the repository. If your private
+repository uses a Happier Broker connection, choose its saved Project Source
+before starting the deployment.
+
 ## Connect Vercel for deployments
 
 In unreleased 0.3 development source, connect Vercel by signing in through a
 configured Home or by supplying a personal access token. Follow the
 [Vercel connection steps](/plugins/services/auth-connected-services#vercel-deployment-connections-in-development)
 to choose the team and project scope. When you choose an existing deployment
-target, select the project to link.
+target, select the project to link. You can link a saved Happier Environment
+to a Vercel Preview before the project's first deployment. Choose a branch
+when you manage a Preview Domain. Vercel makes the first deployment Production,
+so review and approve that deploy separately before deploying from the Preview
+link. [Vercel environments](https://vercel.com/docs/deployments/environments)
+
 For Sandbox creation, also select a project on the Connected Account. A
 team-only Sandbox check returns `vercel_project_required` with an account link
 to [choose a project](/plugins/services/auth-connected-services#choose-a-project-for-vercel-sandboxes).
@@ -82,6 +100,10 @@ deploy. The project-scoped consent and create-project refusal still need a
 real-team release check.
 
 ## Upload a site to Cloudflare Pages
+
+In unreleased 0.3 development, Setup requires verified repository access to
+review a new Pages project with Git integration. If Setup cannot verify
+access, choose **Upload** or link an existing Pages project.
 
 Choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
 Setup, check **Output folder** before continuing. Happier can suggest a folder
@@ -221,6 +243,10 @@ much archive data is present at once during import and load for the largest
 image. A new build may leave the archive size unknown. The total disk need is
 unknown when the Docker Engine’s additional storage needs are unavailable.
 
+In 0.3 development, the Add review warns you when the first visitor to a Store
+app becomes its administrator. After deployment, open the app yourself from
+the Environment to create the administrator before sharing the address.
+
 If you already have a definition, open **Apps** in the Store and choose
 **Paste a Compose file** or **Run an image**, then choose an existing Project or
 **New project**. A new Project is created when you confirm Environment creation.
@@ -290,6 +316,10 @@ An unavailable controller pauses new work until its Machine is reachable or you
 choose another controller. Closing a pull request starts cleanup for the
 preview's owned resources. If cleanup fails, open the child Environment to
 inspect the recorded result and retry the remaining cleanup.
+
+For a linked Vercel or Cloudflare Pages project, **PRs & Issues** can also show
+the provider’s preview link when it matches the pull request’s current commit.
+The provider runs these deployments and updates their status on GitHub.
 
 Check **History** for the deployment result. The **Overview** shows services and
 health; use **Logs** to inspect build or runtime output. **Variables** holds
@@ -534,8 +564,9 @@ window and threshold, then review **Check every** and **Alert after** before
 saving.
 
 Open the saved check in **Monitoring** to see its latest result. No recorded
-traffic in the check's window means **Unknown**. Uptime needs at least one
-up, down or degraded result. The response trend plots measurements retained by the collector
+traffic in the check's window means **Unknown**. When the check opens an alert
+with a **Degraded** result, the Inbox shows that result. Recovery updates the
+same notice. Uptime needs at least one up, down or degraded result. The response trend plots measurements retained by the collector
 when traffic was observed.
 
 ### View model usage from your apps
@@ -606,6 +637,19 @@ Compose file to add the database, then deploy that change instead.
 To open a database hosted on your own Machine, select it in **Data** and open
 Workbench. If it asks for a read-only login, an Environment manager can choose
 **Set up read-only login**. Workbench retries the read when setup finishes.
+The PostgreSQL setup review lists the schemas where the writer can grant read
+access to every table.
+
+For a linked Supabase database, Workbench can list schemas and run restricted
+reads before a read-only login is bound. To browse typed Structure and Rows,
+set up a read-only login using the selected branch's session pooler. If Workbench
+asks you to set up a login after a direct connection was already bound, use the
+same control to rebind it with a session-pooler login. If Workbench cannot verify
+that the saved login is read-only, an Environment manager can choose **Use
+provider read-only access**. This removes the selected database’s read-only
+login binding from the Environment and leaves the Saved Secret available.
+Console can run restricted reads through Supabase. Structure and Rows still
+require a verified read-only login.
 
 Open the database's **Backups** controls and choose **Set up backups** to open
 the Environment's backup settings, then **Set up**. Choose backup
@@ -663,6 +707,10 @@ one you intend to use.
 4. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
    the restored data in the app or database, rather than relying only on its health status.
 
+In unreleased 0.3 development, an existing Inbox Restore alert stays open if
+PostgreSQL restores the data but cannot run its integrity check. Check the
+Restore result for the reason. A verified Restore recovers the same alert.
+
 In the tested development journey, a fresh backup remained selectable after the
 executing daemon restarted, and restore returned the original PostgreSQL rows.
 This does not establish recovery from lost backup records or damaged storage.
@@ -698,7 +746,10 @@ database stays active and Happier reports the extension refusal.
 In unreleased 0.3 development, you can back up one linked managed PostgreSQL
 database manually. The Environment's controller Machine runs the PostgreSQL
 client and writes the backup to the repository you configure. Set up a direct
-PostgreSQL connection for the link before running a backup or restore.
+PostgreSQL connection for the link before running a backup or restore. For
+Railway, use the public TCP endpoint from that database link. Backup and Restore
+use the same encrypted connection as Workbench, with the public proxy's
+certificate identity unverified.
 
 1. In **Data**, open the linked database and choose **Set up backups**. Choose
    that database as the source in **Settings → Backups**, then test and save the
@@ -708,13 +759,24 @@ PostgreSQL connection for the link before running a backup or restore.
    points for this link.
 3. Choose a restore point and check the backup. Pause applications that write
    to the named database before choosing **Replace data**. Happier takes a
-   safety backup before replacing data. Check the restored data in PostgreSQL
-   after the operation settles, then resume writes.
+   safety backup before replacing data. The import replaces objects in the
+   archive and can leave objects created after the backup. Happier reports that
+   the snapshot restore is incomplete. Check the database against the snapshot
+   before resuming writes.
+
+A failed managed backup appears in **Inbox → Updates**. A later successful run
+for the same backup configuration recovers that item.
 
 If the Environment's controller changes, save the backup settings again before
 retrying. This gives the new controller access to the saved repository
 credential. Managed PostgreSQL backups run on demand and restore to the same
 linked database.
+
+For a Supabase link, the backup captures project schemas and their project
+extensions. The backup history and Restore review list excluded Supabase-managed
+schemas and show how many project objects were left out in each. Verification
+and Restore cover the archived schemas. Move any project objects you want to
+include into a project schema before taking a new backup.
 
 ### Restore MySQL or MariaDB
 

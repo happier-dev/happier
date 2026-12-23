@@ -28,8 +28,9 @@ export type SurfaceProps = Readonly<{
 
 export type CardProps = SurfaceProps;
 
+const boundedHeightStyle: HappierPortableStyle = { flexShrink: 1 };
 
-function SurfaceChrome({
+export function SurfaceChrome({
   themeSurface,
   children,
   tone = 'surface',
@@ -40,7 +41,8 @@ function SurfaceChrome({
   accessibilityLabel,
   materialRole = 'content',
   floatingRole,
-}: SurfaceProps): ReactElement {
+  boundedHeight = false,
+}: SurfaceProps & Readonly<{ boundedHeight?: boolean }>): ReactElement {
   const theme = usePluginTheme();
   const inset = SURFACE_PADDING_BY_SIZE[padding];
   const contentStyle: HappierPortableStyle = {
@@ -63,7 +65,9 @@ function SurfaceChrome({
       accessibilityLabel={accessibilityLabel}
       materialRole={materialRole}
       floatingRole={floatingRole}
-      style={contentStyle}
+      // The material and its frame both have to pass the parent's height limit on to a scrolling body.
+      frameStyle={boundedHeight ? boundedHeightStyle : undefined}
+      style={boundedHeight ? [contentStyle, boundedHeightStyle] : contentStyle}
       pressableStyle={{ width: '100%', borderRadius: theme.radii.panel }}
       pressedStyle={{ opacity: 0.985 }}
     >

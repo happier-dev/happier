@@ -1,12 +1,13 @@
-import { View } from 'react-native';
+import { TextInput, View } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
-import { act, createContext, useContext, type ReactNode } from 'react';
+import { act, createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { HappierTechnicalDetailsDisclosure } from '../collection/TechnicalDetailsDisclosure.js';
 import { resolveHappierFactsRevealOffset } from './approvalFactsReveal.js';
 import { HappierApprovalFields } from './ApprovalFields.js';
 import { HappierApprovalPromptChrome, resolveHappierApprovalFactsEdges, type HappierApprovalPromptChromeProps } from './ApprovalPromptChrome.js';
+import { HappierApprovalFirstFactContext } from './approvalFirstFact.js';
 
 const base: HappierApprovalPromptChromeProps = {
   title: 'Open machine terminal',
@@ -26,6 +27,38 @@ function mount(maxHeight?: number) {
 }
 
 describe('HappierApprovalPromptChrome', () => {
+  it('keeps its head and decision within a bound tighter than its kept first fact, and reports that floor (J12 Team defaults)', () => {
+    const heights: Array<Readonly<{ natural: number; minimum: number; floor?: number }>> = [];
+    function TallFirstFact() {
+      const report = useContext(HappierApprovalFirstFactContext);
+      useEffect(() => { report?.(500); }, [report]);
+      return <View testID="tall-first-fact" />;
+    }
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={300}
+      onMeasure={(value) => heights.push(value)} renderFactsEdgeFade={() => null} footer={<View testID="decision" />}>
+      <TallFirstFact />
+    </HappierApprovalPromptChrome>);
+    try {
+      type LayoutNode = HTMLElement & { __reactLayoutHandler?: (event: unknown) => void };
+      const report = (node: LayoutNode, height: number) => {
+        act(() => node.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }));
+      };
+      const node = (id: string) => view.container.querySelector<LayoutNode>(`[data-testid="${id}"]`)!;
+      report(node('card-head'), 72);
+      report(node('card-decision'), 52);
+      report(node('card-facts').firstElementChild as LayoutNode, 900);
+      const last = heights.at(-1)!;
+      // The kept first fact would need 500 px: the card's least height stays within the 300 px it is given, so its
+      // decision is whole and the fact scrolls; what it can never give up is its head and decision.
+      expect(last.floor).toBeGreaterThan(0);
+      expect(last.floor).toBeLessThan(300);
+      expect(last.minimum).toBeGreaterThan(300);
+      const minHeight = Number.parseFloat(getComputedStyle(node('card')).minHeight);
+      expect(minHeight).toBeLessThanOrEqual(300);
+      expect(minHeight).toBeGreaterThanOrEqual(last.floor!);
+    } finally { view.unmount(); }
+  });
+
   it('compact: a small tinted card with no ring, its source line above the title and everything on one edge', () => {
     const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" chrome="compact" tone="attention"
       eyebrow="Bash" surfaceStyle={{ backgroundColor: 'rgb(1, 2, 3)' }} icon={<View testID="dot" />}
@@ -126,6 +159,29 @@ describe('HappierApprovalPromptChrome', () => {
     } finally { mounted.unmount(); }
   });
 
+  it('reserves a usable scroll window for a bounded card with custom input facts', () => {
+    const heights: Array<Readonly<{ natural: number; minimum: number }>> = [];
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={136}
+      onMeasure={(value) => heights.push(value)} renderFactsEdgeFade={() => null} footer={<View testID="decision" />}>
+      <View testID="custom-input-facts" />
+    </HappierApprovalPromptChrome>);
+    try {
+      type LayoutNode = HTMLElement & { __reactLayoutHandler?: (event: unknown) => void };
+      const report = (node: LayoutNode, height: number) => {
+        act(() => node.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }));
+      };
+      const node = (id: string) => view.container.querySelector<LayoutNode>(`[data-testid="${id}"]`)!;
+      report(node('card-head'), 72);
+      report(node('card-decision'), 52);
+      const facts = node('card-facts').firstElementChild as LayoutNode;
+      report(facts, 230);
+      expect(heights.at(-1)?.minimum).toBeGreaterThan(136);
+      expect(heights.at(-1)?.minimum).toBeLessThan(heights.at(-1)!.natural);
+      report(facts, 12);
+      expect(heights.at(-1)?.minimum).toBe(heights.at(-1)?.natural);
+    } finally { view.unmount(); }
+  });
+
   it('fades bounded facts at the edge that hides more, and only when real facts are hidden', () => {
     const at = (offset: number) => resolveHappierApprovalFactsEdges({ viewport: 120, content: 300, offset, threshold: 8 });
     expect(at(0)).toEqual({ top: false, bottom: true });
@@ -215,6 +271,37 @@ describe('HappierApprovalPromptChrome', () => {
     } finally { mounted.unmount(); }
   });
 
+  it('reveals a focused input again when the keyboard shrinks the facts window', async () => {
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={220}
+      footer={<View testID="decision" />} renderFactsEdgeFade={() => null}>
+      <View style={{ height: 180 }} /><TextInput testID="field" />
+    </HappierApprovalPromptChrome>);
+    try {
+      const scroller = view.container.querySelector<HTMLElement & { __reactLayoutHandler?: (event: unknown) => void }>('[data-testid="card-facts"]')!;
+      const field = view.container.querySelector<HTMLInputElement>('[data-testid="field"]')!;
+      const scrolls: Array<number | undefined> = [];
+      scroller.scroll = (options?: ScrollToOptions) => { scrolls.push(options?.top); };
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 390, 120);
+      field.getBoundingClientRect = () => new DOMRect(0, 180, 300, 64);
+      const measure = (node: typeof scroller, height: number) => node.__reactLayoutHandler?.({
+        nativeEvent: { layout: { x: 0, y: 0, width: 390, height } },
+      });
+      const content = scroller.firstElementChild as typeof scroller;
+      const card = view.container.querySelector<HTMLElement>('[data-testid="card"]')!;
+      Object.defineProperty(scroller, 'scrollHeight', { value: 300, configurable: true });
+      await act(async () => {
+        measure(content, 300);
+        measure(scroller, 120);
+        field.focus();
+      });
+      expect(scrolls.at(-1)).toBe(136);
+      await act(async () => { measure(scroller, 88); });
+      expect(scrolls.at(-1)).toBe(168);
+      expect(document.activeElement).toBe(field);
+      expect(card.style.minHeight).toBe('88px');
+    } finally { view.unmount(); }
+  });
+
   it('brings an opened Technical details body into view instead of leaving it under the decision', async () => {
     // Design review R4 (1440 tray): the opened body sat under the fade with only its first label legible.
     const Open = createContext(false);
@@ -256,6 +343,94 @@ describe('HappierApprovalPromptChrome', () => {
       const offset = scrolls.at(-1)?.top ?? 0;
       expect(160 + 60).toBeLessThanOrEqual(offset + 100 - depth);
       expect(160).toBeGreaterThanOrEqual(offset + depth);
+    } finally { view.unmount(); }
+  });
+
+  it('moves a decision explanation and its acknowledgement together when measured room shrinks', async () => {
+    const decisionContext = { content: <View testID="consent-block">
+      <View testID="consequence" /><View testID="acknowledgement" />
+    </View> };
+    const card = (maxHeight: number, reveal = false) => {
+      const cardProps = { ...base, decisionContext: { ...decisionContext, reveal } };
+      return <HappierApprovalPromptChrome {...cardProps} testID="card" maxHeight={maxHeight}
+      footer={<View testID="send" />}><TextInput testID="field" /></HappierApprovalPromptChrome>;
+    };
+    const view = mountThroughReactNativeWeb(card(300));
+    const get = (id: string) => view.container.querySelector<HTMLElement & { __reactLayoutHandler?: (event: unknown) => void }>(`[data-testid="${id}"]`)!;
+    const measure = (node: ReturnType<typeof get>, height: number) => node.__reactLayoutHandler?.({
+      nativeEvent: { layout: { x: 0, y: 0, width: 390, height } },
+    });
+    try {
+      const field = get('field');
+      expect(get('consent-block')).not.toBeNull();
+      await act(async () => {
+        measure(get('card-head'), 60);
+        measure(get('card-decision'), 36);
+        measure(get('consent-block').parentElement as ReturnType<typeof get>, 96);
+      });
+      expect(get('card-decision').parentElement?.contains(get('consent-block'))).toBe(true);
+      expect(get('consent-block').contains(get('consequence'))).toBe(true);
+      expect(get('consent-block').contains(get('acknowledgement'))).toBe(true);
+
+      await view.render(card(172, true));
+      expect(get('card-facts').contains(get('consent-block'))).toBe(true);
+      expect(get('consent-block').contains(get('consequence'))).toBe(true);
+      expect(get('consent-block').contains(get('acknowledgement'))).toBe(true);
+      expect(get('card-decision').contains(get('send'))).toBe(true);
+      expect(view.container.querySelectorAll('[data-testid="acknowledgement"]')).toHaveLength(1);
+      expect(get('field')).toBe(field);
+      const context = get('consent-block').parentElement!;
+      Object.defineProperties(context, { offsetTop: { value: 120 }, offsetHeight: { value: 96 } });
+      const scrolls: Array<number | undefined> = [];
+      get('card-facts').scroll = (options?: ScrollToOptions) => { scrolls.push(options?.top); };
+      await act(async () => { measure(get('card-facts'), 64); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+      expect(scrolls.at(-1)).toBe(120);
+    } finally { view.unmount(); }
+  });
+
+  it('keeps the acknowledgement mounted and still when focus leaves the field for it', async () => {
+    function Prompt() {
+      const [reveal, setReveal] = useState(false);
+      return <HappierApprovalPromptChrome {...base} testID="card" maxHeight={270}
+        footer={<View testID="send" />} renderFactsEdgeFade={() => null}
+        decisionContext={{ reveal, content: <input type="checkbox" data-testid="acknowledgement" /> }}>
+        <TextInput testID="field" onFocus={() => setReveal(false)} onBlur={() => setReveal(true)} />
+      </HappierApprovalPromptChrome>;
+    }
+    const view = mountThroughReactNativeWeb(<Prompt />);
+    type MeasuredNode = HTMLElement & { __reactLayoutHandler?: (event: unknown) => void };
+    const get = (id: string) => view.container.querySelector<MeasuredNode>(`[data-testid="${id}"]`)!;
+    const measure = (node: MeasuredNode, height: number) => node.__reactLayoutHandler?.({
+      nativeEvent: { layout: { x: 0, y: 0, width: 390, height } },
+    });
+    try {
+      const facts = get('card-facts');
+      const field = get('field');
+      const scrolls: Array<number | undefined> = [];
+      facts.scroll = (options?: ScrollToOptions) => { scrolls.push(options?.top); };
+      facts.getBoundingClientRect = () => new DOMRect(0, 0, 390, 88);
+      field.getBoundingClientRect = () => new DOMRect(0, 200, 300, 64);
+      Object.defineProperty(facts, 'scrollHeight', { value: 400 });
+      await act(async () => {
+        measure(get('card-head'), 60);
+        measure(get('card-decision'), 36);
+        measure(get('acknowledgement').parentElement as MeasuredNode, 96);
+        measure(facts.firstElementChild as MeasuredNode, 400);
+        measure(facts, 88);
+      });
+      expect(facts.contains(get('acknowledgement'))).toBe(false);
+      await act(async () => { field.focus(); });
+      const checkbox = get('acknowledgement');
+      expect(facts.contains(checkbox)).toBe(true);
+      const block = checkbox.parentElement!;
+      Object.defineProperties(block, { offsetTop: { value: 300 }, offsetHeight: { value: 96 } });
+      scrolls.length = 0;
+      await act(async () => { checkbox.focus(); });
+      expect(get('acknowledgement')).toBe(checkbox);
+      expect(document.activeElement).toBe(checkbox);
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+      expect(scrolls).toEqual([]);
     } finally { view.unmount(); }
   });
 

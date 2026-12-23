@@ -45,7 +45,8 @@ describe('personal Project context Account Action owner', () => {
     expect(personal.current()).toMatchObject({ writes: 1, value: { hidden: true, pinned: true, promptStack: [{ id: 'entry' }] } });
 
     let canManage = true;
-    let source: ProjectSourceV1 = { id: 'source', revision: 3, name: 'Shared', createdByAccountId: 'account', audience: [],
+    let source: ProjectSourceV1 = { id: 'source', revision: 3, name: 'Shared',
+      owner: { kind: 'team', teamId: 'shared-team' }, createdByAccountId: 'account', audience: [],
       repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git', visibility: 'public' }, protocol: 'https' },
       attachments: [{ purpose: 'dashboard', ref: { kind: 'doc', artifactId: 'dashboard' } }, { purpose: 'context', entry: entry.entry }] };
@@ -62,8 +63,9 @@ describe('personal Project context Account Action owner', () => {
       },
       updatePersonalContext: async (): Promise<never> => { throw new Error('Shared context must use its Source'); },
     };
-    const shared = await readProjectContextAttachmentTargetV1(ports, target);
-    expect(shared).toMatchObject({ safety: 'danger', entries: [{ id: 'entry', ref: { serverId: 'home' } }] });
+    const admitted = readProjectContextAttachmentTargetV1(ports, target);
+    await expect(admitted).resolves.toMatchObject({ safety: 'danger', entries: [{ id: 'entry', ref: { serverId: 'home' } }] });
+    const shared = await admitted;
     await expect(readProjectContextAttachmentTargetV1({ ...ports,
       readSource: async () => ({ ok: true, source: { ...source, id: 'wrong-source' }, canManage: true }),
     }, target)).rejects.toMatchObject({ code: 'project_context_unavailable' });

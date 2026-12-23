@@ -323,10 +323,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(frame().runHead?.title).toBeTruthy());
       expect(screen.findByTestId('project-deployments.environment.run.title')).toBeNull();
       expect(saved).toEqual([]);
-      // The Environment page is one press away, in the footer while it deploys as once it is live (R5 E3: no jump).
-      expect(frame().secondary?.testID).toBe('project-deployments.draft.openEnvironment');
-      await act(async () => frame().secondary!.press());
-      expect(saved).toEqual([['created-environment', { projectSourceId: 'created-project' }]]);
+      // While it deploys the sheet offers Close and Cancel deploy; the Environment page comes with the result (R6-LIVE N1).
+      expect(frame().primary.title).toBe(translate('common.close'));
+      expect(frame().secondary).toMatchObject({ testID: 'newApp.deploy.live.cancel',
+        title: translate('projects.deployments.receipt.cancelAnyway') });
 
       // Back from Where leaves the draft for the host's previous step.
       expect(onExit).not.toHaveBeenCalled();
@@ -340,13 +340,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
 
   it.each([
     { label: 'no domains', domains: [] },
+    { label: 'first administrator', domains: [], firstRun: true },
     { label: 'required domain', domains: [{ key: 'web', service: 'app', containerPort: 20128, protocol: 'http', required: true }] },
     { label: 'Machine review', domains: [], machineReview: true },
     { label: 'Umami with required variables', domains: [], umami: true },
   ] as const)('a catalog app carries its exact pin and required choices through Setup’s one press ($label)', async (testCase) => {
     const umami = 'umami' in testCase ? await readUmamiTemplate() : null;
     const domains = umami?.template.domains ?? testCase.domains;
-    const title = umami ? 'Umami' : 'Plausible';
+    const expectsFirstRun = 'firstRun' in testCase;
+    const title = umami ? 'Umami' : expectsFirstRun ? 'First-run monitor' : 'Plausible';
     const serverId = await homes.addHome({ name: 'Deploy catalog', serverUrl: 'https://draft-steps-catalog.test', accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -355,9 +357,16 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const frames: DeploymentDraftFrame[] = [];
     const machineReview = 'machineReview' in testCase;
     const reviewDigest = 'R'.repeat(43);
-    const templateRef = umami?.templateRef
-      ?? { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } };
-    const catalogApp = { templateRef, title, template: umami?.template ?? catalogTemplate(title, [...domains]) };
+    const { readHappierAppCatalogItemV1 } = await import('@happier-dev/protocol/registries/formats/happierAppCatalog');
+    const { readStoreAppTemplate } = await import('@/components/store/presets/storePresetDoor');
+    const catalogEntry = readStoreAppTemplate(readHappierAppCatalogItemV1({
+      sourceId: 'apps', fetchedAt: 1, itemId: 'plausible',
+      catalog: { schemaVersion: 1, apps: [{ itemId: 'plausible', app: { ...catalogTemplate(title, [...domains]),
+        ...(expectsFirstRun ? { firstRunSetup: true } : {}) } }] },
+    }));
+    if (!catalogEntry) throw new Error('Expected the exact ready Store app');
+    const templateRef = umami?.templateRef ?? catalogEntry.templateRef;
+    const catalogApp = { templateRef, title, template: umami?.template ?? catalogEntry.app };
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
@@ -401,6 +410,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('configure'));
+      expect(authored).toEqual([]);
+      expect(deployed).toEqual([]);
+      expect(Boolean(screen.findByTestId('project-deployments.draft.firstRunWarning')),
+        'catalog Setup discloses first-admin setup before Create').toBe(expectsFirstRun);
       // Under deploy-flow-final-1203, a catalog app with domains renders them above the Release on connector;
       // one with no domains omits the empty code section so the Release on connector opens flush at the top.
       expect(screen.findByTestId('project-deployments.draft.catalogApp')).toBeNull();
@@ -1395,13 +1408,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const notice = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused')?.props;
       await settle(() => expect(notice()).toBeDefined());
       // It says what was refused and that the Environment stands, never that saving failed or that nothing was created.
-      expect(notice()).toMatchObject({ title: translate('newApp.deploy.discardFailed') });
+      // The sheet's title names the stop; the line under it says why, without saying it twice (R6-LIVE N2).
+      expect(frame().runHead?.title).toBe(translate('newApp.deploy.discardFailed'));
+      expect(notice()!.reason).toBeUndefined();
       if (code) expect(notice()!.diagnosticCode).toBe(code);
       // The whole message: it claims nothing about what runs, which no refusal establishes (SEC-BATCH-AK K6).
       const stillSaved = translate('newApp.deploy.discardStillSaved', { name: 'Production', project: 'Field notes' });
-      if (refusal === 'lost connection') expect(notice()!.reason).toBe(translate('newApp.deploy.discardUnconfirmed', { name: 'Production' }));
-      else if (refusal === 'changed revision') expect(notice()!.reason).toBe(`${translate('newApp.deploy.discardChanged')} ${stillSaved}`);
-      else expect(notice()!.reason).toMatch(new RegExp(`${stillSaved.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u'));
+      if (refusal === 'lost connection') expect(notice()!.title).toBe(translate('newApp.deploy.discardUnconfirmed', { name: 'Production' }));
+      else if (refusal === 'changed revision') expect(notice()!.title).toBe(`${translate('newApp.deploy.discardChanged')} ${stillSaved}`);
+      else expect(notice()!.title).toMatch(new RegExp(`${stillSaved.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u'));
       expect(frame()).toMatchObject({ refused: false, created: true });
       expect(frame().secondary).toBeNull();
       // The way on is the Environment itself; Deploy is not offered again beside it.

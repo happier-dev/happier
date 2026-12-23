@@ -74,13 +74,12 @@ export type CanvasEditOperationV1 = z.infer<typeof CanvasEditOperationV1Schema>;
 
 export const DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 = 100;
 
-const canvasEditProposalSchema = lazyZodSchema(() => z.strictObject({
+export const CanvasEditProposalV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), target: CanvasNodeRefV1Schema,
   operations: z.array(CanvasEditOperationV1Schema).check(z.minLength(1), z.maxLength(DESIGN_LAYER_EDIT_BATCH_LIMIT_V1)),
   rationale: z.optional(z.string()),
 }));
-export type CanvasEditProposalV1 = z.infer<typeof canvasEditProposalSchema>;
-export const CanvasEditProposalV1Schema: z.ZodMiniType<CanvasEditProposalV1> = canvasEditProposalSchema;
+export type CanvasEditProposalV1 = z.infer<typeof CanvasEditProposalV1Schema>;
 
 /** Source offsets are UTF-16 indices into canonical Markdown, never rendered DOM offsets. */
 export const DocPassageRefV1Schema = lazyZodSchema(() => z.strictObject({

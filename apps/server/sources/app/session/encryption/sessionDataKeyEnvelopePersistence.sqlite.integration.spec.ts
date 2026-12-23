@@ -12,7 +12,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { deleteSessionAccessGrantInTx, putSessionAccessGrantInTx } from "@/app/session/access/sessionAccessGrantService";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import {
     createSessionDataKeyEnvelopeViewerSelect,
     projectViewerSessionDataKey,
@@ -262,18 +262,19 @@ describe("Session data-key envelope persistence (SQLite integration)", () => {
 
     it("commits a direct grant and its recipient envelope in one transaction", async () => {
         const owner = await createAccount("grant-owner");
-        const recipient = await createAccount("grant-recipient");
+        const recipient = await createEnrolledE2eeFixtureAccount();
         await makeFriends(owner.id, recipient.id);
         const session = await createSession(owner.id, "e2ee");
         const dataKey = tweetnacl.randomBytes(32);
         await publishOwnerEnvelope(session.id, owner, dataKey);
+        const accountEnvelopeInput = await sealSessionGrantEnvelopeFixture(recipient.id, dataKey);
 
         const result = await inTx(async (tx) => await putSessionAccessGrantInTx(tx, { authentication, 
             actorAccountId: owner.id,
             sessionId: session.id,
             subject: { kind: "account", accountId: recipient.id },
             grant: { accessLevel: "view", canApprovePermissions: false },
-            accountEnvelopeInput: { v: 1, encryptedDataKey: encodeBase64(sealFor(recipient.contentPublicKey, dataKey)) },
+            accountEnvelopeInput,
         }));
         expect(result).toMatchObject({ ok: true });
 
@@ -308,18 +309,19 @@ describe("Session data-key envelope persistence (SQLite integration)", () => {
 
     it("keeps a retained tuple inert when the grant is removed", async () => {
         const owner = await createAccount("grant-owner");
-        const recipient = await createAccount("grant-recipient");
+        const recipient = await createEnrolledE2eeFixtureAccount();
         await makeFriends(owner.id, recipient.id);
         const session = await createSession(owner.id, "e2ee");
         const dataKey = tweetnacl.randomBytes(32);
         await publishOwnerEnvelope(session.id, owner, dataKey);
+        const accountEnvelopeInput = await sealSessionGrantEnvelopeFixture(recipient.id, dataKey);
 
         await inTx(async (tx) => await putSessionAccessGrantInTx(tx, { authentication, 
             actorAccountId: owner.id,
             sessionId: session.id,
             subject: { kind: "account", accountId: recipient.id },
             grant: { accessLevel: "view", canApprovePermissions: false },
-            accountEnvelopeInput: { v: 1, encryptedDataKey: encodeBase64(sealFor(recipient.contentPublicKey, dataKey)) },
+            accountEnvelopeInput,
         }));
         expect(await inTx(async (tx) => await deleteSessionAccessGrantInTx(tx, { authentication,
             actorAccountId: owner.id,

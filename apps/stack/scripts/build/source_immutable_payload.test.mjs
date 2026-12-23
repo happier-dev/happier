@@ -1,11 +1,12 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { chmod, cp, link, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, cp, link, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
-import { shareSourceImmutablePayload } from './source_immutable_payload.mjs';
+import { cloneTree, shareSourceImmutablePayload } from './source_immutable_payload.mjs';
 import { withSourceBundlePublication } from './build_source_runtime.mjs';
 
 test('shares sealed payloads across every completed bundle, including multiply linked and owner-only files', {skip: process.platform === 'win32'}, async t => {
@@ -95,4 +96,35 @@ test('publishes the same daemon runtime again with a sealed author package and s
   const replacementEntry = await lstat(join(replacement.record.runtimeDir, 'entry.mjs'));
   assert.equal(replacementEntry.ino, firstEntry.ino);
   assert.equal(replacementEntry.mode & 0o222, 0);
+});
+
+
+test('clones an immutable file at the filesystem hard-link limit without disturbing ordinary shared files', async t => {
+  const fixture = await createTempFixture(t);
+  const input = fixture.path('input');
+  const output = fixture.path('output');
+  await mkdir(input);
+  const saturated = join(input, 'saturated');
+  const shared = join(input, 'shared');
+  await writeFile(saturated, 'saturated payload', { mode: 0o444 });
+  await writeFile(shared, 'shareable payload', { mode: 0o444 });
+  const nativeLink = fs.link;
+  const filesystem = t.mock.method(fs, 'link', async (from, to) => {
+    if (from === saturated) throw Object.assign(new Error('too many links'), { code: 'EMLINK' });
+    return await nativeLink(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await cloneTree(input, output);
+  } finally {
+    filesystem.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const copy = join(output, 'saturated');
+  assert.equal(await readFile(copy, 'utf8'), 'saturated payload');
+  const original = await lstat(saturated);
+  const cloned = await lstat(copy);
+  assert.equal(cloned.mode, original.mode);
+  assert.notEqual(cloned.ino, original.ino);
+  assert.equal((await lstat(join(output, 'shared'))).ino, (await lstat(shared)).ino);
 });

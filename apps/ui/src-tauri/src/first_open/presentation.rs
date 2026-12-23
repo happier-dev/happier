@@ -223,28 +223,36 @@ pub async fn desktop_first_open_decide(window: WebviewWindow, play: Decision) ->
     ensure_caller(&window, MAIN_WINDOW_LABEL)?;
     let app = window.app_handle();
     let play_overlay = matches!(play, Decision::OverlayEligible);
-    {
-        let state = app.state::<FirstOpenState>();
+    let state = app.state::<FirstOpenState>();
+    let placement = {
         let mut opening = state.0.lock().unwrap();
-        opening.handoff.decide(play_overlay);
+        let notify = opening.handoff.decide(play_overlay);
         state.mark(format_args!("main boot decision, overlay eligible={play_overlay}"));
-    }
-    if !play_overlay {
+        opening.placement.clone().filter(|_| notify)
+    };
+    if let Some(placement) = placement {
+        state.mark(format_args!("prepare sent"));
+        app.emit_to(tauri::EventTarget::webview_window(OVERLAY), "first_open:prepare", placement)
+            .map_err(|error| error.to_string())?;
+    } else if !play_overlay {
         close(app, MainWindowRevealRequest::App);
     }
     Ok(())
 }
 
-// By the time the route asks for placement, its start and Welcome listeners are live.
+// Prepare can travel by event after this acknowledgement, or by this reply
+// when main's eligibility decision arrived before the listeners were installed.
 #[tauri::command]
-pub fn desktop_first_open_overlay_subscribed(window: WebviewWindow) -> Result<Placement, String> {
+pub fn desktop_first_open_overlay_subscribed(window: WebviewWindow) -> Result<Option<Placement>, String> {
     ensure_caller(&window, OVERLAY)?;
     let state = window.state::<FirstOpenState>();
-    let opening = state.0.lock().unwrap();
-    let placement = opening.placement.clone().ok_or("opening presenter is closed")?;
+    let mut opening = state.0.lock().unwrap();
     state.mark(format_args!("presenter route subscribed"));
+    if !opening.handoff.subscribe() {
+        return Ok(None);
+    }
     state.mark(format_args!("prepare sent"));
-    Ok(placement)
+    Ok(opening.placement.clone())
 }
 
 #[derive(Deserialize)]

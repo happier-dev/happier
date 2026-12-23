@@ -2,6 +2,7 @@ import type { InputFieldHint as ActionInputFieldHint} from '@happier-dev/protoco
 import type { ActionSpec } from '@happier-dev/protocol/actions';
 
 import { t } from '@/text';
+import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
 type ValidationIssue = Readonly<{
     code?: string;
@@ -19,12 +20,14 @@ function normalizeIssuePath(path: readonly unknown[] | undefined): string {
         .join('.');
 }
 
-function resolveFieldLabel(fields: readonly ActionInputFieldHint[], issuePath: string): string | null {
+function resolveFieldLabel(spec: ActionSpec, fields: readonly ActionInputFieldHint[], issuePath: string): string | null {
     if (!issuePath) return null;
     const field = fields.find((entry) => entry.path === issuePath) ?? null;
     if (!field) return issuePath;
     const title = typeof field.title === 'string' ? field.title.trim() : '';
-    return title.length > 0 ? title : issuePath;
+    if (!title) return issuePath;
+    const declaredTitle = spec.inputHints?.fields.find(entry => entry.path === issuePath)?.title;
+    return declaredTitle === title ? localizeBuiltinInputFieldTitle(declaredTitle) : title;
 }
 
 function isRequiredIssue(issue: ValidationIssue): boolean {
@@ -58,7 +61,7 @@ export function resolveActionInputValidationError(args: Readonly<{
     const first = Array.isArray(parsed.error?.issues) ? parsed.error.issues[0] : null;
     if (!first) return t('common.requestFailed');
 
-    const fieldLabel = resolveFieldLabel(args.fields, normalizeIssuePath(first.path));
+    const fieldLabel = resolveFieldLabel(args.spec, args.fields, normalizeIssuePath(first.path));
     if (fieldLabel && isRequiredIssue(first)) {
         return t('session.actionsDraft.validation.requiredField', { field: fieldLabel });
     }

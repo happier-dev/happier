@@ -85,6 +85,7 @@ export function NewSessionComposerCard(input: Readonly<{
         attachmentsUploadsEnabled,
         filePickerRef,
         hasSendableAttachments,
+        attachmentsLoading,
         agentInputAttachments,
         addWebFiles,
         attachmentDropHint,
@@ -95,6 +96,7 @@ export function NewSessionComposerCard(input: Readonly<{
     } = useNewSessionAttachmentsController({
         attachmentsAllowed: input.attachments !== false,
         textOnlyReason: props.sessionIsolation?.agentEnvironment?.textOnlyReason,
+        hostedByHome: props.sessionIsolation?.hostedByHome,
         flowId: props.attachmentFlowId,
         isCreating: props.isCreating,
         promptStore: props.promptStore,
@@ -277,6 +279,8 @@ export function NewSessionComposerCard(input: Readonly<{
                         inputPresentation={input.inputPresentation}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
+                        // A Side Chat is a narrow card its host sizes: its chips wrap whole, as an embedded Session's do.
+                        {...(sideChat ? { hostActionBarLayout: 'wrap' as const } : {})}
                         isSendDisabled={(props.automationSubmit?.disabled ?? !props.canCreate) || (props.composerDocument?.composerInputLock ?? null) !== null}
                         disabled={!isNewSessionComposerEditable({
                             isSubmitting: props.isCreating || props.automationSubmit?.pending === true,
@@ -287,7 +291,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         autocompleteKinds={props.emptyAutocompleteKinds}
                         autocompleteSuggestions={props.emptyAutocompleteSuggestions}
                         extraActionChips={extraActionChips}
-                        attachmentRowItems={projectedAttachmentRowItems}
+                        attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
                         inputMaxHeight={props.sessionPromptInputMaxHeight}
                         maxPanelHeight={maxPanelHeight}
                         panelMaxHeightMode="host-constrained"
@@ -354,9 +358,10 @@ export function NewSessionComposerCard(input: Readonly<{
                         // An embedding host's column supplies the card's width (Docked may be widened past the
                         // reading width); only the `/new` screen keeps the conversation column's cap.
                         {...(embedded ? { maxWidthCap: null } : {})}
-                        {...(props.useProfiles
+                        {...(props.useProfiles || props.profilePopover
                             ? {
                                 profileId: props.selectedProfileId,
+                                profileSelectionLabel: props.startAsLabel,
                                 profilePopover: props.profilePopover,
                                 onProfileClick: undefined,
                                 envVarsCount: undefined,

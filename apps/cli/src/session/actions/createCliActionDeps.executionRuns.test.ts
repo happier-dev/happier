@@ -608,6 +608,50 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
 
+  it('reopens the exact Run link from an attached CLI Review start', async () => {
+    const { createInMemoryReviewRecordPortV1 } = await import('../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit');
+    const { readReviewStartActionResultV1 } = await import('@happier-dev/protocol/actions/specs/executionRunCompletion');
+    const reviewRecords = createInMemoryReviewRecordPortV1();
+    const sessionId = 'attached-review-session';
+    const machineId = 'review-session-machine';
+    const runId = 'run-from-attached-machine';
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const { projectAccountRowsReadHttpResponse } = await import('@/workspaces/projectAccountRows.testkit');
+    fetchSessionById.mockResolvedValue(createSessionRecordFixture({
+      id: sessionId, active: true, machineId, share: null, encryptionMode: 'plain',
+      metadata: JSON.stringify(createTestMetadata({ machineId, path: '/review-checkout' })),
+    }));
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) =>
+      new URL(String(url)).pathname === '/v1/account/encryption'
+        ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+        : readHome(url, config));
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+      return projectAccountRowsReadHttpResponse([], String(url), body);
+    });
+    callSessionRpc.mockImplementation(async ({ method }) => {
+      expect(method).toBe(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`);
+      return { runId, callId: 'native-review-call', sidechainId: 'native-review-call' };
+    });
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: credentials.token, credentials,
+      sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const executor = createActionExecutor({ ...deps, reviewRecords: () => reviewRecords,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }) });
+    const input = { sessionId, scope: 'repository' as const, instructions: 'Review the checkout.',
+      reviewers: [{ kind: 'engine' as const, engineId: 'codex' }] };
+    const result = await executor.execute('review.start', input, { surface: 'cli', authority: 'present_user',
+      runtimeAccountId: 'owner', defaultSessionId: sessionId, defaultSessionMachineId: 'another-machine' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId } }] } });
+    const receipt = readReviewStartActionResultV1(result, input);
+    expect(receipt).toMatchObject({ kind: 'native', runs: [{ runId }] });
+    if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Review start did not return a round');
+    expect((await reviewRecords.read(receipt.reviewRound.reviewId))?.rounds).toMatchObject([{
+      state: 'running', runs: [{ kind: 'execution', runId, sessionId, machineId }],
+    }]);
+  });
+
   it('starts an attached Run through the exact local Session owner without discarding its admitted ceilings', async () => {
     await withTempDir('attached-run-admission-', async home => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);

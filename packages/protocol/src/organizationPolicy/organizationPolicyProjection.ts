@@ -1,12 +1,21 @@
 import { lazyZodSchema } from "../lazyZodSchema.js";
 import { z } from "../zodRuntimePolicy.js";
-import { OrganizationPolicyV1Schema, OrganizationPolicySourceSchema, OrganizationPolicyLimitsV3Schema, ORGANIZATION_POLICY_LOCKED_FIELDS, getOrganizationPolicyDisplaySupportUrl, getOrganizationPolicyLimits, getOrganizationPolicyLockedFields, getOrganizationPolicySessionDefaults, projectOrganizationPolicyDiagnostic, type OrganizationPolicyLoadResult } from "./organizationPolicyV1.js";
+import { OrganizationPolicyV1Schema, OrganizationPolicySourceSchema, OrganizationPolicyLimitsV3Schema,
+  OrganizationPolicyVersionSchema, OrganizationPolicySignInMethodSchema, OrganizationPolicyClientCertificateSelectorSchema,
+  ORGANIZATION_POLICY_LOCKED_FIELDS, getOrganizationPolicyDisplaySupportUrl, getOrganizationPolicyLimits,
+  getOrganizationPolicyLockedFields, getOrganizationPolicySessionDefaults, projectOrganizationPolicyDiagnostic,
+  type OrganizationPolicyLoadResult } from "./organizationPolicyV1.js";
 
 const sourceSchema = lazyZodSchema(() => z.strictObject({
   ...OrganizationPolicySourceSchema.shape,
   kind: z.union([OrganizationPolicySourceSchema.shape.kind, z.literal("draft")]),
 }));
-const endpointSchema = lazyZodSchema(() => z.strictObject({ origin: z.string(), locked: z.boolean() }));
+const endpointSchema = lazyZodSchema(() => z.strictObject({
+  origin: z.string(),
+  locked: z.boolean(),
+  signInMethod: z.optional(OrganizationPolicySignInMethodSchema),
+  clientCertificate: z.optional(z.omit(OrganizationPolicyClientCertificateSelectorSchema, { reference: true })),
+}));
 export const OrganizationPolicyDiagnosticSchema = lazyZodSchema(() => z.strictObject({ path: z.string(), issueCode: z.string() }));
 export const OrganizationPolicyProjectionSchema = lazyZodSchema(() => z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("absent") }),
@@ -19,7 +28,7 @@ export const OrganizationPolicyProjectionSchema = lazyZodSchema(() => z.discrimi
     status: z.literal("loaded"),
     source: z.optional(sourceSchema),
     policy: z.strictObject({
-      schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+      schemaVersion: OrganizationPolicyVersionSchema,
       organization: z.string(),
       supportUrl: z.optional(z.string()),
       features: OrganizationPolicyV1Schema.shape.features,
@@ -50,8 +59,16 @@ export function projectOrganizationPolicy(result: OrganizationPolicyLoadResult, 
   }
   const { policy } = result;
   const defaults = getOrganizationPolicySessionDefaults(result);
-  const endpoint = (value: Readonly<{ url: string; locked: boolean }> | undefined) =>
-    value && { origin: new URL(value.url).origin, locked: value.locked };
+  const endpoint = (value: typeof policy.home | typeof policy.accountService) => {
+    if (!value) return undefined;
+    return {
+      origin: new URL(value.url).origin,
+      locked: value.locked,
+      ...('signInMethod' in value && value.signInMethod !== undefined ? { signInMethod: value.signInMethod } : {}),
+      ...('clientCertificate' in value && value.clientCertificate
+        ? { clientCertificate: { locked: value.clientCertificate.locked } } : {}),
+    };
+  };
   return {
     status: "loaded", source,
     policy: {

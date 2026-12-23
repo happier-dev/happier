@@ -1,4 +1,4 @@
-import { createContext, useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Platform } from 'react-native';
 
 /** A mounted, folded search has no visible funnel anchor until the disclosure opens. */
@@ -26,6 +26,8 @@ export type HappierSearchDisclosure = Readonly<{
   /** The field was opened by a press and is still empty: it takes focus. A restored query never steals it. */
   focusOnOpen: boolean;
   toggle: () => void;
+  /** Show the search field without toggling an already visible field closed. */
+  show: () => void;
   /** A folded search action needs a visible anchor and owns its own focus. */
   reveal: () => void;
   close: () => void;
@@ -84,7 +86,9 @@ export function useHappierSearchDisclosure(
       // A menu that closed may have left focus in what it opened, or where the person pressed: it stays there.
       if (returning === 'released' && Platform.OS === 'web'
         && document.activeElement !== null && document.activeElement !== document.body) return;
-      instance.focus?.();
+      // The magnifier takes focus once the commit that mounted it is over: focus moved inside that commit never reaches
+      // the control as a focus event, so its keyboard ring never drew (J28, Visual Check p311).
+      queueMicrotask(() => { if (toggleInstance.current === instance) instance.focus?.(); });
     },
     [],
   );
@@ -107,10 +111,11 @@ export function useHappierSearchDisclosure(
     focusOnReturn.current ??= 'released';
     if (toggleInstance.current !== null) toggleRef(toggleInstance.current);
   }, [held, open, toggleRef]);
+  const show = useCallback(() => setOpened('search'), []);
   const toggle = useCallback(() => {
     if (open) close();
-    else setOpened('search');
-  }, [close, open]);
+    else show();
+  }, [close, open, show]);
   const reveal = useCallback(() => setOpened('action'), []);
   const onKeyPress = useCallback(
     (event: Readonly<{ nativeEvent?: Readonly<{ key?: string }> }>) => {
@@ -121,14 +126,16 @@ export function useHappierSearchDisclosure(
   const onBlur = useCallback((event: unknown, container: unknown) => {
     if (value.length === 0 && happierSearchBlurLeftContainer(event, container)) setOpened(null);
   }, [value]);
-  return {
+  const focusOnOpen = opened === 'search' && value.length === 0;
+  return useMemo(() => ({
     open,
-    focusOnOpen: opened === 'search' && value.length === 0,
+    focusOnOpen,
     toggle,
+    show,
     reveal,
     close,
     onKeyPress,
     toggleRef,
     onBlur,
-  };
+  }), [close, focusOnOpen, onBlur, onKeyPress, open, reveal, show, toggle, toggleRef]);
 }

@@ -1,6 +1,10 @@
+import { execFileSync } from 'node:child_process';
+import * as ripgrep from '@/integrations/ripgrep/index';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
 import * as filesystem from 'node:fs/promises';
-import { access, chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -799,7 +803,7 @@ describe('registered workspace replace transport', () => {
     await writeFile(join(root, 'binary.txt'), Buffer.from('old\0bytes'));
     await writeFile(join(root, 'plain.txt'), 'old old\r\n');
     const page = await preview();
-    expect(page).toMatchObject({ ok: true, skipped: { notText: 2 }, files: [{ path: 'plain.txt', matchCount: 2 }] });
+    expect(page).toMatchObject({ ok: true, skipped: { notText: 1 }, binaryFilesSkipped: true, files: [{ path: 'plain.txt', matchCount: 2 }] });
     if (!page.ok) return;
     const result = await apply({ kind: 'replace', matcher, files: page.files.map(file => ({ path: file.path, expectedHash: file.hash })) });
     expect(result).toMatchObject({ ok: true, results: [{ matchCount: page.files[0].matchCount }] });
@@ -814,6 +818,26 @@ describe('registered workspace replace transport', () => {
     expect(await apply({ kind: 'replace', matcher, files: page.files.map(file => ({ path: file.path, expectedHash: file.hash })) }))
       .toMatchObject({ ok: true, results: [{ status: 'replaced', matchCount: 1 }] });
     expect(await readFile(join(root, 'a.txt'), 'utf8')).toBe('new token old other\n');
+  });
+
+  it('refuses whole disk and non-Git home folder with root_too_broad on replace preview while allowing dotfiles Git home', async () => {
+    const fakeHome = await mkdtemp(join(tmpdir(), 'happier-ws-rep-home-'));
+    const previousHome = process.env.HOME;
+    try {
+      process.env.HOME = fakeHome;
+      await writeFile(join(fakeHome, 'a.txt'), 'old\n');
+      const diskRes = await previewWorkspaceFileReplace({ rootPath: '/', query: 'old', replacement: 'new' }, fakeHome, { kind: 'osUser' });
+      expect(diskRes).toMatchObject({ ok: false, code: 'root_too_broad' });
+      const homeRes = await previewWorkspaceFileReplace({ rootPath: fakeHome, query: 'old', replacement: 'new' }, fakeHome, { kind: 'osUser' });
+      expect(homeRes).toMatchObject({ ok: false, code: 'root_too_broad' });
+      await mkdir(join(fakeHome, '.git'));
+      const dotRes = await previewWorkspaceFileReplace({ rootPath: fakeHome, query: 'old', replacement: 'new' }, fakeHome, { kind: 'osUser' });
+      expect(dotRes).toMatchObject({ ok: true, binaryFilesSkipped: true, files: [{ path: 'a.txt', matchCount: 1 }] });
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await rm(fakeHome, { recursive: true, force: true });
+    }
   });
 
   it('discovers zero-width matches in empty files and keeps JavaScript word-boundary semantics', async () => {
@@ -850,4 +874,63 @@ describe('registered workspace replace transport', () => {
     expect(page).toMatchObject({ ok: true, coverage: 'partial', hasMore: false, files: [{ path: 'small.txt' }] });
     if (page.ok) expect(page.files).toHaveLength(1);
   });
+
+  it('runs replace preview ripgrep discovery with bounded threads and background scheduling', async () => {
+    await writeFile(join(root, 'sample.txt'), 'needle\n');
+    const spy = vi.spyOn(ripgrep, 'run');
+    try {
+      const response = await preview({ rootPath: root, query: 'needle', replacement: 'pin' });
+      expect(response).toMatchObject({ ok: true, files: [{ path: 'sample.txt' }] });
+      expect(spy).toHaveBeenCalledTimes(1);
+      const [args, options] = spy.mock.calls[0]!;
+      const threadsIdx = args.indexOf('--threads');
+      expect(threadsIdx).toBeGreaterThanOrEqual(0);
+      expect(Number(args[threadsIdx + 1])).toBeGreaterThanOrEqual(1);
+      expect(Number(args[threadsIdx + 1])).toBeLessThanOrEqual(2);
+      expect(options).toMatchObject({ scheduling: 'background' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('terminates a real rg child process in replace preview when context.deadlineAtMs expires', async () => {
+    const stalled = join(root, 'stalled-replace-deadline');
+    await filesystem.mkdir(stalled, { recursive: true });
+    const fifo = join(stalled, 'stall.fifo');
+    execFileSync('mkfifo', [fifo]);
+    let childPid: number | undefined;
+    const observedSource = {
+      ...localWorkspaceSource,
+      toolLaunch: (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
+        if (request.tool === 'ripgrep') {
+          return localWorkspaceSource.toolLaunch({ ...request, args: request.args.slice(0, -1).concat(fifo) });
+        }
+        return localWorkspaceSource.toolLaunch(request);
+      },
+      spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+        const child = localWorkspaceSource.spawn(request);
+        childPid = child.pid;
+        return child;
+      },
+    };
+    const isPidAlive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    const startedAt = Date.now();
+    try {
+      await expect(runWithWorkspaceSource(observedSource, () => previewWorkspaceFileReplace(
+        { rootPath: stalled, query: 'never-matches', replacement: 'x' },
+        stalled,
+        { kind: 'osUser' },
+        { signal: new AbortController().signal, deadlineAtMs: Date.now() + 250 },
+      ))).rejects.toMatchObject({ name: 'AbortError' });
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(childPid).toBeTypeOf('number');
+      await vi.waitFor(() => { expect(isPidAlive(childPid!)).toBe(false); }, { timeout: 2_000 });
+    } finally {
+      if (childPid !== undefined) {
+        try { process.kill(childPid, 'SIGKILL'); } catch { /* already exited */ }
+      }
+    }
+  }, 15_000);
 });

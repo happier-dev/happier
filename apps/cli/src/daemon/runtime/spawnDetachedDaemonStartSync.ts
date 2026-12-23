@@ -11,10 +11,7 @@ import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { DAEMON_STDERR_LOG_PATH_ENV } from '@/utils/logs/logRetention';
 import { createTimestampForFilename } from '@/utils/logs/logFileName';
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
-import {
-  buildSystemdUserCriticalScopedLaunchSpec,
-  isSystemdUserCriticalResourceGovernorReady,
-} from '@/daemon/platform/linux/systemdUserResourceGovernor';
+import { prepareSystemdUserDaemonLaunch } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import {
   parsePowerShellStartProcessPid,
 } from '@/daemon/platform/windows/visibleConsoleSpawn';
@@ -163,15 +160,9 @@ export async function spawnDetachedDaemonStartSync(
     env.HAPPIER_DAEMON_STARTUP_SOURCE = startupSource ?? 'manual';
   }
 
-  const scopedLaunchSpec = process.platform !== 'win32'
-    && await isSystemdUserCriticalResourceGovernorReady({ environment: env })
-    ? buildSystemdUserCriticalScopedLaunchSpec({
-      launchSpec: {
-        filePath: launchSpec.filePath,
-        args: launchSpec.args,
-      },
-    })
-    : launchSpec;
+  const scoped = await prepareSystemdUserDaemonLaunch({ launchSpec, environment: env });
+  const selectedLaunchSpec = scoped?.launchSpec ?? launchSpec;
+  const selectedEnvironment = scoped?.environment ?? env;
 
   const { logsDir } = resolveCliHomeStoragePaths(resolveCliHappyHomeDir(env));
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
@@ -179,7 +170,7 @@ export async function spawnDetachedDaemonStartSync(
   // owns the first child. The daemon writes its own PID when startup begins.
   // Keep the daemon suffix so the existing log-retention owner includes it.
   const stderrPath = join(logsDir, `${createTimestampForFilename()}-${randomUUID()}-stderr-daemon.log`);
-  env[DAEMON_STDERR_LOG_PATH_ENV] = stderrPath;
+  selectedEnvironment[DAEMON_STDERR_LOG_PATH_ENV] = stderrPath;
   const stderrFd = openSync(stderrPath, 'ax', 0o600);
   try {
     if (process.platform === 'win32') {
@@ -194,9 +185,9 @@ export async function spawnDetachedDaemonStartSync(
         stderrPath,
       });
     }
-    return spawn(scopedLaunchSpec.filePath, scopedLaunchSpec.args, {
+    return spawn(selectedLaunchSpec.filePath, selectedLaunchSpec.args, {
       ...spawnOptions,
-      env,
+      env: selectedEnvironment,
       detached: true,
       stdio: ['ignore', 'ignore', stderrFd],
     });

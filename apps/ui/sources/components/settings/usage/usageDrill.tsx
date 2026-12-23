@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { UsageAccountingMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { buildUsageSettingsRouteTarget } from './usageRouteParams';
 import {
   readUsageWidgetPageScope,
@@ -22,24 +23,37 @@ export type UsageDrill = Readonly<{
   toggle(field: UsageDrillField, id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): boolean | Promise<boolean>;
 }>;
 
-/**
- * The mounted Usage page lends its one filter owner (`useUsageWidgetPageFilters`) to its bodies: a
- * drill is the same choice the toolbar and the current-context commands make, never a second writer.
- */
-export function usageDrillFromPageFilters(
-  filters: readonly UsageWidgetPageFilter[],
-): UsageDrill {
-  const byField = new Map(filters.map((filter) => [filter.field, filter]));
-  return {
-    available: (field) => byField.has(field),
-    selected: (field, id) => byField.get(field)?.selected.includes(id) ?? false,
-    toggle: (field, id, callerContext, invocation) => byField.get(field)?.select(id, callerContext, invocation) ?? false,
-  };
+type PageDrill = UsageDrill & Readonly<{
+  selectLayout?: (layoutId: string) => Promise<boolean>;
+}>;
+
+type DrillSelection = Pick<UsageWidgetPageFilter, 'field' | 'selected'>;
+
+/** Chart bodies use the filter bar's selected values and the page's current admitted filter command. */
+export function useUsagePageDrill(
+  filters: readonly DrillSelection[],
+  selectFilter: UsageDrill['toggle'],
+  selectLayout?: PageDrill['selectLayout'],
+): PageDrill {
+  const previous = React.useRef<readonly DrillSelection[] | undefined>(undefined);
+  const selection = React.useMemo(() => {
+    const next = retainDeep(previous.current, filters.map(({ field, selected }) => ({ field, selected })));
+    previous.current = next;
+    return next;
+  }, [filters]);
+  return React.useMemo(() => {
+    const byField = new Map(selection.map(({ field, selected }) => [field, selected]));
+    return {
+      available: (field: UsageDrillField) => byField.has(field),
+      selected: (field: UsageDrillField, id: string) => byField.get(field)?.includes(id) ?? false,
+      toggle: (field: UsageDrillField, id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) =>
+        byField.has(field) ? selectFilter(field, id, callerContext, invocation) : false,
+      selectLayout,
+    };
+  }, [selection, selectFilter, selectLayout]);
 }
 
-const UsageDrillContext = React.createContext<(UsageDrill & Readonly<{
-  selectLayout?: (layoutId: string) => Promise<boolean>;
-}>) | null>(null);
+const UsageDrillContext = React.createContext<PageDrill | null>(null);
 export const UsageDrillProvider = UsageDrillContext.Provider;
 
 /** A mounted Account Usage view lends its admitted layout command. Elsewhere, open the Usage destination. */

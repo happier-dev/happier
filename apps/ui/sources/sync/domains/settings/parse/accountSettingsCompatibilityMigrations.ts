@@ -2,7 +2,7 @@ import {
     classifyLegacyVoiceCredentialCandidateV1,
     listLegacyVoiceCredentialMigrationCandidatesV1,
 } from '@happier-dev/protocol/voice/realtime/providerSettings';
-import { SessionTmuxMachineOverrideSchema, TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES } from '@happier-dev/protocol/account/settings/accountSettings';
+import { ACCOUNT_SETTING_ARTIFACTS, SessionTmuxMachineOverrideSchema, TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES, type AccountSettingKey } from '@happier-dev/protocol/account/settings/accountSettings';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -16,7 +16,6 @@ import { PERMISSION_MODE_OPTIONS, isPermissionMode, type PermissionMode } from '
 import { PredecessorVoiceCredentialBindingV1Schema } from '../voiceCredentialBindingCompatibility';
 import { VOICE_LEGACY_CREDENTIAL_RECOVERY_MARKER } from '../voiceSettings';
 import { migrateAccountFeatureToggles } from './accountSettingsFeatureToggleMigration';
-import { normalizeAccountSettingsServerSelection } from './accountSettingsServerSelectionNormalization';
 import { areAccountSettingsJsonValuesEqual } from '../accountSettingsStructuralEquality';
 
 const PREDECESSOR_VOICE_CREDENTIAL_BINDING_READ_SCHEMA = createStoredReadSchema(PredecessorVoiceCredentialBindingV1Schema);
@@ -159,7 +158,7 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
     settings: TSettings;
     inputSchemaVersion: number;
     supportedSchemaVersion: number;
-}): TSettings {
+}): { settings: TSettings; needsLegacyVoiceRoundTrip: boolean } {
     const { input, inputSchemaVersion, supportedSchemaVersion } = params;
     let next: Record<string, unknown> | null = null;
     const read = (): Record<string, unknown> => next ?? params.settings;
@@ -167,10 +166,12 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
         if (next === null) next = { ...params.settings };
         return next;
     };
-    const setField = (key: string, value: unknown): void => {
+    const setField = (key: AccountSettingKey, value: unknown): void => {
         const current = read();
-        if (Object.prototype.hasOwnProperty.call(current, key) && Object.is(current[key], value)) return;
-        ensureMutable()[key] = value;
+        if (Object.hasOwn(current, key) && Object.is(current[key], value)) return;
+        const parsed = ACCOUNT_SETTING_ARTIFACTS.shape[key].parse(value);
+        if (Object.hasOwn(current, key) && Object.is(current[key], parsed)) return;
+        ensureMutable()[key] = parsed;
     };
 
     const rawVoice = ownRecord(input.voice);
@@ -181,25 +182,6 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
 
     if (read().preferredLanguage === 'zh') {
         setField('preferredLanguage', 'zh-Hans');
-    }
-
-    const currentForSelection = read();
-    const hasSelectionKind = Object.hasOwn(currentForSelection, 'serverSelectionActiveTargetKind');
-    const hasSelectionId = Object.hasOwn(currentForSelection, 'serverSelectionActiveTargetId');
-    if (hasSelectionKind || hasSelectionId) {
-        const kind = currentForSelection.serverSelectionActiveTargetKind;
-        const id = currentForSelection.serverSelectionActiveTargetId;
-        const alreadyNormalized = (kind === 'server' || kind === 'group')
-            ? (typeof id === 'string' && id.trim().length > 0)
-            : (kind === null && id === null);
-        if (!alreadyNormalized) {
-            const selectionInput: Record<string, unknown> = {};
-            if (hasSelectionKind) selectionInput.serverSelectionActiveTargetKind = kind;
-            if (hasSelectionId) selectionInput.serverSelectionActiveTargetId = id;
-            const normalizedSelection = normalizeAccountSettingsServerSelection(selectionInput);
-            setField('serverSelectionActiveTargetKind', normalizedSelection.serverSelectionActiveTargetKind);
-            setField('serverSelectionActiveTargetId', normalizedSelection.serverSelectionActiveTargetId);
-        }
     }
 
     const hasMachineSearch = 'useMachinePickerSearch' in input;
@@ -275,7 +257,7 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
             }
         }
         if (!areAccountSettingsJsonValuesEqual(byTargetKey, currentByTargetKey)) {
-            ensureMutable().sessionDefaultPermissionModeByTargetKey = byTargetKey;
+            setField('sessionDefaultPermissionModeByTargetKey', byTargetKey);
         }
     }
 
@@ -294,7 +276,7 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
             }
         }
         if (!areAccountSettingsJsonValuesEqual(byTargetKey, currentByTargetKey)) {
-            ensureMutable().newSessionDefaultPersistenceModeByTargetKeyV1 = byTargetKey;
+            setField('newSessionDefaultPersistenceModeByTargetKeyV1', byTargetKey);
         }
     }
 
@@ -336,16 +318,17 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
             supportedSchemaVersion,
         });
         if (!hasFeatureToggles || !areAccountSettingsJsonValuesEqual(migratedFeatureToggles, currentFeatureToggles)) {
-            ensureMutable().featureToggles = migratedFeatureToggles;
+            setField('featureToggles', migratedFeatureToggles);
         }
     }
 
     // Legacy Voice ingress mutates nested compatibility carriers. It must still
     // pass the canonical parser even when the original nested reference survives.
-    if (next === null) {
-        return params.settings;
-    }
-    return !hasLegacyVoiceAdapters && areAccountSettingsJsonValuesEqual(next, params.settings)
-        ? params.settings
-        : next as TSettings;
+    const needsLegacyVoiceRoundTrip = hasLegacyVoiceAdapters && next !== null;
+    return {
+        settings: next === null || (!needsLegacyVoiceRoundTrip && areAccountSettingsJsonValuesEqual(next, params.settings))
+            ? params.settings
+            : next as TSettings,
+        needsLegacyVoiceRoundTrip,
+    };
 }

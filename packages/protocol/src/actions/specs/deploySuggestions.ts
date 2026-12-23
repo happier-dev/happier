@@ -13,13 +13,13 @@ export const DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
     description: 'Read one compact snapshot of current starters, catalog apps, deployment targets, connected accounts and Machines. Reuse it while answering questions; read again after connecting an account.',
     bindings: { mcpToolName: 'deployments_suggestions_catalog' },
     inputSchema: inputs[DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1], outputSchema: outputs[DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1],
-    inputHints: { fields: [] }, cli: { acceptsServerId: true, commands: [{ path: ['deployments', 'suggestions', 'catalog'], visibility: 'canonical' }] },
+    inputHints: { description: 'See available app starters, deployment targets, connected accounts and Machines.', fields: [] }, cli: { acceptsServerId: true, commands: [{ path: ['deployments', 'suggestions', 'catalog'], visibility: 'canonical' }] },
 }, {
     ...common, id: DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, title: 'Check app setup suggestions',
     description: 'Validate suggested setups against the current app setup catalog, which this Action reads itself; pass only the suggestion and the person\u2019s words. Returns surviving recommendations, drop reasons and the catalog rows the cards need. Present actionable setup cards from this result.',
     bindings: { mcpToolName: 'deployments_suggestions_check' },
     inputSchema: inputs[DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1], outputSchema: outputs[DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1],
-    inputHints: { fields: [{ path: 'suggestion', title: 'Suggested setups', widget: 'json', required: true },
+    inputHints: { description: 'Compare proposed app setups with what is currently available and see which ones fit.', fields: [{ path: 'suggestion', title: 'Suggested setups', widget: 'json', required: true },
         { path: 'description', title: 'The person\u2019s description, unchanged', widget: 'textarea', required: false }] },
     cli: { acceptsServerId: true, commands: [{ path: ['deployments', 'suggestions', 'check'], visibility: 'canonical' }] },
 }] as const satisfies readonly PreNormalizedActionSpec[]);

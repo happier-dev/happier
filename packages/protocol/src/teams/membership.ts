@@ -13,7 +13,7 @@ import {
   TeamRoleV1Schema,
   type SessionHistoryAccessV1,
   type TeamRoleV1,
-} from './team.js';
+} from './teamRolesV1.js';
 
 /**
  * The one closed input vocabulary for Session-history admission.

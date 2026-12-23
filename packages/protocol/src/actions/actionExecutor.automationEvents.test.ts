@@ -30,6 +30,7 @@ describe('createActionExecutor (Event Automations)', () => {
       input: { transport: { kind: 'checkpointedPull' }, pageSize: 500 },
       caller: { kind: 'plugin', pluginId: 'com.acme.github', contributionLocalId: 'repository-events' },
       signal: controller.signal,
+      context: expect.objectContaining({ surface: 'plugin' }),
     });
   });
 

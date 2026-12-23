@@ -302,7 +302,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 function awaitPluginActionHandlerSettlementOrAbort(
   signal: AbortSignal,
   invoke: () => unknown | Promise<unknown>,
-  retainHandlerResultAfterCancellation = false,
+  retainHandlerResultAfterCancellation?: () => boolean,
 ): Promise<PluginActionHandlerSettlement> {
   return new Promise<PluginActionHandlerSettlement>((resolve) => {
     let settled = false;
@@ -321,7 +321,7 @@ function awaitPluginActionHandlerSettlementOrAbort(
     function onAbort(): void {
       // Cancellation still reaches IO, but cannot retract a started mutation.
       // Its handler owns the exact native success, failure or unknown outcome.
-      if (retainHandlerResultAfterCancellation) return;
+      if (retainHandlerResultAfterCancellation?.()) return;
       if (enteringHandler) {
         abortedDuringHandlerEntry = true;
         return;
@@ -801,11 +801,16 @@ export function createPluginActionPresentUserGate<TAction>(deps: Readonly<{
       } catch (error) {
         const pluginError = readPluginActionError(error);
         if (pluginError && !args.signal?.aborted) return Object.freeze({ status: 'failed' as const, ...pluginError });
-        return args.signal?.aborted
-          ? presentUserUnavailable('plugin_action_aborted')
-          : presentUserFailed('plugin_action_execution_failed', 'plugin_action_execution_failed', {
+        if (args.signal?.aborted) return presentUserUnavailable('plugin_action_aborted');
+        // A host approval/origin refusal keeps its typed public code; only an untyped throw takes the fallback.
+        const publicFailure = parseActionExecuteFailure(error);
+        return presentUserFailed(
+          publicFailure ? projectPluginActionFailureCode(publicFailure.errorCode) : PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
+          publicFailure ? projectPluginActionFailureMessage(publicFailure.error) : PLUGIN_ACTION_FAILURE_FALLBACK_CODE,
+          {
             failureCause: projectActionFailureCauseV1(error, 'action.current_intent'), effectAttempted: false,
-          });
+          },
+        );
       }
       if (args.signal?.aborted) return presentUserUnavailable('plugin_action_aborted');
       if (intent.status === 'deferred') {
@@ -835,6 +840,8 @@ type PluginActionInvocationOptions = Readonly<{
   /** In-process host diagnostic for an unexpected handler throw. */
   recordUnexpectedHandlerFailure?(error: unknown): void;
   signal?: AbortSignal;
+  /** Preserve an admitted external effect's terminal receipt when its caller stops. */
+  retainResultAfterCallerCancellation?: true;
   /** Host-only admission that runs after input validation, before handler effects. */
   preDispatch?(input: PluginActionInvocationHandlerInput): (
     | PluginActionInvocationPreDispatchResult
@@ -1060,7 +1067,8 @@ export function createPluginActionInvocation(params: Readonly<{
             actionHandlerStarted = true;
             return options.handler(handlerInput);
           },
-          !observation && !isReadOnly,
+          () => !observation && (!isReadOnly
+            || (options.retainResultAfterCallerCancellation === true && linked.abortSource() === 'caller')),
         );
         if (settlement.kind === 'aborted') {
           const unavailableAfterCancellation = actionHandlerStarted

@@ -8,8 +8,42 @@ import {
 } from '@/app/session/subagents/sessionSubagentCustodyService';
 import { readCurrentSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { Fastify } from '../../types';
 import { SessionSubagentCustodyContentPageV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
+
+function createSessionSubagentCustodyEntityTagOnSend(namespace: string) {
+    return createScopedHttpEntityTagOnSend({
+        varyHeaders: ['Authorization'],
+        resolveScopeKey: (request) => {
+            const authRequest = request as {
+                url?: string;
+                userId?: string;
+                authTokenKind?: string;
+                authAuthority?: string;
+                authMachineId?: string | null;
+                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+            };
+            if (!authRequest.userId) return null;
+            return JSON.stringify([
+                namespace,
+                authRequest.url ?? null,
+                authRequest.userId,
+                authRequest.authTokenKind ?? null,
+                authRequest.authAuthority ?? null,
+                authRequest.authMachineId ?? null,
+                authRequest.apiTokenPrincipal?.principalId ?? null,
+                authRequest.apiTokenPrincipal?.credentialId ?? null,
+                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                authRequest.sessionRuntimePrincipal?.machineId ?? null,
+            ]);
+        },
+    });
+}
+
+const custodyCapabilityEntityTagOnSend = createSessionSubagentCustodyEntityTagOnSend('session-subagent-custody-capability:v2');
+const custodyListEntityTagOnSend = createSessionSubagentCustodyEntityTagOnSend('session-subagent-custody:v2');
 
 const ParamsSchema = z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)) });
 const ErrorSchema = z.strictObject({ error: z.string(), code: z.optional(z.string()) });
@@ -24,10 +58,11 @@ function mutationErrorStatus(error: string): 400 | 404 | 409 | 500 {
 export function registerSessionSubagentCustodyRoutes(app: Fastify) {
     app.get('/v2/sessions/:sessionId/subagents/custody/capability', {
         preHandler: app.authenticate,
+        onSend: custodyCapabilityEntityTagOnSend,
         config: { restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
         schema: {
             params: ParamsSchema,
-            response: { 200: SessionSubagentCustodyCapabilityV1Schema, 404: ErrorSchema },
+            response: { 200: SessionSubagentCustodyCapabilityV1Schema, 304: z.undefined(), 404: ErrorSchema },
         },
     }, async (request, reply) => {
         const admission = await readCurrentSessionAccessForOperation({
@@ -48,11 +83,12 @@ export function registerSessionSubagentCustodyRoutes(app: Fastify) {
 
     app.get('/v2/sessions/:sessionId/subagents/custody', {
         preHandler: app.authenticate,
+        onSend: custodyListEntityTagOnSend,
         config: { restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
         schema: {
             params: ParamsSchema,
             querystring: SessionSubagentCustodyListQueryV1Schema,
-            response: { 200: z.union([SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyContentPageV1Schema]), 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
+            response: { 200: z.union([SessionSubagentCustodyPageV1Schema, SessionSubagentCustodyContentPageV1Schema]), 304: z.undefined(), 400: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 500: ErrorSchema },
         },
     }, async (request, reply) => {
         const parsed = SessionSubagentCustodyListQueryV1Schema.safeParse(request.query);

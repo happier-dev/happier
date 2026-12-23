@@ -273,6 +273,7 @@ function frameProjectionFields(
 export const DAEMON_PROJECTION_SECTION_FRAME_BYTES = 48 * 1024;
 /** The current immutable build cannot serve a previously advertised section. */
 export const DAEMON_PROJECTION_SECTION_STALE_CODE = 'plugin_projection_section_stale';
+export const DAEMON_PROJECTION_LIST_EXTENSIONS = 'listExtensions';
 const sectionDigest = () => z.string().check(z.regex(/^[a-f0-9]{64}$/u));
 const INCLUDED_BODIES_FIELD_BYTES = utf8ToBytes(',"bodies":[]').length;
 export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() => z.object({
@@ -280,6 +281,8 @@ export const DaemonProjectionDeferredSectionsResponseSchema = lazyZodSchema(() =
   /** Section index frames travel as their raw index text, not wrapped in a JSON array. */
   sectionFrameVersion: z.literal(2),
   sections: z.record(z.string(), sectionDigest()),
+  /** Opt-in narrow section. Older readers enumerate every entry in sections. */
+  listExtensions: z.optional(sectionDigest()),
   /** Values from the answering Machine, retrieved only for demanded sections. */
   bindingSections: z.optional(z.record(z.string(), sectionDigest())),
   /**
@@ -371,8 +374,15 @@ export function buildDeferredDaemonProjectionSections(
   }
   add('searchProviders', { projection: { actionsById,
     familiesById: { pluginUi: { family: 'pluginUi', entriesById } } } });
+  const listExtensions = Object.fromEntries(Object.entries(projection.familiesById.pluginUi?.entriesById ?? {})
+    .filter(([, entry]) => entry.contributionKind === 'listExtension'));
+  add(DAEMON_PROJECTION_LIST_EXTENSIONS, { projection: { familiesById: {
+    pluginUi: { family: 'pluginUi', entriesById: listExtensions },
+  } } });
+  const { [DAEMON_PROJECTION_LIST_EXTENSIONS]: listExtensionsDigest, ...catalogSections } = sections;
   const manifest: DaemonProjectionDeferredSectionsResponse = {
-    protocolVersion: 1, deferredSections: true, projectionDigest: response.projectionDigest!, sectionFrameVersion: 2, sections,
+    protocolVersion: 1, deferredSections: true, projectionDigest: response.projectionDigest!, sectionFrameVersion: 2, sections: catalogSections,
+    listExtensions: listExtensionsDigest,
     sessionPluginIds: sessionFacingPluginIds(response),
     ...(Object.keys(bindingSections).length ? { bindingSections } : {}),
   };
@@ -455,7 +465,7 @@ export function buildDeferredDaemonProjectionSections(
 }
 
 /** Sections a reader may read for selected plugins only: `${section}#${pluginId}`. */
-export const DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS = ['actionsById', 'resourcesById', 'familiesById.pluginUi'] as const;
+export const DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS = ['actionsById', 'resourcesById', 'familiesById.pluginUi', 'familiesById.machineProvisioners'] as const;
 /** Plugin token resolved against the manifest's `sessionPluginIds`. Never a plugin id (they start with a letter). */
 export const DAEMON_PROJECTION_SESSION_PLUGINS = '@session';
 export function daemonProjectionPluginSectionId(section: (typeof DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS)[number], pluginId: string): string {
@@ -494,11 +504,20 @@ function sessionFacingPluginIds(response: DaemonContributionRegistryProjectionDe
   return [...plugins].sort();
 }
 
+export function readDaemonProjectionSectionIndexDigest(
+  manifest: DaemonProjectionDeferredSectionsResponse,
+  section: string,
+): string | undefined {
+  if (section === DAEMON_PROJECTION_LIST_EXTENSIONS) return manifest.listExtensions;
+  return Object.hasOwn(manifest.sections, section) ? manifest.sections[section] : undefined;
+}
+
 /** Demand is explicit; absent declarations are never advertised as complete. */
 export function demandedDaemonProjectionSections(manifest: DaemonProjectionDeferredSectionsResponse, sections?: readonly string[]): readonly string[] {
   const requested = sections === undefined ? Object.keys(manifest.sections).filter(id => id !== 'searchProviders') : sections;
   // A Session token reads the manifest's Session plugins; an older manifest without them reads the section.
   const demand = requested.flatMap(id => {
+    if (id === DAEMON_PROJECTION_LIST_EXTENSIONS && manifest.listExtensions === undefined) return ['familiesById.pluginUi'];
     const { section, pluginId } = parsePluginSectionId(id);
     if (pluginId !== DAEMON_PROJECTION_SESSION_PLUGINS) return [id];
     return manifest.sessionPluginIds ? manifest.sessionPluginIds.map(plugin => `${section}#${plugin}`) : [section];
@@ -509,7 +528,8 @@ export function demandedDaemonProjectionSections(manifest: DaemonProjectionDefer
   return [...new Set(['base', 'installedPackagesById',
     ...(demand.includes('searchProviders') ? ['searchProviders'] : []), ...demand])].filter(id => {
     const { section, pluginId } = parsePluginSectionId(id);
-    return Object.hasOwn(manifest.sections, section) && (pluginId === null || !whole.has(section));
+    return readDaemonProjectionSectionIndexDigest(manifest, section) !== undefined && (pluginId === null || !whole.has(section))
+      && (id !== DAEMON_PROJECTION_LIST_EXTENSIONS || !whole.has('familiesById.pluginUi'));
   });
 }
 
@@ -521,6 +541,7 @@ export function daemonProjectionSectionsCover(
 ): boolean {
   return demandedDaemonProjectionSections(manifest, requested).every(id => loaded.includes(id)
     || (parsePluginSectionId(id).pluginId !== null && loaded.includes(parsePluginSectionId(id).section))
+    || (id === DAEMON_PROJECTION_LIST_EXTENSIONS && loaded.includes('familiesById.pluginUi'))
     || (id === 'searchProviders' && loaded.includes('actionsById') && loaded.includes('familiesById.pluginUi')));
 }
 

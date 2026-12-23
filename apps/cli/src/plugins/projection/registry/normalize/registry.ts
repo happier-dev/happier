@@ -3,6 +3,7 @@ import type { PluginMediaSourceContributionV1 } from '@happier-dev/protocol/plug
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import type { PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
+import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
 import { resolvePluginLocalizedStringV2Text as displayText } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { projectTargetedContributionActionDefinition } from '@happier-dev/cli-common/plugins/registration';
 import { spreadPreservingDeferredFields } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
@@ -192,6 +193,7 @@ export type PluginContributionRegistry = Readonly<{
   roles: readonly PluginOwnedRoleContribution[];
   workflows: readonly PluginOwnedContribution<PluginWorkflowContributionV1>[];
   botTemplates: readonly PluginOwnedContribution<PluginBotTemplateContributionV1>[];
+  crews: readonly PluginOwnedContribution<PluginCrewContributionV1>[];
   inputTypes: readonly PluginOwnedContribution<PluginInputTypeContributionV1>[];
   atmospherePictures: readonly PluginOwnedContribution<PluginAtmospherePictureContributionV1>[];
   sounds: readonly PluginOwnedContribution<PluginSoundContributionV1>[];
@@ -440,6 +442,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
   const roles: PluginOwnedRoleContribution[] = [];
   const workflows: PluginOwnedContribution<PluginWorkflowContributionV1>[] = [];
   const botTemplates: PluginOwnedContribution<PluginBotTemplateContributionV1>[] = [];
+  const crews: PluginOwnedContribution<PluginCrewContributionV1>[] = [];
   const inputTypes: PluginOwnedContribution<PluginInputTypeContributionV1>[] = [];
   const atmospherePictures: PluginOwnedContribution<PluginAtmospherePictureContributionV1>[] = [];
   const sounds: PluginOwnedContribution<PluginSoundContributionV1>[] = [];
@@ -1125,6 +1128,15 @@ export function projectPluginContributionRegistry(params: Readonly<{
         sourceSpec: plugin.sourceSpec, definition,
       });
     }
+    for (const definition of readSemanticDefinitions<PluginCrewContributionV1>('crews')) {
+      crews.push({
+        pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
+        pluginRootPath: plugin.pluginRootPath, manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath, devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec, definition,
+      });
+    }
     for (const definition of readSemanticDefinitions<PluginInputTypeContributionV1>('inputTypes')) {
       inputTypes.push({
         pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
@@ -1368,6 +1380,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
     roles: Object.freeze(roles),
     workflows: Object.freeze(workflows),
     botTemplates: Object.freeze(botTemplates),
+    crews: Object.freeze(crews),
     inputTypes: Object.freeze(inputTypes),
     atmospherePictures: Object.freeze(atmospherePictures),
     sounds: Object.freeze(sounds),

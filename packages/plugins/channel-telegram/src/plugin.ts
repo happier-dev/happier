@@ -7,6 +7,7 @@ import { definePlugin, type PluginApi } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
+import { telegramAccountAuthentication } from './auth/account.js';
 import { telegramConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
   TELEGRAM_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
@@ -122,6 +123,7 @@ function createTelegramPluginDefinition() {
         title: 'Telegram bot',
         description: 'Telegram bot account used for Channel setup and delivery.',
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
           modes: [
             {
@@ -150,6 +152,7 @@ function createTelegramPluginDefinition() {
         },
       },
       runtime: telegramConnectedAccountRuntime,
+      accountRuntime: telegramAccountAuthentication,
     },
   },
   notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendTelegramNotification } },
@@ -182,7 +185,7 @@ function createTelegramPluginDefinition() {
       run: receiveTelegramWebhook,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup]: {
-      title: 'Choose Telegram notification destination',
+      title: { key: 'plugins.channel.telegram.actions.notifications.setup', fallback: 'Choose Telegram notification destination' },
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
       inputSchema: providers.operations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
@@ -195,7 +198,7 @@ function createTelegramPluginDefinition() {
       run: setupTelegramNotificationDestination,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setup]: {
-      title: 'Set up Telegram Channels',
+      title: { key: 'plugins.channel.telegram.actions.telegram.prepare-bot', fallback: 'Set up Telegram Channels' },
       description: 'Verifies the selected Telegram bot for Channels setup.',
       inputSchema: TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setup.declaration.resultSchema.jsonSchema,
@@ -221,7 +224,7 @@ function createTelegramPluginDefinition() {
             title: { key: 'channels.telegram.setup.credential', fallback: 'Telegram bot account' },
             description: {
               key: 'channels.telegram.setup.credential.description',
-              fallback: 'Choose the existing Telegram bot Connected Account; bot tokens are never entered here.',
+              fallback: 'Choose the existing Telegram bot Connected Account.',
             },
             widget: 'select',
             connectedAccountOptions: true,
@@ -229,18 +232,21 @@ function createTelegramPluginDefinition() {
           },
           {
             path: 'transport',
-            title: 'Receive messages',
+            title: { key: 'channels.telegram.setup.transport', fallback: 'Receive messages' },
             widget: 'select',
             defaultValue: 'checkpointedPull',
             options: [
-              { value: 'checkpointedPull', label: 'Poll Telegram' },
-              { value: 'durablePush', label: 'Receive webhooks' },
+              { value: 'checkpointedPull', label: { key: 'channels.telegram.setup.transport.poll', fallback: 'Poll Telegram' } },
+              { value: 'durablePush', label: { key: 'channels.telegram.setup.transport.webhooks', fallback: 'Receive webhooks' } },
             ],
           },
           {
             path: 'directChatId',
-            title: 'Private Telegram chat ID',
-            description: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
+            title: { key: 'channels.telegram.setup.directChat', fallback: 'Private Telegram chat ID' },
+            description: {
+              key: 'channels.telegram.setup.directChat.description',
+              fallback: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
+            },
             widget: 'text',
             visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
             requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
@@ -249,8 +255,8 @@ function createTelegramPluginDefinition() {
             // Webhooks reach the Home while your machine may be off. The Home reads this one saved token, with the
             // Saved Secret owner's channel_status_notice consent, only to tell the chat it is waking that machine.
             path: 'telegramStatusNoticeSecret',
-            title: 'Telegram bot token',
-            placeholder: 'Paste the token from @BotFather',
+            title: { key: 'channels.telegram.setup.statusNoticeToken', fallback: 'Telegram bot token' },
+            placeholder: { key: 'channels.telegram.setup.statusNoticeToken.placeholder', fallback: 'Paste the token from @BotFather' },
             widget: 'select',
             inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
             visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
@@ -261,7 +267,7 @@ function createTelegramPluginDefinition() {
       run: poller.setup,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation]: {
-      title: 'Remove Telegram webhook',
+      title: { key: 'plugins.channel.telegram.actions.telegram.remove-webhook', fallback: 'Remove Telegram webhook' },
       description: 'Remove the selected bot’s webhook so Happier can use checkpointed polling.',
       inputSchema: TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setupRemediation.declaration.resultSchema.jsonSchema,
@@ -301,7 +307,7 @@ function createTelegramPluginDefinition() {
       run: remediateTelegramWebhook,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.connectionTest]: {
-      title: 'Test Telegram Channel connection',
+      title: { key: 'plugins.channel.telegram.actions.telegram.inspect-connection', fallback: 'Test Telegram Channel connection' },
       description: 'Tests the selected Telegram Channel connection.',
       inputSchema: providers.operations.connectionTest.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.connectionTest.declaration.resultSchema.jsonSchema,
@@ -315,7 +321,7 @@ function createTelegramPluginDefinition() {
       run: poller.testConnection,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve]: {
-      title: 'Resolve Telegram chat destination',
+      title: { key: 'plugins.channel.telegram.actions.telegram.choose-chat', fallback: 'Resolve Telegram chat destination' },
       description: 'Resolves a Telegram direct chat, group, supergroup, or topic for delivery; broadcast channels are unsupported.',
       inputSchema: providers.operations.endpointResolve.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.endpointResolve.declaration.resultSchema.jsonSchema,

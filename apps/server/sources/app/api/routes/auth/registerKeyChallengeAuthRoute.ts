@@ -111,13 +111,10 @@ function sendLoginEligibilityFailure<Sent>(
 }
 
 export function registerKeyChallengeAuthRoute(app: Fastify): void {
-    const ordinaryHomeRequiresKeyChallengeV2 =
-        resolveAuthKeyChallengeV2Requirement(process.env);
     registerKeyChallengeAuthRoutesForPurpose(app, {
         challengePath: "/v1/auth/challenge",
         redeemPath: "/v1/auth",
         tokenKind: "account",
-        requireKeyChallengeV2: ordinaryHomeRequiresKeyChallengeV2,
     });
     // Directory recovery-key admission is not the native Home password
     // finalizer. Retain its deployment restriction while the shared Home
@@ -127,7 +124,6 @@ export function registerKeyChallengeAuthRoute(app: Fastify): void {
             challengePath: "/v1/auth/account-directory/challenge",
             redeemPath: "/v1/auth/account-directory",
             tokenKind: "account_directory",
-            requireKeyChallengeV2: true,
         });
     }
 }
@@ -136,7 +132,6 @@ type KeyChallengeRoutePurpose = Readonly<{
     challengePath: string;
     redeemPath: string;
     tokenKind: "account" | "account_directory";
-    requireKeyChallengeV2: boolean;
 }>;
 
 function registerKeyChallengeAuthRoutesForPurpose(
@@ -259,7 +254,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             // stable/preview client artifact or the current remote-dev predecessor can emit it.
             // Remove only after that release frontier no longer needs v1; clients do not
             // advertise their challenge version. Return the typed update requirement here then.
-            if (purpose.requireKeyChallengeV2) {
+            if (resolveAuthKeyChallengeV2Requirement(requestHomeEnv)) {
                 return reply.code(426).send({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
             }
             if (String(authRequest.challenge).length > 4096) {

@@ -43,6 +43,16 @@ import { listStoreKindContributions } from '@/components/store/catalog/storeKind
 import { projectPluginStoreKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/storeKinds';
 import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionsList } from '@/components/discussions/DiscussionsList';
+import { SessionConversationsBody } from '@/components/sessions/conversations/SessionConversationsBody';
+import { SessionsList } from '@/components/sessions/shell/SessionsList';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
 import { WorkflowsViewRowDetails, WorkflowRunsViewMenu } from '@/components/workflows/library/WorkflowsViewMenu';
@@ -64,7 +74,7 @@ import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projectio
 import { Modal, ModalProvider } from '@/modal';
 import { showStoreAppPreparation } from '@/components/store/StoreAppPreparation';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
-import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
+import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { isPluginMachineExecutionOriginCandidateSelectable } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import {
     readCurrentAppShellPluginUiExecutionOriginCandidates,
@@ -98,11 +108,22 @@ function ColdPagePresentation(props: Omit<React.ComponentProps<typeof PluginPage
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
+const viewport = vi.hoisted(() => ({ showDiscussionRows: false }));
+
+vi.mock(import('react-native'), async original => {
+    const native = await original();
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    const { FlatList } = createCapturingFlatListMock({ renderItemLimit: 8 }).module;
+    return { ...native, FlatList: (props: React.ComponentProps<typeof native.FlatList>) =>
+        viewport.showDiscussionRows ? React.createElement(FlatList, props) : React.createElement(native.FlatList, props) };
+});
+
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 
 afterEach(async () => {
+    viewport.showDiscussionRows = false;
     vi.useRealTimers();
     clearDaemonMergedProjectionCacheForTests();
     const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
@@ -112,7 +133,7 @@ afterEach(async () => {
 
 const storeKindSections = ['familiesById.storeKinds'] as const;
 
-it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
+it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details', 'session-row-mark', 'discussion-home', 'discussion-people'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
     const accountId = 'presented-demand-account';
     const serverIdentityId = `srv_presented_demand_${surface}`;
     const starterSurface = surface === 'starter' || surface === 'starter-warm';
@@ -121,10 +142,15 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     const skillsSurface = surface === 'skills';
     const servicesSurface = surface === 'services';
     const workflowSurface = surface === 'workflow-row-details';
+    const sessionsSurface = surface === 'session-row-mark';
+    const discussionSurface = surface === 'discussion-home' || surface === 'discussion-people';
+    viewport.showDiscussionRows = discussionSurface;
+    const sessionId = 'discussion-parent';
+    const discussionId = 'cold-discussion';
     const serviceManifest = servicesSurface ? PluginManifestV2Schema.parse(createServiceColumnSource().manifest) : null;
     const machine = createMachineFixture({
         id: 'presented-machine',
-        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface ? Date.now() : 0,
+        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface || sessionsSurface || discussionSurface ? Date.now() : 0,
         storageMode: 'plain',
         ...(collectorPreparation ? { installationId: 'collector-guest-installation' } : {}),
     });
@@ -168,6 +194,20 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 id: 'run-result', title: 'Result detail', source: { factKey: 'result' }, value: { kind: 'set' },
             }], rowMark: { fieldId: 'run-result', slot: 'context' } },
         ] } },
+    }) : sessionsSurface ? PluginManifestV2Schema.parse({
+        schemaVersion: 2, id: pluginId, version: pluginVersion, displayName: 'Local row details',
+        engines: { happier: '^1.0.0' }, contributes: { ui: { listExtensions: [{
+            id: 'session-branch', entity: 'sessionWork', filterFields: [{
+                id: 'branch', title: 'Release branch', source: { factKey: 'branch' }, value: { kind: 'set' },
+            }], rowMark: { fieldId: 'branch', slot: 'mark' },
+        }] } },
+    }) : discussionSurface ? PluginManifestV2Schema.parse({
+        schemaVersion: 2, id: pluginId, version: pluginVersion, displayName: 'Local row details',
+        engines: { happier: '^1.0.0' }, contributes: { ui: { listExtensions: [{
+            id: 'discussion-messages', entity: 'discussion', filterFields: [{
+                id: 'messages', title: 'Conversation length', source: { factKey: 'messageSeq' }, value: { kind: 'number', unit: 'messages' },
+            }], rowMark: { fieldId: 'messages', slot: 'context' },
+        }] } },
     }) : null;
     const rowDetailsEntries = rowDetailsManifest ? Object.fromEntries(Object.entries(projectPluginPortableUiDeclarationsV1(rowDetailsManifest))
         .map(([id, entry]) => [id, { ...entry, executionOrigin, occurrenceId: widget.occurrenceId }])) : {};
@@ -257,13 +297,32 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         });
     });
     const promptCatalog = createPromptLibraryCatalogBoundary();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    if (discussionSurface) {
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)).toBe(true);
+    }
     let availabilityCursor = 1;
     let serviceInstalled = false;
     let serviceEnabled = false;
     const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://presented-${surface}.test`,
-        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface }], route: async request => {
-        if (workflowSurface && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
-            return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface || sessionsSurface || discussionSurface }], route: async request => {
+        if ((workflowSurface || discussionSurface) && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
+            return Response.json(features);
+        }
+        if (discussionSurface && request.path === DISCUSSION_HTTP_PATHS_V1.collection) {
+            const archived = request.url.searchParams.get('state') === 'archived';
+            return Response.json(DiscussionListResponseV1Schema.parse({ nextCursor: null, discussions: archived ? [] : [{
+                id: discussionId, ownerAccountId: accountId, encryptionMode: 'plain', anchor: { kind: 'session', sessionId },
+                access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+                titleContent: { t: 'plain', v: { v: 1, title: 'Anchored discussion' } }, latestMessage: {
+                    id: 'latest-message', localId: null, seq: 17, authorAccountId: accountId,
+                    accountActor: { v: 1, accountId, profile: null }, producerV1: null, createdAt: 17,
+                },
+                messageSeq: 17, lastReadSeq: 17, unreadCount: 0, unreadMentionCount: 0, openCommentCount: null,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true,
+                    archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: false, leave: false },
+            }] }));
         }
         if (registrySurface && request.path.startsWith('/v1/actions/')) {
             // The Home HTTP boundary keeps the real Action envelope and registry host.
@@ -301,10 +360,12 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
+        if (discussionSurface) primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         storage.getState().applyMachines(fleet, true, { sourceServerId: serverId });
         observeMachinePresenceForTest({ serverId, accountId }, fleet.map(entry => entry.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
+        const sessionListCredentials = sessionsSurface ? await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl) : null;
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const installedDirectory = readPluginAccountAvailability(lifetime.scope).readInstalledPlugins();
         if (declaredDirectory) {
@@ -359,6 +420,16 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             if (workflowSurface) return <AppShellPluginUiProjectionProvider>
                 {visible ? <WorkflowsColumn /> : null}
             </AppShellPluginUiProjectionProvider>;
+            if (sessionsSurface) return <AppShellPluginUiProjectionProvider>
+                {visible ? <InjectedAuthProvider credentials={sessionListCredentials}>
+                    <AppPaneProvider><CommandPaletteProvider><SessionsList /></CommandPaletteProvider></AppPaneProvider>
+                </InjectedAuthProvider> : null}
+            </AppShellPluginUiProjectionProvider>;
+            if (discussionSurface) return <AppShellPluginUiProjectionProvider>
+                {visible && (surface === 'discussion-home'
+                    ? <DiscussionsList address={{ serverId }} scope={lifetime.scope} presentation="column" />
+                    : <SessionConversationsBody address={{ serverId, sessionId }} scope={lifetime.scope} />)}
+            </AppShellPluginUiProjectionProvider>;
             if (declaredDirectory) return <AppShellPluginUiProjectionProvider>
                 <StoreDiscover demand={{ presented: visible }} project={null} sections={scopedDirectory ? storeKindSections : undefined}>
                     {() => <DeclaredDirectoryKinds />}
@@ -387,6 +458,41 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         expect(requests).toEqual([]);
         if (surface === 'store' || surface === 'store-directory') expect(tree.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(0);
         await tree.update(<Presented visible />);
+        if (sessionsSurface) {
+            await waitForHomeGovernance(() => {
+                const extension = readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true })
+                    ?.listExtensionsById[`listExtension:${pluginId}:session-branch`];
+                expect(readPluginUiContributionSupplies(extension)).toMatchObject([{ machineId: machine.id, occurrenceId: widget.occurrenceId }]);
+            });
+            // The Session list reads only the list extensions, never the whole plugin UI family.
+            const listExtensionsDigest = deferred.manifest.listExtensions;
+            expect(listExtensionsDigest).toBeDefined();
+            expect(requests.filter(request => request.sectionRead?.digest === listExtensionsDigest)).toHaveLength(1);
+            const unrelated = new Set(Object.entries(deferred.manifest.sections)
+                .filter(([section]) => !['base', 'installedPackagesById'].includes(section)).map(([, digest]) => digest));
+            expect(requests.filter(request => unrelated.has(request.sectionRead?.digest ?? ''))).toEqual([]);
+            const settledReads = requests.length;
+            await tree.update(<Presented visible={false} />);
+            await flushHookEffects();
+            expect(requests).toHaveLength(settledReads);
+            return;
+        }
+        if (discussionSurface) {
+            const row = () => tree!.tree.root.findAllByProps({ testID: `session-discussion-row-${discussionId}` })
+                .find(node => typeof node.props.accessibilityLabel === 'string');
+            await waitForHomeGovernance(() => expect(row()?.props.accessibilityLabel).toEqual(expect.stringContaining('Anchored discussion')));
+            await waitForHomeGovernance(() => expect(row()?.props.accessibilityLabel).toContain('Conversation length: 17 messages'));
+            expect(tree.tree.root.findAll(node => node.children.includes('Conversation length: 17 messages')).length).toBeGreaterThan(0);
+            const listExtensionsDigest = deferred.manifest.listExtensions;
+            expect(listExtensionsDigest).toBeDefined();
+            expect(requests.some(({ sectionRead }) => sectionRead?.digest === listExtensionsDigest
+                || sectionRead?.includeDigests?.includes(listExtensionsDigest!))).toBe(true);
+            const settledReads = requests.length;
+            await tree.update(<Presented visible={false} />);
+            await flushHookEffects();
+            expect(requests).toHaveLength(settledReads);
+            return;
+        }
         if (servicesSurface) {
             const column = `all-deployments.columns.column:${pluginId}/requests`;
             const find = (testID: string) => tree!.tree.root.findAllByProps({ testID });
@@ -607,7 +713,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
 /** The measured 20-Machine cold fleet; only the Socket and HTTP transports are substituted. */
 async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; machineOnly?: boolean;
     channels?: boolean; writeAction?: boolean; reviewTask?: boolean; inventoryGate?: Promise<void>; projectionGate?: Promise<void>;
-    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean }> = {}) {
+    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean; firstMachineOffline?: boolean }> = {}) {
     const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
     const accountId = 'source-fleet-account';
     const reviewRoot = buildReviewCommentFixture({ id: 'cold-task-root', threadId: 'cold-task-root',
@@ -619,7 +725,8 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     const channelUiEntries = options.channels
         ? projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(CHANNELS_MANIFEST)) : {};
     const machines = Array.from({ length: options.widgetPlacement ? 1 : 20 }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
-        activeAt: options.channels ? Date.now() : 0, storageMode: 'plain' }));
+        activeAt: options.channels ? Date.now() : 0, storageMode: 'plain',
+        ...(options.firstMachineOffline && index === 0 ? { active: false } : {}) }));
     const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId, machine }));
     // The Channels keeper consumes the shipped declaration, through the same
     // canonical fixture projector as every installed widget host test.
@@ -1318,6 +1425,68 @@ it('admits opened origin rows in a cold 20-Machine fleet without acquiring their
             expect(cached?.deferredProjection?.loadedSections).not.toContain('familiesById.inputTypes');
         }
     } finally {
+        if (tree) await act(async () => tree.unmount());
+        await home.dispose();
+    }
+});
+
+it('offers another Machine when the chosen one is offline, and opens there after the choice', async () => {
+    const { accountId, pluginId, machines, home, requestsByMachineId, projectionsByMachineId, widget } = await serveSourceFleet({ firstMachineOffline: true });
+    const [offline, next] = machines;
+    const priorTargets = readMachineAdministrationTargetPreferencesFixture();
+    const choose = (machineId: string) => storage.setState({ settings: { ...storage.getState().settings,
+        ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId,
+            projectionsByMachineId.get(machineId)!.installedPackagesById[pluginId]!.executionOrigin!)) } });
+    let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    let execution: ReturnType<typeof usePluginSurfaceExecutionOrigin> | undefined;
+    let openPicker: ((open: boolean) => void) | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const serverId = home.homes.home!.id;
+        storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
+        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        choose(offline!.id);
+        function OpenedSurface() {
+            const [open, setOpen] = React.useState(false);
+            openPicker = setOpen;
+            const read = React.useCallback(() => readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true }), []);
+            const projection = React.useSyncExternalStore(subscribeCommittedAppShellPluginUiProjection, read, read);
+            execution = usePluginSurfaceExecutionOrigin({ pluginId, projection, enabled: true,
+                entry: projection?.surfacePlacementsById[widget.id] ?? null });
+            // The Machine selector asks the Machines it lists only while it is open.
+            return open ? <PluginPresentedExecutionOriginProjectionDemand
+                targets={readPluginPresentedExecutionOriginProjectionTargets(execution.selection.candidates)} /> : null;
+        }
+        tree = await renderWithAppProviders(<AppShellPluginUiProjectionProvider>
+            <PluginSurfaceProjectionDemand pluginId={pluginId} accountScope={lifetime.scope} />
+            <OpenedSurface />
+        </AppShellPluginUiProjectionProvider>);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(execution?.selection.state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
+        });
+        await flushHookEffects({ cycles: 3 });
+        // The Account's installations name the other Machines; none of them had to be asked.
+        expect(execution!.selection.candidates).toHaveLength(machines.length);
+        expect([...requestsByMachineId.keys()]).toEqual([]);
+
+        await act(async () => openPicker!(true));
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(execution!.selection.candidates.filter(isPluginMachineExecutionOriginCandidateSelectable)).toHaveLength(machines.length - 1);
+        });
+        choose(next!.id);
+        await act(async () => openPicker!(false));
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(execution).toMatchObject({ loading: false, selectedSupply: { phase: 'current', interactionEnabled: true } });
+            expect(execution!.selection.selectedOrigin).toEqual(projectionsByMachineId.get(next!.id)!.installedPackagesById[pluginId]!.executionOrigin);
+        });
+    } finally {
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(priorTargets) } });
         if (tree) await act(async () => tree.unmount());
         await home.dispose();
     }

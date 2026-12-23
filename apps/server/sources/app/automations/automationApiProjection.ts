@@ -1,5 +1,5 @@
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
-import { AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema, type AutomationRunReadinessHoldV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { parseAutomationStoredDefinitionExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -147,6 +147,7 @@ function triggerProjection(
         sourceStatus: status?.sourceStatus ?? null,
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
         ...(status?.webhookRenewalWarning ? { webhookRenewalWarning: status.webhookRenewalWarning } : {}),
+        ...(status?.webhookDeliveryAttention ? { webhookDeliveryAttention: status.webhookDeliveryAttention } : {}),
         ...(includeDefinition ? { payloadSchema: status?.payloadSchema ?? null } : {}),
         ...(includeDefinition || includeObservationDisplayCarrier
             ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") }
@@ -249,7 +250,9 @@ function definitionCommon(
     const hostedDataViewArtifactId = item.cloudDataViewId === null ? undefined : options.hostedViewArtifactIds?.get(item.cloudDataViewId);
     return {
         ...(observationOnly ? { observationOnly } : {}),
+        ...(item.cloudJobKind === 'workflow_template' ? { hostedWorkflow: true as const } : {}),
         ...(hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId }),
+        executionPlacement: item.cloudJobKind !== null ? 'cloud' : 'machine',
         id: item.id, name: item.name, description: item.description, enabled: item.enabled,
         ...(item.priority != null ? { priority: 'high' } : {}),
         ...(item.maxConcurrentRuns != null ? { maxConcurrentRuns: item.maxConcurrentRuns } : {}),
@@ -375,8 +378,14 @@ export function toAutomationDefinitionDetailApiDto(
     statuses: ReadonlyMap<string, AutomationEventStatusProjection> = new Map(),
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus> = new Map(),
     hostedViewArtifactIds?: ReadonlyMap<string, string>,
+    includeHostedWorkflowSite = false,
 ) {
     assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
+    const gscTarget = item.cloudJobKind === 'gsc_sync' ? AutomationCloudGscTargetSchema.safeParse(item.cloudGrowthTarget) : undefined;
+    const cloudGscSchedule = gscTarget?.success ? {
+        siteId: gscTarget.data.siteId, property: gscTarget.data.gscProperty,
+        issuer: gscTarget.data.secret.issuer ?? 'home' as const,
+    } : undefined;
     const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
     if (parsedTemplate.kind === "observationOnly") {
         return AutomationDefinitionDetailSchema.parse(
@@ -398,6 +407,9 @@ export function toAutomationDefinitionDetailApiDto(
         content = { executionRecipe: parsedTemplate.recipe };
         return AutomationDefinitionDetailSchema.parse({
             ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate, { hostedViewArtifactIds }),
+            ...(cloudGscSchedule ? { cloudGscSchedule } : {}),
+            ...(includeHostedWorkflowSite && item.cloudJobKind === 'workflow_template' && item.cloudSiteId !== null
+                ? { hostedWorkflowSiteId: item.cloudSiteId } : {}),
             ...content,
         });
     } else {
@@ -426,6 +438,7 @@ type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state'> & Readonly<{
     state: string;
     events?: readonly AutomationRunEventRow[];
     hostedDataViewArtifactId?: string;
+    retainedReadinessHold?: AutomationRunReadinessHoldV1;
 }>;
 
 /** Sole public projection of immutable Run cause. */
@@ -527,6 +540,7 @@ export function toAutomationRunV3DetailApiDto(
         executionNativeCallId: item.executionNativeCallId,
         executionNativeSidechainId: item.executionNativeSidechainId,
         events: projectRunEvents(item.events),
+        ...(item.retainedReadinessHold ? { retainedReadinessHold: item.retainedReadinessHold } : {}),
         ...(item.cloudJobKind === 'data_view_run' ? { hostedDataViewRun: true as const } : {}),
         ...(item.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: item.hostedDataViewArtifactId }),
     };
@@ -535,8 +549,10 @@ export function toAutomationRunV3DetailApiDto(
     const evidenceMode = pluginCause && isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef) ? 'plain' : mode;
     if (item.workflowCustodyState != null) {
         // Workflow custody keeps the execution recipe separate. The exact Run
-        // detail can still carry an Account-mode retained Event without opening it.
-        const triggerEvidenceEnvelope = pluginCause && evidenceMode === mode ? item.triggerEvidenceEnvelope : null;
+        // detail can still carry an Account-mode retained Event or Conversation
+        // start (a PR comment's pull request lives only there) without opening it.
+        const retainsEvidence = pluginCause ? evidenceMode === mode : cause?.kind === 'conversation';
+        const triggerEvidenceEnvelope = retainsEvidence ? item.triggerEvidenceEnvelope : null;
         assertAutomationStoredContentEnvelopeOuterForMode({ raw: triggerEvidenceEnvelope, mode });
         if (item.resultEnvelope !== null) {
             try {

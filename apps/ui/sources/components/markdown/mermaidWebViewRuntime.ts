@@ -1,6 +1,23 @@
 import { readBundledAssetBytes } from '@/utils/assets/readBundledAssetBytes';
 import { requireMermaidWebViewBundleAsset } from './mermaidWebViewBundle.generated';
 
+export const MERMAID_WEBVIEW_RENDER_EVENT = 'happier-mermaid-render';
+
+function createMermaidWebViewScript(runtime: string): string {
+    // Document-end injection gives the page time to register its listener. Signal it even if runtime setup throws.
+    return `
+        'use strict';
+        try {
+            ${runtime}
+        } finally {
+            document.dispatchEvent(new Event('${MERMAID_WEBVIEW_RENDER_EVENT}'));
+        }
+        true;
+    `;
+}
+
+export const MERMAID_WEBVIEW_MISSING_RUNTIME_SCRIPT = createMermaidWebViewScript('');
+
 let loaded: string | undefined;
 let pending: Promise<string> | null = null;
 
@@ -19,8 +36,7 @@ export function loadMermaidWebViewRuntime(): Promise<string> {
     pending ??= Promise.resolve()
         .then(() => readBundledAssetBytes(requireMermaidWebViewBundleAsset()))
         .then((bytes) => {
-            // A WebView injection must end in a value; build the multi-MB script once.
-            loaded = `${new TextDecoder().decode(bytes)}\ntrue;`;
+            loaded = createMermaidWebViewScript(new TextDecoder().decode(bytes));
             return loaded;
         })
         .finally(() => { pending = null; });

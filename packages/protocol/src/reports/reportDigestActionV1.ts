@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { NotificationsNotifyMeInputV1 } from '../account/notifications/notifyMeV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 import { PluginDeclarativeDataFieldV1Schema } from '../plugins/contributions/ui/declarativeDataV1.js';
@@ -22,6 +23,11 @@ export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObjec
   }))),
   /** An E2EE digest needs this consent before its frozen content crosses to Home for rendering. */
   discloseSnapshotToHomeForRender: z.optional(z.boolean()),
+  /** Retained Workflow admission for the exact resource launch operands. */
+  admittedSources: z.optional(z.array(z.strictObject({
+    slot: z.string().check(z.minLength(1)), input: z.record(z.string(), StrictJsonValueSchema),
+    pricing: z.record(z.string(), StrictJsonValueSchema),
+  }))),
 }).check(z.superRefine((input, context) => {
   if (input.channels && new Set(input.channels).size !== input.channels.length) {
     context.addIssue({ code: 'custom', path: ['channels'], message: 'Channel ids must be unique' });
@@ -45,6 +51,13 @@ export const ReportsBoardDigestResultV1Schema = lazyZodSchema(() => z.strictObje
 export type ReportsBoardDigestResultV1 = z.infer<typeof ReportsBoardDigestResultV1Schema>;
 
 /** Internal Action-executor handoff: capture owns the immutable Artifact; notification owns delivery. */
+export const ReportsBoardDigestSourceEstimatesV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('board-source-estimates'),
+  sources: z.array(z.strictObject({ slot: z.string().check(z.minLength(1)),
+    input: z.record(z.string(), StrictJsonValueSchema), cost: z.optional(z.record(z.string(), StrictJsonValueSchema)) })),
+}));
+export type ReportsBoardDigestSourceEstimatesV1 = z.infer<typeof ReportsBoardDigestSourceEstimatesV1Schema>;
+
 export type ReportsBoardDigestPreparedV1 = Readonly<{
   artifactId: string;
   notification: NotificationsNotifyMeInputV1;

@@ -6,10 +6,12 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import { LlmTaskRunnerConfigV1WriteSchema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { projectAgentModelChoices } from '@/components/settings/pickers/projectAgentModelChoices';
@@ -19,7 +21,8 @@ import { buildScmDiffSummaryModelProfiles } from '@/settings/scmDiffSummary/mode
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
-import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { replaceMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // Native/browser storage and Home HTTP are boundaries; picker, declarations,
 // default executor, Account mutation/CAS and strict Run admission stay real.
@@ -35,7 +38,7 @@ describe('background model selection through Account Settings Actions', () => {
     it.each(['agent', 'mcp'] as const)('persists the shared picker selection for both anchors on %s', async surface => {
         const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: getEnabledAgentIds(settingsDefaults),
             backendEnabledByTargetKey: settingsDefaults.backendEnabledByTargetKey });
-        const profiles = entries.flatMap(entry => buildScmDiffSummaryModelProfiles({ backendTarget: readBackendTargetRefV2(entry.backendTarget),
+        const profiles = entries.flatMap(entry => buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: readBackendTargetRefV2(entry.backendTarget),
             models: getAgentStaticModels(entry.agentId, { catalogOnly: true }), agentFormats: getAgentCore(entry.agentId)?.structuredOutput?.formats }));
         const choices = projectAgentModelChoices({ purpose: 'walkthrough', defaultModelTitle: 'Default',
             executableProfiles: profiles, automaticProfiles: profiles,
@@ -44,7 +47,8 @@ describe('background model selection through Account Settings Actions', () => {
                 agentFormats: getAgentCore(entry.agentId)?.structuredOutput?.formats, runnerCapable: true, discoverable: false })) });
         const choice = choices.defaultProfile && choices.selections.get(choices.defaultProfile.catalogId);
         if (!choice) throw new Error('Expected a real supported model from the shared picker');
-        const summary = choices.defaultProfile!.catalogId;
+        // Both settings keep the same kind of runner; a commit summary may read the workspace.
+        const summary = LlmTaskRunnerConfigV1WriteSchema.parse({ v: 1, modelSelection: choice.modelSelection, permissionMode: 'read_only' });
         const runner = LlmTaskRunnerConfigV1WriteSchema.parse({ v: 1, modelSelection: choice.modelSelection, permissionMode: 'no_tools' });
         const machine = createMachineFixture({ id: 'model-machine', activeAt: Date.now() });
         const serverUrl = `https://background-models-${surface}.test`;
@@ -56,9 +60,7 @@ describe('background model selection through Account Settings Actions', () => {
                     modelSelector: choice.modelSelector });
                 return { items: [], scmDiffSummaryCatalog: { profiles, automaticProfiles: profiles, discoveryTargetKeys: profiles.flatMap(profile => profile.modelSelector?.backendTargetKey ?? []) } };
             } });
-        const accountSettings = settingsParse({ ...machineAdministrationTargetPreferencesFixture({
-            [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId, machineId: machine.id } }),
-            actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
+        const accountSettings = settingsParse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
             approvalWaivedSurfaces: { 'settings.set': ['agent', 'mcp'] } }) });
         const home = await serveActionHomes({ homes: [{ key: 'models', serverUrl,
             serverIdentityId, accountId: 'model-account', currentAccount: true,
@@ -66,6 +68,8 @@ describe('background model selection through Account Settings Actions', () => {
                 const external = await boundary.handle(request.url, { method: request.method,
                     ...(request.method !== 'GET' ? { body: JSON.stringify(request.body) } : {}) });
                 if (external) return external;
+                const automationIndex = createEmptyActionAutomationIndexHttpResponse(request.path);
+                if (automationIndex) return automationIndex;
                 if (request.path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1,
                     content: { t: 'plain', v: { v: 1, definitions: [] } } });
                 if (request.path === '/v1/features/authenticated' || request.path === '/v1/features')
@@ -75,11 +79,13 @@ describe('background model selection through Account Settings Actions', () => {
         try {
             const address = home.homes.models!;
             const { getStorage } = await import('@/sync/domains/state/storage');
+            const scope = { serverId: address.id, accountId: 'model-account' };
+            replaceMachineAdministrationTargetPreferencesFixture(scope, {
+                [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId, machineId: machine.id } });
             // Hydrate the served Account through its real owner before policy admission.
             // A disconnected Socket cannot deliver bootstrap Settings to the live projection.
-            getStorage().getState().applySettingsForScope({ serverId: address.id, accountId: 'model-account' }, accountSettings, 1);
-            getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [address.id]: [machine] },
-                machineListStatusByServerId: { [address.id]: 'idle' } });
+            getStorage().getState().applySettingsForScope(scope, accountSettings, 1);
+            await publishMachineInventoryForTest(scope, [machine]);
             const executor = createDefaultActionExecutor();
             const context = { surface, authority: 'account_automation' as const, serverId: address.id, expectedAccountId: 'model-account' };
             for (const [anchor, value] of [['sourceControl.summaryModel', summary], ['session.resume.summaryModel', runner]] as const) {
@@ -96,9 +102,8 @@ describe('background model selection through Account Settings Actions', () => {
             expect(snapshot.version).toBeGreaterThan(1);
             if (snapshot.content?.t !== 'plain') throw new Error('Expected the persisted plain Account envelope');
             const stored = settingsParse(snapshot.content.v);
-            expect(stored['scm.diffSummary.modelProfileOverride']).toBe(summary);
+            expect(stored[SCM_DIFF_SUMMARY_SETTING_KEYS.runner]).toEqual(summary);
             expect(stored.sessionReplaySummaryRunnerV1).toEqual(runner);
-            expect(JSON.parse(stored['scm.diffSummary.modelProfileOverride'].slice('model:'.length))).toEqual(runner.modelSelection);
             const request = ExecutionRunStartRequestSchema.parse({ intent: 'task', backendTarget: readBackendTargetRefV2(runner.modelSelection.agentTargetKey),
                 modelSelection: stored.sessionReplaySummaryRunnerV1!.modelSelection, permissionMode: 'no_tools',
                 retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', instructions: 'Summarize the conversation' });

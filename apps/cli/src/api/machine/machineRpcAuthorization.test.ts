@@ -585,7 +585,7 @@ describe('authorizeMachineRpcRequest', () => {
       authorization: root,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
         recipient: { machineId: 'peer-nl3', installationId: 'peer-nl3-installation' } },
-      credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+      credentials: await encodeRequesterCredentials({ token: 'requester-bob', encryption }),
       installationPublicKey: peerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
     });
     const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, job, { method, callId: requestId });

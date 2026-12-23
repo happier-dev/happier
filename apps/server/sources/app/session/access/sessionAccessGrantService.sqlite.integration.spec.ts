@@ -5,15 +5,17 @@ import tweetnacl from "tweetnacl";
 import {
     SESSION_DATA_KEY_ENVELOPE_BYTES_V1,
     openEncryptedDataKeyEnvelopeV1,
-    sealEncryptedDataKeyEnvelopeV1,
     type SessionInitialAccessMaterializedV1,
 } from "@happier-dev/protocol";
+import type { XWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingBoxV1";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 
 import { db } from "@/storage/db";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { sessionDraftPhysicalKey } from "@/app/account/sessionDrafts/sessionDraftPhysicalKey";
 import {
     applyInitialSessionAccessInTx as applyInitialSessionAccessWithAuthenticationInTx,
@@ -552,27 +554,22 @@ describe("Session access grant service (SQLite integration)", () => {
 
     async function createEncryptedFixture() {
         const fixture = await createFixture();
-        const recipientKeyPair = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(recipientKeyPair.publicKey);
-        await db.account.update({ where: { id: fixture.collaborator.id }, data: {
-            encryptionMode: "e2ee", publicKey: binding.publicKey,
-            contentPublicKey: Buffer.from(binding.contentPublicKey),
-            contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
-        } });
+        const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: fixture.collaborator.id });
         await db.session.update({ where: { id: fixture.session.id }, data: { encryptionMode: "e2ee" } });
         const dataKey = tweetnacl.randomBytes(32);
-        const envelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session',
-            suite: 'legacy',
-            dataKey, recipientPublicKey: binding.contentPublicKey,
-            randomBytes: length => tweetnacl.randomBytes(length),
-        });
+        const accountEnvelopeInput = await sealSessionGrantEnvelopeFixture(fixture.collaborator.id, dataKey);
         const input = {
             actorAccountId: fixture.owner.id, sessionId: fixture.session.id,
             subject: { kind: "account" as const, accountId: fixture.collaborator.id },
             grant: { accessLevel: "view" as const, canApprovePermissions: false },
         };
-        return { ...fixture, recipientKeyPair, dataKey, envelope, input };
+        return { ...fixture, currentRecipient, dataKey, accountEnvelopeInput, input };
+    }
+
+    async function openStoredEnvelope(encryptedDataKey: Uint8Array, recipient: XWingDraft11Recipient) {
+        return openEncryptedDataKeyEnvelopeV1({
+            envelope: new Uint8Array(encryptedDataKey), recipient, purpose: "session", kem: await loadXWingDraft11(),
+        });
     }
 
     it("current envelope admission requires a ready recipient's tuple and atomically stores an openable key", async () => {
@@ -583,41 +580,33 @@ describe("Session access grant service (SQLite integration)", () => {
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: fixture.session.id } })).toBe(0);
         expect(await db.accountChange.count({ where: { entityId: fixture.session.id } })).toBe(0);
 
-        const supplied = { ...fixture.input, accountEnvelopeInput: {
-            v: 1 as const, encryptedDataKey: encodeBase64(new Uint8Array(fixture.envelope)),
-        } };
+        const supplied = { ...fixture.input, accountEnvelopeInput: fixture.accountEnvelopeInput };
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toMatchObject({ ok: true, changed: true });
         const tupleWhere = { sessionId_recipientAccountId: {
             sessionId: fixture.session.id, recipientAccountId: fixture.collaborator.id,
         } };
         const tuple = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere });
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array(tuple.encryptedDataKey),
-            recipientSecretKeyOrSeed: fixture.recipientKeyPair.secretKey,
-        })).toEqual(fixture.dataKey);
+        expect(await openStoredEnvelope(tuple.encryptedDataKey, fixture.currentRecipient)).toEqual(fixture.dataKey);
         const cursor = await db.account.findUniqueOrThrow({ where: { id: fixture.collaborator.id }, select: { seq: true } });
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toMatchObject({ ok: true, changed: false });
-        expect(await inTx(tx => putSessionAccessGrantInTx(tx, fixture.input))).toMatchObject({ ok: true, changed: false });
+        expect(await inTx(tx => putSessionAccessGrantInTx(tx, fixture.input))).toEqual({ ok: false, error: "recipient_envelope_required" });
         expect(await db.account.findUniqueOrThrow({ where: { id: fixture.collaborator.id }, select: { seq: true } })).toEqual(cursor);
 
-        // An ordinary access edit consumes the existing canonical tuple, without
-        // forcing another key transfer or changing its bytes.
+        // An access edit carries the current key and leaves an unchanged tuple alone.
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, {
-            ...fixture.input, grant: { accessLevel: "edit", canApprovePermissions: false },
+            ...supplied, grant: { accessLevel: "edit", canApprovePermissions: false },
         }))).toMatchObject({ ok: true, changed: true });
         expect((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere })).encryptedDataKey)
             .toEqual(tuple.encryptedDataKey);
 
-        // Revocation makes the tuple inert rather than destroying it. A later
-        // key-free regrant lets this transaction re-admit that exact retained
-        // tuple without asking the host to transfer the Session DEK again.
+        // Revocation makes the tuple inert rather than destroying it.
         expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, fixture.input))).toMatchObject({
             ok: true, changed: true,
         });
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: fixture.session.id } })).toBe(0);
         expect((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere })).encryptedDataKey)
             .toEqual(tuple.encryptedDataKey);
-        expect(await inTx(tx => putSessionAccessGrantInTx(tx, fixture.input))).toMatchObject({
+        expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toMatchObject({
             ok: true, changed: true,
         });
         expect((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere })).encryptedDataKey)
@@ -633,10 +622,7 @@ describe("Session access grant service (SQLite integration)", () => {
                 subject: { kind: "account", accountId: fixture.collaborator.id },
                 accessLevel: "view",
                 canApprovePermissions: false,
-                accountEnvelopeInput: {
-                    v: 1,
-                    encryptedDataKey: encodeBase64(new Uint8Array(fixture.envelope)),
-                },
+                accountEnvelopeInput: fixture.accountEnvelopeInput,
             }] },
         }));
         expect(result).toMatchObject({ ok: true });
@@ -648,10 +634,7 @@ describe("Session access grant service (SQLite integration)", () => {
                 },
             },
         });
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array(tuple.encryptedDataKey),
-            recipientSecretKeyOrSeed: fixture.recipientKeyPair.secretKey,
-        })).toEqual(fixture.dataKey);
+        expect(await openStoredEnvelope(tuple.encryptedDataKey, fixture.currentRecipient)).toEqual(fixture.dataKey);
     });
 
     it("initial access rejects recipient envelope material for a Plain Session", async () => {
@@ -665,10 +648,7 @@ describe("Session access grant service (SQLite integration)", () => {
                 subject: { kind: "account", accountId: fixture.collaborator.id },
                 accessLevel: "view",
                 canApprovePermissions: false,
-                accountEnvelopeInput: {
-                    v: 1,
-                    encryptedDataKey: encodeBase64(new Uint8Array(fixture.envelope)),
-                },
+                accountEnvelopeInput: fixture.accountEnvelopeInput,
             }] },
         }));
 
@@ -686,10 +666,7 @@ describe("Session access grant service (SQLite integration)", () => {
 
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, {
             ...fixture.input,
-            accountEnvelopeInput: {
-                v: 1,
-                encryptedDataKey: encodeBase64(new Uint8Array(fixture.envelope)),
-            },
+            accountEnvelopeInput: fixture.accountEnvelopeInput,
         }))).toEqual({ ok: false, error: "invalid_request" });
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: fixture.session.id } })).toBe(0);
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
@@ -724,7 +701,7 @@ describe("Session access grant service (SQLite integration)", () => {
         expect((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere })).encryptedDataKey)
             .toEqual(malformed);
 
-        const supplied = { ...fixture.input, accountEnvelopeInput: { v: 1 as const, encryptedDataKey: encodeBase64(new Uint8Array(fixture.envelope)) } };
+        const supplied = { ...fixture.input, accountEnvelopeInput: fixture.accountEnvelopeInput };
         const abort = new Error("abort envelope and grant transaction");
         await expect(inTx(async tx => {
             expect(await putSessionAccessGrantInTx(tx, supplied)).toMatchObject({ ok: true, changed: true });
@@ -736,28 +713,21 @@ describe("Session access grant service (SQLite integration)", () => {
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toMatchObject({
             ok: true, changed: true, effects: { changedAccountIds: [fixture.collaborator.id] },
         });
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere })).encryptedDataKey),
-            recipientSecretKeyOrSeed: fixture.recipientKeyPair.secretKey,
-        })).toEqual(fixture.dataKey);
+        expect(await openStoredEnvelope((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: tupleWhere })).encryptedDataKey,
+            fixture.currentRecipient)).toEqual(fixture.dataKey);
     });
 
     it("current envelope admission rechecks recipient readiness in the grant transaction and allows keyless pending access", async () => {
         const fixture = await createEncryptedFixture();
-        const supplied = { ...fixture.input, accountEnvelopeInput: { v: 1 as const, encryptedDataKey: encodeBase64(new Uint8Array(fixture.envelope)) } };
+        const supplied = { ...fixture.input, accountEnvelopeInput: fixture.accountEnvelopeInput };
         expect(await inTx(async tx => {
-            await tx.account.update({ where: { id: fixture.collaborator.id }, data: {
-                contentPublicKey: null, contentPublicKeySig: null,
-            } });
+            await tx.account.update({ where: { id: fixture.collaborator.id }, data: { encryptionMode: "plain" } });
             return await putSessionAccessGrantInTx(tx, supplied);
         })).toEqual({ ok: false, error: "recipient_key_unavailable" });
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: fixture.session.id } })).toBe(0);
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, fixture.input))).toMatchObject({ ok: true, changed: true });
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
-        await inTx(tx => deleteSessionAccessGrantInTx(tx, fixture.input));
-        await db.account.update({ where: { id: fixture.collaborator.id }, data: { encryptionMode: "plain" } });
-        expect(await inTx(tx => putSessionAccessGrantInTx(tx, fixture.input))).toMatchObject({ ok: true, changed: true });
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toEqual({ ok: false, error: "recipient_key_unavailable" });
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
     });

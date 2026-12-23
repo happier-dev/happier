@@ -15,6 +15,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { tLoose } from '@/text';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 
 type PendingStart = Readonly<{
@@ -22,11 +23,12 @@ type PendingStart = Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
     subject?: WorkflowRunNowRequest['subject'];
     project?: WorkflowProjectTargetV1;
+    placementRecovered?: true;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
-    origin?: WorkflowRunNowRequest['origin'];
+    origin: { current: WorkflowRunNowRequest['origin'] };
     onComplete?: WorkflowRunNowRequest['onComplete'];
     prepareOrigin?: (request: Readonly<{ runId: string; inputs: Readonly<Record<string, JsonValue>> | undefined;
-        retainedDraft: string; submittedDraft: string | null }>) => Promise<NonNullable<WorkflowRunNowRequest['origin']>>;
+        retainedDraft: string; submittedDraft: string | null; previousOrigin?: WorkflowRunNowRequest['origin'] }>) => Promise<NonNullable<WorkflowRunNowRequest['origin']>>;
     retainedDraft: string;
     mainInputName: string | null;
     values: Readonly<Record<string, JsonValue | undefined>>;
@@ -88,14 +90,19 @@ export function useWorkflowComposerStart(params: Readonly<{
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
             project: selected.project,
             originSessionId: selected.originSession?.sessionId,
-            origin: selected.origin,
+            origin: selected.origin.current,
             onComplete: selected.onComplete,
         };
+        const prepareOrigin = selected.prepareOrigin;
         const admitted = await runNow.runNow({
             runId,
-            ...(selected.prepareOrigin ? { prepareRequest: async (runId: string) => ({ ...prepared,
-                origin: await selected.prepareOrigin!({ runId, inputs, retainedDraft: selected.retainedDraft,
-                    submittedDraft: submittedDraft === null ? null : typeof submittedDraft === 'string' ? submittedDraft : '' }) }) } : prepared),
+            ...(prepareOrigin ? { prepareRequest: async (runId: string) => {
+                const origin = await prepareOrigin({ runId, inputs, retainedDraft: selected.retainedDraft, previousOrigin: selected.origin.current,
+                    submittedDraft: submittedDraft === null ? null : typeof submittedDraft === 'string' ? submittedDraft : '' });
+                // A definite Start refusal releases its Run id, but its committed question stays.
+                selected.origin.current = origin;
+                return { ...prepared, origin };
+            } } : prepared),
             isInvocationCurrent: isCurrent,
             // The start form stays open and says why beside Start, with its inputs and draft kept (lab T4-ST).
             refusal: 'inline',
@@ -140,7 +147,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             && (options?.reuseInputs || sameStrictJsonValue(dismissed.source, entry.source, { omitUndefinedObjectMembers: true })) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: params.project,
-            subject: params.subject, origin: params.origin, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
+            subject: params.subject, origin: { current: params.origin }, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };
         pendingRef.current = next;
         runNow.retainReviewedSetup({ source: entry.source, retainedDraft: text, values: next.values, rawTextValues: next.rawTextValues,
@@ -167,11 +174,21 @@ export function useWorkflowComposerStart(params: Readonly<{
     const changeRawTextValues = React.useCallback((rawTextValues: PendingStart['rawTextValues']) => changeSetup({ rawTextValues }), [changeSetup]);
     const changeRoleOverrides = React.useCallback((roleOverrides: readonly RoleOverrideV1[]) => changeSetup({ roleOverrides }), [changeSetup]);
     const changeVisibleTeamId = React.useCallback((visibleTeamId: string) => changeSetup({ visibleTeamId }), [changeSetup]);
+    const changeReviewedPlacement = React.useCallback((target: WorkflowAuthoringTarget) => {
+        const current = pendingRef.current;
+        if (!current?.lifetime.isCurrent() || !isWorkflowProjectTarget(target)) return;
+        const next = { ...current, project: target, placementRecovered: true } as const;
+        pendingRef.current = next;
+        pendingRunIdRef.current = null;
+        setPending(next);
+        clearRefusal();
+    }, [clearRefusal]);
     const hasUnsettledAdmission = runNow.hasUnsettledAdmission(pendingRunId ?? '');
     React.useEffect(() => {
         if (!params.project || hasUnsettledAdmission) return;
         const project = params.project;
-        setPending(current => current && (current.project?.machineId !== project.machineId || current.project?.directory !== project.directory)
+        setPending(current => current && !current.placementRecovered
+            && (current.project?.machineId !== project.machineId || current.project?.directory !== project.directory)
             ? { ...current, project } : current);
     }, [hasUnsettledAdmission, params.project]);
     // The review of an unknown outcome is the request this selection already sent. A new selection
@@ -210,8 +227,16 @@ export function useWorkflowComposerStart(params: Readonly<{
         pending: runNow.isPending(pendingRunId ?? ''),
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
+        ...(pending.entry.source.kind !== 'repo'
+            && (pending.placementRecovered || runNow.refusal?.startRecovery === 'choose_own_machine') ? {
+            startPlacement: {
+                target: retainedRequest?.project ?? pending.project, machineName: null, accountLifetime: pending.lifetime,
+                testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
+                ...(hasUnsettledAdmission || params.project === null ? {} : { onChange: changeReviewedPlacement }),
+            },
+        } : {}),
         startDisabled: params.project === null,
-    } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeRoleOverrides, changeVisibleTeamId, changeValues, params.project, pending, pendingRunId, retainedRequest, runNow]);
+    } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeReviewedPlacement, changeRoleOverrides, changeVisibleTeamId, changeValues, hasUnsettledAdmission, params.project, pending, pendingRunId, retainedRequest, runNow]);
     React.useEffect(() => pending?.lifetime.onRetire(cancel).dispose, [cancel, pending?.lifetime]);
     return { start, composerProps: modalProps };
 }

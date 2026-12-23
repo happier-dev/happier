@@ -1,6 +1,7 @@
-import type { UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost, UsageObservationTokens } from './usageAnalyticsContracts.js';
-import { resolveUsageModelPrice, type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from './usageModelPriceSchemas.js';
-import { hasMeasuredUsageTokenCategories, hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
+import { COACH_VENDOR_FACTS } from './coach/coachVendorFacts.js';
+import type { UsageObservationTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost, UsageTokenCategories } from './usageAnalyticsContracts.js';
+import { resolveUsageModelPrice, type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1, type UsageModelPriceRates } from './usageModelPriceSchemas.js';
+import { hasWholeUsageTokenCategories, hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
 import { reprojectUsageLeadersSteps, usageTimelinePartitionKey, type UsageAnalyticsPricingPartitions } from './usageLeaderProjection.js';
 import { usageCostAggregationBasis } from './usageAggregation.js';
@@ -47,7 +48,7 @@ export function createUsageCacheSavingsAccumulator() {
 /** A deferred live resolver is needed only when pricing changes; an explicit checkpoint admits its operands. */
 export type UsagePricingReuseSource = UsagePricingReuse | (() => UsagePricingReuse | undefined);
 
-export function estimateUsageModelCost(modelId: string | null | undefined, categories: UsageObservationTokens | null,
+export function estimateUsageModelCost(modelId: string | null | undefined, categories: UsageTokenCategories | null,
   catalog: UsageModelPriceCatalog, overrides: UsageModelPriceOverridesV1 = {}): UsageModelCostEstimate | null {
   return estimateResolvedUsageModelCost(resolveUsageModelPrice(modelId, catalog, overrides), categories);
 }
@@ -66,7 +67,7 @@ export function createUsageModelCostEstimator(catalog: UsageModelPriceCatalog, o
     return resolved;
   };
   const estimates = new Map<string, UsageModelCostEstimate | null>();
-  const estimate = (modelId: string | null | undefined, categories: UsageObservationTokens | null): UsageModelCostEstimate | null => {
+  const estimate = (modelId: string | null | undefined, categories: UsageTokenCategories | null): UsageModelCostEstimate | null => {
     if (reuse) return reuse.estimate(modelId, categories, () => {
       const { price, operands } = resolveTariff(modelId);
       return estimateResolvedUsageModelCost(price, categories, operands);
@@ -81,25 +82,47 @@ export function createUsageModelCostEstimator(catalog: UsageModelPriceCatalog, o
   return Object.assign(estimate, { readTariff: (modelId: string | null | undefined) => resolveTariff(modelId).price });
 }
 
-type UsageModelCostOperands = Readonly<Record<'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite' | 'cacheSavings', ExactUsageMoney>>;
+function isAnthropicCatalogTariff(rates: UsageModelPriceRates): boolean {
+  return 'provider' in rates && rates.provider === 'anthropic';
+}
+
+type UsageModelCostOperands = Readonly<Record<'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite' | 'longCacheWritePremium' | 'cacheSavings', ExactUsageMoney>>;
 function admitUsageModelCostOperands({ rates }: ResolvedUsageModelPrice): UsageModelCostOperands {
   const input = usageMoneyFromNumber(rates.inputUsdPerMillion);
   const output = usageMoneyFromNumber(rates.outputUsdPerMillion);
+  const cacheWrite = usageMoneyFromNumber(rates.cacheWriteUsdPerMillion ?? 0);
+  // The catalog's one write rate is Anthropic's five-minute price. A rate the person entered covers every write.
+  const longCacheWritePremium = isAnthropicCatalogTariff(rates)
+    ? subtractUsageMoney(usageMoneyFromNumber(rates.inputUsdPerMillion * COACH_VENDOR_FACTS.cache.longWriteMultiplier), cacheWrite)
+    : usageMoneyFromNumber(0);
   return { input, output, reasoning: rates.reasoningUsdPerMillion === undefined ? output : usageMoneyFromNumber(rates.reasoningUsdPerMillion),
-    cacheRead: usageMoneyFromNumber(rates.cacheReadUsdPerMillion ?? 0), cacheWrite: usageMoneyFromNumber(rates.cacheWriteUsdPerMillion ?? 0),
+    cacheRead: usageMoneyFromNumber(rates.cacheReadUsdPerMillion ?? 0), cacheWrite, longCacheWritePremium,
     cacheSavings: subtractUsageMoney(input, rates.cacheReadUsdPerMillion === undefined ? input : usageMoneyFromNumber(rates.cacheReadUsdPerMillion)) };
 }
 
-function estimateResolvedUsageModelCost(price: ResolvedUsageModelPrice | null, categories: UsageObservationTokens | null,
+/** One output rate prices a whole output exactly. A different reasoning rate needs the split. */
+function needsUsageReasoningSplit(price: ResolvedUsageModelPrice | null, categories: UsageTokenCategories): boolean {
+  const reasoningRate = price?.rates.reasoningUsdPerMillion;
+  return categories.reasoning === null && reasoningRate !== undefined && reasoningRate !== price!.rates.outputUsdPerMillion;
+}
+
+export function readUsageUnpricedSource(price: ResolvedUsageModelPrice | null, categories: UsageTokenCategories | null) {
+  return categories === null || needsUsageReasoningSplit(price, categories) ? 'token_categories_unknown' : 'model_price_unknown';
+}
+
+function estimateResolvedUsageModelCost(price: ResolvedUsageModelPrice | null, categories: UsageTokenCategories | null,
   admitted?: UsageModelCostOperands): UsageModelCostEstimate | null {
-  if (!price || !hasMeasuredUsageTokenCategories(categories)) return null;
+  if (!price || !hasWholeUsageTokenCategories(categories) || needsUsageReasoningSplit(price, categories)) return null;
   const { rates } = price;
   if (categories.cacheRead > 0 && rates.cacheReadUsdPerMillion === undefined
     || categories.cacheWrite > 0 && rates.cacheWriteUsdPerMillion === undefined) return null;
   const operands = admitted ?? admitUsageModelCostOperands(price);
-  const component = (field: Exclude<keyof UsageObservationTokens, 'total'>) => multiplyUsageMoney(
-    readUsageMoney(categories, field, categories[field]), operands[field]);
-  const inputMoney = divideUsageMoneyByMillion(addUsageMoney(addUsageMoney(component('input'), component('cacheRead')), component('cacheWrite')));
+  const component = (field: Exclude<keyof UsageObservationTokens, 'total'>) => {
+    const tokens = categories[field];
+    return tokens === null ? usageMoneyFromNumber(0) : multiplyUsageMoney(readUsageMoney(categories, field, tokens), operands[field]);
+  };
+  const inputMoney = divideUsageMoneyByMillion(addUsageMoney(addUsageMoney(component('input'), component('cacheRead')),
+    addUsageMoney(component('cacheWrite'), multiplyUsageMoney(usageMoneyFromNumber(categories.longCacheWrite ?? 0), operands.longCacheWritePremium))));
   const outputMoney = divideUsageMoneyByMillion(addUsageMoney(component('output'), component('reasoning')));
   const totalMoney = addUsageMoney(inputMoney, outputMoney);
   const input = usageMoneyToNumber(inputMoney);
@@ -116,14 +139,14 @@ function estimateResolvedUsageModelCost(price: ResolvedUsageModelPrice | null, c
 
 /** Query-only price projection. Original reported/invoice/legacy estimate fields are immutable inputs. */
 export function repriceUsageObservationCost(rawCost: UsageObservationCost, modelId: string | null | undefined,
-  categories: UsageObservationTokens | null, catalog: UsageModelPriceCatalog,
+  categories: UsageTokenCategories | null, catalog: UsageModelPriceCatalog,
   overrides: UsageModelPriceOverridesV1 = {}, mode: UsageCostMode = 'auto'): UsageObservationCost {
   return priceUsageObservation(rawCost, modelId, categories, catalog, overrides, mode).cost;
 }
 
 /** Selected money and cache savings consume the same tariff calculation. */
 export function priceUsageObservation(rawCost: UsageObservationCost, modelId: string | null | undefined,
-  categories: UsageObservationTokens | null, catalog: UsageModelPriceCatalog,
+  categories: UsageTokenCategories | null, catalog: UsageModelPriceCatalog,
   overrides: UsageModelPriceOverridesV1, mode: UsageCostMode,
   estimate: UsageModelCostEstimate | null = estimateUsageModelCost(modelId, categories, catalog, overrides),
 ): { cost: UsageObservationCost; estimate: UsageModelCostEstimate | null } {
@@ -219,7 +242,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
       complete: row.eventCount !== undefined && completeCostEvidence };
     for (const fact of existing) facts.add({ ...base, ...fact });
     if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
-      source: categories ? 'model_price_unknown' : 'token_categories_unknown', complete: false });
+      source: readUsageUnpricedSource(estimateCost.readTariff(row.modelId), categories), complete: false });
     contributions.push({ ...row, cost });
     if (shouldYield()) yield;
   }

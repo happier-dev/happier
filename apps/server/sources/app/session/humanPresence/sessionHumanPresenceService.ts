@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { Server, type Socket } from "socket.io";
 import { ClusterAdapter } from "socket.io-adapter";
 import { z } from "zod/mini";
@@ -177,9 +178,11 @@ export function createSessionHumanPresenceService(input: Readonly<{
             }))),
             readArtifactPresenceViewersInTx(db, { artifactId, accountIds }),
         ]);
+        const supporterEnabled = profilePages.some((rows) => rows.some((row) => row.supporterRing === true))
+            && await isServerFeatureEnabledForHome("supporter");
         const profiles = new Map<string, SessionAccessAccountSummaryV1>();
         for (const rows of profilePages) {
-            for (const row of rows) profiles.set(row.id, { kind: 'account', accountId: row.id, ...projectAccountDisplayProfileV1(row) });
+            for (const row of rows) profiles.set(row.id, { kind: 'account', accountId: row.id, ...projectAccountDisplayProfileV1(row, supporterEnabled) });
         }
         if (closed || pendingRooms.has(room)) return;
         const viewers = [...profiles.values()].filter(account => admitted.has(account.accountId))
@@ -304,10 +307,12 @@ export function createSessionHumanPresenceService(input: Readonly<{
             canReadBySocketId.set(socket.id, resolved.canRead);
             canTypeBySocketId.set(socket.id, resolved.canType);
         }
+        const supporterEnabled = profilePages.some((rows) => rows.some((row) => row.supporterRing === true))
+            && await isServerFeatureEnabledForHome("supporter");
         const profiles = new Map<string, SessionAccessAccountSummaryV1>();
         for (const rows of profilePages) {
             for (const row of rows) profiles.set(row.id, {
-                kind: "account", accountId: row.id, ...projectAccountDisplayProfileV1(row),
+                kind: "account", accountId: row.id, ...projectAccountDisplayProfileV1(row, supporterEnabled),
             });
         }
         if (closed) return;

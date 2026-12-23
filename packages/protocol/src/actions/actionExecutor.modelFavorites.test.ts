@@ -54,7 +54,7 @@ describe('model favorite Action', () => {
     const opaque = { selection: { v: 99, ref: { secretFutureShape: true } } };
     const raw = { unrelated: 'keep', favoriteModelSelectionsV1: [other, opaque] };
     const added = setModelFavoriteV1(raw, { favorite: true, selection: favorite });
-    expect(added).toEqual({ ...raw, favoriteModelSelectionsV1: [other, opaque, favorite] });
+    expect(added).toEqual({ ...raw, favoriteModelSelectionsV1: [other, opaque, { selection: favorite.selection }] });
     expect(setModelFavoriteV1(added, { favorite: true, selection: favorite })).toEqual(added);
     expect(setModelFavoriteV1(added, { favorite: false, selection: favorite })).toEqual(raw);
   });

@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import { isInitialAccountPqBindingProof, verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import axios from 'axios';
 
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -13,6 +12,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import {
     buildMachineContentRootUpgradePathV1,
     computeMachineContentRootRequestIdV1,
+    createMachineContentRootAccountKeyProofV1,
     createMachineContentRootAcknowledgementInputV1,
     createMachineContentRootDirectAcknowledgementInputV1,
     decodeMachineContentRootCapsuleV1,
@@ -26,6 +26,7 @@ import { openMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
 import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -115,7 +116,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     let matchingLocalRecipient = false;
     const state = await transport.read(installation);
     if (!state || state.slot?.phase === 'ready') return;
-    const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
+    const { enrollment } = state;
     const secret = scope.recovery?.secret ?? (credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null);
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
     const recoveryLocator = scope.recovery?.locator
@@ -191,8 +192,10 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             return;
         }
         if (!isInitialAccountPqBindingProof(enrollment) || !legacySecret) return;
-        if (!state.slot) {
-            await transport.write(proposal);
+        // A trusted device answers only a computer that proves it holds the Account's 0.2 content key.
+        const accountKeyProof = createMachineContentRootAccountKeyProofV1(request, legacySecret);
+        if (!state.slot || (state.slot.phase === 'pending' && state.slot.request.accountKeyProof !== accountKeyProof)) {
+            await transport.write({ ...proposal, accountKeyProof });
             return;
         }
         if (state.slot.phase !== 'delivered'
@@ -203,10 +206,6 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             operation: state.slot.request, enrollment, expectedAccount,
             installed: { machineId: installation.machineId, installationId: installation.identity.installationId, publicKey: installationPublicKey },
             sealed: { ...state.slot.sealed, capsule }, installationXWingSeed, legacySecret,
-            legacyBinding: {
-                ...(legacyContentPublicKey ? { contentPublicKey: decodeBase64(legacyContentPublicKey, 'base64url') } : {}),
-                ...(legacyContentPublicKeySignature ? { signature: decodeBase64(legacyContentPublicKeySignature, 'base64url') } : {}),
-            },
         });
         if (!root) return;
         try {

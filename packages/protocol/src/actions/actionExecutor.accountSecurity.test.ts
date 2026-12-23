@@ -64,10 +64,10 @@ describe('createActionExecutor (Account Security)', () => {
           return { artifactId: 'configuration-lifetime' };
         },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing approval');
           const parsed = ApprovalRequestV2Schema.parse(request);
-          const transition = decideApprovalRequestTransition(stored, parsed);
+          const transition = decideApprovalRequestTransition(stored, parsed, { expectedStatus });
           if (!transition.ok) return transition;
           stored = parsed;
           coordinator.notifyApprovalUpdated({ artifactId: 'configuration-lifetime', request: stored });
@@ -332,11 +332,11 @@ describe('createActionExecutor (Account Security)', () => {
         return { artifactId: 'configuration-approval' };
       },
       approvalsGet: async () => persisted.at(-1) ?? null,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         const next = ApprovalRequestV2Schema.parse(request);
         const current = persisted.at(-1);
         if (!current) throw new Error('Missing approval');
-        const transition = decideApprovalRequestTransition(current, next);
+        const transition = decideApprovalRequestTransition(current, next, { expectedStatus });
         if (!transition.ok) return transition;
         persisted.push(next);
         coordinator.notifyApprovalUpdated({ artifactId: 'configuration-approval', request: next });

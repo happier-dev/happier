@@ -1,8 +1,17 @@
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
+import {
+  AccountEncryptionMigrateRequestBindingDigestV1Schema,
+  type AccountEncryptionMigrateRequestBindingDigestV1,
+} from './encryptionMigrateBindingDigestV1.js';
+export {
+  AccountEncryptionMigrateRequestBindingDigestV1Schema,
+  type AccountEncryptionMigrateRequestBindingDigestV1,
+};
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
 import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
 import { ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
+import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifactOwnerV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
@@ -12,7 +21,7 @@ import { AccountEncryptionMigrateConnectedConfigurationsDirectiveV1Schema, Accou
 } from '../connect/connectedAccountCatalogSchemasV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactBlobAccountEncryptionStageV1Schema } from '../artifacts/artifactBinaryV1.js';
-import { classifyAccountJsonKvKey } from './accountJsonKv.js';
+import { classifyAccountJsonKvModeKey } from './accountJsonKv.js';
 import { AuthoringMemoryContentV1Schema, AuthoringMemoryKeyV1Schema, AuthoringMemoryRowV1Schema, assertAuthoringMemoryValueForKeyV1 } from './authoringMemory.js';
 import { AccountEncryptionMigratePromptLibraryDirectiveV1Schema, AccountEncryptionMigratePromptLibraryResultV1Schema, type AccountEncryptionMigratePromptLibraryDirectiveV1 } from '../prompts/library/promptLibraryRowsV1.js';
 import { AccountEncryptionMigrateSessionFollowRulesDirectiveV1Schema, AccountEncryptionMigrateSessionFollowRulesResultV1Schema,
@@ -116,7 +125,7 @@ import { AccountEncryptionMigrateManagedMachinePresetsDirectiveV1Schema, type Ac
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema } from '../crypto/privateLabelSchemaV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
+import { asProtocolZod, type ProtocolZodSchema } from "../plugins/actions/internalProtocolZodAdapter.js";
 import { createProtocolComposableSchema, ProtocolValidationError } from '../plugins/actions/protocolComposableSchema.js';
 import {
   SessionDraftRecordV1Schema,
@@ -483,7 +492,7 @@ export type AccountEncryptionMigrateMachinesDirective = z.infer<
 
 const AccountEncryptionMigrateJsonKvItemSchema = lazyZodSchema(() => z.strictObject({
     key: z
-      .string().check(z.minLength(1), z.maxLength(512), z.refine((key) => classifyAccountJsonKvKey(key) === 'todo', { message: 'Todo migration keys must use the Todo namespace' })),
+      .string().check(z.minLength(1), z.maxLength(512), z.refine((key) => classifyAccountJsonKvModeKey(key) === 'todo', { message: 'Todo migration keys must belong to the Todo inventory' })),
     expectedVersion: NonNegativeSafeIntegerSchema,
     value: z.string().check(z.minLength(1), z.maxLength(2_000_000)),
   }));
@@ -522,7 +531,7 @@ export const AccountEncryptionMigrateWorkspaceDirectiveSchema = lazyZodSchema(()
     z.strictObject({
       action: z.literal('migrate'),
       items: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountEncryptionMigrateJsonKvItemSchema, {
-        key: z.string().check(z.minLength(1), z.maxLength(512), z.refine(key => classifyAccountJsonKvKey(key) === 'workspace', { message: 'Migration keys must use the declared Account JSON KV namespace' })),
+        key: z.string().check(z.minLength(1), z.maxLength(512), z.refine(key => classifyAccountJsonKvModeKey(key) === 'workspace', { message: 'Migration keys must use the declared Account JSON KV namespace' })),
       }))),
     }),
   ]));
@@ -1568,7 +1577,19 @@ export type AccountEncryptionMigrateTransitionActivateResponse = z.infer<
   typeof AccountEncryptionMigrateTransitionActivateResponseSchema
 >;
 
-export const AccountEncryptionMigrateSessionDraftsDirectiveSchema = lazyZodSchema(() => z.union([
+export const AccountEncryptionMigrateSessionDraftsDirectiveSchema: z.ZodMiniUnion<readonly [
+  z.ZodMiniObject<{ items: z.ZodMiniArray<typeof AccountEncryptionMigrateSessionDraftItemSchema> }, z.core.$strict>,
+  z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<2>;
+    items: z.ZodMiniArray<z.ZodMiniObject<
+      Omit<(typeof AccountEncryptionMigrateSessionDraftItemSchema)['shape'], 'address' | 'content'> & {
+        address: typeof AccountOwnedDraftAddressV2Schema;
+        content: typeof SessionDraftStoredContentEnvelopeV2Schema;
+      },
+      z.core.$strict
+    >>;
+  }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({
     items: z.array(AccountEncryptionMigrateSessionDraftItemSchema).check(z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
   }),
@@ -1772,7 +1793,49 @@ export const AccountEncryptionMigrateSettingsHistoryInventoryPageSchema = lazyZo
 }));
 export type AccountEncryptionMigrateSettingsHistoryInventoryPage = z.infer<typeof AccountEncryptionMigrateSettingsHistoryInventoryPageSchema>;
 
-const AccountEncryptionMigrateCurrentRequestShape = {
+const AccountEncryptionMigrateCurrentRequestShape: {
+  readonly toMode: typeof AccountEncryptionMigrateToModeSchema;
+  readonly targetAccountRecipient: z.ZodMiniOptional<typeof AccountPqCurrentBindingProofSchema>;
+  readonly expectedAccountVersion: typeof NonNegativeSafeIntegerSchema;
+  readonly expectedSigningKeyFingerprint: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  readonly expectedContentKeyFingerprint: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  readonly expectedSettingsVersion: typeof NonNegativeSafeIntegerSchema;
+  readonly settingsContent: zMini.ZodMiniNullable<typeof AccountSettingsStoredContentEnvelopeSchema>;
+  readonly settingsHistory: z.ZodMiniOptional<typeof AccountEncryptionMigrateSettingsHistoryDirectiveSchema>;
+  readonly connectedServices: typeof AccountEncryptionMigrateConnectedServicesDirectiveSchema;
+  readonly automations: typeof AccountEncryptionMigrateAutomationsDirectiveSchema;
+  readonly machines: typeof AccountEncryptionMigrateMachinesDirectiveSchema;
+  readonly todos: typeof AccountEncryptionMigrateTodosDirectiveSchema;
+  readonly workspace: z.ZodMiniOptional<typeof AccountEncryptionMigrateWorkspaceDirectiveSchema>;
+  readonly artifacts: typeof AccountEncryptionMigrateArtifactsDirectiveSchema;
+  readonly discussions: z.ZodMiniOptional<typeof AccountEncryptionMigrateDiscussionsDirectiveV1Schema>;
+  readonly sessions: typeof AccountEncryptionMigrateSessionsDirectiveSchema;
+  readonly reviewComments: typeof AccountEncryptionMigrateReviewCommentsDirectiveSchema;
+  readonly sessionOrganization: typeof AccountEncryptionMigrateSessionOrganizationDirectiveSchema;
+  readonly pets: typeof AccountEncryptionMigratePetsDirectiveSchema;
+  readonly sessionDrafts: z.ZodMiniOptional<typeof AccountEncryptionMigrateSessionDraftsDirectiveSchema>;
+  readonly authoringMemory: z.ZodMiniOptional<typeof AccountEncryptionMigrateAuthoringMemoryDirectiveSchema>;
+  readonly promptLibrary: zMini.ZodMiniOptional<typeof AccountEncryptionMigratePromptLibraryDirectiveV1Schema>;
+  readonly sessionFollowRules: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateSessionFollowRulesDirectiveV1Schema>;
+  readonly remoteHosts: z.ZodMiniOptional<ProtocolZodSchema<z.output<typeof AccountEncryptionMigrateRemoteHostsDirectiveV1Schema>, z.input<typeof AccountEncryptionMigrateRemoteHostsDirectiveV1Schema>>>;
+  readonly notificationChannels: z.ZodMiniOptional<ProtocolZodSchema<z.output<typeof AccountEncryptionMigrateNotificationChannelsDirectiveV1Schema>, z.input<typeof AccountEncryptionMigrateNotificationChannelsDirectiveV1Schema>>>;
+  readonly connectedPresentation: z.ZodMiniOptional<ProtocolZodSchema<z.output<typeof AccountEncryptionMigrateConnectedPresentationDirectiveV1Schema>, z.input<typeof AccountEncryptionMigrateConnectedPresentationDirectiveV1Schema>>>;
+  readonly connectedAcknowledgements: z.ZodMiniOptional<ProtocolZodSchema<z.output<typeof AccountEncryptionMigrateConnectedAcknowledgementsDirectiveV1Schema>, z.input<typeof AccountEncryptionMigrateConnectedAcknowledgementsDirectiveV1Schema>>>;
+  readonly providerConnections: z.ZodMiniOptional<typeof AccountEncryptionMigrateProviderConnectionsDirectiveV1Schema>;
+  readonly mcpServerCatalog: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateMcpServerCatalogDirectiveV1Schema>;
+  readonly acpCatalog: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateAcpCatalogDirectiveV1Schema>;
+  readonly connectedConfigurations: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateConnectedConfigurationsDirectiveV1Schema>;
+  readonly connectedPurposes: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateConnectedPurposesDirectiveV1Schema>;
+  readonly savedSecretResources: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema>;
+  readonly managedMachinePresets: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateManagedMachinePresetsDirectiveV1Schema>;
+  readonly privateLabels: zMini.ZodMiniOptional<typeof AccountEncryptionMigratePrivateLabelsDirectiveV1Schema>;
+  readonly profileRows: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateProfileRowsDirectiveSchema>;
+  readonly workspaceExecutionConfig: z.ZodMiniOptional<typeof AccountEncryptionMigrateWorkspaceExecutionConfigDirectiveSchema>;
+  readonly projectRows: z.ZodMiniOptional<typeof AccountEncryptionMigrateProjectRowsDirectiveSchema>;
+  readonly projectTrust: z.ZodMiniOptional<typeof AccountEncryptionMigrateProjectTrustDirectiveSchema>;
+  readonly externalAuthProof: zMini.ZodMiniOptional<typeof AccountEncryptionMigrateExternalAuthProofSchema>;
+  readonly passwordCredential: z.ZodMiniOptional<typeof AccountEncryptionMigrateTransitionPasswordCredentialSchema>;
+} = {
   toMode: AccountEncryptionMigrateToModeSchema,
   targetAccountRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   expectedAccountVersion: NonNegativeSafeIntegerSchema,
@@ -1823,7 +1886,12 @@ const AccountEncryptionMigrateCurrentRequestShape = {
     z.optional(AccountEncryptionMigrateTransitionPasswordCredentialSchema),
 } as const;
 
-export const AccountEncryptionMigrateUnsignedRequestSchema = lazyZodSchema(() => z.strictObject({
+export const AccountEncryptionMigrateUnsignedRequestSchema: z.ZodMiniObject<
+  typeof AccountEncryptionMigrateCurrentRequestShape & {
+    keyProof: z.ZodMiniOptional<typeof AccountEncryptionMigrateUnsignedKeyProofSchema>;
+  },
+  z.core.$strict
+> = lazyZodSchema(() => z.strictObject({
     ...AccountEncryptionMigrateCurrentRequestShape,
     keyProof: z.optional(AccountEncryptionMigrateUnsignedKeyProofSchema),
   }).check(z.superRefine((request, context) => {
@@ -1835,7 +1903,12 @@ export type AccountEncryptionMigrateUnsignedRequest = z.infer<
   typeof AccountEncryptionMigrateUnsignedRequestSchema
 >;
 
-export const AccountEncryptionMigrateRequestSchema = lazyZodSchema(() => z.strictObject({
+export const AccountEncryptionMigrateRequestSchema: z.ZodMiniObject<
+  typeof AccountEncryptionMigrateCurrentRequestShape & {
+    keyProof: z.ZodMiniOptional<typeof AccountEncryptionMigrateKeyProofSchema>;
+  },
+  z.core.$strict
+> = lazyZodSchema(() => z.strictObject({
     ...AccountEncryptionMigrateCurrentRequestShape,
     keyProof: z.optional(AccountEncryptionMigrateKeyProofSchema),
   }).check(z.superRefine((request, context) => {
@@ -1851,12 +1924,6 @@ const ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_BINDING_DIGEST_V1_PREFIX =
   'aemrb1_';
 const ACCOUNT_ENCRYPTION_MIGRATE_PROOF_SIGNING_DOMAIN_V1 =
   'happier.account-encryption-migrate-proof.v1';
-
-export const AccountEncryptionMigrateRequestBindingDigestV1Schema = lazyZodSchema(() => z
-  .string().check(z.regex(/^aemrb1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)));
-export type AccountEncryptionMigrateRequestBindingDigestV1 = z.infer<
-  typeof AccountEncryptionMigrateRequestBindingDigestV1Schema
->;
 
 type AccountEncryptionMigrateRequestBindingParamsV1 = Readonly<{
   request: (
@@ -2246,6 +2313,7 @@ export const AccountEncryptionMigrateInvalidParamsReasonSchema = lazyZodSchema((
   'key_proof_required',
   'recipient_key_unavailable',
   'migration_inventory_changed',
+  'workflow_admission_approval_pending',
 ]));
 export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
   typeof AccountEncryptionMigrateInvalidParamsReasonSchema
@@ -2300,6 +2368,7 @@ export type AccountEncryptionMigrateInternalResponse = z.infer<
 
 export const AccountEncryptionMigrateAnyErrorResponseSchema = lazyZodSchema(() => z.union([
   ArtifactQuotaExceededV1Schema,
+  ArtifactKeyHandoffRequiredResponseV1Schema,
   AccountEncryptionMigrateBadRequestResponseSchema,
   AccountEncryptionMigrateForbiddenResponseSchema,
   AccountEncryptionMigrateNotFoundResponseSchema,

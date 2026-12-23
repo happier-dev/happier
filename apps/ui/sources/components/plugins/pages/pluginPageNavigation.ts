@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useDestinationInstanceFacts } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { NativeDestinationIdentityContext, useDestinationInstanceFacts, type MountedTemporaryWorkspacePage, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { openWorkspaceHrefOrElse } from '@/components/appShell/workspace/workspaceActionRuntime';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
@@ -55,7 +55,7 @@ import {
     type PluginPage,
 } from './pluginPages';
 import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, parsePluginAppPageRoutePath, pluginPageTargetKey, readPluginAppPageLocation, type PluginPageTarget } from './pluginPageRoute';
-import { usePluginPageIngress, type StagePluginPageExplicitHref } from './pluginPageIngress';
+import { PluginPageLocationObserverGate, usePluginPageIngress, type StagePluginPageExplicitHref } from './pluginPageIngress';
 
 /**
  * Host-provided navigation into a plugin page (EU-5b), and the launch input
@@ -95,6 +95,8 @@ export type PluginPageLaunchOpen = Readonly<{
     instanceKey?: PluginUiInstanceKeyV1;
     /** Original explicit ingress awaiting its first admitted Account; never persisted or delivered. */
     pendingIngressHref?: string;
+    /** The temporary Workspace tab settles through its own admitted opener. */
+    temporaryPage?: MountedTemporaryWorkspacePage;
 }>;
 
 export type PluginPageLaunchInputQuery = Readonly<{
@@ -129,6 +131,8 @@ export type PluginPageLaunchInputStore = Readonly<{
     resolveIngressAuthority: (authorities: PluginPageLaunchAuthorities, accountLifetime?: ActiveServerAccountScopeLifetime | null) => void;
     /** Leaving both origin and destination withdraws an undelivered open before Back can restore it. */
     retireOutsideLocation: (location: Readonly<{ pageId: string; subPath: string }> | null, href?: string) => void;
+    /** Whether a staged launch open is currently waiting for delivery or departure retirement. */
+    hasPending: () => boolean;
     subscribe: (listener: () => void) => () => void;
 }>;
 
@@ -199,6 +203,14 @@ export function createPluginPageLaunchInputStore(readCurrentHref?: () => string)
                 // location during that transition has not left this open.
                 return href !== undefined && pendingOriginKey === pageLaunchOriginKey(href) ? open : null;
             });
+        },
+        hasPending: () => {
+            let present = false;
+            store.updatePending(open => {
+                present = true;
+                return open;
+            });
+            return present;
         },
         subscribe: store.subscribe,
     });
@@ -277,9 +289,7 @@ export function PluginPageLaunchInputScope(props: Readonly<{
     pages?: readonly PluginPage[];
     children: React.ReactNode;
 }>): React.ReactElement {
-    const pathname = usePathname();
-    const pathnameRef = React.useRef(pathname);
-    pathnameRef.current = pathname;
+    const pathnameRef = React.useRef('');
     const [store] = React.useState(() => createPluginPageLaunchInputStore(() => (
         Platform.OS === 'web' && typeof window !== 'undefined'
             ? `${window.location.pathname}${window.location.search}` : pathnameRef.current
@@ -366,7 +376,7 @@ export function PluginPageLaunchInputScope(props: Readonly<{
             pageId: buildPluginSurfaceDestinationId(location.pluginId, location.localId), subPath: location.subPath,
         } : null, href);
     }, [store]);
-    usePluginPageIngress(stageExplicitHref, retireUnmatchedLocation, targetKey === 'app');
+    usePluginPageIngress(stageExplicitHref, targetKey === 'app');
     const value = React.useMemo(
         () => Object.freeze({ authoritiesByPageId, store, target, stageExplicitHref }),
         [authoritiesByPageId, store, target, stageExplicitHref],
@@ -374,6 +384,13 @@ export function PluginPageLaunchInputScope(props: Readonly<{
     return React.createElement(
         PluginPageLaunchInputScopeContext.Provider,
         { value },
+        React.createElement(PluginPageLocationObserverGate, {
+            pathnameRef,
+            retireUnmatchedLocation,
+            observeDeparture: targetKey === 'app',
+            subscribePending: store.subscribe,
+            hasPending: store.hasPending,
+        }),
         props.children,
     );
 }
@@ -413,6 +430,7 @@ export function usePluginPageLaunchInputStaging(): (open: Readonly<{
     subPath: string;
     input: PluginUiLaunchInputV1 | undefined;
     instanceKey?: PluginUiInstanceKeyV1;
+    temporaryPage?: MountedTemporaryWorkspacePage;
 }>) => boolean {
     const scope = React.useContext(PluginPageLaunchInputScopeContext);
     return React.useCallback((open) => {
@@ -505,14 +523,15 @@ export function usePluginPageLaunch(location: Readonly<{
 }>): PluginPageLaunchOpen | null {
     const scope = React.useContext(PluginPageLaunchInputScopeContext);
     const { localId, pluginId, subPath } = location;
-    const workspace = useOptionalWorkspaceNavigation();
+    const hasWorkspace = useOptionalWorkspaceNavigation(value => value !== null);
+    const nativeScene = React.useContext(NativeDestinationIdentityContext);
     const destination = useDestinationInstanceFacts();
     // A cold web Expo body can precede catalog admission, then disappear when
     // the retained workspace takes over. It is not the delivery destination.
     // Hidden retained pages likewise have no renderer to receive a new open;
     // native stack routes remain their own physical hosts.
-    const canReceive = destination?.visible !== false
-        && (Platform.OS !== 'web' || workspace === null || destination !== null);
+    const canOwn = Platform.OS !== 'web' || !hasWorkspace || destination !== null;
+    const canReceive = canOwn && destination?.visible !== false;
     // Built from the ROUTE, through the canonical qualified-id builder, so the
     // open is also retired when the route resolves to no page at all (an
     // uninstalled, hidden or unknown destination) instead of being left pending.
@@ -521,25 +540,30 @@ export function usePluginPageLaunch(location: Readonly<{
         normalizePluginSurfaceDestinationSlug(localId),
     );
     const authority = scope?.authoritiesByPageId.get(pageId) ?? null;
+    const mountedTabId = destination?.tabId ?? nativeScene?.tabId;
+    const temporaryDestinationFocused = (destination ?? nativeScene)?.focused === true;
 
     const subscribe = React.useCallback((onStoreChange: () => void) => (
         scope ? scope.store.subscribe(onStoreChange) : () => {}
     ), [scope]);
-    const getSnapshot = React.useCallback(() => (
-        canReceive && scope && authority && subPath !== null
-            ? scope.store.peek({ authority, pageId, subPath, target: scope.target })
-            : null
-    ), [authority, canReceive, pageId, scope, subPath]);
+    const getSnapshot = React.useCallback(() => {
+        if (!canReceive || !scope || !authority || subPath === null) return null;
+        const open = scope.store.peek({ authority, pageId, subPath, target: scope.target });
+        return open?.temporaryPage && (open.temporaryPage.tabId !== mountedTabId || !temporaryDestinationFocused) ? null : open;
+    }, [authority, canReceive, mountedTabId, pageId, scope, subPath, temporaryDestinationFocused]);
     const staged = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
     const [delivered, setDelivered] = React.useState<PluginPageLaunchOpen | null>(null);
     const retained = (
-        canReceive
+        canOwn
         && delivered !== null
+        // A hidden page keeps the input it shows (a View behind its editor). A bare open is one event, never replayed.
+        && (canReceive || delivered.input !== undefined)
         && scope !== null
         && authority !== null
         && subPath !== null
         && delivered.pageId === pageId
+        && (!delivered.temporaryPage || delivered.temporaryPage.tabId === mountedTabId)
         && (delivered.subPath === subPath || location.preserveDeliveredLaunch)
         && pluginPageTargetKey(delivered.target ?? { kind: 'app' }) === pluginPageTargetKey(scope.target)
         && isSamePluginSurfaceLaunchAuthority(delivered.authority, authority)
@@ -572,13 +596,14 @@ export function usePluginPageLaunchInput(location: Readonly<{
 export type CreatePluginPageDestinationHandlerInput = Readonly<{
     pages: readonly PluginPage[];
     navigate: (routePath: string) => void | Promise<void>;
-    openWindow?: (routePath: string) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
+    openWindow?: (routePath: string, backHref?: string) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
     stageLaunchInput: (open: Readonly<{
         target?: PluginPageTarget;
         pageId: string;
         subPath: string;
         input: PluginUiLaunchInputV1 | undefined;
         instanceKey?: PluginUiInstanceKeyV1;
+        temporaryPage?: MountedTemporaryWorkspacePage;
     }>) => boolean;
 }>;
 
@@ -597,6 +622,7 @@ export type CreatePluginPageOpenSurfaceHandlerInput = CreatePluginPageDestinatio
 function openResolvedPluginPage(input: Readonly<{
     page: PluginPage;
     request: PluginSurfaceOpenRequest;
+    openTemporaryPage?: OpenTemporaryWorkspacePage;
 }> & Pick<CreatePluginPageDestinationHandlerInput, 'navigate' | 'stageLaunchInput' | 'openWindow'>): PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome> {
     const { page, request } = input;
     if (request.instanceKey !== undefined) {
@@ -646,21 +672,40 @@ function openResolvedPluginPage(input: Readonly<{
     if (request.presentation === 'window') {
         // A new realm restores through the incumbent page fallback. Runtime
         // launch input remains one-shot in its original mounted scope.
-        return input.openWindow?.(routePath) ?? {
+        const opened = backRoutePath === null ? input.openWindow?.(routePath) : input.openWindow?.(routePath, backRoutePath);
+        return opened ?? {
             ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_window_unsupported',
         };
+    }
+    if (request.presentation === 'temporary' && request.backLocation !== undefined) {
+        return { ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_temporary_unsupported' };
     }
     let outcome: PluginSurfaceOpenOutcome = {
         ok: false, code: 'unavailable', reason: 'plugin_page_navigation_cancelled',
     };
     const admission = runGuardedNavigation(() => {
-        const staged = input.stageLaunchInput({
+        const stage = (temporaryPage?: MountedTemporaryWorkspacePage) => input.stageLaunchInput({
             target: page.target,
             pageId: page.id,
             subPath,
             input: request.input,
-            ...(request.instanceKey === undefined ? {} : { instanceKey: request.instanceKey }),
+            ...(temporaryPage ? { temporaryPage } : {}),
         });
+        // An opener outside a Workspace tab has nothing to return to; the page then opens as any other.
+        if (request.presentation === 'temporary' && input.openTemporaryPage) {
+            let refusedStage = false;
+            const opened = input.openTemporaryPage(routePath, (temporaryPage) => {
+                const staged = stage(temporaryPage);
+                refusedStage = !staged;
+                return staged;
+            });
+            outcome = opened ? { ok: true } : {
+                ok: false, code: 'unavailable',
+                reason: refusedStage ? 'plugin_surface_open_origin_unavailable' : 'plugin_page_navigation_cancelled',
+            };
+            return;
+        }
+        const staged = stage();
         // A route with no launch value has the same selection contract as catalog
         // navigation. Real payloads remain bound to the exact current producer.
         if (!staged && request.input !== undefined) {
@@ -718,7 +763,7 @@ export function createPluginPageDestinationHandler(
                 reason: 'plugin_surface_open_destination_unknown',
             };
         }
-        return openResolvedPluginPage({ ...input, page, request: resolution.request });
+        return openResolvedPluginPage({ ...input, page, request: resolution.request, openTemporaryPage: resolution.openTemporaryPage });
     };
 }
 

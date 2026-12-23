@@ -4,6 +4,7 @@ import type { PluginAgentCliReadinessServiceForHost } from '../../context/agents
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { realpath } from 'node:fs/promises';
 import { createConnection } from 'node:net';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createSessionNativeDirectory } from '@/utils/fs/unixPathAccess';
 import { transformAgentLaunchFrameEnvironment, type AgentLaunchNativeSocketDirectory } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -1279,6 +1280,12 @@ async function finalizeHostExecLaunch(input: Readonly<{
             environment = { ...input.linuxUserSessionEnvironment, ...environment };
         }
         if (!isolated) {
+            // The daemon-owned Provider runs as the Machine's OS user. Native
+            // tools may need that home to locate their on-Machine data.
+            if (input.hostNativeLaunch === 'managedProvider' && !requesterIdentity && input.projectLaunch?.status !== 'ready') {
+                const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+                environment = buildScopedProcessEnv({ baseEnv: { [homeKey]: homedir() }, explicitEnv: environment });
+            }
             environment = withGitIdentity(environment);
             // Resolve host tools from the final local Project environment. A native
             // adapter supplies its own target environment and owns tool discovery there.

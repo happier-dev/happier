@@ -7,6 +7,7 @@
  * this subpath rather than eagerly traversing that UI surface.
  */
 export * from './ui/sourcePanelProtocol.js';
+export { projectTriageDetailStateChangeV1 } from './ui/detailState.js';
 export {
   createTriageIssueEventSourceSetupV1,
   TriageIssueEventSetupInputV1Schema, TriageIssueEventSourceConfigV1Schema, TriageIssueTransitionV1Schema,
@@ -83,6 +84,8 @@ export { shouldCompleteTriagePostMutation, completeTriagePostMutationIfNeeded } 
 export { executeTriageReviewWorkspaceActionV1 } from './invocation/reviewWorkspace.js';
 export {
   isTriageReviewPublicationHeadAnchorCoveredV1,
+  projectTriageReviewPublicationHeadLineSpanV1,
+  projectTriageReviewPublicationHeadLineSpansV1,
   readTriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadLineSpanV1,

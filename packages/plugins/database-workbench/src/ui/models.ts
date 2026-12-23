@@ -97,6 +97,8 @@ export interface WorkbenchClient {
     operation(input: Exclude<DatabaseOperationInputV1, DatabaseStatementRunInputV1 | DatabaseStatementExplainInputV1 | DatabaseEditsApplyInputV1>, signal: AbortSignal): Promise<DatabaseOperationResultV1>;
     /** Let non-operation read Actions use this instance's selected connection. */
     readDemandSubscriptionId?(target: DatabaseTargetV1, signal?: AbortSignal): Promise<string | undefined>;
+    /** A one-time write needs the already-open demand that holds its credential. */
+    writeDemandSubscriptionId?(target: DatabaseTargetV1): string | undefined;
     /** Refresh the connection setup facts only when explicitly requested. */
     releaseReadDemand?(target: DatabaseTargetV1): void;
     /** An explicit refresh can reopen a rejected connection demand. */

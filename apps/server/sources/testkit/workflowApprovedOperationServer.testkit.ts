@@ -11,7 +11,7 @@ import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/own
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ExternalActionDaemonDispatchRequestSchema, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
-import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
+import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
 import { forwardRpcCall, type RpcForwardResult } from '@/app/api/socket/rpc/forwardRpcCall';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainArtifactStoredContent,
     decodePlainMachineStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -32,6 +32,7 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
@@ -85,9 +86,12 @@ type WorkflowApprovedOperationReceiver = (request: ExternalActionDaemonDispatchR
 export async function startWorkflowApprovedOperationServer(input: Readonly<{
     /** Cross-owner Session-step tests retain the ordinary HTTP Session owners. */
     workflowSessions?: boolean;
+    workflowsEnabled?: boolean;
+    remoteMcp?: boolean;
     observeSessionPendingDelivery?: boolean;
     /** Substitute the daemon socket boundary, including managed controller RPCs. */
     forwardRpc?: ExternalActionForwardRpcCall;
+    sessionPublisherDiscovery?: Pick<Parameters<typeof createExternalActionDaemonDispatcher>[0], 'io' | 'sessionPublisherPresence'>;
     /** Full daemon journeys use actual sockets and the ordinary Home owners. */
     installedMachine?: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
     deploymentTeamOwned?: boolean;
@@ -102,7 +106,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     const homeIdentityId = readCachedServerIdentityIdForHotPath() ?? `srv_${randomUUID().replaceAll('-', '')}`;
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'workflow-approved-operation-', initAuth: true, initEncrypt: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_SERVER_IDENTITY_ID: homeIdentityId,
-            HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+            HAPPIER_FEATURE_WORKFLOWS__ENABLED: input.workflowsEnabled === false ? '0' : '1',
+            HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: input.requireE2ee ? 'required_e2ee' : 'optional' } });
     const app = Fastify({ logger: false, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 }).withTypeProvider<ZodTypeProvider>();
     // Observe the real HTTP/authentication owners without substituting their decisions.
@@ -281,8 +286,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 heldInstalledMachineConnections.push(next);
             } else next();
         });
-        if (input.installedMachine && !input.forwardRpc) registerExternalActionRoutes(app);
-        else registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: machinePresence,
+        const actionRoutes = input.installedMachine && !input.forwardRpc ? undefined
+            : { dispatch: createExternalActionDaemonDispatcher({ io: machinePresence,
+            ...input.sessionPublisherDiscovery,
             forwardRpc: input.forwardRpc ?? (async request => {
                 const packet = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
                 const receive = receivers.get(packet.placement.machineId);
@@ -301,7 +307,15 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     request.onSubmittedUnknown?.();
                     throw error;
                 }
-            }) }) });
+            }) }) };
+        if (input.sessionPublisherDiscovery) {
+            const { io, sessionPublisherPresence: presence } = input.sessionPublisherDiscovery;
+            app.resolveCurrentSessionMachine = address => resolveCurrentSessionMachineFromServer({
+                io, ...(presence ? { presence } : {}), ...address,
+            });
+        }
+        registerExternalActionRoutes(app, actionRoutes);
+        if (input.remoteMcp) registerRemoteMcpRoutes(app, actionRoutes);
         const account = await db.account.create({ data: input.e2ee
             ? { ...createSignedAccountContentBinding(input.e2ee.contentPublicKey), encryptionMode: 'e2ee',
                 ...(input.e2ee.accountScopedWriteV2At ? { accountScopedWriteV2At: input.e2ee.accountScopedWriteV2At } : {}),
@@ -312,29 +326,31 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         if (deploymentTeam) await db.teamMembership.create({ data: {
             teamId: deploymentTeam.id, accountId: account.id, role: 'owner',
         } });
-        const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second']).map(async name => {
-            const installed = input.installedMachine;
-            const machineToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+        const createFixtureMachine = async (name: string, accountId: string,
+            installed?: typeof input.installedMachine, e2ee?: typeof input.e2ee) => {
+            const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
             if (!signInId) throw new Error('Workflow Machine fixture requires a Sign-in');
             const keys = installed ? { publicKey: decodeBase64(installed.installation.publicKey, 'base64url'),
                 secretKey: decodeBase64(installed.installation.privateKey, 'base64url') } : tweetnacl.sign.keyPair();
-            const contentKey = input.e2ee ? tweetnacl.randomBytes(32) : null;
+            const contentKey = e2ee ? tweetnacl.randomBytes(32) : null;
             const metadata = { host: name, platform: 'linux', happyCliVersion: 'test',
                     homeDir: installed?.happyHomeDir ?? '/users/worker', happyHomeDir: installed?.happyHomeDir ?? '/users/worker/.happier',
                     ...(installed ? { agentIsolation: { enabled: false } } : {}),
                     ...(input.requireE2ee ? { installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } : {}) };
-            const machine = await db.machine.create({ data: { id: installed?.machineId ?? randomUUID(), accountId: account.id,
-                metadata: contentKey && input.e2ee ? input.e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
-                dataEncryptionKey: contentKey && input.e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: contentKey,
-                    recipientPublicKey: input.e2ee.contentPublicKey, randomBytes: tweetnacl.randomBytes }))
+            const machine = await db.machine.create({ data: { id: installed?.machineId ?? randomUUID(), accountId,
+                metadata: contentKey && e2ee ? e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
+                dataEncryptionKey: contentKey && e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: contentKey,
+                    recipientPublicKey: e2ee.contentPublicKey, randomBytes: tweetnacl.randomBytes }))
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
                 installationId: installed?.installation.installationId ?? randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey),
                 signInId } });
             return { id: machine.id, installationId: machine.installationId!, keys, contentKey, token: machineToken };
-        }));
+        };
+        const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second'])
+            .map(name => createFixtureMachine(name, account.id, input.installedMachine, input.e2ee)));
         const installedToken = input.installedMachine ? (machines[0]?.token ?? null) : null;
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         if (deploymentTeam) await db.machineGrant.createMany({ data: machines.map(machine => ({ principalKind: 'team',
@@ -421,7 +437,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     else if (adapter.rooms.get(room)?.size) { cleanup(); resolve(); }
                 });
             },
-            createMachineMember: async (accessLevel: 'view' | 'admin') => {
+            createMachineMember: async (accessLevel: 'view' | 'admin', credentialKind: 'account' | 'terminal' = 'account') => {
                 const member = await db.account.create({ data: { encryptionMode: 'plain' } });
                 const machine = input.installedMachine;
                 if (!machine) throw new Error('Installed Machine required for Workflow member');
@@ -429,22 +445,25 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 const grant = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: account.id,
                     machineId: machine.machineId, principal: { kind: 'account', accountId: member.id }, level: accessLevel }));
                 if (grant.kind !== 'saved') throw new Error('Workflow member grant unavailable');
-                return { accountId: member.id,
-                    token: await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
+                // Terminal reach derives from its own paired Machine, including when it calls another Account's Machine.
+                const token = credentialKind === 'terminal'
+                    ? (await createFixtureMachine('workflow-requester', member.id)).token
+                    : await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+                return { accountId: member.id, token };
             },
             createForeignAccount: async () => {
                 const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
                 return { accountId: foreign.id,
                     token: await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
             },
-            readWorkflowSessionEffects: async () => ({
-                sessions: await db.session.findMany({ where: { accountId: account.id },
+            readWorkflowSessionEffects: async (forAccountId = account.id) => ({
+                sessions: await db.session.findMany({ where: { accountId: forAccountId },
                     select: { id: true, metadata: true, pendingCount: true, pendingBlockedCount: true } }),
-                messages: await db.sessionMessage.findMany({ where: { session: { accountId: account.id } },
+                messages: await db.sessionMessage.findMany({ where: { session: { accountId: forAccountId } },
                     orderBy: [{ sessionId: 'asc' }, { seq: 'asc' }], select: { id: true, sessionId: true, localId: true, seq: true, messageRole: true, content: true } }),
-                pending: await db.sessionPendingMessage.findMany({ where: { session: { accountId: account.id } },
+                pending: await db.sessionPendingMessage.findMany({ where: { session: { accountId: forAccountId } },
                     select: { sessionId: true, localId: true } }),
-                turns: await db.sessionTurn.findMany({ where: { session: { accountId: account.id } },
+                turns: await db.sessionTurn.findMany({ where: { session: { accountId: forAccountId } },
                     select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }),
                 runs: await db.automationRun.findMany({ select: { id: true, accountId: true, state: true } }),
             }),

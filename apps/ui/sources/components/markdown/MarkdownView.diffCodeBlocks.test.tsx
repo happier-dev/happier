@@ -77,8 +77,7 @@ describe('MarkdownView (diff code fences)', () => {
     it('falls back to CodeBlockView when diff fenced block exceeds tokenization budget', async () => {
         const { MarkdownView } = await import('./MarkdownView');
 
-        storage.getState().applySettingsLocal({ filesDiffTokenizationMaxBytes: 10 });
-        const codeContent = ['diff --git a/a.ts b/a.ts', '+const a = 2'].join('\n');
+        const codeContent = ['diff --git a/a.ts b/a.ts', '+' + 'a'.repeat(250_001)].join('\n');
         const markdown = ['```diff', codeContent, '```'].join('\n');
 
         let tree: ReturnType<typeof renderer.create> | undefined;

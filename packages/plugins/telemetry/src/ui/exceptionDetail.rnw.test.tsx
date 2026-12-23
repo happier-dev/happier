@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { act, type ReactNode } from 'react';
-import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import {
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
@@ -42,6 +43,9 @@ const instance = {
   configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration,
 };
 
+/** The signed-in viewer, the same for the source's exact read and for the mounted page. */
+const ACCOUNT_SCOPE = { serverId: 'home-1', accountId: 'account-1' };
+const ENVIRONMENT_ISSUES_READ = databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1);
 const NOW = Date.UTC(2026, 10, 17, 19, 50);
 const record = {
   id: 'issue-1',
@@ -78,6 +82,16 @@ async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind
     get: async () => row,
     sharing: { get: async () => row },
   };
+  // A Team-shared issue is read again from its Environment's collector as the viewer, without the owner's fingerprint.
+  const { fingerprint: _fingerprint, ...memberIssue } = row.value;
+  const actions = {
+    execute: async (action: string | Readonly<{ localId: string }>) => {
+      if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+        return { ok: true, environment: { id: record.environmentId, serverId: ACCOUNT_SCOPE.serverId, telemetryMachineId: 'collector-1' } };
+      if (typeof action === 'object' && action.localId === ENVIRONMENT_ISSUES_READ) return { kind: 'present', item: memberIssue };
+      throw new Error('Unexpected Action while reading the issue');
+    },
+  };
   const got = await getTelemetryException(
     {
       v: 1,
@@ -86,7 +100,8 @@ async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind
     },
     {
       signal: new AbortController().signal,
-      services: { storage: { account: { collection: () => collection } } },
+      accountScope: ACCOUNT_SCOPE,
+      services: { storage: { account: { collection: () => collection } }, actions },
     } as never,
   );
   if (got.kind !== 'present') throw new Error('fixture issue absent');
@@ -168,7 +183,7 @@ async function mount(
   });
   const surfaceContext = createSurfaceContextFixture({
     locale: 'en-GB',
-    accountScope: { serverId: 'home-1', accountId: 'account-1' },
+    accountScope: ACCOUNT_SCOPE,
   });
   const environment = projectHappierUiEnvironment(surfaceContext);
   let fixture!: PluginUiTestkit;
@@ -259,6 +274,24 @@ const collectorRead = (input: Record<string, unknown>, localId: string): Promise
 };
 
 describe('the Happier exception detail', () => {
+  it('holds the Spread count and chart while its first collector read is pending', async () => {
+    const collector = Promise.withResolvers<void>();
+    const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, async (input) => {
+      if (input.window !== undefined) await collector.promise;
+      return okRead(input);
+    });
+    try {
+      await expect(page.getByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeDefined();
+      await expect(page.getByText('Last 7 days')).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name: 'Requests affected', state: { busy: true } })).resolves.toBeDefined();
+    } finally {
+      await act(async () => collector.resolve());
+    }
+    await expect(page.queryByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeUndefined();
+    await expect(page.queryByRole('group', { name: 'Requests affected', state: { busy: true } })).resolves.toBeUndefined();
+    await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
+  });
+
   it('offers Resolve to the entry header from every panel but the actions panel, which keeps all writes (lab p7Issues/issue)', async () => {
     const offered: (TriageDetailPrimaryWriteV1 | null)[] = [];
     const disclosure = { available: false, disclose: async () => ({ kind: 'inert' as const }),
@@ -292,9 +325,9 @@ describe('the Happier exception detail', () => {
     await vi.waitFor(async () => {
       await expect(page.getByRole('group', { name: 'Resolved in: v1.42, Resolved in' })).resolves.toBeDefined();
     });
-    await expect(page.getByRole('group', { name: 'Events: ~312, Events' })).resolves.toBeDefined();
+    await expect(page.getByRole('group', { name: 'Events: ~312, Events · Collector retention window' })).resolves.toBeDefined();
     await vi.waitFor(async () => {
-      await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected' })).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
     });
     await expect(page.getByText('Last 7 days')).resolves.toBeDefined();
     // One read serves the trend and the first occurrence page; the window is whole hours over seven days.
@@ -304,6 +337,32 @@ describe('the Happier exception detail', () => {
     expect(window.until - window.since).toBe(7 * 24 * HOUR);
     expect(window.until % window.bucketMs).toBe(0);
     expect(window.bucketMs % HOUR).toBe(0);
+  });
+
+  it('labels the unfinished Spread bucket separately from its collector read time', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, okRead);
+      await vi.waitFor(async () => {
+        await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
+      });
+      const spread = document.querySelector<HTMLElement>('[role="group"][aria-label^="Events every 2 hours"]');
+      expect(spread).not.toBeNull();
+      // jsdom does not dispatch the React Native Web layout callback. The mark is painted chart ink.
+      const measure = Reflect.get(spread!, '__reactLayoutHandler') as (event: unknown) => void;
+      await act(async () => measure({ nativeEvent: { layout: { x: 0, y: 0, width: 316, height: 194 } } }));
+      expect(spread!.textContent).toContain('So far');
+      await act(async () => {
+        await page.press(await page.getByRole('button', { name: 'Details' }));
+      });
+      const chart = document.querySelector('[role="table"][aria-label="Events every 2 hours"]');
+      expect(chart).not.toBeNull();
+      const readings = [...chart!.querySelectorAll('[role="row"][aria-label]')];
+      expect(readings.at(-2)?.getAttribute('aria-label')).toMatch(/^4 hours ago[: ·]/u);
+      expect(readings.at(-1)?.getAttribute('aria-label')).toMatch(/^now[: ·]/u);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('demands its Account record\'s counts once when the overview opens, so Events, the tab and Requests affected agree', async () => {
@@ -389,7 +448,7 @@ describe('the Happier exception detail', () => {
       okRead,
     );
     await vi.waitFor(async () => {
-      await expect(page.getByRole('group', { name: 'Events: ~312, Events' })).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name: 'Events: ~312, Events · Collector retention window' })).resolves.toBeDefined();
     });
     expect(calls).toEqual([]);
   });
@@ -552,7 +611,7 @@ describe('the Happier exception detail', () => {
     await act(async () => {
       await page.updateSurface(createSurfaceContextFixture({
         locale: 'en-GB',
-        accountScope: { serverId: 'home-1', accountId: 'account-1' },
+        accountScope: ACCOUNT_SCOPE,
         textScale: 1.2,
       }));
     });
@@ -667,8 +726,7 @@ describe('the Happier exception detail', () => {
       await expect(page.getByText('The collector is restarting.')).resolves.toBeDefined();
     });
     await page.press(await page.getByRole('button', { name: 'Details' }));
-    await expect(page.getByText(action === 'capture/trace/get'
-      ? 'Code: telemetry_collector_read_failed' : 'telemetry_collector_read_failed')).resolves.toBeDefined();
+    await expect(page.getByText('telemetry_collector_read_failed')).resolves.toBeDefined();
   });
 
   it('loads the Team-shared issue’s occurrences by its Issue ID through the presented control', async () => {

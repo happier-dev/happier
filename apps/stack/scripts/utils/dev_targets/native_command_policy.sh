@@ -8,10 +8,13 @@ command_vitest_environment_names='HAPPIER_VITEST_MAX_WORKERS VITEST_UI_MAX_FORKS
 command_controller_environment_names='HOME PATH NODE_OPTIONS CI HAPPIER_EXEC_CONFIG_PATH HAPPIER_STACK_HOME_DIR HAPPIER_STACK_STORAGE_DIR HAPPIER_STACK_SANDBOX_DIR HAPPIER_STACK_PM_CACHE_BASE_DIR HAPPIER_WORKSPACE_BUILD_MODE HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES HAPPIER_TYPECHECK_DISPATCHED HSTACK_EXEC_PRE_DISPATCH_BUSY_TARGETS HSTACK_EXEC_PRE_DISPATCH_CAPACITY_TARGETS HSTACK_EXEC_PRE_DISPATCH_DISK_TARGETS HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS HSTACK_EXEC_PRE_DISPATCH_REFUSALS HSTACK_EXEC_PRE_DISPATCH_RETRY_COUNT HSTACK_EXEC_PRE_DISPATCH_SYNC_FAILED'
 controller_coalescing_environment_names='CI GOMAXPROCS HAPPIER_CLI_TEST_SKIP_BUILD HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT HAPPIER_EXEC_CONFIG_PATH HAPPIER_STACK_DISABLE_REFRESH_DEPS HAPPIER_STACK_HOME_DIR HAPPIER_STACK_PM_CACHE_BASE_DIR HAPPIER_STACK_SANDBOX_DIR HAPPIER_STACK_SKIP_REFRESH_DEPS HAPPIER_STACK_STORAGE_DIR HAPPIER_TYPECHECK_DISPATCHED HAPPIER_TYPECHECK_LOCATIONS_ONLY HAPPIER_TYPECHECK_SELECTION HAPPIER_TYPESCRIPT_COMPILER HAPPIER_VITEST_GOVERNOR_MAX_WORKERS HAPPIER_VITEST_MAX_WORKERS HAPPIER_WORKSPACE_BUILD_MODE HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD HAPPY_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT HOME HSTACK_EXEC_PRE_DISPATCH_BUSY_TARGETS HSTACK_EXEC_PRE_DISPATCH_CAPACITY_TARGETS HSTACK_EXEC_PRE_DISPATCH_DISK_TARGETS HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS HSTACK_EXEC_PRE_DISPATCH_REFUSALS HSTACK_EXEC_PRE_DISPATCH_RETRY_COUNT HSTACK_EXEC_PRE_DISPATCH_SYNC_FAILED NODE_OPTIONS PATH VITEST_MAX_FORKS VITEST_MAX_THREADS VITEST_MAX_WORKERS VITEST_MIN_FORKS VITEST_MIN_THREADS VITEST_UI_MAX_FORKS'
 placement_probe_connect_timeout_seconds() { printf '%s' '7'; }
+host_memory_emergency_kib=9765625
 heavyweight_cpu_cores() {
   case "$1" in
     source-reload) heavyweight_cpu_cost=${3:-3} ;;
     validation) heavyweight_cpu_cost=3 ;;
+    playwright-ui) heavyweight_cpu_cost=3 ;;
+    qa-browser) heavyweight_cpu_cost=3 ;;
     focused-validation) heavyweight_cpu_cost=1 ;;
     focused-validation-ui) heavyweight_cpu_cost=1 ;;
     focused-validation-cli) heavyweight_cpu_cost=1 ;;
@@ -40,11 +43,12 @@ heavyweight_cpu_cores() {
   printf '%s' "$heavyweight_cpu_cost"
 }
 heavyweight_focused_test_class() { case "$1" in focused-validation|focused-validation-ui|focused-validation-cli) return 0 ;; *) return 1 ;; esac; }
-heavyweight_host_memory_floor_class() { case "$1" in source-reload|source-bundle|source-web-export|package-dist|runtime-build|compilation|gate-type-coherence|gate-package-typecheck|gate-declaration-comparison|gate-final-recheck|compilation-ui|compilation-ui-tsrs|compilation-cli|compilation-server) return 0 ;; *) return 1 ;; esac; }
 heavyweight_memory_floor_kib() {
   case "$1" in
     source-reload) heavyweight_policy_floor='7864320' ;;
     validation) heavyweight_policy_floor='2097152' ;;
+    playwright-ui) heavyweight_policy_floor='8388608' ;;
+    qa-browser) heavyweight_policy_floor='3145728' ;;
     focused-validation) heavyweight_policy_floor='1048576' ;;
     focused-validation-ui) heavyweight_policy_floor='3145728' ;;
     focused-validation-cli) heavyweight_policy_floor='2097152' ;;
@@ -66,7 +70,7 @@ heavyweight_memory_floor_kib() {
     compilation-ui) heavyweight_policy_floor='20971520' ;;
     compilation-ui-tsrs) heavyweight_policy_floor='12582912' ;;
     compilation-cli) heavyweight_policy_floor='15728640' ;;
-    compilation-server) heavyweight_policy_floor='16777216' ;;
+    compilation-server) heavyweight_policy_floor='20971520' ;;
     targeted-validation) heavyweight_policy_floor='2097152' ;;
     full-validation) heavyweight_policy_floor='2097152' ;;
     *) heavyweight_policy_floor='17825792' ;;
@@ -103,6 +107,7 @@ native_command_policy_base() {
   policy_workspaceLock=''
   policy_preparationBuildMode='strict'
   policy_preparationScope=''
+  policy_payloadDiskWrites='0'
   policy_workspaceSync='1'
   policy_compilerSuite='0'
   policy_testRunner='0'
@@ -185,6 +190,7 @@ native_command_policy_base() {
     policy_bootstrap='1'
     policy_heavyClass='validation'
     policy_requiredTools='docker'
+    policy_payloadDiskWrites='1'
   fi
   if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entry" = 'buildTypeScriptPackageDist.mjs' ] || [ "$policy_entry" = 'build.mjs' ]; }; then
     policy_validation='1'
@@ -577,6 +583,12 @@ native_command_policy_finish() {
   if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'validation' ]; }; then
     policy_heavyClass='validation'
   fi
+  if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'playwright-ui' ]; }; then
+    policy_heavyClass='playwright-ui'
+  fi
+  if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'qa-browser' ]; }; then
+    policy_heavyClass='qa-browser'
+  fi
   if { [ "$policy_admissionWrapper" = '1' ]; } && { [ "$policy_admissionClass" = 'focused-validation' ]; }; then
     policy_heavyClass='focused-validation'
   fi
@@ -940,6 +952,9 @@ native_resolve_command_policy_arguments() {
     # An unsupported payload retains the original wrapper's policy.
     native_command_basename "${1-}"; policy_command=$native_basename
   fi
+  # Shell command policy inspects the script separately. Keep its body and
+  # positional arguments out of native runner option and path classification.
+  case "$policy_command" in sh|bash) set -- "$1" "${2-}" ;; esac
   native_command_basename "${2-}"; policy_entry=$native_basename
   policy_script=; policy_hasScript=0; policy_managerNode=0; policy_stripTypes=0; policy_sourceCondition=0; policy_workspace=
   native_manager_cwd=; native_project=; policy_mode=write

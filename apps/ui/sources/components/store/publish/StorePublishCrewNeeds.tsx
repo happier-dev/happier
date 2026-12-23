@@ -1,0 +1,89 @@
+import * as React from 'react';
+import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
+
+import { emptyNeedAuthoring, type BotTemplateNeedAuthoring } from '@/components/sessions/bots/templates/botTemplateEditorBuffer';
+import { SetupNeedsEditor } from '@/components/sessions/bots/templates/SetupNeedsEditor';
+import { createCrewEditorActions, type CrewActionFailure } from '@/components/settings/crews/crewEditorActions';
+import { useCrewCatalogMachineId } from '@/components/settings/crews/useCrewBrowse';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { t } from '@/text';
+
+import { freezeArtifactForStore } from './freezeArtifactForStore';
+import type { StorePublication } from './storePublication';
+
+const NO_NEEDS: SetupNeedsV1 = { software: [], connectedAccounts: [], mcpServers: [] };
+const UNAVAILABLE: CrewActionFailure = { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+
+/**
+ * What the Crew works best with, written where its author publishes it. Each finished change is saved on their own Crew
+ * and the public copy is frozen again from that revision, so the next version starts from the same needs.
+ */
+export function StorePublishCrewNeeds({ scope, crew, onRevised, onSettled }: Readonly<{
+    scope: ServerAccountScope;
+    crew: NonNullable<StorePublication['crew']>;
+    onRevised: (publication: StorePublication) => void;
+    /** False while the needs on screen are not in the copy yet, so it cannot be published without them. */
+    onSettled: (settled: boolean) => void;
+}>) {
+    const [needs, setNeeds] = React.useState(crew.authoredNeeds ?? NO_NEEDS);
+    const latest = React.useRef(needs);
+    const saved = React.useRef(needs);
+    const saving = React.useRef<Promise<void> | null>(null);
+    const [authoring, setAuthoring] = React.useState<BotTemplateNeedAuthoring>(emptyNeedAuthoring);
+    const [failure, setFailure] = React.useState<CrewActionFailure | null>(null);
+    const machineId = useCrewCatalogMachineId(scope.serverId) ?? null;
+    const request = React.useRef(new AbortController());
+    React.useEffect(() => {
+        request.current = new AbortController();
+        return () => request.current.abort();
+    }, []);
+
+    async function save(next: SetupNeedsV1): Promise<CrewActionFailure | null> {
+        const { signal } = request.current;
+        const api = createCrewEditorActions((id, input) => scopedHomeActionExecutor(scope)(id, input,
+            { surface: 'ui', authority: 'present_user', signal }));
+        const current = await api.get(crew.crewId);
+        if (!current.ok) return current;
+        const updated = await api.update(crew.crewId, current.value.revision, { ...current.value.crew, needs: next });
+        if (!updated.ok) return updated;
+        const frozen = await freezeArtifactForStore(scope, crew.crewId, signal);
+        if (!frozen) return UNAVAILABLE;
+        if (!signal.aborted) onRevised(frozen.publication);
+        return null;
+    }
+    const edit = useEventCallback((change: (needs: SetupNeedsV1) => SetupNeedsV1) => {
+        latest.current = change(latest.current);
+        setNeeds(latest.current);
+        onSettled(false);
+    });
+    const commit = useEventCallback(() => {
+        if (saving.current) return;
+        const { signal } = request.current;
+        setFailure(null);
+        saving.current = (async () => {
+            // A change finished while the last one was saving goes in the next round.
+            while (latest.current !== saved.current) {
+                const next = latest.current;
+                const refused = await save(next).catch(() => UNAVAILABLE);
+                if (signal.aborted) return;
+                if (refused) return setFailure(refused);
+                saved.current = next;
+            }
+            onSettled(true);
+        })().finally(() => { saving.current = null; });
+    });
+
+    return <>
+        <SetupNeedsEditor title={t('crews.worksBestWith')} description={t('botTemplates.needsDescription')} needs={needs} scope={scope}
+            machine={{ serverId: scope.serverId, machineId }} authoring={authoring}
+            onAuthoring={change => setAuthoring(current => ({ ...current, ...change }))} onAuthoringReset={() => setAuthoring(emptyNeedAuthoring)}
+            onEdit={edit} onCommit={commit} />
+        {failure ? <SurfaceStateCard testID="store.publish.needs.failure" kind="error" size="line"
+            title={presentActionExecutionFailure(failure, t('common.unavailable')).reason}
+            action={{ label: t('common.retry'), onPress: commit }} /> : null}
+    </>;
+}

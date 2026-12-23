@@ -22,7 +22,10 @@ import {
 } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../../teams/resourceGrantAccessV1.js';
-import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
+import { SessionIdSchema, SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { EmbedSessionRecipientBindingV1Schema, EmbedSessionTargetsV1Schema } from '../../embed/embedSessionRecipientBindingV1.js';
+import { ApiTokenUuidV4Schema, ApiTokenXWingContentPublicKeySchema } from '../../auth/accountApiTokenCredentialV1.js';
 
 /**
  * Wire contract for the per-Session recipient data-key envelope collection
@@ -108,6 +111,25 @@ function fixedDataKeyEnvelopeSchema(expectedTag?: EncryptedDataKeyEnvelopeTag) {
 export const SessionDataKeyEnvelopeBytesV1Schema = fixedDataKeyEnvelopeSchema();
 const SessionLegacyDataKeyEnvelopeBytesV1Schema = fixedDataKeyEnvelopeSchema(ENCRYPTED_DATA_KEY_LEGACY_TAG);
 
+export const SESSION_DETAIL_EMBED_RECIPIENT_HEADER = 'x-happier-session-embed-recipient' as const;
+
+export const SessionEmbedRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+  embedTokenId: ApiTokenUuidV4Schema,
+  recipientPublicKey: ApiTokenXWingContentPublicKeySchema,
+}));
+
+export const SessionEmbedRecipientEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
+  embedTokenId: ApiTokenUuidV4Schema,
+  encryptedDataKey: fixedDataKeyEnvelopeSchema(ENCRYPTED_DATA_KEY_OTHER_TAG),
+}));
+
+export function createSessionEmbedRecipientContextV1(input: Readonly<{
+  serverIdentityId: string; accountId: string; sessionId: string; tokenId: string;
+}>): Uint8Array {
+  return textEncoder.encode(JSON.stringify([input.serverIdentityId, input.accountId, input.sessionId, input.tokenId]));
+}
+
+
 const AccountSigningPublicKeyHexV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^[0-9a-fA-F]{${ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 * 2}}$`, 'u'))));
 
 export function encodeSessionDataKeyEnvelopeCursorV1(afterAccountId: string): string {
@@ -154,6 +176,7 @@ export const DataKeyEnvelopePageQueryV1Schema = lazyZodSchema(() => z.strictObje
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1)), SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1),
   cursor: z.optional(SessionDataKeyEnvelopeCursorV1Schema),
 }));
+
 /** The Session-only `owed` selector returns work that is actionable now. */
 export const SessionDataKeyEnvelopePageQueryV1Schema = lazyZodSchema(() => z.strictObject({
   ...DataKeyEnvelopePageQueryV1Schema.shape,
@@ -230,6 +253,83 @@ export const SessionDataKeyEnvelopePageV1Schema = lazyZodSchema(() => z.discrimi
 ]));
 export type SessionDataKeyEnvelopePageV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopePageV1Schema>>;
 
+export const SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1 = '/v2/sessions/data-key/envelopes/due';
+
+const EMBED_DUE_CURSOR_PREFIX = 'embed.';
+const SessionEmbedEnvelopeDueCursorV1Schema = lazyZodSchema(() => z.strictObject({
+  embedTokenId: ApiTokenUuidV4Schema,
+  afterSessionId: z.nullable(asProtocolZod(SessionIdSchema)),
+}));
+type SessionEmbedEnvelopeDueCursorV1 = Readonly<z.infer<typeof SessionEmbedEnvelopeDueCursorV1Schema>>;
+
+export function encodeSessionEmbedEnvelopeDueCursorV1(cursor: SessionEmbedEnvelopeDueCursorV1): string {
+  return EMBED_DUE_CURSOR_PREFIX + encodeBase64(textEncoder.encode(JSON.stringify(cursor)), 'base64url');
+}
+
+export function decodeSessionEmbedEnvelopeDueCursorV1(cursor: string): SessionEmbedEnvelopeDueCursorV1 | null {
+  if (!cursor.startsWith(EMBED_DUE_CURSOR_PREFIX)) return null;
+  const payload = cursor.slice(EMBED_DUE_CURSOR_PREFIX.length);
+  try {
+    const bytes = decodeBase64(payload, 'base64url');
+    if (encodeBase64(bytes, 'base64url') !== payload) return null;
+    const parsed = SessionEmbedEnvelopeDueCursorV1Schema.safeParse(JSON.parse(textDecoder.decode(bytes)));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+const SessionDataKeyEnvelopeDueCursorV1Schema = lazyZodSchema(() => z.union([
+  SessionDataKeyEnvelopeCursorV1Schema,
+  z.string().check(z.refine(value => decodeSessionEmbedEnvelopeDueCursorV1(value) !== null)),
+]));
+
+export const SessionDataKeyEnvelopeDueQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  limit: DataKeyEnvelopePageQueryV1Schema.shape.limit,
+  cursor: z.optional(SessionDataKeyEnvelopeDueCursorV1Schema),
+}));
+export type SessionDataKeyEnvelopeDueQueryV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeDueQueryV1Schema>>;
+
+const SessionAccountEnvelopeDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('account'),
+  directGrantId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+}));
+
+const SessionEmbedEnvelopeDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('embed'),
+  ...SessionEmbedRecipientV1Schema.shape,
+}));
+
+export const SessionDataKeyEnvelopeDeliveryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  SessionAccountEnvelopeDeliveryV1Schema,
+  SessionEmbedEnvelopeDeliveryV1Schema,
+]));
+export type SessionDataKeyEnvelopeDeliveryV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeDeliveryV1Schema>>;
+
+export const SessionDataKeyEnvelopeDueRecipientV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    ...SessionAccountEnvelopeDeliveryV1Schema.shape,
+    accountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+    currentRecipient: ResourceCurrentAccountRecipientV1Schema,
+  }),
+  SessionEmbedEnvelopeDeliveryV1Schema,
+]));
+
+export const SessionDataKeyEnvelopeDuePageV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.strictObject({
+    sessionId: asProtocolZod(SessionIdSchema),
+    recipient: SessionDataKeyEnvelopeDueRecipientV1Schema,
+  })).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1)),
+  /** What the Home stores about each Embed in `items`; the owner's client proves it before sealing. */
+  embeds: z.array(z.strictObject({
+    ...SessionEmbedRecipientV1Schema.shape,
+    binding: EmbedSessionRecipientBindingV1Schema,
+    targets: EmbedSessionTargetsV1Schema,
+  })),
+  nextCursor: z.nullable(SessionDataKeyEnvelopeDueCursorV1Schema),
+}));
+export type SessionDataKeyEnvelopeDuePageV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeDuePageV1Schema>>;
+
 export type SessionDataKeyEnvelopeSummaryBucketV1 = keyof SessionDataKeyEnvelopeSummaryV1;
 
 /**
@@ -269,11 +369,23 @@ export type PatchSessionDataKeyEnvelopeEntryV1 = Readonly<
 >;
 
 export const PatchSessionDataKeyEnvelopesV1Schema = lazyZodSchema(() => z.strictObject({
+  delivery: z.optional(SessionAccountEnvelopeDeliveryV1Schema),
   entries: z.array(PatchSessionDataKeyEnvelopeEntryV1Schema).check(z.minLength(1), z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine((entries) => new Set(entries.map((entry) => entry.recipientAccountId)).size === entries.length, { message: 'Duplicate recipientAccountId' })),
 }));
 export type PatchSessionDataKeyEnvelopesV1 = Readonly<{
   entries: readonly PatchSessionDataKeyEnvelopeEntryV1[];
+  delivery?: z.infer<typeof SessionAccountEnvelopeDeliveryV1Schema>;
 }>;
+
+export const PatchSessionDataKeyEnvelopeRequestV1Schema = lazyZodSchema(() => z.union([
+  PatchSessionDataKeyEnvelopesV1Schema,
+  z.strictObject({
+    delivery: SessionEmbedEnvelopeDeliveryV1Schema,
+    encryptedDataKey: SessionEmbedRecipientEnvelopeV1Schema.shape.encryptedDataKey,
+  }),
+]));
+export type PatchSessionDataKeyEnvelopeRequestV1 = PatchSessionDataKeyEnvelopesV1
+  | Readonly<{ delivery: z.infer<typeof SessionEmbedEnvelopeDeliveryV1Schema>; encryptedDataKey: string }>;
 
 /** The whole bounded request commits or rejects; there is no per-entry receipt. */
 export const PatchSessionDataKeyEnvelopesResultV1Schema = lazyZodSchema(() => z.strictObject({

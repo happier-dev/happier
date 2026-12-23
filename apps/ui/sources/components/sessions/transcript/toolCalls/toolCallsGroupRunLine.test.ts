@@ -50,6 +50,16 @@ describe('Tool calls run line (#996)', () => {
         expect(resolveToolCallsGroupRunLine({ ...base, density: 'compact', showToolCalls: false }).running).toBeNull();
     });
 
+    it('keeps the tool group label for questions while waiting and after their answers', () => {
+        const input = {
+            metadata: null, density: 'compact', expanded: false, previewCount: 0, showToolCalls: true,
+        } as const;
+        const waiting = call('q1', { name: 'AskUserQuestion', state: 'running' });
+        const answered = call('q1', { name: 'AskUserQuestion' });
+        expect(resolveToolCallsGroupRunLine({ ...input, toolMessages: [waiting] }).title).toBeNull();
+        expect(resolveToolCallsGroupRunLine({ ...input, toolMessages: [answered] }).title).toBeNull();
+    });
+
     it('holds each named call for at least 300 ms so fast calls do not flicker', async () => {
         vi.useFakeTimers();
         try {

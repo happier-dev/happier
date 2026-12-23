@@ -184,6 +184,7 @@ export type SessionInfoBodyProps = Readonly<{
   /** Leaving the body after an effect that ends this Session's page (Delete; Stop on the route). */
   onRequestClose: () => void;
   onOpenAutomations?: () => void;
+  onOpenResources?: (() => void) | undefined;
 }>;
 
 export const SessionInfoBody = React.memo(function SessionInfoBody(
@@ -217,6 +218,7 @@ export const SessionInfoBody = React.memo(function SessionInfoBody(
         presentation={props.presentation}
         onRequestClose={props.onRequestClose}
         onOpenAutomations={props.onOpenAutomations}
+        onOpenResources={props.onOpenResources}
       />
     </View>
   );
@@ -236,12 +238,14 @@ function SessionInfoContent({
   presentation,
   onRequestClose,
   onOpenAutomations,
+  onOpenResources,
 }: Readonly<{
   session: Session;
   serverId: string;
   presentation: SessionInfoPresentation;
   onRequestClose: () => void;
   onOpenAutomations?: () => void;
+  onOpenResources?: (() => void) | undefined;
 }>) {
   // The shared shell deliberately retains its Session across read-state updates.
   // Info consumes the viewer/cursor itself: never invalidate the whole shell or
@@ -1434,6 +1438,7 @@ function SessionInfoContent({
           executionMachineId={reachableMachineId}
           executionMachineLabel={currentExecutionMachineLabel}
           showUsage
+          onOpenResources={onOpenResources}
         />
       ) : null}
 

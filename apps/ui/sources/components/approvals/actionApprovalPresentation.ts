@@ -1,3 +1,5 @@
+import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -5,9 +7,12 @@ import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/ui/actionPresentation';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
@@ -16,10 +21,11 @@ import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inp
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeApprovalActionFields, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation,
+import { describeApprovalActionFields, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
+import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getPreferredLanguage } from '@/text/i18n';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -28,7 +34,7 @@ import { presentLocalServiceControlApproval, readLocalServiceControlSubject } fr
 import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
-import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -55,6 +61,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     sessionTeamName?: string | null;
     /** The target Machine's readable path form (home-relative), when the presenting app knows its home. */
     formatPath?: ((path: string) => string) | null;
+    /** The Account key this sign-out removes from this device: the recovery key itself, or a paired device's own key. */
+    removedAccountKey?: 'recovery' | 'device' | null;
 }>;
 
 /** Public presentation facts for the integration named by this incoming message. */
@@ -75,7 +83,7 @@ function formatSettledSessionTeamApproval(approval: SettledSessionTeamApproval, 
     const summary = approval.kind === 'teamCleared' ? t('session.access.contextCleared')
         : t('session.access.contextSet', { team: approval.teamGrantName ?? teamName ?? t('common.unavailable') });
     const access = approval.grants.length === 0 ? t('session.access.noDirectTeamGrants')
-        : approval.grants.map(grant => `${grant.name} — ${t(`session.access.${grant.accessLevel}`)}`).join('\n');
+        : approval.grants.map(grant => `${grant.name} — ${projectSessionAccessLevelLabel(grant.accessLevel)}`).join('\n');
     return `${summary}\n${access}`;
 }
 
@@ -163,7 +171,7 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     if (input.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID) return undefined;
     const references = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.flatMap(row => row.kind === 'value'
         ? [...(row.reference ? [row.reference] : []), ...(row.entries?.flatMap(entry => entry.reference ? [entry.reference] : []) ?? [])]
-        : []);
+        : []).filter(reference => reference.kind !== 'replacedDefaults' && !(reference.kind === 'approvalProfile' && reference.id === null)); // These name nothing.
     // The catalog row owns naming. The header only names the Action.
     if (references.some(reference => reference.kind === 'machinePreset' || reference.kind === 'machinePool'
         || reference.kind === 'teamCredentialResource')) return undefined;
@@ -182,10 +190,18 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
         (best, reference) => best === undefined || rank(reference) < rank(best) ? reference : best, undefined);
 }
 
+/** A plugin Update travels as `plugins.install`; its evaluated review says whether it installs or updates. */
+export function readPluginInstallApprovalChange(preview: unknown): 'install' | 'update' | null {
+    const pendingReview = readPluginInstallApprovalPendingReview(preview);
+    if (!pendingReview) return null;
+    return pendingReview.reason === 'authorityExpansion' ? 'update' : 'install';
+}
+
 /** Shared by immediate confirmation and retained decisions without rebuilding the consequence body. */
-export function readActionApprovalConfirmLabel(actionId: string): string | null {
+export function readActionApprovalConfirmLabel(actionId: string, preview: unknown): string | null {
     const parsed = ActionIdSchema.safeParse(actionId);
     if (!parsed.success) return null;
+    if (parsed.data === 'plugins.install' && readPluginInstallApprovalChange(preview) === 'update') return t('common.update');
     if (parsed.data === 'scm.diffSummary.result.clear') return t('walkthroughSettings.clear');
     if (parsed.data === REGISTRY_SOURCE_DELETE_ACTION_ID_V1) return t('capabilities.registries.detail.remove');
     if (parsed.data === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) return t('common.remove');
@@ -210,6 +226,21 @@ function readAgentInstallApproval(actionArgs: unknown): Readonly<{ agentId: stri
     return typeof agentId === 'string' && agentId.trim() ? { agentId: agentId.trim(), update: intent === 'update' } : null;
 }
 
+const USAGE_RECAP_TITLES = {
+    'approvals.usageReview.recapCopies': ['approvals.usageReview.recapCopyTitle', 'approvals.usageReview.recapCopyCostsTitle'],
+    'approvals.usageReview.recapSaves': ['approvals.usageReview.recapSaveTitle', 'approvals.usageReview.recapSaveCostsTitle'],
+    'approvals.usageReview.recapShares': ['approvals.usageReview.recapShareTitle', 'approvals.usageReview.recapShareCostsTitle'],
+} as const;
+
+/** The Inbox answers a recap from its row, so the title says what happens to the image and that it shows costs, from the page's own facts. */
+function readUsageRecapTitle(input: ActionApprovalPresentationInput): string | null {
+    if (input.actionId !== USAGE_PRIVATE_RECAP_ACTION_IDS.deliver && input.actionId !== USAGE_PUBLIC_RECAP_ACTION_IDS.deliver) return null;
+    const { rows } = describeApprovalActionFields({ actionId: input.actionId, actionArgs: input.actionArgs, status: input.status });
+    const fact = (path: string) => rows.flatMap(row => row.kind === 'value' && row.path === path ? row.selectedOptions ?? [] : [])[0]?.labelKey;
+    const titles = Object.entries(USAGE_RECAP_TITLES).find(([outcome]) => outcome === fact('outcome'))?.[1];
+    return titles ? t(titles[fact('costs') === 'approvals.usageReview.recapCostsShown' ? 1 : 0]) : null;
+}
+
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
@@ -225,7 +256,10 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const contributed = spec.id === 'action.invoke' ? readContributedActionReviewV1(input.preview) : null;
     if (contributed) {
         const verb = contributed.confirmVerb === undefined ? '' : resolvePluginLocalizedStringV2Text(contributed.confirmVerb).trim();
-        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body ?? contributed.description ?? null,
+        // Without a declared confirmation the description is all that says what the press does, so it stands here as the
+        // plugin's own words, whoever they were written for.
+        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body
+            ?? presentPluginActionApprovalDescription(contributed.description),
             confirmLabel: verb || (input.kind === 'confirmation' ? contributed.title : resolveActionConfirmVerb(undefined)),
             ...(contributed.destructive ? { destructive: true } : {}) };
     }
@@ -253,11 +287,17 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const subject = spec.id === HOME_HUB_LAYOUT_UPDATE_ACTION_ID ? null
         : teamMember ? `${teamMember.accountName} · ${teamMember.teamName}`
         : createdMachineName?.kind === 'value' ? createdMachineName.value : commandTitle ?? input.subject;
-    // Turning encryption off is named as itself, never as the generic settings operation that carries it.
-    const encryptionOff = spec.id === 'settings.invoke' && isAccountEncryptionDowngradeSettingsInvocationV1(input.actionArgs)
-        ? t('settingsAccount.turnOffEncryption') : null;
-    const confirmLabel = readActionApprovalConfirmLabel(spec.id)
-        ?? (input.kind === 'confirmation' ? encryptionOff ?? resolveActionTitle(spec.id, spec) : resolveActionConfirmVerb(undefined));
+    const settingsReview = spec.id === 'settings.invoke' ? readAccountEncryptionConversionApprovalCopyV1(input.actionArgs) : null;
+    if (settingsReview) {
+        const title = t(settingsReview.titleKey);
+        return {
+            title,
+            summary: settingsReview.summaryKey ? t(settingsReview.summaryKey) : settingsReview.summary,
+            confirmLabel: input.kind === 'confirmation' ? title : resolveActionConfirmVerb(undefined),
+        };
+    }
+    const confirmLabel = readActionApprovalConfirmLabel(spec.id, input.preview)
+        ?? (input.kind === 'confirmation' ? resolveActionTitle(spec.id, spec) : resolveActionConfirmVerb(undefined));
     const incoming = readIncomingDiscussionApprovalSource(input);
     if (incoming) {
         const names = input.incomingDiscussionNames?.providerPluginId === incoming.providerPluginId ? input.incomingDiscussionNames : null;
@@ -331,7 +371,14 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             confirmLabel, destructive: true };
     }
     const botDraftTitle = draft?.isBot ? resolveBotDraftActionTitle(spec.id) : null;
-    const titleSource = botDraftTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const pluginUpdateTitle = spec.id === 'plugins.install' && readPluginInstallApprovalChange(input.preview) === 'update'
+        ? t('settingsPlugins.updatePluginTitle') : null;
+    // One Action allows and stops collection. Its title says which, because allowing also reads what is already there.
+    // A settled request keeps its reviewed facts in place of the switch it carried.
+    const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
+    const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
+        : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
+    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1
@@ -375,12 +422,17 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
                 : english ? summarySource : resolveActionSummary(spec.id, summarySource), subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
+    const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
     const storeBilling = erasure.success && erasure.data.storeCancellations?.length
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
+    const keyLoss = input.removedAccountKey === 'recovery' ? t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey')
+        : input.removedAccountKey === 'device' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey') : null;
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
-        : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.logoutConsequence')
+        : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
+        : keyLoss !== null ? keyLoss
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
+        : spec.id === ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 ? t('settingsAccount.rotateRecoveryKeyConsequence')
         : spec.id === 'account.delete' ? [
             t('settingsAccount.deleteAccountConsequence'),
             t('homeGovernance.erasureTeamOwnershipConsequence'),
@@ -404,7 +456,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
     const title = typeof logoutHomeId === 'string'
         ? t('settingsAccount.logoutHome', { home: resolveHomeSentenceLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
-        : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? encryptionOff ?? titleSource,
+        : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
             subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
                 : subject ?? draftSubject ?? null });
     return {
@@ -412,7 +464,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
             readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
-                ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss].filter(Boolean).join('\n\n') || null,
+                ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone.

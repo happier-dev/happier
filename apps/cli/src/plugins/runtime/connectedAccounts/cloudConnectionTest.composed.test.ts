@@ -6,6 +6,7 @@ import { PLUGIN_MANIFEST as DEVIN } from '@happier-dev/plugins-devin/manifest';
 import { PLUGIN_MANIFEST as DROID } from '@happier-dev/plugins-droid/manifest';
 import type { ActionId } from '@happier-dev/protocol';
 import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import * as undici from 'undici';
 import { expect, it, vi } from 'vitest';
@@ -24,6 +25,7 @@ import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliAction
 import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testkit/connectedAccountAuthentication';
 import { devinCloudAccountRuntime } from '../../../../../../packages/plugins/devin/src/connectedAccounts/cloudAccount.js';
 import { factoryCloudAccountDescriptor } from '../../../../../../packages/plugins/droid/src/connectedAccounts/cloudAccount.js';
+import { FACTORY_CLOUD_ACCOUNT } from '../../../../../../packages/plugins/droid/src/connectedAccounts/cloudIdentity.js';
 
 vi.mock('undici', async importOriginal => {
     const runtime = await importOriginal<typeof undici>();
@@ -40,6 +42,17 @@ const vendors = [
         entry: 'cloudAccount.ts', endpoint: 'https://api.factory.ai/api/v0/environments', codePrefix: 'factory_cloud',
         response: { environments: [] }, token: 'synthetic-factory-key', native: factoryCloudAccountDescriptor.runtime },
 ] as const;
+
+it('uses a paired Machine for Factory Cloud Web sign-in and connection tests', () => {
+    const service = DROID.contributes.connectedAccountDescriptors?.find(row => row.id === FACTORY_CLOUD_ACCOUNT.localId);
+    const mode = service?.authentication.modes.find(candidate => candidate.id === service.authentication.defaultModeId);
+    if (!mode) throw new Error('Expected the published Factory Cloud authentication mode');
+
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)).toBe('browser_unreachable');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true, 'testConnection')).toBe('browser_unreachable');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBeNull();
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false, 'testConnection')).toBeNull();
+});
 
 it.each(vendors)('tests a saved $name Cloud account through the ordinary connection-test Action', async vendor => {
     const origin = `http://${vendor.directory}-saved-cloud-connection-test.test`;
@@ -77,25 +90,39 @@ it.each(vendors)('tests a saved $name Cloud account through the ordinary connect
 
             const account = connected.account;
             const saved = await fixture.readCredential(account);
-            if (!saved) throw new Error('Expected the credential published by the Connect Actions');
+            if (saved?.revisionSemantics !== 'revisioned') throw new Error('Expected the credential published by the Connect Actions');
             if (vendor.directory === 'devin') {
                 expect(await fixture.reopenCredential(saved)).toMatchObject({ values: { organizationId: orgId } });
             }
             const check = () => runAction('connectedServices.accounts.testConnection', { account });
             const expectedRequest = { url: vendor.endpoint, method: 'GET', authorization: `Bearer ${vendor.token}` };
             expect(requests).toEqual([expectedRequest]);
+
+            const connectedHealth = { v: 1, status: 'connected', reconnectRequired: false } as const;
+            const unavailable = { ok: true, result: { status: 'networkUnavailable', code: `${vendor.codePrefix}_probe_http_403` } };
+            vendorResponse = { status: 403, body: '' };
+            await expect(check()).resolves.toMatchObject(unavailable);
+            // Publishing the export projection can make implicit connected health explicit.
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: connectedHealth });
+
+            const needsReauthHealth = { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'unknown' } as const;
+            await mutateQualifiedConnectedAccountCredentialHealthV4({ token: fixture.credentials.token, patch: {
+                ref: account, expectedCredentialRevision: saved.credentialRevision,
+                expectedConfigurationRevision: saved.configurationRevision, health: needsReauthHealth,
+            } });
+            await expect(check()).resolves.toMatchObject(unavailable);
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: needsReauthHealth });
+
+            vendorResponse = { status: 200, body: JSON.stringify(vendor.response) };
             await expect(check()).resolves.toMatchObject({ ok: true, result: { status: 'ok' } });
-            expect(requests).toEqual([expectedRequest, expectedRequest]);
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: connectedHealth });
 
             vendorResponse = { status: 401, body: '' };
             await expect(check()).resolves.toMatchObject({ ok: true,
                 result: { status: 'needsReauth', code: `${vendor.codePrefix}_invalid_token` } });
 
-            vendorResponse = { status: 403, body: '' };
-            await expect(check()).resolves.toMatchObject({ ok: true,
-                result: { status: 'networkUnavailable', code: `${vendor.codePrefix}_probe_http_403` } });
-            expect(requests.slice(2)).toEqual([expectedRequest, expectedRequest]);
-            expect(await fixture.readCredential(account)).toEqual(saved);
+            expect(requests).toEqual(Array.from({ length: 5 }, () => expectedRequest));
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: connectedHealth });
         });
     } finally { fetch.mockRestore(); await fixture.close(); }
 });

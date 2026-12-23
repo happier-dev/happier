@@ -938,7 +938,7 @@ export function withdrawSavedSecretCatalogInSnapshot(snapshot: ActiveAccountSett
   resourceIds?: readonly string[]): ActiveAccountSettingsSnapshot {
   const resources = (snapshot.savedSecretResources ?? []).map((resource) => {
     if (resourceIds && !resourceIds.includes(resource.resourceId)) return resource;
-    const { resourceDataKey, ...retired } = resource;
+    const { resourceDataKey, resourceKeyFailureCause: _priorOpenFailure, ...retired } = resource;
     resourceDataKey?.fill(0);
     return { ...retired, storedContent: null };
   });

@@ -4,7 +4,7 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import { parsePermissionIntentAlias, type AgentSessionModeDescriptor } from '@happier-dev/agents';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { normalizePermissionModeForAgentType } from './permissionModeOptions';
-import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { readSessionStartPermissionChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -57,11 +57,10 @@ export function resolveNewSessionDefaultPermissionModeDecision(params: NewSessio
     const effectiveTarget = params.agentTarget ?? backendTarget ?? { kind: 'backend', backendId: agentType };
     const targetKey = resolveBackendTargetKeyV2(effectiveTarget);
 
-    const memberMode = profileDefaultsByTargetKey?.[targetKey]
-        ?? accountDefaults.byTargetKey[targetKey]
-        ?? legacyProfileDefaultPermissionMode;
-    const memberIntent = memberMode ? parseAgentPermissionIntentV1Alias(memberMode) : null;
-    const explicitIntent = params.explicitPermissionMode ? parseAgentPermissionIntentV1Alias(params.explicitPermissionMode) : null;
+    const permission = readSessionStartPermissionChoiceV1({
+        composer: params.explicitPermissionMode,
+        preset: profileDefaultsByTargetKey?.[targetKey],
+    });
     const decision = resolveManagedSessionDefaults({
         ...params.managedDefaults,
         agentTargetKey: targetKey,
@@ -71,17 +70,15 @@ export function resolveNewSessionDefaultPermissionModeDecision(params: NewSessio
         nativeSandboxAvailable: params.nativeSandboxAvailable,
         explicitAgentSandbox: params.explicitAgentSandbox,
         retainedNativeProfile: params.retainedNativeProfile,
-        memberDefaults: {
-            ...(params.managedDefaults?.memberDefaults ?? {}),
-            ...(memberIntent ? { permissionModeByAgentTargetKey: { [targetKey]: memberIntent } } : {}),
-        },
         explicitChoices: {
             ...(params.agentTarget ? { defaultAgentTarget: params.agentTarget } : {}),
-            ...(explicitIntent ? { permissionModeByAgentTargetKey: { [targetKey]: explicitIntent } } : {}),
+            ...(permission ? { permissionModeByAgentTargetKey: { [targetKey]: permission.value } } : {}),
         },
     });
+    const mode = decision.permissionMode.value ?? accountDefaults.byTargetKey[targetKey]
+        ?? legacyProfileDefaultPermissionMode ?? 'default';
     return {
-        permissionMode: normalizePermissionModeForAgentType(decision.permissionMode.value ?? 'default', agentType, params.sessionModeDescriptor),
+        permissionMode: normalizePermissionModeForAgentType(mode, agentType, params.sessionModeDescriptor),
         lock: decision.permissionMode.lock,
         source: decision.permissionMode.source,
         nativeSandbox: decision.agentSandbox,

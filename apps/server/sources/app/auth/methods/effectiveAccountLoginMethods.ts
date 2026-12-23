@@ -6,6 +6,7 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 
 /**
@@ -250,28 +251,31 @@ export function resolveEffectiveAccountLoginMethodsForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     facts: AccountLoginViabilityFacts,
 ): AccountLoginViability {
-    return resolveAccountAuthenticationRoutesForDecisions(decisions, facts, (action) =>
-        action.id === "login" && action.enabled);
+    return resolveAccountAuthenticationRoutesForDecisions(decisions, facts, "login");
 }
 
-function matchesAccountEncryptionMode(
+function matchesAccountLoginActionMode(
     action: EffectiveAuthMethodDecision["actions"][number],
-    mode: AccountLoginViabilityFacts["encryptionMode"],
+    methodId: string,
+    encryptionMode: AccountLoginViabilityFacts["encryptionMode"],
 ): boolean {
-    return action.mode === "either" || action.mode === (mode === "e2ee" ? "keyed" : "keyless");
+    // Key Challenge requests keyed login for existing Accounts in either storage mode.
+    const loginMode = methodId === "key_challenge" || encryptionMode === "e2ee" ? "keyed" : "keyless";
+    return action.mode === "either" || action.mode === loginMode;
 }
 
 function resolveAccountAuthenticationRoutesForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     facts: AccountLoginViabilityFacts,
-    actionIsAvailable: (action: EffectiveAuthMethodDecision["actions"][number]) => boolean,
+    intent: "login" | "team_proof",
 ): AccountLoginViability {
     const routes: AccountLoginRoute[] = [];
     const lastHomeAdministratorUnknown = facts.isLastHomeAdministrator === undefined;
     const methodAvailable = (methodId: string): boolean => decisions.some((decision) =>
         decision.id === methodId.trim().toLowerCase()
-        && decision.actions.some((action) => actionIsAvailable(action)
-            && matchesAccountEncryptionMode(action, facts.encryptionMode)));
+        && decision.actions.some((action) => action.enabled
+            && (action.id === "login" || intent === "team_proof" && action.id === "connect")
+            && matchesAccountLoginActionMode(action, decision.id, facts.encryptionMode)));
 
     if (!facts.accountActive) {
         return Object.freeze({
@@ -289,10 +293,8 @@ function resolveAccountAuthenticationRoutesForDecisions(
         routes.push({ kind: "email_password" });
     }
 
-    if (
-        facts.hasKeyChallengeCapableCredential
-        && methodAvailable("key_challenge")
-    ) {
+    const hasKeyChallengeLogin = facts.hasKeyChallengeCapableCredential && methodAvailable("key_challenge");
+    if (hasKeyChallengeLogin) {
         routes.push({ kind: "key_challenge" });
     }
 
@@ -301,9 +303,10 @@ function resolveAccountAuthenticationRoutesForDecisions(
         const providerId = identity.providerId.trim().toLowerCase();
         if (!providerId) continue;
         if (providerId === "mtls") {
-            if (methodAvailable("mtls")) {
-                routes.push({ kind: "mtls" });
-            }
+            const admission = resolveMtlsHomeAdmissionForDecisions(decisions);
+            const available = intent === "team_proof" ? admission.teamProof[facts.encryptionMode]
+                : facts.encryptionMode === "plain" && admission.keylessLogin;
+            if (available) routes.push({ kind: "mtls" });
             continue;
         }
         if (methodAvailable(providerId)) {
@@ -311,9 +314,7 @@ function resolveAccountAuthenticationRoutesForDecisions(
         }
     }
 
-    if (facts.encryptionMode === "e2ee"
-        && facts.hasKeyChallengeCapableCredential
-        && methodAvailable("key_challenge")) {
+    if (facts.encryptionMode === "e2ee" && hasKeyChallengeLogin) {
         routes.push({ kind: "recovery_key" });
     }
 
@@ -333,11 +334,7 @@ export function resolveAvailableAccountAuthenticationMethodIdsForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     factsAfterMutation: AccountLoginViabilityFacts,
 ): readonly string[] {
-    const routes = resolveAccountAuthenticationRoutesForDecisions(
-        decisions,
-        factsAfterMutation,
-        (action) => action.enabled,
-    ).routes;
+    const routes = resolveAccountAuthenticationRoutesForDecisions(decisions, factsAfterMutation, "team_proof").routes;
     return Object.freeze([...new Set(routes.map(accountLoginRouteMethodId))]);
 }
 
@@ -367,7 +364,7 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
     const candidates = (["plain", "e2ee"] as const).flatMap(mode => {
         const loginMethods = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions
             .filter(decision => decision.actions.some(action => action.id === "login"
-                && action.enabled && matchesAccountEncryptionMode(action, mode)))
+                && action.enabled && matchesAccountLoginActionMode(action, decision.id, mode)))
             .map(decision => decision.id);
         const prospective = new Set(loginMethods(input.prospectiveDecisions));
         const removed = loginMethods(input.currentDecisions).filter(methodId => !prospective.has(methodId));
@@ -380,9 +377,11 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
                 ...(removed.includes("key_challenge") ? [{ publicKey: { not: null } }] : []),
                 // Providers can have retained aliases. Read possible identity
                 // holders and leave provider normalization to the route owner.
-                ...(removed.some(methodId => methodId !== "email_password")
+                ...(removed.some(methodId => methodId !== "email_password" && methodId !== "key_challenge" && methodId !== "mtls")
                     ? [{ AccountIdentity: { some: { eligibilityStatus: { not: "ineligible" as const } } } }]
-                    : []),
+                    : removed.includes("mtls")
+                        ? [{ AccountIdentity: { some: { provider: "mtls", eligibilityStatus: { not: "ineligible" as const } } } }]
+                        : []),
             ],
         }];
     });

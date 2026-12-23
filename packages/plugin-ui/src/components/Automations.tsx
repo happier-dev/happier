@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type { AutomationSubjectV1, AutomationSubjectKind, PluginSubjectKindListInputV1 } from '@happier-dev/plugin-sdk/automations';
 import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
+import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
 
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { Text } from './Text.js';
@@ -11,6 +12,12 @@ export type AutomationsSectionProps = Readonly<{
   subject: AutomationSubjectV1;
   subjectName?: string;
   testID?: string;
+  /** Show the Session's saved triggers for one admitted PR. */
+  pullRequestScope?: Readonly<{
+    repository: ScmHostingRepositoryIdentityV1;
+    number: number;
+    lifecycleEvent?: Readonly<{ pluginId: string; localId: string }>;
+  }>;
 }>;
 
 /** Page demand belongs to the caller or to the selected list owner's existing default. */

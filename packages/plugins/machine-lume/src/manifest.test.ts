@@ -44,6 +44,7 @@ async function activated(ready = true, response?: (input: Parameters<HttpService
   const commands: Parameters<ExecService['run']>[0][] = [];
   const warnings: unknown[] = [];
   let vmStatus = native.status;
+  let vmPresent = true;
   const http: Pick<HttpService, 'request'> = { request: async input => {
     requests.push(input);
     const url = new URL(input.url);
@@ -53,7 +54,7 @@ async function activated(ready = true, response?: (input: Parameters<HttpService
           : { annotations: { 'org.trycua.lume.disk-size': String(launch.diskBytes) } })) };
     }
     if (url.pathname === '/lume/vms') return { status: 200, finalUrl: input.url, headers: {},
-      body: new TextEncoder().encode(JSON.stringify([{ ...native, status: vmStatus }])) };
+      body: new TextEncoder().encode(JSON.stringify(vmPresent ? [{ ...native, status: vmStatus }] : [])) };
     if (response) return response(input);
     if (url.pathname.endsWith('/stop') && input.method === 'POST') vmStatus = 'stopped';
     if (url.pathname.endsWith('/run') && input.method === 'POST') vmStatus = 'running';
@@ -70,8 +71,12 @@ async function activated(ready = true, response?: (input: Parameters<HttpService
   const exec: Pick<ExecService, 'run' | 'spawn' | 'systemTools'> = {
     systemTools: { resolve: async ({ toolId }) => ({ executable: { kind: 'systemTool', id: { pluginId: LUME_PLUGIN.manifest.id, localId: toolId } },
       executablePath: `/usr/bin/${toolId}` }) },
-    run: async input => { commands.push(input); return processResult(input.executable.id.localId === 'ssh-keyscan'
-      ? '192.168.64.7 ssh-ed25519 cHVibGljLWhvc3Qta2V5\n' : ''); },
+    run: async input => {
+      commands.push(input);
+      if (input.executable.id.localId === 'lume-cli' && input.args?.[0] === 'delete') vmPresent = false;
+      return processResult(input.executable.id.localId === 'ssh-keyscan'
+        ? '192.168.64.7 ssh-ed25519 cHVibGljLWhvc3Qta2V5\n' : '');
+    },
     spawn: async input => {
       commands.push(input);
       let settle: (value: PluginProcessResult) => void = () => {};
@@ -525,7 +530,7 @@ describe('activated Lume provisioner Actions', () => {
     expect(vm).toMatchObject({ status: 'running', cpuCount: launch.cpu, memorySize: launch.memoryBytes,
       diskSize: { total: launch.diskBytes } });
     expect(current.requests.filter(input => input.method === 'GET' && new URL(input.url).pathname === `/lume/vms/${resource.vmName}`))
-      .toHaveLength(2); // Initial facts plus applied-hardware proof, including the no-op case.
+      .toHaveLength(Object.keys(sample.patch).length ? 2 : 1); // Initial facts plus post-PATCH readback when hardware changed.
   });
 
   it('retains a typed configure refusal and HTTP status through the Action result without native text', async () => {
@@ -645,11 +650,12 @@ describe('activated Lume provisioner Actions', () => {
     expect(MachineProvisionerPowerResultV1Schema.parse(await current.action('destroy')({ [arm]: resource }, current.context))).toEqual({ kind: 'confirmed' });
     expect(current.requests.map(input => [input.method, new URL(input.url).pathname, new URL(input.url).searchParams.get('storage')]))
       .toEqual([['GET', `/lume/vms/${resource.vmName}`, 'home'], ['POST', `/lume/vms/${resource.vmName}/stop`, null],
-        ['GET', `/lume/vms/${resource.vmName}`, 'home']]);
+        ['GET', `/lume/vms/${resource.vmName}`, 'home'], ['GET', '/lume/vms', null]]);
     expect(JSON.parse(new TextDecoder().decode(current.requests[1].body))).toEqual({ storage: 'home' });
     expect(current.commands).toEqual([{ executable: { kind: 'managedDependency',
       id: { pluginId: 'happier.machine.lume', localId: 'lume-cli' } },
-      args: ['delete', '--force', '--storage', 'home', '--', resource.vmName] }]);
+      args: ['delete', '--storage', 'home', '--', resource.vmName],
+      stdin: new TextEncoder().encode('y\n') }]);
   });
 
   it('deletes an already stopped VM through the managed binary despite the native service cached-VM refusal', async () => {
@@ -658,10 +664,12 @@ describe('activated Lume provisioner Actions', () => {
         ? { message: 'private native disk-lock failure' } : { ...native, status: 'stopped' })) }));
     const result = MachineProvisionerPowerResultV1Schema.parse(await current.action('destroy')({ resource }, current.context));
     expect(result).toEqual({ kind: 'confirmed' });
-    expect(current.requests.map(input => input.method)).toEqual(['GET']);
+    expect(current.requests.map(input => [input.method, new URL(input.url).pathname]))
+      .toEqual([['GET', `/lume/vms/${resource.vmName}`], ['GET', '/lume/vms']]);
     expect(current.commands).toEqual([{ executable: { kind: 'managedDependency',
       id: { pluginId: 'happier.machine.lume', localId: 'lume-cli' } },
-      args: ['delete', '--force', '--storage', 'home', '--', resource.vmName] }]);
+      args: ['delete', '--storage', 'home', '--', resource.vmName],
+      stdin: new TextEncoder().encode('y\n') }]);
   });
 
   it.each(['power', 'destroy'] as const)('retains a typed missing Stop route through the activated %s Action', async role => {

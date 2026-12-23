@@ -1,3 +1,4 @@
+import { StoredPrivateWebhookBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { AutomationRunResultStoredV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -146,6 +147,7 @@ export async function readPluginWebhookAccountStatusV1(
                 routingKind: true,
                 enabled: true,
                 revokedAt: true,
+                releasedAt: true,
                 providerConfirmedAt: true,
                 setupKind: true,
                 createdAt: true,
@@ -159,6 +161,8 @@ export async function readPluginWebhookAccountStatusV1(
                         opaqueRouteId: publicBaseUrl !== null,
                         enabled: true,
                         revokedAt: true,
+                        verifierKind: true,
+                        privateBrokerCredential: true,
                         previousCredential: {
                             select: { credentialVersionId: true, acceptUntil: true },
                         },
@@ -291,7 +295,16 @@ export async function readPluginWebhookAccountStatusV1(
                     }
                 }
             }
+            const privateBinding = StoredPrivateWebhookBindingV1Schema.safeParse(row.route.privateBrokerCredential);
+            const canEnroll = row.enabled && !row.revokedAt && !row.releasedAt && row.route.enabled && !row.route.revokedAt
+                && row.routingKind === 'accountEndpoint' && row.route.verifierKind === 'github_hmac_sha256_v1';
+            const privateCredential = privateBinding.data?.active
+                ? { status: 'enrolled' as const, resourceRevision: privateBinding.data.reference.resourceRevision }
+                : canEnroll && (privateBinding.success || row.route.privateBrokerCredential === null)
+                    ? { status: 'available' as const, ...(privateBinding.success ? { reEnrollment: true as const } : {}) }
+                    : row.route.privateBrokerCredential !== null ? { status: 'withdrawn' as const } : undefined;
             endpoints.push({
+                ...(privateCredential ? { privateCredential } : {}),
                 webhookEndpointId: row.id,
                 revision: row.revision,
                 contribution: { pluginId: row.pluginId, localId: row.webhookContributionId },

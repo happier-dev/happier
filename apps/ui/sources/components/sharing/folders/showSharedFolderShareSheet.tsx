@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import { ShareSheet, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
+import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -12,21 +12,34 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
-import type { ShareSheetAdapter, ShareUiError } from '../shareSheetTypes';
+import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import {
   presentSharedFolderFailure,
+  useSharedFolderKeyPreparationNotice,
   useSharedFolderShareController,
 } from './useSharedFolderShareController';
+
+export function sharedFolderKeyPreparationOption(notice: ShareUiReason, id: string): SelectionListOption {
+  const { action, message } = notice;
+  if (!action) return { id, testID: id, label: message, labelLines: 0, disabled: true };
+  return {
+    id,
+    testID: `${id}-action`,
+    label: action.label,
+    subtitle: message,
+    subtitleLines: 0,
+    onSelect: () => { void action.onPress(); },
+  };
+}
 
 function createSharedFolderShareAdapter(): ShareSheetAdapter {
   return {
     namespace: 'shared-folder-share',
     title: t('shareSheet.folders.title'),
     description: t('shareSheet.folders.description'),
-    footnote: t('shareSheet.folders.footnote'),
     levels: {
       view: {
-        label: t('shareSheet.folders.levels.canView'),
+        label: t('shareSheet.levels.canView'),
         help: t('shareSheet.folders.help.view'),
       },
       comment: {
@@ -72,6 +85,7 @@ function useSharedFolderParentSection(
   >(null);
   const [busy, setBusy] = React.useState(false);
   const [issue, setIssue] = React.useState<ShareUiError | null>(null);
+  const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   React.useEffect(() => {
     if (!editable) {
       setFolders(null);
@@ -110,13 +124,7 @@ function useSharedFolderParentSection(
         return;
       }
       onMoved(result.value.folder);
-      if (result.value.keyPreparation.failedArtifactIds.length > 0) {
-        setIssue({
-          code: 'artifact_folder_keys_pending',
-          message: t('shareSheet.folders.errors.keysPending'),
-          retryable: false,
-        });
-      }
+      showKeyPreparation(result.value.keyPreparation);
     } finally {
       setBusy(false);
     }
@@ -148,6 +156,9 @@ function useSharedFolderParentSection(
         disabled: true,
         content: <SurfaceStateCard kind="error" size="line" testID="shared-folder-share.parent.error" title={issue.message} />,
       }] : []),
+      ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
+        keyPreparationNotice, 'shared-folder-share.parent.keys-pending',
+      )] : []),
     ],
   };
 }
@@ -209,13 +220,8 @@ export function SharedFolderShareSheet(
         />
       ) : null}
       {share.notice ? (
-        <SurfaceStateCard
-          kind="empty"
-          size="line"
-          testID="shared-folder-share.notice"
-          title={share.notice.message}
-          action={share.notice.action}
-        />
+        <SurfaceStateCard kind="empty" size="line" testID="shared-folder-share.notice"
+          title={share.notice.message} action={share.notice.action} />
       ) : null}
       <ShareSheet
         host={SHARE_SHEET_HOST}

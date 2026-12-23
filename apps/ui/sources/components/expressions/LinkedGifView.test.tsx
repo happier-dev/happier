@@ -110,6 +110,25 @@ describe('LinkedGifView', () => {
     expect(remoteImages(screen)).toHaveLength(0);
   });
 
+  it('acquires once across equal posted references and reacquires when the item changes', async () => {
+    const { context, execute, expression } = setup();
+    const renderGif = (ref: React.ComponentProps<typeof LinkedGifContent>['expression']) => (
+      <LinkedGifContent expression={ref} context={context} askBeforeLoadingExternalGifs={false} />
+    );
+    const screen = await renderScreen(renderGif(expression));
+    await flushHookEffects();
+    expect(remoteImages(screen)).not.toHaveLength(0);
+
+    await screen.update(renderGif({ ...expression }));
+    await flushHookEffects();
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    await screen.update(renderGif({ ...expression, vendorId: 'another-gif' }));
+    await flushHookEffects();
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[1]?.[1]).toMatchObject({ input: { itemRef: 'another-gif' } });
+  });
+
   it('falls back to its label as unavailable when the linked image fails to load', async () => {
     const { context, expression } = setup();
     const screen = await renderScreen(

@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
-import { appendFile, copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 import type { AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { logger } from '@/utils/logger';
 
 const IMPORT_SESSION_FILE_CONCURRENCY = 8;
 
@@ -19,6 +22,7 @@ export type ConnectedServiceSessionFileImportRoot = Readonly<{
   destinationRoot: string;
   /** Home-relative files or subtrees to discover; links are never followed. */
   includePaths?: Iterable<string>;
+  sqliteSnapshotPaths?: ReadonlySet<string>;
   includeFile?: (relativePath: string) => boolean;
   mergeSharedStateFile?: AgentConnectedAccountSharedStateFileMergeV1;
 }>;
@@ -29,6 +33,53 @@ export type ConnectedServiceSessionFileImportResult = Readonly<{
   conflicted: number;
   details: readonly ConnectedServiceSessionFileImportDetail[];
 }>;
+
+/** Prepare verified SQLite state before a borrowed store can be detached. */
+export async function withPreparedConnectedServiceSessionImports<T>(
+  roots: readonly ConnectedServiceSessionFileImportRoot[] | null,
+  work: (preparedRoots: readonly ConnectedServiceSessionFileImportRoot[] | null) => Promise<T>,
+): Promise<T> {
+  if (!roots?.some(root => root.sqliteSnapshotPaths?.size)) return await work(roots);
+  const staging = await mkdtemp(join(tmpdir(), 'happier-session-import-'));
+  try {
+    const prepared: ConnectedServiceSessionFileImportRoot[] = [];
+    for (const root of roots) {
+      const snapshots = root.sqliteSnapshotPaths;
+      if (!snapshots?.size) { prepared.push(root); continue; }
+      const stageRoot = join(staging, String(prepared.length));
+      const selected = [...(root.includePaths ?? [])];
+      // Capture the scoped metadata first, as the native reader does before opening the database.
+      await importConnectedServiceSessionFiles({ roots: [{
+        sourceRoot: root.sourceRoot, destinationRoot: stageRoot,
+        includePaths: selected.filter(path => !snapshots.has(path)),
+      }] });
+      const databases = await listImportableFiles(root.sourceRoot, snapshots);
+      if (databases.length !== snapshots.size) throw new Error('verified_session_database_unavailable');
+      for (const source of databases) {
+        const path = normalizeRelativePath(relative(root.sourceRoot, source));
+        if (!snapshots.has(path)) throw new Error('verified_session_database_unavailable');
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          const sidecar = await lstat(source + suffix).catch((error: unknown) => {
+            if (isEnoentError(error)) return null;
+            throw error;
+          });
+          if (sidecar && !sidecar.isFile()) throw new Error('verified_session_database_unavailable');
+        }
+        const destination = join(stageRoot, path);
+        await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+        const database = openSqliteDatabaseSync(source, { readOnly: true });
+        try { database.prepare('VACUUM INTO ?').run(destination); }
+        finally { database.close(); }
+      }
+      prepared.push({ ...root, sourceRoot: stageRoot, sqliteSnapshotPaths: undefined });
+    }
+    return await work(prepared);
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => {
+      logger.warn('[CONNECTED ACCOUNTS] Could not remove temporary Session import');
+    });
+  }
+}
 
 export async function importConnectedServiceSessionFiles(params: Readonly<{
   roots: readonly ConnectedServiceSessionFileImportRoot[];

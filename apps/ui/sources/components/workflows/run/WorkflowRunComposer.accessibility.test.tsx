@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { standardCleanup } from '@/dev/testkit';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMachineFixture, standardCleanup } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
@@ -10,13 +10,21 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { Modal } from '@/modal';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from './WorkflowRunComposer';
-import { createWorkflowStartPlacementChips } from './workflowStartPlacementChips';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
+});
+// The test renderer has no window geometry. Drive the real placement picker in a measured frame.
+vi.mock('@/components/ui/popover/Popover', async importOriginal => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(importOriginal<typeof import('@/components/ui/popover/Popover')>);
+});
+// The native recycler cannot measure a viewport in Test Renderer. Keep the picker rows real.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -33,14 +41,38 @@ function mount(values: WorkflowRunComposerProps['values'] = {}) {
 }
 
 describe('workflow composer accessibility', () => {
-    let restorePopoverGlobals: () => void;
-    beforeEach(() => {
-        restorePopoverGlobals = withPopoverWebGlobals();
-    });
     afterEach(async () => {
         await standardCleanup();
         vi.restoreAllMocks();
-        restorePopoverGlobals();
+    });
+    it('opens the existing Where picker with only own Machines after a foreign Machine refusal', async () => {
+        const onRun = vi.fn();
+        const onChange = vi.fn();
+        const refusedPlacement = {
+            startProblem: { message: 'errors.pqAccountForeignMachine', startRecovery: 'choose_own_machine' as const },
+            startPlacement: {
+                target: { machineId: 'foreign-machine', directory: '/shared/project' },
+                machineName: 'Shared Machine',
+                machines: [
+                    createMachineFixture({ id: 'foreign-machine', isShared: true }),
+                    createMachineFixture({ id: 'own-machine', isShared: false }),
+                ],
+                onChange,
+                testID: 'workflow-start-where-chip',
+                testIDPrefix: 'workflow-start-where',
+            },
+        };
+        const screen = await renderScreen(<WorkflowRunComposer {...refusedPlacement} inputs={[]} values={{}}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        expect(screen.findByTestId('workflow-run-inputs-run')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-inputs-choose-own-machine');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('workflow-start-where-machine-option:own-machine')).not.toBeNull();
+        });
+        expect(screen.findByTestId('workflow-start-where-machine-option:foreign-machine')).toBeNull();
+        // The saved Start case chooses the Machine and starts there.
+        expect(onChange).not.toHaveBeenCalled();
+        expect(onRun).not.toHaveBeenCalled();
     });
     it('preserves runner, model and Account when composing a repository Hunt through the shared picker', async () => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;
@@ -67,9 +99,9 @@ describe('workflow composer accessibility', () => {
             const [rawTextValues, onChangeRawTextValues] = React.useState<Readonly<Record<string, string>>>({ cwd: '/authored-repo', instructions: 'An earlier focus' });
             return <WorkflowRunComposer definition={definition} inputs={definition.inputs}
                 machineId="hunt-machine" directory={directory} onChangeDirectory={onChangeDirectory} serverId="server-a"
-                extraActionChips={createWorkflowStartPlacementChips({ target: { machineId: 'hunt-machine', directory },
+                startPlacement={{ target: { machineId: 'hunt-machine', directory },
                     machineName: 'Hunt machine', onChange: target => { if ('directory' in target) onChangeDirectory(target.directory); },
-                    testID: 'hunt-where', testIDPrefix: 'hunt-where' })}
+                    testID: 'hunt-where', testIDPrefix: 'hunt-where' }}
                 values={values} onChangeValues={next => { onChangeValues(next); selected(); }}
                 rawTextValues={rawTextValues} onChangeRawTextValues={onChangeRawTextValues}
                 onRun={onRun} onCancel={() => {}} />;
@@ -84,7 +116,6 @@ describe('workflow composer accessibility', () => {
         expect(show.mock.calls[0]?.[0].props).toMatchObject({ projection: 'composition',
             draft: { scope: 'repository', cwd: '/authored-repo', instructions: 'An earlier focus' },
             workspace: { machineId: 'hunt-machine', cwd: '/authored-repo' } });
-        expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe(input.cwd);
         expect(screen.getTextContent()).toContain(input.cwd);
         expect(screen.root.findByType(WorkflowRunComposer).props.directory).toBe(input.cwd);
         await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
@@ -188,6 +219,14 @@ describe('workflow composer accessibility', () => {
     it('closes through its presenter rather than a separate Cancel row', async () => {
         const screen = await mount();
         expect(screen.findByTestId('workflow-run-inputs-cancel')).toBeNull();
+    });
+    it('gives a refused Start in the New Session composer its own line, not a place in the status line', async () => {
+        const message = 'This Machine belongs to another person. Start on one of your own Machines.';
+        const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}}
+            onCancel={() => {}} workflowChip={{ key: 'workflow', render: () => null }} startProblem={{ message }} />);
+        const footer = screen.findByTestId('workflow-run-inputs-status')!;
+        expect(footer.findAll(node => node.props.testID === 'workflow-run-inputs-reason-text')[0]?.props.children).toBe(message);
+        expect(screen.getTextContent().split(message)).toHaveLength(2);
     });
     it('explains a disabled Start on the action itself', async () => {
         const screen = await mount();

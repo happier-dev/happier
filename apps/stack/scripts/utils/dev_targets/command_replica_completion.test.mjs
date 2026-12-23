@@ -84,4 +84,14 @@ test('the last completed dispatch retires only its exact command replica', { ski
   await assert.rejects(access(worker.repoDir), { code: 'ENOENT' });
   await Promise.all([access(peer.repoDir), access(sourceDir), access(configPath)]);
   assert.deepEqual(effects, ['worker-sync-id']);
+
+  // nl4 2026-12-23: 16 copies outlived their synchronization session and stayed for good.
+  await mkdir(join(worker.repoDir, '.happier'), { recursive: true });
+  await writeFile(join(worker.repoDir, '.happier', 'command-replica.json'), renderCommandReplicaOwner(worker));
+  sessions[0].name = 'renamed-by-another-project';
+  assert.equal((await finish()).state, 'retained', 'a session that still writes into the copy keeps it');
+  sessions.shift();
+  assert.equal((await finish()).state, 'removed');
+  await assert.rejects(access(worker.repoDir), { code: 'ENOENT' });
+  await access(peer.repoDir);
 });

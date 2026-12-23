@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -26,23 +27,23 @@ function resourceMachine(id: string, level: 'calm' | 'look' | 'needs_you', overr
     }, ...overrides });
 }
 
-function setMachines(machines: Machine[]) {
+async function setMachines(machines: Machine[]) {
     const serverId = getActiveServerSnapshot().serverId;
-    storage.setState({ profileScope: { serverId, accountId: 'resource-account' }, machines: {}, machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'resource-account' }, machines);
     return serverId;
 }
 
 describe('always-on Machine resource attention', () => {
     it('does no attention collection, parsing or naming for unchanged facts across 148 Machines', async () => {
         const fixture = Array.from({ length: 148 }, (_, index) => resourceMachine(`quiet-${index}`, index === 0 ? 'needs_you' : 'calm'));
-        const serverId = setMachines(fixture);
-        storage.getState().applyMachines(fixture, true, { sourceServerId: serverId });
+        const serverId = getActiveServerSnapshot().serverId;
+        await publishMachineInventoryForTest({ serverId, accountId: 'resource-account' }, fixture);
         const collectors = await import('@/components/machines/attention/collectMachineAttention');
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const machineNames = await import('@/utils/sessions/machineDisplayNames');
         const collect = vi.spyOn(collectors, 'collectMachineAttention');
         const parse = vi.spyOn(sentences, 'readMachinePublishedResources');
-        const names = vi.spyOn(machineNames, 'resolveMachineDisplayNames');
+        const names = vi.spyOn(machineNames, 'resolveMachineDisplayNameParts');
         const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
         const reachable = vi.spyOn(reachability, 'isMachineReachable');
         const hook = await renderHook(() => useMachineResourceFleetAttention());
@@ -258,13 +259,13 @@ describe('always-on Machine resource attention', () => {
 
     it('keeps named attention quiet while preserving renamed Machines and action details', async () => {
         const fixtures = [resourceMachine('named-attention', 'needs_you'), resourceMachine('named-sibling', 'calm')];
-        const serverId = setMachines(fixtures);
-        storage.getState().applyMachines(fixtures, true, { sourceServerId: serverId });
+        const serverId = getActiveServerSnapshot().serverId;
+        await publishMachineInventoryForTest({ serverId, accountId: 'resource-account' }, fixtures);
         const { useMachineAttention } = await import('./useMachineAttention');
         const collectors = await import('@/components/machines/attention/collectMachineAttention');
         const namesModule = await import('@/utils/sessions/machineDisplayNames');
         const collect = vi.spyOn(collectors, 'collectMachineAttention');
-        const names = vi.spyOn(namesModule, 'resolveMachineDisplayNames');
+        const names = vi.spyOn(namesModule, 'resolveMachineDisplayNameParts');
         const hook = await renderHook(() => useMachineAttention([{ serverId, accountScope: { serverId, accountId: 'resource-account' },
             serverName: '', status: 'idle', machines: storage.getState().machineListByServerId[serverId] ?? [],
         }]));
@@ -301,7 +302,7 @@ describe('always-on Machine resource attention', () => {
     });
 
     it('withdraws attention when the active Account scope retires', async () => {
-        const serverId = setMachines([resourceMachine('retired-attention', 'needs_you')]);
+        const serverId = await setMachines([resourceMachine('retired-attention', 'needs_you')]);
         const hook = await renderHook(() => useMachineResourceFleetAttention());
         try {
             expect(hook.getCurrent().needsYou).toEqual([{ serverId, machineId: 'retired-attention' }]);
@@ -319,8 +320,7 @@ describe('always-on Machine resource attention', () => {
                 return Reflect.get(target, property, receiver);
             } },
         ));
-        const serverId = setMachines(fixture);
-        storage.getState().applyMachines(fixture, true, { sourceServerId: serverId });
+        const serverId = await setMachines(fixture);
         let renders = 0;
         const hook = await renderHook(() => { renders += 1; return useMachineResourceFleetAttention(); });
         try {
@@ -342,8 +342,7 @@ describe('always-on Machine resource attention', () => {
 
     it('suppresses equal payloads at the canonical Machine producer', async () => {
         const fixture = Array.from({ length: 128 }, (_, index) => resourceMachine(`active-${index}`, 'calm'));
-        const serverId = setMachines(fixture);
-        storage.getState().applyMachines(fixture, true, { sourceServerId: serverId });
+        const serverId = await setMachines(fixture);
         const hook = await renderHook(() => useMachineResourceFleetAttention());
         let notifications = 0;
         const stop = storage.subscribe(() => { notifications += 1; });
@@ -361,7 +360,7 @@ describe('always-on Machine resource attention', () => {
         vi.useFakeTimers();
         const now = Date.now();
         vi.setSystemTime(now);
-        const serverId = setMachines([resourceMachine('expires', 'needs_you', { activeAt: now - 59_500 })]);
+        const serverId = await setMachines([resourceMachine('expires', 'needs_you', { activeAt: now - 59_500, presenceProtocolVersion: 1 })]);
         let renders = 0;
         const hook = await renderHook(() => { renders += 1; return useMachineResourceFleetAttention(); });
         const snapshot = hook.getCurrent();
@@ -388,7 +387,7 @@ describe('always-on Machine resource attention', () => {
         vi.useFakeTimers();
         const now = Date.now();
         vi.setSystemTime(now);
-        const serverId = setMachines([resourceMachine('expires', 'needs_you', { activeAt: now - 59_500, presenceProtocolVersion: 1 })]);
+        const serverId = await setMachines([resourceMachine('expires', 'needs_you', { activeAt: now - 59_500, presenceProtocolVersion: 1 })]);
         const hook = await renderHook(() => useMachineResourceFleetAttention());
         await vi.waitFor(() => expect(hook.getCurrent().needsYou).toEqual([{ serverId, machineId: 'expires' }]));
         await act(async () => { await vi.advanceTimersByTimeAsync(501); });
@@ -401,7 +400,7 @@ describe('always-on Machine resource attention', () => {
     });
 
     it('reads published attention while excluding offline, revoked, replaced and another Home', async () => {
-        const serverId = setMachines([
+        const serverId = await setMachines([
             resourceMachine('needs', 'needs_you'), resourceMachine('look', 'look'),
             resourceMachine('offline', 'needs_you', { active: false, activeAt: 1 }),
             resourceMachine('revoked', 'needs_you', { revokedAt: 1 }),
@@ -426,16 +425,16 @@ describe('always-on Machine resource attention', () => {
 
     it('retains the summary identity on unrelated metadata and heartbeats, and follows reason changes', async () => {
         const machine = resourceMachine('needs', 'needs_you');
-        setMachines([machine]);
+        await setMachines([machine]);
         let renders = 0;
         const hook = await renderHook(() => { renders += 1; return useMachineResourceFleetAttention(); });
         await vi.waitFor(() => expect(hook.getCurrent().needsYou).toHaveLength(1));
         const summary = hook.getCurrent();
         const previousRenders = renders;
-        await act(async () => { setMachines([{ ...machine, metadataVersion: 2, activeAt: Date.now(), daemonState: structuredClone(machine.daemonState) }]); });
+        await act(async () => { await setMachines([{ ...machine, metadataVersion: 2, activeAt: Date.now(), daemonState: structuredClone(machine.daemonState) }]); });
         expect(renders).toBe(previousRenders);
         expect(hook.getCurrent()).toBe(summary);
-        await act(async () => { setMachines([resourceMachine('needs', 'calm')]); });
+        await act(async () => { await setMachines([resourceMachine('needs', 'calm')]); });
         expect(hook.getCurrent().needsYou).toEqual([]);
         expect(hook.getCurrent().headline).toBeNull();
         await hook.unmount();
@@ -443,7 +442,7 @@ describe('always-on Machine resource attention', () => {
 
     it('reads published attention from a modern unavailable summary without invented host facts', async () => {
         const current = resourceMachine('no-host', 'needs_you');
-        const serverId = setMachines([{ ...current, daemonState: { resources: { v: 1,
+        const serverId = await setMachines([{ ...current, daemonState: { resources: { v: 1,
             vitals: { state: 'unavailable', reason: 'reader_failed', since: 1 },
             attention: current.daemonState.resources.attention } } }]);
         const hook = await renderHook(() => useMachineResourceFleetAttention());

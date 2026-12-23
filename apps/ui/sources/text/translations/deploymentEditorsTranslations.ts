@@ -1,5 +1,10 @@
 import type { SupportedLanguage } from '../_all';
 
+export type SecretRecipientClosing = 'hidden' | 'hiddenMany';
+const deSecretRecipientClause: Readonly<Record<SecretRecipientClosing, string>> = {
+  hidden: ', den du nicht sehen kannst', hiddenMany: ', die du nicht sehen kannst',
+};
+
 /** Environment editors (Variables, Domains, Permissions): copy added by DEPLOY-COMPOSE-1107 lane L-C. */
 type DeploymentEditorsTranslations = Readonly<{
   definitionServices: string;
@@ -53,6 +58,11 @@ type DeploymentEditorsTranslations = Readonly<{
   referenceUnchecked: string;
   referenceChangedTitle: string;
   referenceChangedBody: string;
+  /** `last` names a closing recipient that German finishes after the verb. */
+  secretsSentTo: (params: { recipients: string; last?: SecretRecipientClosing }) => string;
+  secretRecipientNamed: (params: { machine: string; owner: string }) => string;
+  secretRecipientOf: (params: { owner: string; count: number }) => string;
+  secretRecipientHidden: (params: { count: number }) => string;
   referenceUncheckedTitle: string;
   /** The same fact inside a deploy's own review, which is already what applies it. */
   reviewAddressChanged: string;
@@ -118,6 +128,7 @@ type DeploymentEditorsTranslations = Readonly<{
   certInvalid: string;
   domainsCount: (params: { count: number }) => string;
   domainsLede: string;
+  outsideCheckNeedsController: string;
   domainColumnDomain: string;
   domainColumnReaches: string;
   domainColumnEnvironment: string;
@@ -361,15 +372,15 @@ const addressChoiceCopy = {
   },
   de: {
     addressesTitle: 'Adressen',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier sieht ${service} gerade nicht auf dieser Maschine laufen. Deploye ihn oder prüfe erneut, sobald er läuft.`,
+    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier sieht ${service} gerade nicht auf diesem Rechner laufen. Deploye ihn oder prüfe erneut, sobald er läuft.`,
     addAddress: 'Adresse hinzufügen',
     audienceAnyone: 'Alle im Internet',
     audienceTailnet: 'Personen in deinem Tailnet',
     audienceOwnDomain: 'Deine Domain',
     choiceFree: 'Ein kostenloser temporärer Name',
-    choiceFreeBody: 'Ein Name mit der öffentlichen IP dieser Maschine. Er kann einer neuen IP nicht folgen.',
+    choiceFreeBody: 'Ein Name mit der öffentlichen IP dieses Rechners. Er kann einer neuen IP nicht folgen.',
     choiceWildcard: 'Ein Name unter deiner Domain',
-    choiceWildcardBody: 'Nutzt einen Wildcard-Eintrag, der schon auf diese Maschine zeigt. Wird beim Hinzufügen geprüft.',
+    choiceWildcardBody: 'Nutzt einen Wildcard-Eintrag, der schon auf diesen Rechner zeigt. Wird beim Hinzufügen geprüft.',
     choiceQuickTunnel: 'Ein Cloudflare Quick Tunnel',
     choiceQuickTunnelBody: 'Funktioniert ohne öffentliche IP. Zum Testen: Der Link endet, wenn der Tunnel stoppt, und Cloudflare leitet den Verkehr.',
     choiceTailscale: 'Tailscale',
@@ -496,6 +507,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificate isn’t valid',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domain' : 'domains'}`,
     domainsLede: 'Each address, the service it reaches, and where its DNS and certificate stand.',
+    outsideCheckNeedsController: 'Outside checks need a controller on a different Machine from the edge.',
     domainColumnDomain: 'Domain',
     domainColumnReaches: 'Reaches',
     domainColumnEnvironment: 'Environment',
@@ -532,6 +544,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Couldn’t check this address',
     referenceChangedTitle: 'An address this app uses has changed',
     referenceChangedBody: 'The running release still uses the old one. Deploy again to use the new one.',
+    secretsSentTo: ({ recipients }) => `Secrets were sent to ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `a computer of ${owner}` : `${count} computers of ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'a computer you can’t see' : `${count} computers you can’t see`,
     referenceUncheckedTitle: 'Some addresses couldn’t be checked',
     reviewAddressChanged: 'Address changed',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable isn’t used by the Compose file' : `${count} variables aren’t used by the Compose file`,
@@ -642,6 +658,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Сертификат недействителен',
     domainsCount: ({ count }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'домен' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'домена' : 'доменов'}`,
     domainsLede: 'Каждый адрес, сервис, к которому он ведёт, и состояние его DNS и сертификата.',
+    outsideCheckNeedsController: 'Для внешних проверок контроллер должен работать на другой машине, чем пограничный сервер.',
     domainColumnDomain: 'Домен',
     domainColumnReaches: 'Ведёт к',
     domainColumnEnvironment: 'Окружение',
@@ -678,6 +695,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Не удалось проверить адрес',
     referenceChangedTitle: 'Адрес, который использует приложение, изменился',
     referenceChangedBody: 'Работающий релиз использует старый. Разверните заново, чтобы использовать новый.',
+    secretsSentTo: ({ recipients }) => `Секреты отправлены на: ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `компьютер пользователя ${owner}` : `компьютеры пользователя ${owner} (${count})`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'компьютер, который вы не видите' : `компьютеры, которые вы не видите (${count})`,
     referenceUncheckedTitle: 'Не удалось проверить некоторые адреса',
     reviewAddressChanged: 'Адрес изменился',
     composeBindingUnused: ({ count }) => `Переменные, которые файл Compose не использует: ${count}`,
@@ -787,6 +808,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certyfikat jest nieważny',
     domainsCount: ({ count }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'domena' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'domeny' : 'domen'}`,
     domainsLede: 'Każdy adres, usługa, do której prowadzi, oraz stan jego DNS i certyfikatu.',
+    outsideCheckNeedsController: 'Testy zewnętrzne wymagają kontrolera na innej maszynie niż serwer brzegowy.',
     domainColumnDomain: 'Domena',
     domainColumnReaches: 'Prowadzi do',
     domainColumnEnvironment: 'Środowisko',
@@ -823,6 +845,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Nie udało się sprawdzić adresu',
     referenceChangedTitle: 'Adres używany przez aplikację się zmienił',
     referenceChangedBody: 'Działające wydanie używa starego. Wdróż ponownie, aby użyć nowego.',
+    secretsSentTo: ({ recipients }) => `Sekrety wysłano na: ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `komputer użytkownika ${owner}` : `komputery użytkownika ${owner} (${count})`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'komputer, którego nie widzisz' : `komputery, których nie widzisz (${count})`,
     referenceUncheckedTitle: 'Nie udało się sprawdzić niektórych adresów',
     reviewAddressChanged: 'Adres się zmienił',
     composeBindingUnused: ({ count }) => `Zmienne, których plik Compose nie używa: ${count}`,
@@ -933,6 +959,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'El certificado no es válido',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'dominio' : 'dominios'}`,
     domainsLede: 'Cada dirección, el servicio al que llega y el estado de su DNS y su certificado.',
+    outsideCheckNeedsController: 'Las comprobaciones externas necesitan un controlador en una máquina distinta del servidor perimetral.',
     domainColumnDomain: 'Dominio',
     domainColumnReaches: 'Llega a',
     domainColumnEnvironment: 'Entorno',
@@ -969,6 +996,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'No se pudo comprobar esta dirección',
     referenceChangedTitle: 'Ha cambiado una dirección que usa la app',
     referenceChangedBody: 'La versión en marcha usa la anterior. Vuelve a desplegar para usar la nueva.',
+    secretsSentTo: ({ recipients }) => `Se enviaron secretos a ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un equipo de ${owner}` : `${count} equipos de ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un equipo que no puedes ver' : `${count} equipos que no puedes ver`,
     referenceUncheckedTitle: 'No se pudieron comprobar algunas direcciones',
     reviewAddressChanged: 'La dirección ha cambiado',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable no se usa en el archivo Compose' : `${count} variables no se usan en el archivo Compose`,
@@ -1079,6 +1110,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificat non valide',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domaine' : 'domaines'}`,
     domainsLede: 'Chaque adresse, le service qu’elle atteint, et l’état de son DNS et de son certificat.',
+    outsideCheckNeedsController: 'Les vérifications externes nécessitent un contrôleur sur une autre machine que le serveur en périphérie.',
     domainColumnDomain: 'Domaine',
     domainColumnReaches: 'Mène à',
     domainColumnEnvironment: 'Environnement',
@@ -1115,6 +1147,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Impossible de vérifier cette adresse',
     referenceChangedTitle: 'Une adresse utilisée par l’app a changé',
     referenceChangedBody: 'La version en cours utilise l’ancienne. Redéployez pour utiliser la nouvelle.',
+    secretsSentTo: ({ recipients }) => `Des secrets ont été envoyés à ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un ordinateur appartenant à ${owner}` : `${count} ordinateurs appartenant à ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un ordinateur que vous ne pouvez pas voir' : `${count} ordinateurs que vous ne pouvez pas voir`,
     referenceUncheckedTitle: 'Certaines adresses n’ont pas pu être vérifiées',
     reviewAddressChanged: 'Adresse modifiée',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable n’est pas utilisée par le fichier Compose' : `${count} variables ne sont pas utilisées par le fichier Compose`,
@@ -1225,6 +1261,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificato non valido',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'dominio' : 'domini'}`,
     domainsLede: 'Ogni indirizzo, il servizio che raggiunge e lo stato di DNS e certificato.',
+    outsideCheckNeedsController: 'I controlli esterni richiedono un controller su una macchina diversa dal server perimetrale.',
     domainColumnDomain: 'Dominio',
     domainColumnReaches: 'Raggiunge',
     domainColumnEnvironment: 'Ambiente',
@@ -1261,6 +1298,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Impossibile controllare l’indirizzo',
     referenceChangedTitle: 'Un indirizzo usato dall’app è cambiato',
     referenceChangedBody: 'La release in esecuzione usa quello vecchio. Distribuisci di nuovo per usare quello nuovo.',
+    secretsSentTo: ({ recipients }) => `I segreti sono stati inviati a ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un computer di ${owner}` : `${count} computer di ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un computer che non puoi vedere' : `${count} computer che non puoi vedere`,
     referenceUncheckedTitle: 'Impossibile controllare alcuni indirizzi',
     reviewAddressChanged: 'Indirizzo cambiato',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variabile non è usata dal file Compose' : `${count} variabili non sono usate dal file Compose`,
@@ -1370,6 +1411,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificado inválido',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domínio' : 'domínios'}`,
     domainsLede: 'Cada endereço, o serviço que alcança e o estado do DNS e do certificado.',
+    outsideCheckNeedsController: 'As verificações externas precisam de um controlador numa máquina diferente do servidor de borda.',
     domainColumnDomain: 'Domínio',
     domainColumnReaches: 'Alcança',
     domainColumnEnvironment: 'Ambiente',
@@ -1406,6 +1448,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Não foi possível verificar o endereço',
     referenceChangedTitle: 'Um endereço usado pela app mudou',
     referenceChangedBody: 'A versão em execução usa o antigo. Implante de novo para usar o novo.',
+    secretsSentTo: ({ recipients }) => `Segredos foram enviados para ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `um computador de ${owner}` : `${count} computadores de ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'um computador que você não pode ver' : `${count} computadores que você não pode ver`,
     referenceUncheckedTitle: 'Não foi possível verificar alguns endereços',
     reviewAddressChanged: 'Endereço alterado',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variável não é usada pelo Compose' : `${count} variáveis não são usadas pelo Compose`,
@@ -1516,6 +1562,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'El certificat no és vàlid',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domini' : 'dominis'}`,
     domainsLede: 'Cada adreça, el servei al qual arriba i l’estat del DNS i del certificat.',
+    outsideCheckNeedsController: 'Les comprovacions externes necessiten un controlador en una màquina diferent del servidor perimetral.',
     domainColumnDomain: 'Domini',
     domainColumnReaches: 'Arriba a',
     domainColumnEnvironment: 'Entorn',
@@ -1552,6 +1599,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'No s’ha pogut comprovar l’adreça',
     referenceChangedTitle: 'Ha canviat una adreça que fa servir l’app',
     referenceChangedBody: 'La versió en marxa fa servir l’antiga. Torna a desplegar per fer servir la nova.',
+    secretsSentTo: ({ recipients }) => `S’han enviat secrets a ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un ordinador que pertany a ${owner}` : `${count} ordinadors que pertanyen a ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un ordinador que no pots veure' : `${count} ordinadors que no pots veure`,
     referenceUncheckedTitle: 'No s’han pogut comprovar algunes adreces',
     reviewAddressChanged: 'Adreça canviada',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable no s’utilitza al fitxer Compose' : `${count} variables no s’utilitzen al fitxer Compose`,
@@ -1661,6 +1712,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Zertifikat ungültig',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'Domain' : 'Domains'}`,
     domainsLede: 'Jede Adresse, der Dienst, den sie erreicht, und der Stand von DNS und Zertifikat.',
+    outsideCheckNeedsController: 'Externe Prüfungen brauchen einen Controller auf einem anderen Rechner als dem Edge-Server.',
     domainColumnDomain: 'Domain',
     domainColumnReaches: 'Erreicht',
     domainColumnEnvironment: 'Umgebung',
@@ -1686,7 +1738,7 @@ export const deploymentEditorsTranslations = {
     unreachableOutside: 'Von außen nicht erreichbar',
     unreachableHere: 'Antwortet nicht',
     diagnosisDns: 'sein DNS zeigt noch nicht hierher',
-    diagnosisNetwork: 'die Maschine antwortet nicht auf Port 80 und 443',
+    diagnosisNetwork: 'der Rechner antwortet nicht auf Port 80 und 443',
     diagnosisHttp: 'der Dienst antwortet mit einem Fehler',
     addReference: 'Auf einen anderen Dienst zeigen…',
     addReferenceHint: 'Seine Adresse, bei jedem Deploy aktuell',
@@ -1697,6 +1749,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Adresse konnte nicht geprüft werden',
     referenceChangedTitle: 'Eine Adresse, die die App nutzt, hat sich geändert',
     referenceChangedBody: 'Das laufende Release nutzt noch die alte. Deploye erneut, um die neue zu nutzen.',
+    secretsSentTo: ({ recipients, last }) => `Secrets wurden an ${recipients} gesendet${last ? deSecretRecipientClause[last] : ''}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `einen Rechner von ${owner}` : `${count} Rechner von ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'einen Rechner' : `${count} Rechner`,
     referenceUncheckedTitle: 'Einige Adressen konnten nicht geprüft werden',
     reviewAddressChanged: 'Adresse geändert',
     composeBindingUnused: ({ count }) => count === 1 ? '1 Variable wird in der Compose-Datei nicht genutzt' : `${count} Variablen werden in der Compose-Datei nicht genutzt`,
@@ -1806,6 +1862,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: '证书无效',
     domainsCount: ({ count }) => `${count} 个域名`,
     domainsLede: '每个地址、它到达的服务，以及其 DNS 和证书的状态。',
+    outsideCheckNeedsController: '外部检查需要运行在边缘服务器以外的计算机上的控制器。',
     domainColumnDomain: '域名',
     domainColumnReaches: '指向',
     domainColumnEnvironment: '环境',
@@ -1842,6 +1899,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: '无法检查此地址',
     referenceChangedTitle: '应用使用的某个地址已更改',
     referenceChangedBody: '运行中的版本仍使用旧地址。重新部署后才会使用新地址。',
+    secretsSentTo: ({ recipients }) => `密钥已发送到${recipients}。`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine}（${owner}）`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `${owner} 的一台电脑` : `${owner} 的 ${count} 台电脑`,
+    secretRecipientHidden: ({ count }) => count === 1 ? '一台你看不到的电脑' : `${count} 台你看不到的电脑`,
     referenceUncheckedTitle: '无法检查部分地址',
     reviewAddressChanged: '地址已更改',
     composeBindingUnused: ({ count }) => `Compose 文件未使用 ${count} 个变量`,
@@ -1951,6 +2012,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: '憑證無效',
     domainsCount: ({ count }) => `${count} 個網域`,
     domainsLede: '每個位址、它到達的服務，以及其 DNS 與憑證的狀態。',
+    outsideCheckNeedsController: '外部檢查需要在邊緣伺服器以外的電腦上執行控制器。',
     domainColumnDomain: '網域',
     domainColumnReaches: '指向',
     domainColumnEnvironment: '環境',
@@ -1987,6 +2049,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: '無法檢查此位址',
     referenceChangedTitle: '應用程式使用的某個位址已變更',
     referenceChangedBody: '執行中的版本仍使用舊位址。重新部署後才會使用新位址。',
+    secretsSentTo: ({ recipients }) => `密鑰已傳送到${recipients}。`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine}（${owner}）`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `${owner} 的一台電腦` : `${owner} 的 ${count} 台電腦`,
+    secretRecipientHidden: ({ count }) => count === 1 ? '一台你看不到的電腦' : `${count} 台你看不到的電腦`,
     referenceUncheckedTitle: '無法檢查部分位址',
     reviewAddressChanged: '位址已變更',
     composeBindingUnused: ({ count }) => `Compose 檔案未使用 ${count} 個變數`,
@@ -2096,6 +2162,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: '証明書が無効です',
     domainsCount: ({ count }) => `${count} 個のドメイン`,
     domainsLede: '各アドレス、到達先のサービス、DNS と証明書の状態。',
+    outsideCheckNeedsController: '外部チェックには、エッジサーバーとは別のマシンで動作するコントローラーが必要です。',
     domainColumnDomain: 'ドメイン',
     domainColumnReaches: '到達先',
     domainColumnEnvironment: '環境',
@@ -2132,6 +2199,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'このアドレスを確認できませんでした',
     referenceChangedTitle: 'アプリが使うアドレスが変更されました',
     referenceChangedBody: '実行中のリリースは古いアドレスを使っています。新しいアドレスを使うには、もう一度デプロイします。',
+    secretsSentTo: ({ recipients }) => `シークレットの送信先: ${recipients}。`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine}（${owner}）`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `${owner}のコンピューター` : `${owner}のコンピューター${count}台`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'あなたには表示されないコンピューター' : `あなたには表示されない${count}台のコンピューター`,
     referenceUncheckedTitle: '一部のアドレスを確認できませんでした',
     reviewAddressChanged: 'アドレスが変更されました',
     composeBindingUnused: ({ count }) => `Compose ファイルで使われていない変数: ${count}`,

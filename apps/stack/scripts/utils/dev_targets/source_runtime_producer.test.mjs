@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import { createHappierTempDir } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { startDevReloadCoordinator } from '../dev/devReloadCoordinator.mjs';
 import { resolveRemoteCommandPolicy, renderNativeCommandPolicy } from './remote_commands.mjs';
@@ -15,6 +17,9 @@ import { PassThrough } from 'node:stream';
 import { createSourceRevisionArchiveRequests } from './source_revision_archive_transport.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { resolveSourceRevision } from '../../build/source_revision.mjs';
+import { INSTALL_MARKER, revisionInstallDir } from '../../build/source_revision_install_disk.mjs';
+import { inspectDependencyInputs } from '../proc/dependency_refresh.mjs';
 import { prepareSourceRuntimeProducerOnTarget, createSourceRuntimeProducerReload } from './source_runtime_producer.mjs';
 
 for (const outcome of ['success', 'worker-failure', 'upload-failure', 'cancelled']) {
@@ -219,7 +224,8 @@ test('rolling mirror production answers revision archive requests through its co
     spawnProcess: input => {
       let settle;
       const completion = new Promise(resolve => { settle = resolve; });
-      const stdin = { on() {}, write(answer) { answers.push(answer); settle({ code: 0, signal: null }); } };
+      const stdin = new PassThrough();
+      stdin.on('data', answer => { answers.push(answer.toString()); settle({ code: 0, signal: null }); });
       queueMicrotask(() => {
         if (!input.args.at(-1).includes('HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1')) {
           settle({ code: 1, signal: null }); return;
@@ -236,6 +242,56 @@ test('rolling mirror production answers revision archive requests through its co
   assert.equal(result.code, 0);
   assert.deepEqual(uploaded, ['/srv/revision.tar.gz']);
   assert.deepEqual(answers.map(line => JSON.parse(line.slice('base-archive '.length))), [{ path: '/srv/revision.tar.gz' }]);
+});
+
+test('a remote runtime producer pins its warm installation until the finite build settles', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'source-producer-install-reader-' });
+  const repoDir = fixture.path('mirror');
+  await fs.mkdir(repoDir);
+  await fs.writeFile(join(repoDir, 'package.json'), '{"name":"mirror","workspaces":[]}');
+  await fs.writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: []\n');
+  const git = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  git('init', '--quiet');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'revision');
+  const { descriptorPath } = await resolveSourceRevision({ repoDir, outputDir: fixture.path('upload'), fullTree: true });
+  const { installIdentity } = await inspectDependencyInputs({ installDir: repoDir });
+  const installDir = revisionInstallDir(fixture.path('source-revision-trees'), installIdentity);
+  await fs.mkdir(join(installDir, 'node_modules'), { recursive: true });
+  await fs.writeFile(join(installDir, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
+
+  const preload = fixture.path('observe-finite-worker.mjs');
+  // Observe physical reader registration at the OS process boundary where the
+  // already selected installation is handed to the queued compiler.
+  await fs.writeFile(preload, `
+    import childProcess from 'node:child_process';
+    import { existsSync, readdirSync, readFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { join } from 'node:path';
+    const refs = ${JSON.stringify(`${installDir}.refs`)};
+    for (const method of ['spawn', 'fork']) {
+      const start = childProcess[method];
+      childProcess[method] = (command, args, ...rest) => {
+        const finiteBuild = args?.some(arg => String(arg).includes('workspace_build_admission.mjs') || String(arg).includes('build_source_runtime.mjs'));
+        if (!finiteBuild) return start(command, args, ...rest);
+        const readers = existsSync(refs) ? readdirSync(refs) : [];
+        const active = readers.some(file => JSON.parse(readFileSync(join(refs, file), 'utf8')).pid === process.pid);
+        throw Object.assign(new Error('finite worker test refusal'), { code: active ? 'EFIXTURE_BUILD_REFUSED' : 'EFIXTURE_INSTALL_UNPINNED' });
+      };
+    }
+    syncBuiltinESMExports();
+  `);
+  const worker = fileURLToPath(new URL('./source_runtime_producer.mjs', import.meta.url));
+  const sourceLoader = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+  const result = await runCaptureResult(process.execPath, ['--conditions=happier-source', '--import', sourceLoader,
+    '--import', preload, worker, '--worker', JSON.stringify({
+      repoDir, stackBaseDir: fixture.path('producer'), components: [{ component: 'daemon' }], sourceRevision: { descriptorPath },
+    })], { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_SOURCE_MIRROR: '1',
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+    HAPPIER_STACK_STORAGE_DIR: fixture.root } });
+  assert.equal(result.exitCode, 1, result.err);
+  assert.match(result.err, /EFIXTURE_BUILD_REFUSED/u);
+  assert.deepEqual(await fs.readdir(`${installDir}.refs`), [], 'producer releases the install after a finite build refusal');
 });
 
 test('revision archive waits settle on their controller answer or control pipe closure', async () => {
@@ -256,8 +312,22 @@ test('revision archive waits settle on their controller answer or control pipe c
   } finally { control.close(); input.destroy(); output.destroy(); }
 });
 
-test('rolling production reaches commands-only hosts while an unavailable peer cannot suppress another host', async t => {
+test('rolling production keeps local activation and other hosts moving through a worker refusal', {
+  timeout: 10_000,
+}, async t => {
   const fixture = await createTempFixture(t, { prefix: 'source-producer-targets-' });
+  const scratch = await createTempFixture(t);
+  withPatchedProcessEnv(t, { TMPDIR: scratch.root, TMP: scratch.root, TEMP: scratch.root });
+  const purpose = 'hstack-source-revision';
+  const descriptorWitness = new URL('../../../../../packages/cli-common/tempDirOwnership.mjs', import.meta.url).href;
+  const orphan = process.platform === 'win32' ? null : execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { createHappierTempDir } from ${JSON.stringify(descriptorWitness)};
+    console.log(createHappierTempDir({ purpose: ${JSON.stringify(purpose)} }));`], { encoding: 'utf8' }).trim();
+  const live = orphan && createHappierTempDir({ purpose });
+  if (orphan) {
+    await fs.writeFile(join(orphan, 'descriptor.json.gz'), 'expired');
+    await fs.writeFile(join(live, 'descriptor.json.gz'), 'in use');
+  }
   await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: [] }));
   const gitIn = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
   gitIn('init', '--quiet');
@@ -273,6 +343,12 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   const targets = ['windows', 'nl3', 'mac-disabled'].map(name => ({ name, platform: 'posix', ssh: name,
     repoDir: `/srv/${name}`, cliHomeDir: `/state/${name}` }));
   const requests = [], failures = [], uploads = [], localAttempts = [];
+  const firstWorker = Promise.withResolvers();
+  let activeRevision;
+  const workerEntered = Promise.withResolvers();
+  const peerFailed = Promise.withResolvers();
+  const workerRefused = Promise.withResolvers();
+  let firstWorkerRequest;
   const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, syncSourceDir, stackBaseDir: fixture.path('repo-source-fixture'),
     stackName: 'repo-source-fixture', servicePlans: targets.map(target => ({ target, services,
       commands: target.name !== 'mac-disabled' })),
@@ -283,7 +359,11 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
       HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture', ...finitePriorityEnv,
       HAPPIER_COMMIT_GATE_ARRIVED_AT: finiteArrivedAt },
     logger: { log() {}, error(message) {
-      if (message.includes('unavailable')) failures.push(message);
+      if (message.includes('unavailable')) {
+        failures.push(message);
+        peerFailed.resolve();
+      }
+      if (message.includes('reason=') && message.includes('code="HSTACK_DISK_UNAVAILABLE"')) workerRefused.resolve();
       if (message.startsWith('[source-producer:local]')) localAttempts.push(message);
     } },
   }, {
@@ -293,6 +373,11 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
     spawnProcess: input => {
       if (input.args.at(-1).includes('--remove-source-revision-upload')) return { completion: Promise.resolve({ code: 0 }) };
       requests.push(input);
+      if (input.args.includes('nl3') && requests.filter(request => request.args.includes('nl3')).length === 1) {
+        firstWorkerRequest = input;
+        workerEntered.resolve();
+        return { completion: firstWorker.promise };
+      }
       return { completion: Promise.resolve({ code: input.args.includes('windows') ? 255 : 0, signal: null }) };
     },
   }, { transferFile: async upload => { uploads.push(upload); } });
@@ -300,15 +385,25 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
     'the producer follows HEAD, not other lanes\' checkout edits');
   let watch;
   const coordinator = startDevReloadCoordinator({
-    descriptors: producer.descriptors, executors: [producer.executor],
+    descriptors: [...producer.descriptors, { id: 'local-runtime', target: 'server', paths: [fixture.path('.git/logs/HEAD')] }],
+    executors: [producer.executor, { target: 'server', async restart() {
+      activeRevision = gitIn('rev-parse', 'HEAD').toString().trim();
+    } }],
     logger: { log() {}, warn() {}, error(message) { assert.fail(message); } },
   }, {
     watchDebouncedImpl(options) { watch = options; return { close() {} }; },
   });
-  t.after(() => coordinator.close());
-  await coordinator.requestReload('source-runtime');
+  t.after(async () => { firstWorker.resolve({ code: 1 }); await coordinator.close(); });
+  const initial = coordinator.requestReload('source-runtime');
+  await workerEntered.promise;
+  await peerFailed.promise;
   assert.deepEqual(localAttempts, [], 'the controller has no placed runtime role to build');
   assert.equal(uploads.length, 2, 'each eligible host receives the controller\'s revision description');
+  if (orphan) {
+    await assert.rejects(fs.stat(orphan), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(join(live, 'descriptor.json.gz'), 'utf8'), 'in use');
+    await fs.stat(uploads[0].localPath);
+  }
   assert.ok(requests.every(request => request.args.some(arg => arg.includes('"descriptorPath"'))));
   assert.equal(requests.length, 2, 'eligible command hosts each receive one request; disabled mac receives none');
   assert.ok(requests.some(request => request.args.includes('nl3')), 'commands-only nl3 is prepared without a runtime service');
@@ -321,13 +416,32 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   assert.equal(failures.length, 1);
   assert.match(failures[0], /source_runtime_producer_unavailable/);
 
-  gitIn('commit', '--quiet', '--allow-empty', '-m', 'next revision');
-  const nextRevision = gitIn('rev-parse', 'HEAD').toString().trim();
   const headLog = producer.descriptors[0].paths[0];
-  await watch.onChange({ eventType: 'change', watchPath: headLog, filename: 'HEAD' });
-  assert.equal(requests.length, 4, 'the same watcher places both eligible hosts for the next HEAD');
-  const nextWeb = requests.slice(2).find(request => request.args.at(-1).includes(`"revision":"${nextRevision}"`));
-  assert.ok(nextWeb?.args.includes('nl3'), 'the later worker request publishes the new revision');
+  const advance = async label => {
+    gitIn('commit', '--quiet', '--allow-empty', '-m', label);
+    const revision = gitIn('rev-parse', 'HEAD').toString().trim();
+    const refreshing = watch.onChange({ eventType: 'change', watchPath: headLog, filename: 'HEAD' });
+    const activated = await Promise.race([
+      Promise.resolve(initial).then(() => refreshing).then(() => activeRevision),
+      delay(2_000, undefined, { ref: false }).then(() => activeRevision),
+    ]);
+    assert.equal(activated, revision, 'a pending worker must not block local runtime activation');
+    return revision;
+  };
+  await advance('next revision');
+  const latest = await advance('latest revision');
+  assert.equal(requests.filter(request => request.args.includes('nl3')).length, 1, 'a queued host keeps one active publication');
+
+  firstWorkerRequest.onLine({ stream: 'stderr',
+    line: 'HSTACK_SOURCE_RELOAD_REFUSAL={"phase":"source-producer","code":"HSTACK_DISK_UNAVAILABLE","retryable":true}' });
+  firstWorker.resolve({ code: 1, signal: null });
+  await workerRefused.promise;
+  for (let attempt = 0; requests.length < 5 && attempt < 200; attempt++) await delay(25);
+  assert.equal(requests.filter(request => request.args.includes('nl3')).length, 2);
+  const nextWeb = requests.slice(2).find(request => request.args.at(-1).includes(`"revision":"${latest}"`));
+  assert.ok(nextWeb?.args.includes('nl3'), 'the formerly queued worker skips the intermediate revision');
+  assert.equal(requests.filter(request => request.args.includes('windows')).length, 3,
+    'an independently settled peer receives later requests while nl3 waits');
   for (const request of [webRequests[0], nextWeb]) {
     const remoteCommand = request.args.at(-1);
     for (const key of Object.keys(finitePriorityEnv)) {
@@ -338,6 +452,58 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
     assert.ok(!remoteCommand.includes(finiteArrivedAt), 'rolling App publication must discard the finite request arrival');
     assert.equal(request.env.HAPPIER_COMMIT_GATE_ARRIVED_AT, undefined);
   }
+});
+
+test('describing a new revision leaves the launcher event loop free', { timeout: 240_000 }, async t => {
+  // The launcher hosts the Stack proxy; a synchronous input scan in it freezes
+  // the public address (observed 2026-12-22: 15 s per origin commit).
+  const fixture = await createTempFixture(t, { prefix: 'source-producer-scan-' });
+  await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await fs.mkdir(fixture.path('apps/server/sources'), { recursive: true });
+  await fs.writeFile(fixture.path('apps/server/package.json'), JSON.stringify({ name: '@fixture/server', version: '1.0.0' }));
+  await Promise.all(Array.from({ length: 12_000 }, (_, index) => fs.writeFile(
+    fixture.path(`apps/server/sources/f${index}.ts`),
+    `${index ? `import './f${index - 1}';\n` : ''}export const value${index} = ${index};\n`)));
+  const gitIn = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  gitIn('init', '--quiet');
+  gitIn('add', '-A');
+  gitIn('commit', '--quiet', '-m', 'rev');
+  const target = { name: 'nl3', platform: 'posix', ssh: 'nl3', repoDir: '/srv/nl3', cliHomeDir: '/state/nl3' };
+  const services = { server: false, daemon: false, expo: false };
+  const uploaded = Promise.withResolvers();
+  const components = [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }];
+  const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, syncSourceDir: fixture.path('primary-checkout'),
+    stackBaseDir: fixture.path('repo-source-fixture'), stackName: 'repo-source-fixture',
+    servicePlans: [{ target, services, commands: true }], localServicePlan: services, localComponents: [],
+    remoteComponents: components,
+    env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root,
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture' },
+    logger: { log() {}, error(message) { if (message.includes('unavailable')) uploaded.reject(new Error(message)); } },
+  }, {
+    runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
+    spawnProcess: input => {
+      if (input.args.at(-1).includes('--remove-source-revision-upload')) return { completion: Promise.resolve({ code: 0 }) };
+      return { completion: Promise.resolve({ code: 0, signal: null }) };
+    },
+  }, { transferFile: async upload => {
+    const descriptor = await fs.stat(upload.localPath);
+    assert.ok(descriptor.size > 0);
+    uploaded.resolve();
+  } });
+  const coordinator = startDevReloadCoordinator({ descriptors: producer.descriptors, executors: [producer.executor],
+    logger: { log() {}, warn() {}, error() {} } }, { watchDebouncedImpl() { return { close() {} }; } });
+  t.after(() => coordinator.close());
+  let last = performance.now();
+  let longestStall = 0;
+  const ticker = setInterval(() => {
+    const now = performance.now();
+    longestStall = Math.max(longestStall, now - last);
+    last = now;
+  }, 10);
+  t.after(() => clearInterval(ticker));
+  await coordinator.requestReload('source-runtime');
+  await uploaded.promise;
+  assert.ok(longestStall < 300, `the launcher event loop stalled for ${Math.round(longestStall)} ms while describing the revision`);
 });
 
 test('source producer transport leaves finite compiler admission at the producer', async t => {

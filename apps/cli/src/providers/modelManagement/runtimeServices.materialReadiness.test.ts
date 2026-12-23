@@ -1,6 +1,8 @@
 import { afterEach, expect, it } from 'vitest';
 import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, formatSharedSavedSecretRefV1,
   sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createRuntimeProviderModelManagementServices } from './runtimeServices';
@@ -17,13 +19,13 @@ import {
 
 afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
-it.each(['ready', 'temporarily_unavailable'] as const)(
+it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-binding', 'no-grant', 'withheld'] as const)(
   'projects picker material readiness from its admitted %s snapshot instead of ambient Settings identity',
   async state => {
     const controller = createPluginReloadController();
     const fixture = await createManagedRunLaunchFixture({ controller,
       catalogModels: [{ id: 'openrouter/free', name: 'Free router' }],
-      probeCatalog: true,
+      probeCatalog: true, requiredProbeCredential: state === 'missing-binding', manualModelPolicy: 'allowed',
     });
     try {
       const connectionId = ProviderConnectionIdSchema.parse('run-gateway');
@@ -62,7 +64,7 @@ it.each(['ready', 'temporarily_unavailable'] as const)(
         modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected mutation'); } });
       const captured = getActiveAccountSettingsSnapshot();
       if (!captured?.scopeKey) throw new Error('Expected admitted Account snapshot');
-      const snapshot = { ...captured, savedSecretCatalogState: state };
+      const snapshot = { ...captured, savedSecretCatalogState: state === 'ready' || state === 'temporarily_unavailable' ? state : undefined };
       // Connected Account persistence and delivery are unused boundaries for
       // this external Saved Secret Provider; keep its purpose owner real.
       const unusedBoundary = async (): Promise<never> => { throw new Error('Unexpected Connected Account effect'); };
@@ -93,6 +95,43 @@ it.each(['ready', 'temporarily_unavailable'] as const)(
         isCurrent: () => true,
         signal: new AbortController().signal,
       };
+      if (state !== 'ready' && state !== 'temporarily_unavailable') {
+        const selected = projectSelectedProviderConnectionV1({
+          snapshot: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
+            ...settings,
+            ...(state === 'missing-binding' ? { secretBindingsByConnectionId: {} } : {}),
+            ...(state === 'no-grant' ? { accountGrants: [] } : {}),
+            manualModelsByConnectionId: state === 'no-grant' || state === 'withheld' ? {} : { [connectionId]: [{ id: 'guest-manual', addedAt: 1 }] },
+          })).catalog },
+          machineId: fixture.machineId, connectionId,
+        });
+        if (!selected) throw new Error('Expected selected requester connection');
+        const operation = createInvocationSavedSecretOperationContextV1({
+          credentials: { token: 'guest', encryption: null }, snapshot: null, settingsWithheld: true,
+          selectedProviderConnection: selected, serverHttpBaseUrl: 'https://requester.invalid', isCurrent: async () => true,
+          machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' },
+        });
+        if (state === 'no-grant' || state === 'withheld') {
+          const result = await services.models({ machineId: fixture.machineId, connectionId }, account.signal, {
+            savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
+          });
+          expect(result).toMatchObject({ status: 'error', error: state === 'no-grant'
+            ? { code: 'provider_connection_disabled' }
+            : { code: 'provider_secret_unavailable', savedSecretReason: 'reference_unavailable' } });
+          return;
+        }
+        const guest = { ...account, savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot };
+        await expect(services.projectModelsForAccount({ ...request, sourceConnectionId: ProviderConnectionIdSchema.parse('owner-only') },
+          guest)).resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+        const result = await services.projectModelsForAccount(request, guest);
+        expect(result).toMatchObject({ status: 'success',
+          refreshFailures: [{ connectionId, error: { code: state === 'missing-binding' ? 'provider_secret_missing' : 'provider_secret_unavailable' } }] });
+        if (result.status !== 'success') throw new Error(result.error.code);
+        expect(result.groups.flatMap(group => group.rows)).toContainEqual(expect.objectContaining({
+          ref: expect.objectContaining({ modelId: 'guest-manual' }), confidence: 'manual', loadState: 'unknown',
+        }));
+        return;
+      }
       const result = await services.projectModelsForAccount(request, account);
       expect(result.status).toBe('success');
       if (result.status !== 'success') throw new Error(result.error.code);

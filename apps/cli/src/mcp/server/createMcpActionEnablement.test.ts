@@ -39,6 +39,23 @@ function createEnablement(snapshot: CliServerFeaturesSnapshot | undefined) {
 }
 
 describe('Lane 10 Action feature availability', () => {
+  it('admits canonical Voice tools in their answering transport', () => {
+    const policy = {
+      actionSettingsProvider: createMcpActionSettingsProvider({ accountSettings: null }),
+      surface: 'voice' as const,
+      hasAuthenticatedRuntime: true,
+      readServerFeaturesSnapshot: () => undefined,
+      env: {},
+    };
+    const namedOnly = createMcpActionEnablementWithServerFeatureAvailability(policy);
+    const mounted = createMcpActionEnablementWithServerFeatureAvailability({ ...policy, voiceActionTransport: 'mounted_client' });
+    expect(namedOnly('file.view.get')).toBe(false);
+    expect(mounted('file.view.get')).toBe(true);
+    expect(mounted('session.organization.pin.set')).toBe(false);
+    expect(mounted('action.spec.search')).toBe(true);
+    expect(createMcpActionEnablementWithServerFeatureAvailability({ ...policy, surface: 'agent' })('session.organization.pin.set')).toBe(true);
+  });
+
   it('preserves explicitly scoped invocation getters without borrowing focused Account policy', () => {
     resetActiveAccountSettingsSnapshotForTests();
     setActiveAccountSettingsSnapshot({

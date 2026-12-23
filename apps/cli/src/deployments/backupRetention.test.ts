@@ -88,7 +88,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode =>
         const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()][0]!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(opened!.body!)).toEqual({ ...detail.content,
+        expect(JSON.parse(opened!.body as string)).toEqual({ ...detail.content,
             backup: { ...configuration, occurrenceId: 'current-destination', retention } });
         detail.content.backup = { ...configuration, occurrenceId: 'current-destination', retention };
         expect(await prepare({ actionId: 'deployments.environments.update', input, context: {} }))
@@ -119,7 +119,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode =>
     const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()][0]!, {
         prepareRecipients: false, includeSharedAudience: false,
     }));
-    expect(JSON.parse(opened!.body!)).toEqual({ ...detail.content, backup: { ...configuration, retention,
+    expect(JSON.parse(opened!.body as string)).toEqual({ ...detail.content, backup: { ...configuration, retention,
         ...(edit === 'setupAction' ? { occurrenceId: 'current-destination' } : {}) } });
     if (edit === 'setupAction') {
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input,

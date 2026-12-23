@@ -1,3 +1,4 @@
+diff --git a/build/ts-declarations/global.js b/build/ts-declarations/global.js
 --- a/build/ts-declarations/global.js
 +++ b/build/ts-declarations/global.js
 @@ -1,6 +1 @@
@@ -8,3 +9,31 @@
 -
 -//# sourceMappingURL=global.js.map
 +export {};
+diff --git a/ios/DevTools/ExpoRequestInterceptorProtocol.swift b/ios/DevTools/ExpoRequestInterceptorProtocol.swift
+--- a/ios/DevTools/ExpoRequestInterceptorProtocol.swift
++++ b/ios/DevTools/ExpoRequestInterceptorProtocol.swift
+@@ -29,6 +29,11 @@
+   // MARK: URLProtocol implementations
+ 
+   public override class func canInit(with request: URLRequest) -> Bool {
++    // A Home certificate loopback request belongs to its isolated URLSession.
++    // Reissuing it through the inspector's default session would lose that policy.
++    if request.value(forHTTPHeaderField: "x-happier-home-client-certificate-admission") != nil {
++      return false
++    }
+     guard let scheme = request.url?.scheme else {
+       return false
+     }
+diff --git a/android/src/main/java/expo/modules/kotlin/devtools/ExpoNetworkInspectOkHttpInterceptors.kt b/android/src/main/java/expo/modules/kotlin/devtools/ExpoNetworkInspectOkHttpInterceptors.kt
+--- a/android/src/main/java/expo/modules/kotlin/devtools/ExpoNetworkInspectOkHttpInterceptors.kt
++++ b/android/src/main/java/expo/modules/kotlin/devtools/ExpoNetworkInspectOkHttpInterceptors.kt
+@@ -25,6 +25,9 @@
+   override fun intercept(chain: Interceptor.Chain): Response {
+     val request = chain.request()
+     val response = chain.proceed(request)
++    if (request.header("x-happier-home-client-certificate-admission") != null) {
++      return response
++    }
+     try {
+       val redirectResponse = request.tag(RedirectResponse::class.java)
+       val requestId = redirectResponse?.requestId ?: request.hashCode().toString()

@@ -440,3 +440,15 @@ it('settles a refused refresh grant as reconnect required', async () => {
   });
   expect(expired.staged.size).toBe(0);
 });
+
+it('declares browserReachability unreachable on oauth mode because Supabase DCR and token preflights omit allow-origin', () => {
+  const descriptor = entry.manifest.contributes.connectedAccountDescriptors?.find(
+    (item) => item.id === 'supabase',
+  );
+  const oauthMode = descriptor?.authentication.modes.find((mode) => mode.id === 'oauth');
+  expect(oauthMode).toMatchObject({
+    id: 'oauth',
+    kind: 'oauthAuthorizationCode',
+    browserReachability: 'unreachable',
+  });
+});

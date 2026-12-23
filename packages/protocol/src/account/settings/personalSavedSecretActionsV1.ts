@@ -1,4 +1,5 @@
 import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1, VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from './personalSavedSecretActionIdsV1.js';
+import type { RemainingLegacySavedSecretV1 } from './savedSecretMutationOwner.js';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, SharedSavedSecretReferenceSelectionV1Schema } from './savedSecretReferenceV1.js';
 export { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from './personalSavedSecretActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -103,7 +104,9 @@ export const PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
       capabilities: PluginSecretSourceContributionV1Schema.shape.capabilities,
     }))), fields: z.optional(z.array(PluginSecretSourceFieldV1Schema)),
     vaults: z.optional(z.array(PluginSecretSourceFieldV1Schema.shape.vault)),
-    usedBy: z.optional(z.nullable(z.array(AccountSettingsSavedSecretReferenceSchema))) })),
+    usedBy: z.optional(z.nullable(z.array(AccountSettingsSavedSecretReferenceSchema))),
+    /** Secrets an earlier version saved that aren't in `secrets`: still to be brought over, or impossible to open. */
+    older: z.optional(z.array(z.strictObject({ secretId: z.optional(identity()), name: z.string(), status: z.enum(['pending', 'unreadable']) }))) })),
   'secrets.create': lazyZodSchema(() => z.strictObject({ secretId: identity(), secretRef: identity() })),
   'secrets.update': lazyZodSchema(() => z.strictObject({ secretId: identity(), updatedAt: revision() })),
   'secrets.delete': lazyZodSchema(() => z.strictObject({ deleted: z.literal(true) })),
@@ -118,6 +121,11 @@ export type PersonalSavedSecretMetadataV1 = Readonly<{ secretId: string; name: s
 /** Hosts adapt the incumbent private-resource writer, never a Settings writer. */
 export type PersonalSavedSecretActionPortV1 = Readonly<{
   list(secretId?: string): Promise<readonly PersonalSavedSecretMetadataV1[]>;
+  /**
+   * Secrets an earlier version kept in Account Settings and that are still there. A person's own call brings them over
+   * first; any other caller only learns that they exist, because moving them is not a read.
+   */
+  settleOlder?(): Promise<readonly RemainingLegacySavedSecretV1[]>;
   /** One selected secret; null means the host does not hold complete census coverage. */
   usedBy?(secretId: string): Promise<readonly AccountSettingsSavedSecretReference[] | null>;
   sources?(): readonly Readonly<{ contribution: PluginContributionIdentityV1; title: string; capabilities?: PluginSecretSourceContributionV1['capabilities'] }>[];
@@ -146,10 +154,12 @@ export function createPersonalSavedSecretActionExecuteV1(port: PersonalSavedSecr
       case 'secrets.list': {
         const input = PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[actionId].parse(raw);
         if (input.source && !port.browse) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', effectAttempted: false });
+        const older = input.secretId === undefined && input.source === undefined ? await port.settleOlder?.() : undefined;
         return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse({ secrets: (await port.list(input.secretId))
           .filter(secret => input.secretId === undefined || secret.secretId === input.secretId)
           .map(({ revision, ...secret }) => ({ ...secret, secretRef: formatSharedSavedSecretRefV1(secret.secretId), updatedAt: revision })),
           ...(input.secretId ? { usedBy: await port.usedBy?.(input.secretId) ?? null } : {}),
+          ...(older?.length ? { older } : {}),
           ...(port.sources ? { sources: port.sources() } : {}), ...(input.source ? await port.browse!(input.source) : {}) });
       }
       case 'secrets.link':

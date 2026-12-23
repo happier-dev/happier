@@ -343,7 +343,7 @@ describe("local service public exposure routes", () => {
         registerLocalServicePublicRoutes(app as never, {
             ...publicRouteFixture(), resolvePreview: () => current, createExposure, authorizeSessionAccess: allowSessionAccess(),
             revokeExposure: vi.fn(), validateAccess: vi.fn(), featureEnabled: () => true,
-            quickTunnel: { use: async () => true, admit, open },
+            quickTunnel: { use: async () => true, admit, release: vi.fn(), open },
         });
         const handler = getRouteHandler(app, 'POST', '/v1/local-services/public');
         const body = { machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
@@ -398,7 +398,7 @@ describe("local service public exposure routes", () => {
         registerLocalServicePublicRoutes(app as never, {
             ...publicRouteFixture(), resolvePreview: () => preview, createExposure, authorizeSessionAccess: allowSessionAccess(),
             revokeExposure: vi.fn(), validateAccess: vi.fn(), featureEnabled: () => true,
-            quickTunnel: { use: async () => false, admit: vi.fn(), open },
+            quickTunnel: { use: async () => false, admit: vi.fn(), release: vi.fn(), open },
         });
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/public')({ authAuthority: 'present_user', userId: 'user_1', body: {

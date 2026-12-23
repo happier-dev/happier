@@ -199,11 +199,18 @@ export function createExpoRouterRuntime(
         }
         return segmentsSnapshot;
     };
+    // Read suppliers lazily: a hoisted vi.mock factory builds this runtime before its module's own bindings exist.
+    let paramsSnapshot: ExpoRouterParams | undefined;
     const state = {
         get pathname() {
             return resolvePathnameInput(options.pathname);
         },
-        params: {} as ExpoRouterParams,
+        get params(): ExpoRouterParams {
+            return syncParams();
+        },
+        set params(value: ExpoRouterParams) {
+            paramsSnapshot = value;
+        },
         get segments() {
             return syncSegments();
         },
@@ -216,10 +223,9 @@ export function createExpoRouterRuntime(
             ...resolveParamsInput(paramsOverrides),
         };
         // React's external-store snapshot must retain its identity while route values are unchanged.
-        if (!paramsEqual(state.params, next)) state.params = next;
-        return state.params;
+        if (!paramsSnapshot || !paramsEqual(paramsSnapshot, next)) paramsSnapshot = next;
+        return paramsSnapshot;
     };
-    syncParams();
     const subscribeParams = (listener: () => void) => {
         paramsListeners.add(listener);
         return () => { paramsListeners.delete(listener); };
@@ -252,7 +258,7 @@ export function createExpoRouterRuntime(
     const resetParams = () => {
         paramsOverrides = {};
         notifyParams();
-        return state.params;
+        return syncParams();
     };
     spies.push.mockName?.('router.push');
     spies.navigate.mockName?.('router.navigate');

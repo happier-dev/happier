@@ -169,6 +169,10 @@ export const DatabaseFailureV1Schema: ProtocolComposableSchema<SchemaOutput<'dat
     projectZodProtocolSchema(databaseOperations.DatabaseFailureV1Schema);
 export const DatabaseOperationInputV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseOperationInputV1'>, JsonObjectOutput<SchemaOutput<'databaseOperationInputV1'>>> =
     projectZodProtocolSchema(databaseOperations.DatabaseOperationInputV1Schema);
+export const DatabaseStatementAdmissionPricingV1ProtocolSchema = projectZodProtocolSchema(databaseOperands.DatabaseStatementAdmissionPricingV1Schema);
+export const DatabaseStatementSourcePricingV1ProtocolSchema = projectZodProtocolSchema(databaseOperands.DatabaseStatementSourcePricingV1Schema);
+export const DatabaseStatementCostV1ProtocolSchema = projectZodProtocolSchema(databaseOperations.DatabaseStatementCostV1Schema);
+export type { DatabaseStatementCostV1 } from './schemas/databaseOperations.js';
 export const DatabaseOperationResultV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseOperationResultV1'>, JsonObjectOutput<SchemaOutput<'databaseOperationResultV1'>>> =
     projectZodProtocolSchema(databaseOperations.DatabaseOperationResultV1Schema);
 export const DatabaseRelationStructureInputV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseRelationStructureInputV1'>, JsonObjectOutput<SchemaOutput<'databaseRelationStructureInputV1'>>> =

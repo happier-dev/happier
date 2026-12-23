@@ -617,6 +617,7 @@ describe('OpenCode native interactions', () => {
     });
 
     expect(askQuestions).toHaveBeenCalledTimes(1);
+    expect(askQuestions.mock.calls[0]?.[0]).not.toHaveProperty('title');
     expect(client.questionReply).toHaveBeenCalledTimes(1);
     expect(client.questionReply).toHaveBeenCalledWith({
       sessionId: 'provider-session-1',

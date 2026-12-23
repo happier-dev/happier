@@ -53,7 +53,7 @@ import { useStoreDirectoryState } from '@/components/settings/plugins/model/useP
 import { useStoreUpdatesCount } from '../updates/storeUpdatesSummary';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { StoreFollowingSection } from '../community/StoreFollowingSection';
-import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import { kindCopy, storeKindWord } from '../catalog/storeKindCopy';
 import { BOT_STORE_KIND } from '../catalog/storeKindContributions';
 import { STORE_KIND_GLYPHS, StoreItemMark, storeItemHasArtwork, storeMarkFactsOfReference } from '../catalog/StoreItemMark';
@@ -87,7 +87,7 @@ const JOB_GLYPHS: Readonly<Record<string, IconName>> = {
   fcAlert: 'bug',
   fcPlayO: 'play-circle',
 };
-const KINDS = [...STORE_KIND_ORDER, BOT_STORE_KIND.key];
+const KINDS = [...STORE_BROWSE_KIND_ORDER, BOT_STORE_KIND.key];
 type ComposedKind = typeof KINDS[number];
 
 function useStoreNavigation() {
@@ -458,7 +458,8 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
     <View {...{ dataSet: themeSurfaceDataSet('store', 'root', 'default') }} style={styles.page}>
     <DiscoverFrame title={t('capabilities.store.discover.title')} testID="store.discover"
       identityItems={identityItems} presented={props.presented}>
-        {/* The main-screen head every main page draws (ruling 11-13); on a phone it is the Store's title row. */}
+        {/* The main-screen head every main page draws (ruling 11-13); on a phone it is the Store's title row. The
+            Store is search-first: its field stands open across the column (owner 12-19, DESIGN Catalogs §2). */}
         <MainScreenHeader
           testID="store.discover.header"
           title={t(columnVisible ? 'capabilities.store.discover.title' : 'settingsPlugins.surfaces.storeTitle')}
@@ -471,13 +472,14 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
             placeholder: t(columnVisible ? 'capabilities.store.discover.search' : 'capabilities.store.discover.searchShort'),
             testID: 'store.discover.search',
             onSubmitEditing: submitQuery,
+            open: true,
           }}
           {...(columnVisible ? {} : {
             band: <PhoneStoreChips onOpen={nav.openInstalled} onOpenUpdates={nav.openUpdates} onOpenMine={nav.openMine} onOpenKind={nav.openKind} />,
           })}
         />
         <DiscoverBody curation={props.curation} page={page} nav={nav} presented={props.presented === true} />
-        <StoreFollowingSection onOpenListing={nav.openFollowingListing} />
+        {props.presented && <StoreFollowingSection onOpenListing={nav.openFollowingListing} />}
     </DiscoverFrame>
     </View>
   );

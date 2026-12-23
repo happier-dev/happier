@@ -3,8 +3,10 @@ import { Redirect, useLocalSearchParams, useSegments, type Href } from 'expo-rou
 import { resolveHref } from 'expo-router/build/link/href';
 import { subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
-import { readPluginAppPageRouteAlias } from './pluginPageRouteAliases';
+import { PLUGIN_APP_PAGE_ROUTE_UNDECLARED, readPluginAppPageRouteAlias } from './pluginPageRouteAliases';
 
 /** Retained Expo entrances borrow their destination from the current page declarations. */
 export function PluginAppPageRouteAliasRedirect() {
@@ -16,6 +18,10 @@ export function PluginAppPageRouteAliasRedirect() {
         .split(/[?#]/, 1)[0]!;
     const href = useSyncExternalStore(subscribeCommittedAppShellPluginUiProjection,
         () => readPluginAppPageRouteAlias(pathname, params), () => null);
-    if (href === DEMO_UNAVAILABLE) return <PluginSurfaceFallback reasonCode={DEMO_UNAVAILABLE} />;
-    return href === null ? null : <Redirect href={href as Href} />;
+    // Opening the entrance directly is the first read of the Account's page declarations; nothing else on the route asks for them.
+    usePluginAccountAvailabilityDemand(useActiveServerAccountScope(), true);
+    if (href === DEMO_UNAVAILABLE) return <PluginSurfaceFallback testID="plugin-app-page-route-alias" reasonCode={DEMO_UNAVAILABLE} />;
+    if (href === PLUGIN_APP_PAGE_ROUTE_UNDECLARED) return <PluginSurfaceFallback testID="plugin-app-page-route-alias" />;
+    if (href === null) return <PluginSurfaceFallback testID="plugin-app-page-route-alias" state="loading" />;
+    return <Redirect href={href as Href} />;
 }

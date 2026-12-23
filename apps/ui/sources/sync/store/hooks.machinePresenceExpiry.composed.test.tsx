@@ -32,7 +32,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { try { await standardCleanup(); } finally { await database?.close(); } });
 
-it('consumes the server deadline push as offline and transport withdrawal as unknown without client expiry timers', async () => {
+it('consumes the server deadline push as offline and keeps the last presence answer through transport loss, without client expiry timers', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const viewer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const activeAt = Date.now();
@@ -86,7 +86,8 @@ it('consumes the server deadline push as offline and transport withdrawal as unk
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         await deadlines.start();
         await act(async () => {
-            await vi.advanceTimersByTimeAsync(resolvePresenceTimeoutConfig().machineTimeoutMs - 1);
+            // The deadline counts from the heartbeat, so subtract the time this case already took.
+            await vi.advanceTimersByTimeAsync(activeAt + resolvePresenceTimeoutConfig().machineTimeoutMs - 1 - Date.now());
         });
         expect(hook.getCurrent().summary.reachability).toBe('reachable');
         expect(deliveries).toHaveLength(0);
@@ -111,9 +112,10 @@ it('consumes the server deadline push as offline and transport withdrawal as unk
         expect(hook.getCurrent().counts).toEqual({ online: 1, offline: 1, unknown: 0 });
         expect(hook.getCurrent().onlineControl.reachability).toBe('reachable');
         await act(async () => { client.connected = false; client.emitReserved('disconnect', 'transport close'); });
-        expect(hook.getCurrent().counts).toEqual({ online: 0, offline: 0, unknown: 2 });
-        expect(hook.getCurrent().summary.reachability).toBe('unknown');
-        expect(hook.getCurrent().onlineControl.reachability).toBe('unknown');
+        // Losing the Account socket says nothing about a Machine: each keeps its own last answer.
+        expect(hook.getCurrent().counts).toEqual({ online: 1, offline: 1, unknown: 0 });
+        expect(hook.getCurrent().summary).toMatchObject({ reachability: 'unreachable', lastSeenAt: activeAt });
+        expect(hook.getCurrent().onlineControl.reachability).toBe('reachable');
     } finally {
         await deadlines.stop();
         await hook.unmount();

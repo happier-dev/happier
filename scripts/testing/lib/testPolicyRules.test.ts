@@ -4,15 +4,33 @@ import test from 'node:test';
 import { collectPolicyFindings } from './testPolicyRules.ts';
 import '../../workspaces/commitUiStyleBaseline.test.mjs';
 
-test('raw UI style ratchet rejects new literals, permits tokens and baseline, and requires shrinkage', () => {
+test('E2E tests cannot disable the suite deadline, but individual browser operations can use it', () => {
+  const filePath = 'packages/tests/suites/core-e2e/example.slow.e2e.test.ts';
+  const content = `
+    it.skipIf(skip)('hangs', async () => {}, 0);
+    test('options', { timeout: 0 }, run);
+    test.setTimeout(0);
+    testInfo.setTimeout(0);
+    test('bounded', run, 120000);
+    await page.click('#save', { timeout: 0 });
+    setTimeout(run, 0);
+    // it('comment', run, 0)
+  `;
+  const { findings } = collectPolicyFindings([{ filePath, content }]);
+  const finding = findings.find(row => row.ruleId === 'no-disabled-e2e-timeout');
+  assert.equal(finding?.mode, 'enforce');
+  assert.equal(finding?.occurrences, 4);
+});
+
+test('raw UI style ratchet rejects new literals, permits tokens and baseline, and reports reductions without failing', () => {
   const filePath = 'apps/ui/sources/example.tsx';
   const raw = { filePath, content: 'const styles = { row: { padding: 14 } };' };
   const findings = (files: typeof raw[], baseline = {}) => collectPolicyFindings(files, { rawUiStyleBaseline: baseline }).findings.filter(f => f.ruleId === 'no-new-raw-ui-style-literals');
-  assert.equal(findings([raw]).length, 1);
+  assert.equal(findings([raw])[0]?.mode, 'enforce');
   assert.equal(findings([raw], { [filePath]: { padding: 1 } }).length, 0);
   const fixed = { filePath, content: 'const styles = { row: { padding: theme.space.s14 } };' };
   assert.equal(findings([fixed]).length, 0);
-  assert.match(findings([fixed], { [filePath]: { padding: 1 } })[0]!.message, /shrink/);
+  assert.equal(findings([fixed], { [filePath]: { padding: 1 } })[0]?.mode, 'report-only');
   assert.equal(findings([{ ...raw, content: '\n\n' + raw.content }], { [filePath]: { padding: 1 } }).length, 0);
   assert.equal(findings([{ ...raw, filePath: 'packages/plugin-ui/src/components/Example.tsx' }]).length, 1);
 });

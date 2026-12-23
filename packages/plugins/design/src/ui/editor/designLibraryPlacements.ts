@@ -3,8 +3,9 @@
  * latest revision of that block in its System. The Studio's updates pill, its popover and Update all read this one
  * projection; nothing keys an update by a block's name.
  */
-import { readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
-import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { designBlockParameterKey, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
+import { designLayerLocation, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 
 /** A System's blocks as `system/blocks/list` returns them. */
 export type DesignLibrarySnapshot = Readonly<{
@@ -84,4 +85,21 @@ export function projectDesignLibraryPlacements(
     if (isBehind) behind.push(placement);
   }
   return { placements, behind };
+}
+
+/** Resolve a selected descendant through its nearest placed root; parameter validity stays with the parameter owner. */
+export function designLibrarySelection(work: DesignWorkV1, placements: readonly DesignLibraryPlacement[], frameId: string, nodeId: string) {
+  const tree = work.frames[frameId]?.layerTree;
+  if (!tree) return undefined;
+  let parameterKey: string | undefined;
+  for (let id: string | null = nodeId; id; id = designLayerLocation(tree, id)?.parentId ?? null) {
+    const node = tree.nodes[id];
+    if (node) parameterKey ??= designBlockParameterKey(node);
+    const placement = placements.find(candidate => candidate.frameId === frameId && candidate.nodeId === id);
+    if (placement) {
+      const valid = parameterKey && projectDesignPlacementParameters(work, frameId, id).some(field => field.parameter.key === parameterKey);
+      return { placement, parameterKey: valid ? parameterKey : undefined };
+    }
+  }
+  return undefined;
 }

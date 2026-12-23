@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,8 +7,8 @@ import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { createGzip, gunzipSync } from 'node:zlib';
+import { createHappierTempDir, removeHappierTempDirAsync } from '../../../../packages/cli-common/tempDirOwnership.mjs';
 import { BuildInputDriftError, mountInstalledNodeModules, unmountInstalledNodeModules } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, isSourceGeneratedInput, isWorkspaceBuildInputIgnoredPath, readSourceComponentBuildInputs, SERVER_GENERATED_INPUT_ROOTS } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients, SERVER_GENERATED_CLIENTS } from './server_generated_clients.mjs';
@@ -16,7 +16,9 @@ import { run } from '../utils/proc/proc.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 import { extractRevision, isRevisionDependencyInput, prepareRevisionServerClientLayout, readRevisionServerClientRoots } from './source_revision_install.mjs';
 import { parseSourceOverlayPaths } from './source_overlay.mjs';
+import { canResolveSourceRevisions, readSourceRevisionGit as git, resolveSourceCommit } from './source_revision_selection.mjs';
 export { parseSourceOverlayPaths } from './source_overlay.mjs';
+export { canResolveSourceRevisions, GENERATED_CURRENT_REF } from './source_revision_selection.mjs';
 
 /**
  * QA source captures run one committed revision plus the paths a Stack
@@ -42,13 +44,6 @@ export { parseSourceOverlayPaths } from './source_overlay.mjs';
  */
 export const SOURCE_REVISION_DESCRIPTOR_VERSION = 2;
 
-const runGit = promisify(execFile);
-
-async function git(repoDir, args) {
-  const { stdout } = await runGit('git', ['-C', repoDir, ...args], { maxBuffer: 1 << 30, encoding: 'buffer' });
-  return stdout;
-}
-
 /** HEAD's reflog changes on every commit, checkout or reset of the checkout: the one
  * trigger for the rolling producer and for committed Stacks (committed_head_follower.mjs). */
 export async function resolveHeadReflogPath(repoDir, ref = 'HEAD') {
@@ -57,16 +52,6 @@ export async function resolveHeadReflogPath(repoDir, ref = 'HEAD') {
 
 function nulList(buffer) {
   return buffer.toString('utf8').split('\0').filter(Boolean);
-}
-
-/** Whether `repoDir` may select revisions from its own Git objects. Only the
- * controller's checkout may: execution-host mirrors never sync `.git`, and a
- * repository left in one (Sessions keep checkpoints there) holds unrelated
- * history, so a host selects only through the controller's description. The
- * controller marks every Stack and producer it runs in a mirror with
- * `HAPPIER_STACK_SOURCE_MIRROR=1`. */
-export function canResolveSourceRevisions({ repoDir, env = process.env }) {
-  return env.HAPPIER_STACK_SOURCE_MIRROR !== '1' && existsSync(join(repoDir, '.git'));
 }
 
 export function gitBlobId(bytes) {
@@ -120,8 +105,10 @@ async function readCheckoutBytes(path) {
  * commit and the digest of the declared paths' current checkout bytes.
  * @returns {Promise<{ revision: string, overlayDigest: string | null, key: string, overlay: Record<string, string | null> }>}
  */
-export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', overlay = [] }) {
-  const revision = (await git(repoDir, ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`])).toString().trim();
+export async function resolveSourceRevisionIdentity({ repoDir, rev, overlay = [], generatedFallbackRef, log = console.error }) {
+  const selection = await resolveSourceCommit({ repoDir, rev, generatedFallbackRef, log });
+  if (!selection) return null;
+  const { revision, selectedRef } = selection;
   const parsedOverlayPaths = parseSourceOverlayPaths(overlay);
   const resolvedPaths = await Promise.all(parsedOverlayPaths.map(async path => {
     const info = await lstat(join(repoDir, path)).catch(() => null);
@@ -150,7 +137,22 @@ export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', ove
     digests[sortedOverlayFiles[i]] = bytes ? sha256(bytes) : null;
   }
   const overlayDigest = overlayFiles.size ? sha256(JSON.stringify(Object.entries(digests))) : null;
-  return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }), overlay: digests };
+  return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }), overlay: digests,
+    ...(rev === undefined && generatedFallbackRef !== undefined ? { selectedRef } : {}) };
+}
+
+/** Attest a committed live checkout only while the producer's captured inputs
+ * match it and its clean revision stays stable across that observation. */
+export async function resolveCommittedCheckoutCapture({ repoDir, env, matchesCheckout }) {
+  if (!await canResolveSourceRevisions({ repoDir, env })) return null;
+  const readCleanRevision = async () => {
+    const { revision } = await resolveSourceRevisionIdentity({ repoDir });
+    const status = await git(repoDir, ['--no-optional-locks', 'status', '--porcelain=v1']);
+    return status.length ? null : revision;
+  };
+  const revision = await readCleanRevision();
+  if (!revision || !matchesCheckout() || revision !== await readCleanRevision()) return null;
+  return { revision, overlayDigest: null };
 }
 
 /** One selection key per revision and overlay, for every product built from it. */
@@ -201,7 +203,9 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
   if (!fullTree) {
     // Inventory workspace ownership from the same authored tree the compiler
     // will read. A later checkout can have removed a dependency of this revision.
-    const selectedDir = await mkdtemp(join(tmpdir(), 'hstack-revision-inputs-'));
+    const purpose = 'hstack-revision-inputs';
+    const selectedDir = process.platform === 'win32' ? await mkdtemp(join(tmpdir(), `${purpose}-`))
+      : createHappierTempDir({ purpose, lifetime: 'process' });
     try {
       await extractRevision({ repoDir, revision: identity.revision, outputDir: selectedDir });
       const overlayDeletes = [];
@@ -222,7 +226,7 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
         return [component, { files, workspaceDirs: workspaceDirs.map(path => path.replaceAll('\\', '/')) }];
       })));
     } finally {
-      await rm(selectedDir, { recursive: true, force: true });
+      await removeHappierTempDirAsync(selectedDir);
     }
     const inputs = Object.values(inputsByComponent);
     const files = new Set(inputs.flatMap(({ files }) => files));
@@ -428,9 +432,9 @@ export async function applySourceRevision({ captureDir, sourceDir, files, ownerD
     throw new BuildInputDriftError(`[source-revision] capture differs from ${descriptor.key} at ${drift.length} path(s) (first: ${drift[0]}); the checkout or its mirror moved after the revision was described`);
   }
   await deriveRevisionGeneratedInputs({ captureDir, sourceDir, env, signal });
-  // Generation can create a run-local default client absent from the checkout's
-  // file list. Inventory the outputs after generation, including the private
-  // wrapper and its clients for revisions with the legacy Prisma layout.
+  // Cold captures can generate files absent from the checkout's inventory.
+  if (existsSync(join(captureDir, EMBEDDED_FEATURE_POLICIES_OUTPUT))) result.add(EMBEDDED_FEATURE_POLICIES_OUTPUT);
+  // Include the private wrapper and clients for older Prisma layouts.
   const generatedRoots = [...new Set([...SERVER_GENERATED_INPUT_ROOTS, ...readRevisionServerClientRoots(captureDir)])];
   const generatedLists = await Promise.all(generatedRoots.map(root => listCapturedFiles(captureDir, root)));
   for (const list of generatedLists) for (const path of list) result.add(path);
@@ -579,7 +583,6 @@ async function generateMountedServerClients({ captureDir, env, signal, started, 
   const scriptPath = await realpath(join(captureDir, 'apps/server/scripts/generateClients.ts'));
   await run(process.execPath, sourceBuildNodeArgs({ repoDir: captureDir, scriptPath }), {
     cwd: join(captureDir, 'apps/server'), signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
-    // Schema sync only checks: the capture's schemas are the revision's bytes.
     env: { ...env, HAPPIER_BUILD_DB_PROVIDERS: 'all', HAPPIER_DEV_TARGET_EXECUTION: '1' } });
   const remaining = readStaleCapturedClients(captureDir, clients);
   if (remaining.length) throw new Error(`[source-revision] generated server clients still differ from the captured schema: ${remaining.join(', ')}`);

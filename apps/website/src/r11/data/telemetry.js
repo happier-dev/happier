@@ -919,7 +919,7 @@ export default {
           icon: 'issue',
           href: '/features/issues',
           title: 'Sentry and PostHog too',
-          text: 'Their issues sit beside native exceptions in PRs & Issues.',
+          text: 'Their issues sit beside native exceptions in PRs & Issues. Members can open native issues for the Environments they can view.',
         },
         {
           icon: 'gauge',

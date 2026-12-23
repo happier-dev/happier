@@ -48,11 +48,11 @@ export function DesignBrandLockSection({
   return (
     <section className="dce-sec dce-lockable">
       <div className="dce-sh">
-        <span>Brand lock</span>
+        <span>Keep unchanged</span>
       </div>
       <div className="dce-lockseg">
         <Segmented
-          name="Brand lock"
+          name="Keep unchanged"
           value={current}
           options={CHOICES}
           disabled={!write}

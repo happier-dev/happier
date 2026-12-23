@@ -1,3 +1,4 @@
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
@@ -223,7 +224,7 @@ function createSessionReadActionSpecs() {
   return Object.freeze([
   {
     id: 'session.vendor_plugin_catalog.list', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
-    title: 'List session vendor plugins',
+    title: 'List Session vendor plugins',
     description: 'List provider-owned vendor plugins available to the session.',
     safety: 'safe',
     placements: [],
@@ -252,7 +253,7 @@ function createSessionReadActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.skill_catalog.list', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
-    title: 'List session skills',
+    title: 'List Session skills',
     description: 'List provider-visible skills available to the session.',
     safety: 'safe',
     placements: [],
@@ -281,7 +282,7 @@ function createSessionReadActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.history.get', returnsContent: 'none', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
-    title: 'Get session history',
+    title: 'Get Session history',
     description: 'DEPRECATED: use session_events_get. Returns diagnostic session events with cleaner pagination.',
     safety: 'safe',
     placements: [],
@@ -320,13 +321,14 @@ function createSessionReadActionSpecs() {
     inputSchema: SessionHistoryGetInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.input.result.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: { result: 'required' },
+    id: SESSION_INPUT_RESULT_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read',
+    originalExecution: { machineAdmission: 'requester_own_work' }, approval: { result: 'required' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get Session input result',
     description: 'Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).',
     safety: 'safe', placements: [], bindings: { mcpToolName: 'session_input_result_get' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Check the outcome of an earlier Session input.', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'localId', title: 'Input local id', prompt: 'Which original input?', widget: 'text', required: true },
       { path: 'projection', title: 'Projection', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },
@@ -337,7 +339,7 @@ function createSessionReadActionSpecs() {
   {
     id: 'session.transcript.get', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     originalExecution: { accountEncryptionCurrentness: true },
-    title: 'Get session transcript',
+    title: 'Get Session transcript',
     sideEffectClass: 'read',
     description: 'Read a semantic transcript page, or select one committed message by messageId, with optional tool/reasoning/event flags.',
     safety: 'safe',
@@ -396,7 +398,7 @@ function createSessionReadActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.events.get', returnsContent: 'none', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
-    title: 'Get session events',
+    title: 'Get Session events',
     description: 'Inspect raw session events (tool calls, tool results, token counts, lifecycle, permission, stream, session events) for diagnostics. Use session_transcript_get for normal transcript reading.',
     safety: 'safe',
     placements: [],
@@ -429,7 +431,7 @@ function createSessionReadActionSpecs() {
     originalExecution: { daemonIngressSurfaces: [] },
     // Idle also depends on controlledByUser in encrypted AgentState, absent from the Home projection.
     requesterAccountContentDemandForInput: () => 'own-account',
-    title: 'Wait for session idle',
+    title: 'Wait for Session idle',
     description: 'Wait until the session becomes idle or the timeout elapses.',
     safety: 'safe',
     sideEffectClass: 'read',
@@ -475,7 +477,7 @@ function createSessionDiscoveryActionSpecs() {
   return Object.freeze([
   {
     id: 'session.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approval: {result: 'required'},
-    title: 'List sessions',
+    title: 'List Sessions',
     sideEffectClass: 'read',
     description: 'List recent sessions the user can target.',
     safety: 'safe',
@@ -532,7 +534,7 @@ function createSessionDiscoveryActionSpecs() {
   {
     id: 'session.activity.get', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
-    title: 'Get session activity',
+    title: 'Get Session activity',
     sideEffectClass: 'read',
     description: 'Get a session activity digest, operational awareness, or its existing memory/delivered-update Recap (view: recap includes content).',
     safety: 'safe',

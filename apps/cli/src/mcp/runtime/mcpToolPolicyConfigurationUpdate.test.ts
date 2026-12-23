@@ -80,7 +80,7 @@ it('a real tools.set row-only publication sends one native SDK update with uncha
     enqueueSessionTurnMutation: async () => undefined, enqueueRegisteredSessionStateFieldMutation: async () => undefined,
     enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }), onUserMessage: () => undefined,
     hasPendingProviderInput: () => false, getPendingQueueState: () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
-    subscribeExecutionRunActivitySnapshots: () => () => undefined, setOwnerActivityDelivery: () => undefined, setSessionRuntimeControls: () => undefined,
+    subscribeExecutionRunActivitySnapshots: () => () => undefined, setSessionRuntimeControls: () => undefined,
     hasOwnerMetadataAuthority: () => true, readRolePromptOrganization: async () => ({}),
     updateMetadataAsCurrentPublisher: async update => { session.updateMetadata(current => current ? update(current) : current); },
   } });

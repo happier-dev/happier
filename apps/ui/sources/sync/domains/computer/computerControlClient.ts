@@ -6,6 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { MachineLiveStreamFrameV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type { MachineLiveStreamReceiptV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
 import type { z } from 'zod/mini';
 import { decodeBase64 } from '@/encryption/base64';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -116,13 +117,39 @@ type ComputerProjectionSnapshot = Readonly<{
 const EMPTY_PROJECTION: ComputerProjectionSnapshot = { selection: null, status: null, grants: null, failure: null };
 const projections = new WeakMap<ComputerActionExecute, Map<string, ComputerSessionProjection>>();
 const mountedProjections = new Map<string, Set<ComputerSessionProjection>>();
+type SourceRetirement = Readonly<{ sourceId: string; retire(): void }>;
+const sourceRetirements = new Map<string, Set<SourceRetirement>>();
 export function computerScopeKey(scope: ComputerScope): string {
     return JSON.stringify([scope.serverId || null, scope.machineId, computerSourceIdentityKeyV1(sourceIdentity(scope))]);
 }
 
+/** An admitted share follows this source's lifetime independently of mounted viewers. */
+export function subscribeToComputerSourceRetirement(
+    scope: ComputerMachinePersonScope, sourceId: string, signal: AbortSignal, retire: () => void,
+): void {
+    if (signal.aborted) return;
+    const key = computerScopeKey(scope);
+    let subscriptions = sourceRetirements.get(key);
+    if (!subscriptions) sourceRetirements.set(key, subscriptions = new Set());
+    const subscription = { sourceId, retire };
+    subscriptions.add(subscription);
+    signal.addEventListener('abort', () => {
+        subscriptions.delete(subscription);
+        if (!subscriptions.size) sourceRetirements.delete(key);
+    }, { once: true });
+}
+
+function retireComputerSources(key: string, matches: (sourceId: string) => boolean): void {
+    for (const subscription of sourceRetirements.get(key) ?? []) {
+        if (matches(subscription.sourceId)) subscription.retire();
+    }
+}
+
 function applyComputerCloseAnswer(scope: ComputerScope, answer: ComputerActionResultV1): void {
     if (answer.status !== 'dispatched') return;
-    for (const projection of mountedProjections.get(computerScopeKey(scope)) ?? []) {
+    const key = computerScopeKey(scope);
+    retireComputerSources(key, sourceId => sourceId === answer.sourceId);
+    for (const projection of mountedProjections.get(key) ?? []) {
         projection.applyClosedSource(answer.sourceId);
     }
 }
@@ -167,9 +194,11 @@ function createComputerSessionProjection(scope: ComputerScope, execute: Computer
         if (!client.isCurrent() || sourceId !== snapshot.selection?.sourceId) return;
         publish({ ...snapshot, failure: code, actionFailure: undefined });
     }
-    function confirmCapture(sourceId: string): void {
-        if (!client.isCurrent() || sourceId !== snapshot.selection?.sourceId) return;
+    function confirmCapture(sourceId: string): boolean {
+        if (!client.isCurrent() || sourceId !== snapshot.selection?.sourceId) return false;
+        const { status, grants } = snapshot;
         publish({ ...snapshot, failure: null, actionFailure: undefined });
+        return grants?.capture === 'granted' && status !== null && !status.uncertain && !status.stopping;
     }
     function applyFailure(code: string, actionFailure?: ActionExecuteFailure): void {
         if (!client.isCurrent()) return;
@@ -177,7 +206,11 @@ function createComputerSessionProjection(scope: ComputerScope, execute: Computer
         const cause = recovery?.cause;
         // An unreadable observation does not establish that sharing stopped.
         // Retain its release affordance, but withdraw stale control/input facts.
-        const selection = cause === 'access_removed' || cause === 'source_lost' ? null : snapshot.selection;
+        const sourceRetired = cause === 'access_removed' || cause === 'source_lost';
+        if (sourceRetired && snapshot.selection?.sourceId) {
+            retireComputerSources(key, sourceId => sourceId === snapshot.selection?.sourceId);
+        }
+        const selection = sourceRetired ? null : snapshot.selection;
         const grants = recovery?.permission && (cause === 'permission_denied' || cause === 'permission_unknown')
             ? { capture: 'unknown' as const, input: 'unknown' as const, ...snapshot.grants,
                 [recovery.permission]: cause === 'permission_denied' ? 'denied' as const : 'unknown' as const }
@@ -189,6 +222,7 @@ function createComputerSessionProjection(scope: ComputerScope, execute: Computer
         // Unlike a capture/status refusal, this selection-read refusal proves
         // the daemon has no selected source and no default display connection.
         if (code === 'computer_display_unavailable') {
+            retireComputerSources(key, () => true);
             publish({ ...snapshot, selection: null, status: null, failure: code, actionFailure });
         } else applyFailure(code, actionFailure);
     }
@@ -226,6 +260,7 @@ function createComputerSessionProjection(scope: ComputerScope, execute: Computer
                 const previousStatus = selection.value.sourceId === snapshot.selection?.sourceId ? snapshot.status : null;
                 // Retain the release affordance while status is pending. The retained
                 // source reads grants directly; refreshing never needs picker thumbnails.
+                retireComputerSources(key, sourceId => sourceId !== selection.value.sourceId);
                 applySelection(selection.value, false);
                 if (!selection.value.sourceId || !hasDemand()) continue;
                 const status = await client.status();
@@ -311,6 +346,19 @@ export function publishComputerStreamInputFailure(scope: ComputerScope, sourceId
     for (const projection of mountedProjections.get(computerScopeKey(scope)) ?? []) projection.applySourceFailure(sourceId, code);
 }
 
+/** Transport loss can end the viewer alone. Release an admitted share only on definitive native source loss. */
+export function publishComputerStreamReceipt(
+    scope: ComputerScope, sourceId: string, receipt: Pick<MachineLiveStreamReceiptV1, 'terminal' | 'reasonCode'>,
+): void {
+    const { terminal, reasonCode } = receipt;
+    if (!reasonCode) return;
+    if (terminal === false) {
+        publishComputerStreamInputFailure(scope, sourceId, reasonCode);
+    } else if (terminal === true && (reasonCode === 'capture_stopped' || reasonCode === 'target_not_found' || reasonCode === 'target_mismatch')) {
+        retireComputerSources(computerScopeKey(scope), selectedId => selectedId === sourceId);
+    }
+}
+
 export function getComputerSessionProjection(scope: ComputerScope, execute: ComputerActionExecute, accountLifetime?: ServerAccountScopeLifetime | null): ComputerSessionProjection {
     // An unavailable or mismatched binding must not displace a current Account's shared reader.
     if (!createComputerControlClient(scope, execute, accountLifetime).isCurrent()) {
@@ -328,14 +376,17 @@ export function getComputerSessionProjection(scope: ComputerScope, execute: Comp
 
 /** Publish source-owned Action facts to mounted readers; refresh only answers without a final selection fact. */
 export function publishComputerActionAnswer(scope: ComputerScope, actionId: string, answer: unknown): void {
-    const mounted = mountedProjections.get(computerScopeKey(scope));
-    if (!mounted?.size) return;
+    const key = computerScopeKey(scope);
+    const projections = mountedProjections.get(key);
+    if (!projections && !sourceRetirements.has(key)) return;
+    const mounted = projections ?? [];
     if (actionId === 'computer.targets.list') {
         const targets = ComputerTargetsListResponseV1Schema.safeParse(answer);
         if (targets.success) for (const projection of mounted) projection.applyReadiness(targets.data);
     } else if (actionId === 'computer.target.select') {
         const selected = ComputerSelectedTargetResponseV1Schema.safeParse(answer);
         if (!selected.success) return;
+        retireComputerSources(key, sourceId => sourceId !== selected.data.sourceId);
         for (const projection of mounted) {
             projection.applySelection(selected.data);
             void projection.refresh(true);
@@ -345,18 +396,31 @@ export function publishComputerActionAnswer(scope: ComputerScope, actionId: stri
         if (!result.success) return;
         if (result.data.status === 'dispatched') applyComputerCloseAnswer(scope, result.data);
         else for (const projection of mounted) void projection.refresh(true);
-    } else if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack'
-        || actionId === 'computer.capture') {
-        if (actionId === 'computer.capture') {
-            const capture = ComputerCaptureResponseV1Schema.safeParse(answer);
-            if (capture.success && capture.data.status === 'captured') {
-                for (const projection of mounted) projection.confirmCapture(capture.data.sourceId);
-            } else if (capture.success && capture.data.status === 'failed') {
-                for (const projection of mounted) projection.applySourceFailure(capture.data.sourceId, capture.data.code);
+    } else if (actionId === 'computer.capture') {
+        const parsed = ComputerCaptureResponseV1Schema.safeParse(answer);
+        if (!parsed.success) return;
+        const capture = parsed.data;
+        if (capture.status === 'captured') {
+            for (const projection of mounted) {
+                const healthy = projection.confirmCapture(capture.sourceId);
+                // A Machine preview supplies local pixels. A healthy selected
+                // source already receives control changes on its live stream.
+                if (!('frame' in capture) || !healthy) void projection.refresh(true);
             }
+        } else if (capture.status === 'failed') {
+            const cause = resolveComputerRecovery({ kind: 'failed', code: capture.code }, 'use')?.cause;
+            if (cause === 'source_lost' || cause === 'access_removed') {
+                retireComputerSources(key, sourceId => sourceId === capture.sourceId);
+            }
+            for (const projection of mounted) {
+                projection.applySourceFailure(capture.sourceId, capture.code);
+                void projection.refresh(true);
+            }
+        } else {
+            for (const projection of mounted) void projection.refresh(true);
         }
-        const result = actionId === 'computer.capture' ? ComputerCaptureResponseV1Schema.safeParse(answer) : ComputerActionResultV1Schema.safeParse(answer);
-        if (!result.success) return;
+    } else if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack') {
+        if (!ComputerActionResultV1Schema.safeParse(answer).success) return;
         for (const projection of mounted) void projection.refresh(true);
     }
 }

@@ -42,6 +42,10 @@ configured with the source, not by creating a Connected Account; an explicitly
 selected Connected Account still takes precedence. See
 [PRs & Issues](/code/prs-and-issues#use-a-machines-github-cli-login).
 
+When adding from a GitHub registry, only the Machine owner can use its existing
+GitHub CLI sign-in. For private repositories on a shared Machine, connect your
+own GitHub account. See [Registry sources](/extending/registries#private-sources).
+
 The 0.3 development Credentials surface also offers machine-local npm registry
 profiles. They can reuse the selected machine's npm login, sign in through npm
 in a browser, or use a pasted token. They stay with that machine's npm profile
@@ -73,10 +77,15 @@ In 0.3 development, service cards still expand sign-in in place. **Add account**
 opens the same flow in the account detail, retaining its machine choice and
 recovery steps rather than starting a different authentication flow.
 
-In 0.3 development, select one of your online machines when the web app asks
-for a machine to verify a connection such as Sentry or PostHog. The selected
-machine needs a Happier CLI with connected-account authentication support.
+In 0.3 development, you can connect supported services directly in the web app.
+If a service such as Sentry asks for a machine, select one of your online
+machines with a Happier CLI that supports connected-account authentication.
 You can also connect in the phone or desktop app.
+
+In 0.3 development, you can add an OpenAI API key, an OpenRouter API key or a
+Telegram bot account from the web app without a Machine. For an Anthropic API key,
+use the phone or desktop app, or select an online Machine to verify the key from
+web. Telegram Channel delivery still needs its configured runtime.
 
 For a Devin Cloud Session in 0.3 development, connect the organization service-user
 key under **Devin Cloud** and select that account under **How accounts are used**.
@@ -509,6 +518,10 @@ In 0.3 development, automatic switching is on by default for new pools, with
 early switching at 15% quota remaining. Existing pools keep their saved settings.
 Open the pool's **Behavior** controls to turn automatic switching off. A switch
 still needs an eligible account and a reason allowed by the pool's policy.
+
+In 0.3 development, a ChatGPT pool in Codex or a subscription pool in Claude
+Code can switch accounts during a turn. In Pi, Claude subscription and ChatGPT
+accounts are read at request time, and early switches apply between turns.
 
 In 0.3 development, a confirmed reauthentication failure on a pool's active
 account triggers its existing automatic-switch policy. When automatic switching
@@ -988,6 +1001,7 @@ A digest suggestion is opt-in: review its schedule and execution target to
 create an [Automation](/extras/automations). Reading Coach does not schedule it.
 A repository remedy that offers a new Session uses the existing Session-start
 flow and its approval policy rather than writing files from the finding itself.
+Coach offers it for any period except All time, because a recurring review needs a fixed lookback.
 
 ### Private recap images
 

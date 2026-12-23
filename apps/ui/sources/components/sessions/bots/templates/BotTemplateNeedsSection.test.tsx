@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +23,9 @@ const page = ({ children }: React.PropsWithChildren) => <ListPresentationProvide
 function opening() {
     return BotTemplateDraftV1Schema.parse({ v: 1, state: 'draft', sourceSessionRef: { serverId: 'home', sessionId: 'source' },
         releaseArtifactId: '32c55218-6b01-40ef-8237-e53dc6de68d3',
-        content: { v: 1, identity: { name: 'Review', description: '' }, instructions: { markdown: '' }, memoryRules: [], skills: [],
+        content: { v: 1, identity: { name: 'Review', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Review', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Review', instructions: roleInstructionsFromTextV1(''), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
             needs: { software: [{ key: 'runtime', name: 'Runtime', purpose: 'Run the tool', skipConsequence: 'The tool cannot run', requirement: 'required',
                 recipe: { pluginId: 'example.tools', recipeId: 'runtime', revision: '1' } }], connectedAccounts: [], mcpServers: [] } },
         candidates: { memoryRules: [], skills: [] } });

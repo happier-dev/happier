@@ -194,7 +194,8 @@ describe('session durable transcript mutation provenance', () => {
       requestReconnect: () => {},
     });
     await disconnected.enqueueTranscriptMessage(historyMutation(sessionId, 'assistant-1', 123, 456));
-    await expect(readQueued(sessionId)).resolves.toEqual([
+    const { loadSessionClientDurableMutationOutbox } = await import('./sessionClientDurableMutationPersistence');
+    await expect(loadSessionClientDurableMutationOutbox(sessionId)).resolves.toEqual([
       expect.objectContaining({
         payload: expect.objectContaining({
           createdAt: 123,
@@ -236,7 +237,7 @@ describe('session durable transcript mutation provenance', () => {
       currentConnectionContract(restartedSocket),
     );
 
-    expect(events.map(({ event }) => event)).toEqual([
+    await expect.poll(() => events.map(({ event }) => event)).toEqual([
       SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
     ]);
     expect(events[0]?.payload).toMatchObject({
@@ -246,8 +247,35 @@ describe('session durable transcript mutation provenance', () => {
     });
     const { default: axios } = await import('axios');
     expect(axios.post).not.toHaveBeenCalled();
-    await expect(readQueued(sessionId)).resolves.toEqual([]);
+    await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
     await restarted.close();
+  });
+
+  it('recognizes existing live journal custody when initial native replay sees the same source identity', async () => {
+    const sessionId = 'initial-replay-with-pending-live-custody';
+    const { createRuntimeSessionClientDurableMutationOutbox } = await import('./createRuntimeSessionClientDurableMutationOutbox');
+    const outbox = createRuntimeSessionClientDurableMutationOutbox({
+      token: 'token',
+      sessionId,
+      initiallyActive: false,
+      flushOnReady: false,
+      getSocket: () => createApiSessionSocketStub({ connected: false }),
+      requestReconnect: () => {},
+    });
+    try {
+      const row = historyMutation(sessionId, 'native-assistant');
+      const live = { ...row, provenance: { kind: 'non_dependent', source: 'external' } as const };
+      await outbox.enqueueTranscriptMessage(live);
+      const opts = { admission: { signal: new AbortController().signal, reconcileNativeReplay: true as const } };
+      await expect(outbox.enqueueTranscriptMessage(row, opts))
+        .resolves.toMatchObject({ persisted: true, delivered: false, localId: live.localId });
+      await expect(readQueued(sessionId)).resolves.toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ provenance: live.provenance }) }),
+      ]);
+      await expect(outbox.enqueueTranscriptMessage({ ...row, sidechainId: 'other-sidechain' }, opts)).rejects.toThrow();
+    } finally {
+      await outbox.close();
+    }
   });
 
   it('never coalesces one localId across different provenance', async () => {

@@ -13,7 +13,7 @@ const deviceState = vi.hoisted(() => ({
 }));
 
 const cameraState = vi.hoisted(() => ({
-    permission: { granted: true } as { granted: boolean } | null,
+    permission: { granted: true } as { granted: boolean; status?: 'denied' | 'undetermined' } | null,
     requestPermission: vi.fn(async () => ({ granted: true })),
 }));
 
@@ -448,6 +448,48 @@ describe('QrCodeScannerView', () => {
         expect(undetermined.findAllByTestId('test-enter-url')).toHaveLength(1);
         await undetermined.root.findByProps({ testID: 'test-cancel' }).props.action();
         expect(onCancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('draws a hosted window\'s footer under the preview, never over the live feed, and keeps its caption in the window', async () => {
+        const { QrCodeScannerView } = await import('./QrCodeScannerView');
+        const screen = await renderScreen(<QrCodeScannerView embedded previewHeight={240} title="t" permissionRequiredMessage="perm"
+            caption="__caption__" onScan={vi.fn()} footer={React.createElement('ManualEntry', { testID: 'test-enter-url' })} testIDPrefix="test" />);
+        const preview = screen.root.findByProps({ testID: 'test-preview' });
+        const within = (testID: string) => preview.findAll((node) => node.props?.testID === testID);
+        expect(within('test-enter-url')).toHaveLength(0);
+        expect(screen.findAllByTestId('test-enter-url')).toHaveLength(1);
+        expect(JSON.stringify(preview.findAll((node) => node.props?.testID === 'test-caption').map((node) => node.props.children))).toContain('__caption__');
+    });
+
+    it('keeps the full-screen scanner\'s footer over its camera', async () => {
+        const { QrCodeScannerView } = await import('./QrCodeScannerView');
+        const screen = await renderScreen(<QrCodeScannerView title="t" permissionRequiredMessage="perm"
+            onScan={vi.fn()} footer={React.createElement('ManualEntry', { testID: 'test-enter-url' })} testIDPrefix="test" />);
+        const preview = screen.root.findByProps({ testID: 'test-preview' });
+        expect(preview.findAll((node) => node.props?.testID === 'test-enter-url')).toHaveLength(1);
+    });
+
+    // VISUAL-E round 13: an empty window under "can't use the camera" reads as if something should appear in it.
+    it('keeps a hosted camera window while permission is asked and drops it once the camera is refused', async () => {
+        const { QrCodeScannerView } = await import('./QrCodeScannerView');
+        const refused = vi.fn();
+        const render = () => <QrCodeScannerView embedded previewHeight={253} title="t" permissionRequiredMessage="perm" onScan={vi.fn()}
+            onCameraRefusedChange={refused} refusedAction={{ testID: 'test-paste', label: 'Paste', onPress: vi.fn() }} testIDPrefix="test" />;
+        const read = (screen: Awaited<ReturnType<typeof renderScreen>>) => ({
+            window: screen.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).height === 253).length > 0,
+            paste: screen.findByTestId('test-paste') !== null, retry: screen.findByTestId('test-retry-permission') !== null,
+            refused: refused.mock.lastCall?.[0],
+        });
+        cameraState.permission = null;
+        const screen = await renderScreen(render());
+        expect(read(screen)).toEqual({ window: true, paste: false, retry: false, refused: false });
+        // The prompt is open, or was dismissed: not a refusal, and Retry stays reachable.
+        cameraState.permission = { granted: false, status: 'undetermined' };
+        await screen.update(render());
+        expect(read(screen)).toEqual({ window: true, paste: false, retry: true, refused: false });
+        cameraState.permission = { granted: false, status: 'denied' };
+        await screen.update(render());
+        expect(read(screen)).toEqual({ window: false, paste: true, retry: true, refused: true });
     });
 
     it('keeps the same manual-entry control as the camera permission changes', async () => {

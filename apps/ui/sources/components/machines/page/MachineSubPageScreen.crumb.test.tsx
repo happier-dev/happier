@@ -15,7 +15,7 @@ import {
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
-const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), page: 'doctor', width: 1440 }));
 vi.mock(
   'expo-router',
   async () =>
@@ -23,20 +23,20 @@ vi.mock(
       params: {
         id: 'crumb-machine',
         serverId: 'srv_machine_crumb',
-        page: 'doctor',
+        get page() { return probe.page; },
       },
     }).module,
 );
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({
-      width: 1440,
+      width: probe.width,
       height: 1000,
       scale: 1,
       fontScale: 1,
     }),
     Dimensions: {
-      get: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
+      get: () => ({ width: probe.width, height: 1000, scale: 1, fontScale: 1 }),
       addEventListener: () => ({ remove: () => {} }),
     },
   }),
@@ -63,11 +63,17 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { MachineSubPageScreen } = await import('./MachineSubPageScreen');
 const { MachineTabSubHead } = await import('./MachineTabSubHead');
+const { MachinesDoorProvider } = await import('./machinesDoor');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+const { router } = await import('expo-router');
 const { t } = await import('@/text');
 
 beforeEach(() => {
+  probe.page = 'doctor';
+  probe.width = 1440;
+  vi.mocked(router.dismissTo).mockClear();
   installReactDomPortalBoundaryForTests();
   probe.rpc.mockImplementation(() => new Promise(() => {}));
 });
@@ -77,7 +83,7 @@ afterEach(() => {
   probe.rpc.mockReset();
 });
 
-async function crumbFor(hydrating: boolean) {
+async function openSubPage(hydrating: boolean, phoneDoor?: 'rail' | 'settings') {
   const serverId = 'srv_machine_crumb';
   const connection = await restoreServerAccountForTest({
     serverUrl: 'https://machine-crumb.example.test',
@@ -100,12 +106,22 @@ async function crumbFor(hydrating: boolean) {
     machineListByServerId: { [serverId]: [machine] },
     machineListStatusByServerId: { [serverId]: 'idle' },
   });
-  const screen = await renderScreen(
+  const body = (
     <AuthProvider initialCredentials={connection.credentials}>
       <MachineSubPageScreen />
-    </AuthProvider>,
+    </AuthProvider>
   );
+  const screen = await renderScreen(phoneDoor
+    ? <MachinesDoorProvider door={phoneDoor}>
+        <NavigationTitleChromeProvider showsTitle>{body}</NavigationTitleChromeProvider>
+      </MachinesDoorProvider>
+    : body);
   onTestFinished(() => screen.unmount());
+  return screen;
+}
+
+async function crumbFor(hydrating: boolean) {
+  const screen = await openSubPage(hydrating);
   return findTestInstanceByTypeWithProps(screen, MachineTabSubHead, {
     testID: 'machine-sub-page-header-doctor',
   })?.props.back?.label;
@@ -120,4 +136,19 @@ it('names the way back for the Machine once its name is read', async () => {
   const label = await crumbFor(false);
   expect(label).not.toBe(t('machine.back'));
   expect(typeof label === 'string' && label.length > 0).toBe(true);
+});
+
+it.each([
+  ['computer', 'rail', '/machines'],
+  ['doctor', 'settings', '/settings/machines'],
+] as const)('opens the Machine from a direct phone %s page through the %s door', async (page, door, root) => {
+  probe.page = page;
+  probe.width = 390;
+  const screen = await openSubPage(false, door);
+  const up = screen.findHostByTestId(`machine-sub-page-back-${page}`);
+  // It has no href, and a link without one ignores Enter in a browser.
+  expect(up?.props.role ?? up?.props.accessibilityRole).toBe('button');
+  expect(up?.props.accessibilityLabel).toBeTruthy();
+  await screen.pressByTestIdAsync(`machine-sub-page-back-${page}`);
+  expect(router.dismissTo).toHaveBeenLastCalledWith(`${root}/crumb-machine?serverId=srv_machine_crumb`);
 });

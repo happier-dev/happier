@@ -46,6 +46,16 @@ describe('resolveNewSessionFolderChipState', () => {
             .toEqual({ kind: 'resolving', lastKnownPath: null });
     });
 
+    it('asks for a Machine before loading its folder, then shows the resolved folder', () => {
+        const unplaced = { directoryKind: 'path' as const, selectedPath: '', machineUnavailableReason: null,
+            machineRequired: true };
+        expect(resolveNewSessionFolderChipState(unplaced)).toEqual({ kind: 'machine_required' });
+        const placed = { ...unplaced, machineRequired: false };
+        expect(resolveNewSessionFolderChipState(placed)).toEqual({ kind: 'resolving', lastKnownPath: null });
+        expect(resolveNewSessionFolderChipState({ ...placed, selectedPath: '/work/repo' }))
+            .toEqual({ kind: 'folder', path: '/work/repo' });
+    });
+
     it('keeps the current value, and the machine’s reason, while the machine is unavailable', () => {
         expect(resolveNewSessionFolderChipState({ directoryKind: 'path', selectedPath: '~/repo', machineUnavailableReason: 'Offline' }))
             .toEqual({ kind: 'machine_unavailable', label: { kind: 'folder', path: '~/repo' }, reason: 'Offline' });

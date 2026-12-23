@@ -1,4 +1,4 @@
-import { projectAdmittedSessionOwnerCompatibilityViewV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectAdmittedSessionOwnerCompatibilityViewV1, type OpenSessionOwnerMetadataEnvelopeV1Result, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectComposerOptionsInputV1, type ComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
 
@@ -13,13 +13,13 @@ export function buildSessionOwnerMetadataUnavailableShell<T extends Readonly<{
     agentState: unknown;
     encryptedContentAvailability?: SessionContentAvailability | null;
     [SESSION_OWNER_METADATA_PROJECTION]?: unknown;
-}>>(session: T): Omit<T, 'metadata' | 'ownerMetadataView' | 'composerOptionsInput' | 'agentState' | 'encryptedContentAvailability' | typeof SESSION_OWNER_METADATA_PROJECTION> & Readonly<{
+}>>(session: T, reason: SessionLayout1OwnerMetadataUnavailable['reason'] | undefined): Omit<T, 'metadata' | 'ownerMetadataView' | 'composerOptionsInput' | 'agentState' | 'encryptedContentAvailability' | typeof SESSION_OWNER_METADATA_PROJECTION> & Readonly<{
     [SESSION_OWNER_METADATA_PROJECTION]: null;
     metadata: null;
     ownerMetadataView: null;
     composerOptionsInput: null;
     agentState: null;
-    encryptedContentAvailability: 'encrypted_content_unavailable';
+    encryptedContentAvailability: 'encrypted_content_unavailable' | 'update_required';
 }> {
     const {
         metadata: _metadata,
@@ -37,7 +37,7 @@ export function buildSessionOwnerMetadataUnavailableShell<T extends Readonly<{
         ownerMetadataView: null,
         composerOptionsInput: null,
         agentState: null,
-        encryptedContentAvailability: 'encrypted_content_unavailable',
+        encryptedContentAvailability: reason === 'update_required' ? reason : 'encrypted_content_unavailable',
     };
 }
 
@@ -48,22 +48,21 @@ export type SessionLayout1OwnerProjection =
         ownerMetadataView: Metadata;
         composerOptionsInput: ComposerOptionsInputV1;
       }>
-    | Readonly<{
-        kind: 'unavailable';
-        reason:
-            | 'access_unavailable'
-            | 'invalid_envelope'
-            | 'account_mode_mismatch'
-            | 'account_currentness_unavailable'
-            | 'material_unavailable'
-            | 'invalid_ciphertext';
-      }>;
+    | SessionLayout1OwnerMetadataUnavailable;
+
+export type SessionLayout1OwnerMetadataUnavailable = Readonly<{
+    kind: 'unavailable';
+    reason:
+        | 'access_unavailable'
+        | 'account_currentness_unavailable'
+        | Extract<OpenSessionOwnerMetadataEnvelopeV1Result, { ok: false }>['reason'];
+}>;
 
 export type SessionLayout1OwnerMetadataRead =
     | Readonly<{ kind: 'recipient' }>
     | Extract<SessionLayout1OwnerProjection, { kind: 'composer' }>
     | SessionOwnerMetadataProjection
-    | Extract<SessionLayout1OwnerProjection, { kind: 'unavailable' }>;
+    | SessionLayout1OwnerMetadataUnavailable;
 
 function hasProjectedOwnerMetadata(read: SessionOwnerMetadataProjection): read is Extract<SessionLayout1OwnerProjection, { kind: 'owner' }> {
     return read.ownerMetadataView !== undefined && read.composerOptionsInput !== undefined;

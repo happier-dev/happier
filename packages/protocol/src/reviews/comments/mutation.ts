@@ -17,6 +17,7 @@ import {
   ReviewCommentRedactRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema,
   ReviewCommentAttachEvidenceRequestV1Schema,
   ReviewCommentEventV1Schema,
+  formatReviewCommentActorDispositionKey, isReviewCommentSuggestionDispositionV1,
   reviewCommentStateTransitionRequiresEvidenceV1,
   validateReviewCommentScopeV1,
   type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewCommentStateV1,
@@ -40,7 +41,7 @@ const { body: _replyBody, evidence: _replyEvidence, eventEnvelope: _replyEvent,
   ...replyStructural } = ReviewCommentReplyRequestV1Schema.shape;
 const { reason: _redactReason, eventEnvelope: _redactEvent,
   ...redactStructural } = ReviewCommentRedactRequestV1Schema.shape;
-const { eventEnvelope: _dispositionEvent, ...dispositionStructural } = ReviewCommentSetDispositionRequestV1Schema.shape;
+const { reason: _dispositionReason, eventEnvelope: _dispositionEvent, ...dispositionStructural } = ReviewCommentSetDispositionRequestV1Schema.shape;
 const { evidence: _attachEvidence, eventEnvelope: _attachEvent,
   ...attachStructural } = ReviewCommentAttachEvidenceRequestV1Schema.shape;
 const { reason: _bulkReason, evidence: _bulkEvidence, eventEnvelope: _bulkEvent,
@@ -54,7 +55,13 @@ export const ReviewCommentStructuralMutationV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ actionId: z.literal('reviews.comments.edit'), input: z.strictObject({ ...editStructural, ...markers }) }),
   z.strictObject({ actionId: z.literal('reviews.comments.reply'), input: z.strictObject({ ...replyStructural, ...markers }) }),
   z.strictObject({ actionId: z.literal('reviews.comments.redact'), input: z.strictObject({ ...redactStructural, ...markers }) }),
-  z.strictObject({ actionId: z.literal('reviews.comments.setDisposition'), input: z.strictObject(dispositionStructural) }),
+  z.strictObject({ actionId: z.literal('reviews.comments.setDisposition'), input: z.strictObject({
+    ...dispositionStructural, hasReason: z.optional(z.literal(true)),
+  }).check(z.superRefine((value, ctx) => {
+    if (isReviewCommentSuggestionDispositionV1(value.disposition) !== (value.hasReason === true)) {
+      ctx.addIssue({ code: 'custom', path: ['hasReason'], message: 'A reason is required exactly for review suggestions' });
+    }
+  })) }),
   z.strictObject({ actionId: z.literal('reviews.comments.attachEvidence'), input: z.strictObject({ ...attachStructural, evidenceCount: z.number().check(z.int(), z.positive()) }) }),
   z.strictObject({ actionId: z.literal('reviews.comments.bulkTransition'), input: z.strictObject({ ...bulkStructural, ...markers }) }),
 ]).check(z.superRefine((value, ctx) => validateReviewCommentScopeV1(value.input, ctx))));
@@ -148,14 +155,6 @@ export function reviewCommentActorsEqualV1(left: ReviewCommentActorRefV1, right:
   if (left.kind === 'workflow' && right.kind === 'workflow') return left.runId === right.runId;
   if (left.kind === 'executionRun' && right.kind === 'executionRun') return left.agentId === right.agentId && left.runId === right.runId;
   return false;
-}
-
-function formatReviewCommentActorDispositionKey(actor: ReviewCommentActorRefV1): string {
-  if (actor.kind === 'plugin') return `plugin:${actor.pluginId}`;
-  if (actor.kind === 'agent') return `agent:${actor.agentId}:${actor.sessionId}`;
-  if (actor.kind === 'workflow') return `workflow:${actor.runId}`;
-  if (actor.kind === 'executionRun') return `executionRun:${actor.agentId}:${actor.runId}`;
-  return `user:${actor.userId}`;
 }
 
 export function reviewCommentTransitionTargetsV1(from: ReviewCommentStateV1): readonly ReviewCommentStateV1[] {
@@ -280,6 +279,8 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
         if (current.flags.redacted || current.tombstone) mutationError('review_comment_already_redacted', 'Review comment is already redacted');
         structural = { ...structural, flags: { ...current.flags, redacted: true },
           editHistory: mutation.input.redactBody === false ? current.editHistory : [],
+          dispositions: Object.fromEntries(Object.entries(current.dispositions)
+            .filter(([, disposition]) => !isReviewCommentSuggestionDispositionV1(disposition))),
           tombstone: { deletedAt: now, deletedBy: params.actor, redacted: true } };
         kind = 'redacted';
       } else if (mutation.actionId === 'reviews.comments.setDisposition') {
@@ -331,7 +332,17 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
       sensitive.transitions = [...prior.transitions, { ...prepared.structural.transitionHistory[prepared.structural.transitionHistory.length - 1], reason: input.reason, evidence: input.evidence }];
     } else if (mutation.actionId === 'reviews.comments.redact') {
       if (mutation.input.redactBody !== false) { sensitive.body = ''; sensitive.edits = []; delete sensitive.finding; }
+      delete sensitive.dispositionNotes;
       sensitive.tombstone = { ...prepared.structural.tombstone, reason: input.reason };
+    } else if (mutation.actionId === 'reviews.comments.setDisposition') {
+      const { reason } = ReviewCommentSetDispositionRequestV1Schema.parse(input);
+      const event = prepared.event;
+      if (!event) throw new Error('Review Comment disposition requires its prepared event');
+      const key = formatReviewCommentActorDispositionKey(event.actor);
+      const notes = { ...prior.dispositionNotes };
+      if (reason === undefined) delete notes[key];
+      else notes[key] = { reason, by: event.actor, at: event.createdAt };
+      sensitive.dispositionNotes = Object.keys(notes).length > 0 ? notes : undefined;
     } else if (mutation.actionId === 'reviews.comments.attachEvidence') {
       const parsed = ReviewCommentAttachEvidenceRequestV1Schema.parse(input);
       sensitive.evidence = [...(prior.evidence ?? []), ...parsed.evidence];

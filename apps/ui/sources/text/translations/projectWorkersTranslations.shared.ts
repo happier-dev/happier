@@ -1,3 +1,5 @@
+import { plural } from './englishPlural';
+
 /**
  * Copy for where Project work runs (plans 30–32): the Run on picker, a checkout's worker
  * preferences, a Machine's "Work from your projects" settings and a service's Runs on / Move.
@@ -5,7 +7,7 @@
  */
 export const projectWorkersEn = {
   projectWorkers: {
-    offlineMachines: ({ count }: { count: number }) => `${count} machines offline`,
+    offlineMachines: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'machine offline', plural: 'machines offline' })}`,
     draftKept: 'Your change isn’t saved yet.',
     draftRetry: 'Try saving again',
     draftDiscard: 'Discard change',

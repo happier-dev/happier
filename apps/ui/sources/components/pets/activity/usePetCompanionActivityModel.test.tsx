@@ -15,6 +15,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 import { usePetCompanionActivityModel } from './usePetCompanionActivityModel';
+import { clearFocusedSessionId, setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
 vi.mock('socket.io-client', async original =>
@@ -117,6 +118,59 @@ describe('usePetCompanionActivityModel', () => {
             await act(async () => { setScreenSharingPrivacyActive(false); });
             await flushHookEffects();
             expect(hook.getCurrent().trayItems.map(item => item.sessionId).sort()).toEqual(['private-pet', 'public-pet']);
+            await hook.unmount();
+        } finally { storage.setState(previousState, true); }
+    });
+
+    it('leaves out of the in-app bubble the Session the person is looking at, and names it again after', async () => {
+        const previousState = storage.getState();
+        const sessions = ['open-session', 'other-session'].map(id => createSessionFixture({ id, encryptionMode: 'plain',
+            active: true, activeAt: 4_000, thinking: true, thinkingAt: 4_000,
+            metadata: { path: '/repo', host: 'host', name: id },
+        }));
+        try {
+            storage.setState({ isDataReady: true, sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+                ...buildSessionListProjection(sessions), sessionMessages: {},
+            });
+            setFocusedSessionId('open-session', serverId);
+            const hook = await renderHook(() => ({ app: usePetCompanionActivityModel({ insideApp: true }), overlay: usePetCompanionActivityModel() }), {
+                wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>,
+                flushOptions: { cycles: 1, turns: 4 },
+            });
+            const named = (model: { trayItems: readonly { sessionId: string }[] }) => model.trayItems.map(item => item.sessionId).sort();
+            expect(named(hook.getCurrent().app)).toEqual(['other-session']);
+            // The desktop overlay is its own window over other apps: it keeps naming every Session.
+            expect(named(hook.getCurrent().overlay)).toEqual(['open-session', 'other-session']);
+            expect(hook.getCurrent().app.state).toBe('working');
+            await act(async () => { clearFocusedSessionId('open-session', serverId); });
+            await flushHookEffects();
+            expect(named(hook.getCurrent().app)).toEqual(['open-session', 'other-session']);
+            await hook.unmount();
+        } finally { clearFocusedSessionId('open-session', serverId); storage.setState(previousState, true); }
+    });
+
+    it("asks for the name of a Session it shows before anyone has read it, and doesn't call it encrypted meanwhile", async () => {
+        const previousState = storage.getState();
+        const { sync } = await import('@/sync/sync');
+        const { t } = await import('@/text');
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
+        const sessions = [undefined, 'ready' as const].map((encryptedContentAvailability, index) => createSessionFixture({
+            id: index === 0 ? 'unread' : 'read', encryptionMode: 'e2ee', encryptedContentAvailability,
+            active: true, activeAt: 4_000, pendingPermissionRequestCount: 1, pendingRequestObservedAt: 4_000,
+            metadata: { path: '/repo', host: 'host', name: 'Release notes' },
+        }));
+        try {
+            storage.setState({ isDataReady: true, sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+                ...buildSessionListProjection(sessions), sessionMessages: {},
+            });
+            const hook = await renderHook(() => usePetCompanionActivityModel({ insideApp: true }), {
+                wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>,
+                flushOptions: { cycles: 1, turns: 4 },
+            });
+            const titles = Object.fromEntries(hook.getCurrent().trayItems.map(item => [item.sessionId, item.title]));
+            expect(titles.read).toBe('Release notes');
+            expect(titles.unread).toBe(t('message.provenanceSession'));
+            expect(hydrate.mock.calls.flatMap(([addresses]) => addresses)).toEqual([{ serverId, sessionId: 'unread' }]);
             await hook.unmount();
         } finally { storage.setState(previousState, true); }
     });

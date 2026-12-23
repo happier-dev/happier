@@ -1,9 +1,9 @@
 import { isMachineProvisionerCreateRefusal, buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { HOSTED_COMPUTE_SIZES, createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
-import { E2bLaunchSchema, reference, type E2bLaunch } from './schemas.js';
+import { E2bLaunchSchema, reference, type E2bLaunch, type E2bTemplateSize } from './schemas.js';
 import { createE2bBuildContext } from './buildContext.js';
 
 const closed = { policy: 'closed' } as const;
@@ -34,6 +34,11 @@ const buildFailureSchema = defineProtocolObject({
 }, open);
 const uploadSchema = defineProtocolObject({ present: boolean, url: text.optional(),
   headers: defineProtocolObject({}, { policy: 'additive-open/preserve', additionalProperties: defineProtocolString() }).optional() }, open);
+const sizedTemplatesSchema = defineProtocolArray(defineProtocolObject({ templateID: text, names: defineProtocolArray(text).optional(),
+  cpuCount: defineProtocolNumber({ integer: true, minimum: 1 }), memoryMB: defineProtocolNumber({ integer: true, minimum: 1 }) }, open));
+// A sandbox inherits its template's size, so the template is built at the chosen
+// tier (default small) and the prepared launch records it.
+const sized = (launch: E2bLaunch): E2bLaunch & { size: E2bTemplateSize } => ({ ...launch, size: launch.size ?? 'small' });
 const named = (names: readonly string[], name: string) => names.some(value => value === name || value.split('/').length === 2 && value.split('/')[1] === name);
 class PreparationError extends E2bNativeError {
   constructor(code: string, readonly status?: number) { super({ code }); }
@@ -98,7 +103,7 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
   }
   async function inspect(input: { nativeOperation: Operation } | { operationId: string; launch: E2bLaunch }): Promise<InspectResult> {
     let operation: Operation = 'nativeOperation' in input ? E2bPreparationOperationSchema.parse(input.nativeOperation)
-      : { name: 'happier-prepared-' + text.parse(input.operationId), launch: input.launch };
+      : { name: 'happier-prepared-' + text.parse(input.operationId), launch: sized(input.launch) };
     try {
       const native = await read(operation);
       if (!native) return { kind: 'absent' };
@@ -136,11 +141,13 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
   }
   async function build(input: { operationId: string; input: BuildInput }): Promise<BuildResult> {
     const definition = E2bPreparationInputSchema.parse(input.input);
-    let operation: Operation = { name: 'happier-prepared-' + text.parse(input.operationId), launch: definition.launch.choices };
+    const launch = sized(definition.launch.choices);
+    let operation: Operation = { name: 'happier-prepared-' + text.parse(input.operationId), launch };
     let mayOwn = false;
     try {
       // Reservation itself can allocate even if its response is lost.
-      const response = await http('/v3/templates', 'POST', { name: operation.name });
+      const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[launch.size];
+      const response = await http('/v3/templates', 'POST', { name: operation.name, cpuCount: cpuCores, memoryMB: memoryGb * 1024 });
       mayOwn = true;
       const parsed = reservationSchema.safeParse(await json(response));
       if (!parsed.success) throw new PreparationError('e2b_template_invalid_response');
@@ -203,4 +210,15 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
     } catch (error) { return failure(error, operation, 'e2b_template_delete_unconfirmed'); }
   }
   return { build, inspect, destroy };
+}
+
+/** The team template's built size, read with the pool key; a sandbox inherits its template's size. */
+export async function readE2bTemplateSize(input: Readonly<{ token: string; templateId: string; fetch: typeof fetch; signal?: AbortSignal }>) {
+  const response = await input.fetch(E2B_API_ORIGIN + '/templates', { method: 'GET', redirect: 'error', signal: input.signal,
+    headers: { 'x-api-key': input.token } });
+  if (!response.ok) throw new PreparationError('e2b_http_' + response.status, response.status);
+  const listed = sizedTemplatesSchema.safeParse(await response.json() as unknown);
+  if (!listed.success) throw new PreparationError('e2b_template_invalid_response');
+  const template = listed.data.find(value => value.templateID === input.templateId || named(value.names ?? [], input.templateId));
+  return template ? { cpuCount: template.cpuCount, memoryMB: template.memoryMB } : null;
 }

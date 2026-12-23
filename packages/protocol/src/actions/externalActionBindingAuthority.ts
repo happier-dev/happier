@@ -1,4 +1,6 @@
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
 
@@ -22,15 +24,32 @@ type OriginalExternalActionCustody = Readonly<{
   handoffPreflight?: unknown;
 }>;
 
+function hasExternalActionContinuation(binding: OriginalExternalActionCustody): boolean {
+  return Boolean(binding.workflowActionOrigin || binding.managedContinuation
+    || binding.handoffContinuation || binding.handoffPreflight);
+}
+
 function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
-  return !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
-    && !binding.managedContinuation && !binding.handoffContinuation && !binding.handoffPreflight;
+  return !binding.sessionActionOrigin && !binding.sessionActionSource && !hasExternalActionContinuation(binding);
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */
 export function isOriginalSessionInputExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
   return isOriginalExternalActionCustody(binding)
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && binding.target.kind === 'session';
+}
+
+/** An original person or authenticated Session agent spends custody at the exact signed effect target. */
+export function readRetainedSessionActionCustodyIdV1(binding: OriginalExternalActionCustody & Readonly<{
+  authentication?: ExternalActionBindingAuthorityProjectionV1['authentication'];
+  target: Readonly<{ kind: string; sessionId?: string }>;
+  sessionActionOrigin?: Readonly<{ caller: Readonly<{ kind: string }> }>;
+}>): string | null {
+  if (!binding.authentication || !readRetainedSessionActionRpcMethodV1(binding.actionId)
+    || binding.target.kind !== 'session') return null;
+  const sessionAgent = binding.sessionActionOrigin?.caller.kind === 'session' && binding.sessionActionSource !== undefined
+    && !hasExternalActionContinuation(binding);
+  return isOriginalExternalActionCustody(binding) || sessionAgent ? binding.target.sessionId ?? null : null;
 }
 
 /** Only an original Start signed with the person's own login (app or CLI) can name their exact first Pending input. */
@@ -47,6 +66,47 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
     && binding.authentication !== undefined && isOriginalExternalActionCustody(binding)
     && !binding.homeMcp && !binding.approvalDecisionAdmission && !binding.nativeCredentialSpawnChild
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
+}
+
+const API_TOKEN_SESSION_INPUT_ACTION_IDS_V1: readonly string[] = [SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1];
+
+/**
+ * The Actions a foreign token's exact-Session custody covers: Send, its result read,
+ * and the discovery of those two (the SDK's mixed-version `reply` support check).
+ */
+export function isApiTokenSessionInputTargetV1(actionId: string, target: Readonly<{ kind: string }>): boolean {
+  return target.kind === 'session' && (API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(actionId)
+    || actionId === ACTION_SPEC_GET_ACTION_ID_V1);
+}
+
+/**
+ * The signed root names only `action.spec.get`; its opened input names the described
+ * Action. Under token Session custody that Action must itself be covered.
+ */
+export function isApiTokenSessionInputInvocationCoveredV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1, input: unknown,
+): boolean {
+  if (binding.actionId !== ACTION_SPEC_GET_ACTION_ID_V1 || !('credentialId' in binding)
+    || !isOriginalSessionInputAccountActionCustody(binding)) return true;
+  const describedId = typeof input === 'object' && input !== null && 'id' in input ? input.id : undefined;
+  return typeof describedId === 'string' && API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(describedId);
+}
+
+/** Original foreign token Send and its result read can reuse the exact Session's requester custody. */
+export function isOriginalSessionInputAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  if ('credentialId' in binding) {
+    return !!binding.custodianAccountId && binding.accountId !== binding.custodianAccountId
+      && (binding.accountEncryptionMode === 'plain' || (binding.accountEncryptionMode === 'e2ee' && !binding.homeMcp))
+      && isApiTokenSessionInputTargetV1(binding.actionId, binding.target) && isOriginalExternalActionCustody(binding);
+  }
+  return 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && isOriginalSessionInputExternalActionCustody(binding);
+}
+
+export function isProtectedForeignApiTokenSessionSendV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return 'credentialId' in binding && binding.accountEncryptionMode === 'e2ee'
+    && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOriginalSessionInputAccountActionCustody(binding);
 }
 
 /** Project the signed root's authority floor without importing runtime owners. */

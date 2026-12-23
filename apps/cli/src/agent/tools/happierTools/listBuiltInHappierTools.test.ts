@@ -163,6 +163,21 @@ describe('listBuiltInHappierTools', () => {
     expect(names).toContain('review_start');
   });
 
+  it.each(['agent', 'mcp', 'cli'] as const)('lists the Session tool bootstrap on %s only for a host that serves it', async (surface) => {
+    const { isBuiltInHappierToolAdmitted, listBuiltInHappierTools } = await import('./listBuiltInHappierTools');
+    const bootstrap = ['tools_search', 'tools_describe', 'tools_call'];
+    const params = { surface, isActionEnabled: () => true };
+    const names = listBuiltInHappierTools(params).map((tool) => tool.name);
+
+    expect(names).toContain('action_spec_search');
+    expect(names.filter((name) => bootstrap.includes(name))).toEqual([]);
+    expect(isBuiltInHappierToolAdmitted('tools_call', params)).toBe(false);
+    if (surface === 'agent') {
+      expect(listBuiltInHappierTools({ ...params, sessionToolsBootstrap: true }).map((tool) => tool.name))
+        .toEqual(expect.arrayContaining(bootstrap));
+    }
+  });
+
   it('applies explicit action settings to manual direct tool equivalents without a separate predicate', async () => {
     const { listBuiltInHappierTools } = await import('./listBuiltInHappierTools');
     const actionsSettings = ActionsSettingsV1Schema.parse({

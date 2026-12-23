@@ -52,6 +52,32 @@ import { SessionSpawnNewActionResultV1Schema as preObservationSpawnResult } from
 import { ActionOperationGetV1ResponseSchema as predecessorOperationGet } from './testFixtures/predecessorActionOperationV1';
 
 describe('finite host operation custody', () => {
+  it.each(['agent', 'mcp'] as const)('returns the typed Spawn settlement to the %s caller', async surface => {
+    const runtime = createHostActionOperationRuntime({
+      serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'requester',
+    });
+    const target = { serverId: 'home', machineId: 'guest' };
+    const context = { surface, serverId: 'home', runtimeAccountId: 'requester' };
+    const created = {
+      ok: true as const, result: { type: 'success', disposition: 'created', sessionId: 'new-child',
+        executionTarget: target, organizationPlacement: { sectionId: null, tagIds: [] },
+        initialInput: { status: 'notRequested' } },
+    };
+    const refused = {
+      ok: false as const, errorCode: 'spawn_failed', error: 'spawn_failed',
+      failureCause: { phase: 'session.launch.authentication', errorClass: 'Error',
+        errorCode: 'agent_signed_out', httpStatus: null },
+    };
+    for (const [creationKey, settlement] of [['created', created], ['refused', refused]] as const) {
+      const input = {
+        creationKey, executionTarget: target, directory: { kind: 'path', path: '/workspace' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agent', localId: 'coding' } },
+      };
+      expect(await runtime.runActionOperation({ actionId: 'session.spawn_new', input,
+        context: { ...context, actionRequestId: creationKey }, execute: async () => settlement })).toEqual(settlement);
+    }
+  });
+
   it('retains the admitted Project Source through in-flight listing and the full Open result after navigation', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
       resolveAccountId: async () => 'account', generateOperationId: () => 'source-open' });

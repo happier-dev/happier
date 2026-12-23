@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     executeCurrentUiContextAction,
+    projectActionResultForCurrentUiCommand,
     registerCurrentUiContextActionPort,
 } from './currentUiContextActionRuntime';
 import type { CurrentUiContextVoiceToolPort } from './currentUiContextVoiceToolPort';
@@ -179,6 +180,29 @@ describe('current UI context Action adapter', () => {
         }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId }))
             .resolves.toMatchObject({ ok: false });
         expect(completed).toBe(1);
+    });
+
+    it('preserves an authored Action refusal through the mounted command result', async () => {
+        const failure = {
+            ok: false, errorCode: 'action_disabled', error: 'action_disabled', requestId: 'native-action-request',
+            details: { reason: 'disabled_by_settings' },
+            failureCause: { phase: 'action.input_validation', errorCode: 'action_disabled', errorClass: 'TypeError', httpStatus: null },
+            effectAttempted: false,
+        } as const;
+        const port = {
+            readCurrentUiContext: () => null,
+            resolveCurrentUiCommand: () => null,
+            subscribe: () => () => {},
+            invokeCurrentUiCommand: async () => projectActionResultForCurrentUiCommand(failure),
+        } satisfies CurrentUiContextVoiceToolPort;
+        unregister = registerCurrentUiContextActionPort(surface => surface === 'agent' ? port : null);
+
+        const result = await executeCurrentUiContextAction({
+            actionId: 'ui.current_context.command.invoke',
+            input: { commandId: 'current-ui-command:failure' },
+            context: { surface: 'agent' },
+        });
+        expect(JSON.parse(JSON.stringify(result))).toEqual(failure);
     });
 
     it('preserves an issued mounted-command acknowledgement loss', async () => {

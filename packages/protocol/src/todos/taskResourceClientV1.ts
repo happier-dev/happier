@@ -1,4 +1,5 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
@@ -124,8 +125,10 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       if (outcome.status === 'fulfilled') tasks.push(outcome.value);
       else {
         const resource = resources[index]!;
+        const code = readRecord(outcome.reason).code;
+        const reason = code === 'resource_encryption_material_unavailable' ? code : 'task_content_invalid';
         unavailableTasks.push({ ownerAccountId: resource.ownerAccountId, taskId: resource.taskId,
-          error: 'task_content_unavailable', reason: 'task_content_invalid' });
+          error: 'task_content_unavailable', reason });
       }
     });
     return { tasks, unavailableTasks };

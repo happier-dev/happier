@@ -1,4 +1,7 @@
 import { FEATURE_CATALOG, readServerConfig } from '@happier-dev/protocol';
+import * as certificateSettings from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
+import { projectHomeSettings } from '@/app/home/settings/homeConfigOverlay';
 import { describe, expect, it } from 'vitest';
 
 import { FEATURE_ENV_KEYS } from './featureEnvSchema';
@@ -7,6 +10,24 @@ import { FEATURE_CONFIG, FEATURE_SERVER_CONFIG } from './featureServerConfig';
 describe('FEATURE_SERVER_CONFIG', () => {
   it('declares every FEATURE_ENV_KEYS key exactly once', () => {
     expect(FEATURE_SERVER_CONFIG.map((entry) => entry.key).sort()).toEqual(Object.values(FEATURE_ENV_KEYS).sort());
+  });
+
+  it('admits whole-certificate format values through the settings registry', () => {
+    const key = 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT';
+    const projection = projectHomeSettings({ env: {}, persisted: {}, persistedSecretKeys: [] });
+    expect(projection.find((entry) => entry.key === key)).toMatchObject({
+      editable: 'home',
+      source: 'default',
+      value: 'legacy_headers',
+      declaration: { bounds: { values: ['legacy_headers', 'nginx_escaped_pem', 'rfc9440_client_cert'] } },
+    });
+    const choices = certificateSettings.HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT;
+    expect(choices.legacy_headers).not.toContain('ad_sid');
+    expect(choices.nginx_escaped_pem).toContain('ad_sid');
+    expect(choices.rfc9440_client_cert).toContain('ad_sid');
+    const registry = Object.fromEntries(FEATURE_SERVER_CONFIG.map((entry) => [entry.key, entry]));
+    expect(validateHomeSettingsWrite(registry, { values: { [key]: 'nginx_escaped_pem' } }))
+      .toMatchObject({ ok: true, values: { [key]: 'nginx_escaped_pem' } });
   });
 
   it('links a catalog switch to its feature, family and catalog description', () => {

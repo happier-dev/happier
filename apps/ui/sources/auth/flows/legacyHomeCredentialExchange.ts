@@ -9,16 +9,14 @@ import {
   type LegacyAuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { isAppliedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { parseToken } from '@/utils/auth/parseToken';
 
 /** The Home the stored credential belongs to, captured before any request. */
-export type LegacyHomeCredentialExchangeTarget = Readonly<{
+export type LegacyHomeCredentialExchangeTarget = HomeTransportFields & Readonly<{
   serverUrl: string;
   serverId: string;
-  runtimeOrigin?: string;
-  homeCarrier?: HomeCarrier;
 }>;
 
 // One attempt per Home and stored credential for this app process: a refusal or an
@@ -70,8 +68,7 @@ async function exchange(
         canonicalServerUrl: target.serverUrl,
       }),
       serverId: target.serverId,
-      ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
-      ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+      ...homeTransportFields(target),
       secret,
       expectedAccountId: accountId,
       requireExistingAccount: true,

@@ -174,6 +174,9 @@ export type PluginTestkitInvokeActionOptions = Readonly<Pick<PluginInvocationCon
     'requesterAccount' | 'chosenMachine' | 'agentCaller' | 'authority'> & {
     /** Existing host-issued diagnostic identity, separate from independent Action identity. */
     requestId?: string;
+    /** Explicitly stamp the test host's caller and an already-admitted settlement choice. */
+    caller?: PluginInvocationContext['caller'];
+    retainResultAfterCallerCancellation?: true;
     /** Handler context only; direct invocation does not run production host admission policy. */
     surface?: PluginInvocationSurface;
     sessionId?: string;

@@ -47,20 +47,81 @@ export function describeWidgetGroup(
   );
 }
 
+export type WidgetGroupCopyPosition = Readonly<{ index: number; total: number }>;
+
+type WidgetGroupCopyEntry = Readonly<{ name: string; copy: WidgetGroupCopyPosition | null }>;
+
 /**
- * Which copy a group is among the groups that share its name (in the order given), or null when its name is its
- * own. One rule for Customize's rows and for every place a group is named beside others.
+ * Single linear O(G) copy-position projection shared by every widget-group ordinal and naming helper.
+ * Groups that share a base name receive their 1-based `{ index, total }` in order; unique names get `null`.
  */
-export function widgetGroupCopyPosition<Group extends Readonly<{ id: string }>>(
+function projectWidgetGroupCopyEntries<Group extends Readonly<{ id: string }>>(
   groups: readonly Group[],
-  group: Group,
   nameOf: (group: Group) => string,
-): Readonly<{ index: number; total: number }> | null {
-  const name = nameOf(group);
-  const same = groups.filter((other) => nameOf(other) === name);
-  return same.length > 1
-    ? { index: same.findIndex((other) => other.id === group.id) + 1, total: same.length }
-    : null;
+): ReadonlyMap<string, WidgetGroupCopyEntry> {
+  const names = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    const name = nameOf(group);
+    names.set(group.id, name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const entries = new Map<string, WidgetGroupCopyEntry>();
+  for (const group of groups) {
+    const name = names.get(group.id)!;
+    const total = counts.get(name) ?? 0;
+    if (total > 1) {
+      const index = (seen.get(name) ?? 0) + 1;
+      seen.set(name, index);
+      entries.set(group.id, { name, copy: { index, total } });
+    } else {
+      entries.set(group.id, { name, copy: null });
+    }
+  }
+  return entries;
+}
+
+function formatWidgetGroupCopyName(entry: WidgetGroupCopyEntry): string {
+  return entry.copy ? t('widgetFrame.groupNameCopyOf', { name: entry.name, ...entry.copy }) : entry.name;
+}
+
+/**
+ * Resolve every group's copy position once across all groups in order (O(G) instead of O(G^2)).
+ * Groups that share a base name get `{ index, total }` (1-based); unique names get `null`.
+ */
+export function resolveWidgetGroupCopyPositions<Group extends Readonly<{ id: string }>>(
+  groups: readonly Group[],
+  nameOf: (group: Group) => string,
+): ReadonlyMap<string, WidgetGroupCopyPosition | null> {
+  const positions = new Map<string, WidgetGroupCopyPosition | null>();
+  for (const [id, entry] of projectWidgetGroupCopyEntries(groups, nameOf)) {
+    positions.set(id, entry.copy);
+  }
+  return positions;
+}
+
+function projectWidgetLayoutGroupCopyEntries(
+  items: readonly WidgetLayoutItemV1[],
+  childTitle: (instanceId: string) => string,
+): ReadonlyMap<string, WidgetGroupCopyEntry> {
+  const groups = items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group');
+  return projectWidgetGroupCopyEntries(groups, (group) => describeWidgetGroup(group, childTitle));
+}
+
+/**
+ * Resolve every group's disambiguated display name once per layout (O(G) instead of G(G+2)).
+ * Groups that read alike say which copy they are in layout order (including hidden groups).
+ */
+export function resolveWidgetGroupNamesAmong(
+  items: readonly WidgetLayoutItemV1[],
+  childTitle: (instanceId: string) => string,
+): ReadonlyMap<string, string> {
+  const resolved = new Map<string, string>();
+  for (const [id, entry] of projectWidgetLayoutGroupCopyEntries(items, childTitle)) {
+    resolved.set(id, formatWidgetGroupCopyName(entry));
+  }
+  return resolved;
 }
 
 /**
@@ -72,13 +133,8 @@ export function describeWidgetGroupAmong(
   group: WidgetLayoutGroupV1,
   childTitle: (instanceId: string) => string,
 ): string {
-  const name = describeWidgetGroup(group, childTitle);
-  const copy = widgetGroupCopyPosition(
-    items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group'),
-    group,
-    (other) => describeWidgetGroup(other, childTitle),
-  );
-  return copy ? t('widgetFrame.groupNameCopyOf', { name, ...copy }) : name;
+  const entry = projectWidgetLayoutGroupCopyEntries(items, childTitle).get(group.id);
+  return entry ? formatWidgetGroupCopyName(entry) : describeWidgetGroup(group, childTitle);
 }
 
 /** The widths a group can take, each unavailable one naming the widget that prevents it. */

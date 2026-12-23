@@ -326,7 +326,12 @@ export function createMachineSetupPlanAction(params: Readonly<{
         const updates = input.mode === 'effects'
           ? await prepareMachineSetupUpdatesPlanV1({ machineId: params.machineId, ...input.updates, ...options })
           : { observation: await params.apiMachine.refreshMachineSetupUpdates(options) };
-        if (input.mode === 'effects') await params.apiMachine.publishMachineSetupUpdates(updates.observation);
+        if (input.mode === 'effects') {
+          await params.apiMachine.publishMachineSetupUpdates(updates.observation);
+          if (updates.observation.status === 'unavailable' || updates.observation.status === 'unsupported') {
+            return fail(updates.observation.reason ?? 'required_fact_unavailable');
+          }
+        }
         return withAdministratorPrerequisite(projectMachineSetupPlanResult({ desiredRevision: current.policy.revision, sources: current.policy.sources,
           exclusions: current.policy.exclusions, support: [], updates,
           ...(input.mode === 'effects' ? { review: { target: { homeId: input.homeId, machineId: input.machineId },

@@ -10,7 +10,7 @@ import {
 } from '@/components/navigation/stackHeaderActions';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
-import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { NavigationHeaderActions } from '@/components/ui/layout/NavigationHeaderActions';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { usePluginSurfaceInteractionAvailable } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
@@ -46,8 +46,14 @@ function lentRows(items: readonly PluginPageLentItem[], onSelect: (id: string) =
 
 /** The host's `renderNavigationActions` for a plugin page header or Collection toolbar. */
 export function renderPluginNavigationActions(actions: React.ReactNode, placement: PageActionsPlacement = 'navigation',
-  more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit) {
-  return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit} />;
+  more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit, yieldsRouteActions?: boolean) {
+  return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit}
+    yieldsRouteActions={yieldsRouteActions === true} />;
+}
+
+/** The host's `renderListScope`: until a page's list answers, its toolbar can still change shape around the route's chip. */
+export function renderPluginListScope(list: React.ReactNode, state: Readonly<{ answered: boolean }>) {
+  return <PluginMachineExecutionChipPlacePendingContext.Provider value={!state.answered}>{list}</PluginMachineExecutionChipPlacePendingContext.Provider>;
 }
 
 /**
@@ -150,12 +156,13 @@ function PluginArtifactHostingChip(
  * machine is the way out of an offline one and must stay usable.
  */
 function PluginPageHeaderActions(
-  props: Readonly<{ actions: React.ReactNode; placement: PageActionsPlacement; more: PluginPageLentMenu | null; routeActionFit?: PluginMachineExecutionChipFit }>,
+  props: Readonly<{ actions: React.ReactNode; placement: PageActionsPlacement; more: PluginPageLentMenu | null; routeActionFit?: PluginMachineExecutionChipFit;
+    yieldsRouteActions: boolean }>,
 ) {
   const chromeShowsTitle = useNavigationTitleChromeShowsTitle() && props.placement === 'navigation';
   const live = usePluginSurfaceInteractionAvailable();
   const foldRoute = props.more?.foldedMenu !== undefined && !chromeShowsTitle;
-  const routeActions = useClaimedStackHeaderActions({ release: !live && !foldRoute });
+  const routeActions = useClaimedStackHeaderActions({ release: !live && !foldRoute, yields: props.yieldsRouteActions });
   // A header above this page that claims its actions (a Project's header over its plugin tab) draws the page's
   // primary as its + and the page's ⋯ rows in its own ⋯; this row then draws neither (D11). A read-only snapshot
   // and an entity header's row keep theirs here.

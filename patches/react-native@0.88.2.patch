@@ -683,7 +683,7 @@ index fe79fa3..a558ac9 100644
    end
    ReactNativePodsUtils.set_gcc_preprocessor_definition_for_debugger(installer)
  
-+  ReactNativePodsUtils.fix_glog_module_map(installer)
++  ReactNativePodsUtils.fix_glog_module_map(installer) if ReactNativeDependenciesUtils.build_react_native_deps_from_source()
    ReactNativePodsUtils.fix_library_search_paths(installer)
    ReactNativePodsUtils.update_search_paths(installer)
    ReactNativePodsUtils.set_build_setting(installer, build_setting: "USE_HERMES", value: use_hermes())
@@ -713,3 +713,773 @@ diff --git a/ReactAndroid/build.gradle.kts b/ReactAndroid/build.gradle.kts
      reactNativeDir = file("$rootDir")
    }
  }
+diff --git a/src/private/devsupport/devmenu/elementinspector/XHRInterceptor.js b/src/private/devsupport/devmenu/elementinspector/XHRInterceptor.js
+--- a/src/private/devsupport/devmenu/elementinspector/XHRInterceptor.js
++++ b/src/private/devsupport/devmenu/elementinspector/XHRInterceptor.js
+@@ -11,6 +11,7 @@
+ 'use strict';
+ 
+ import typeof XMLHttpRequestT from '../../../../../Libraries/Network/XMLHttpRequest';
++import isHomeCertificateAdmissionHeader from './isHomeCertificateAdmissionHeader';
+ 
+ const XMLHttpRequest: XMLHttpRequestT =
+   require('../../../../../Libraries/Network/XMLHttpRequest').default;
+@@ -135,7 +136,7 @@
+       header: string,
+       value: string,
+     ) {
+-      if (requestHeaderCallback) {
++      if (requestHeaderCallback && !isHomeCertificateAdmissionHeader(header)) {
+         requestHeaderCallback(header, value, this);
+       }
+       /* $FlowFixMe[invalid-this-arg] Error exposed after fixing this typing
+diff --git a/Libraries/WebSocket/WebSocketInterceptor.js b/Libraries/WebSocket/WebSocketInterceptor.js
+--- a/Libraries/WebSocket/WebSocketInterceptor.js
++++ b/Libraries/WebSocket/WebSocketInterceptor.js
+@@ -8,6 +8,7 @@
+  * @format
+  */
+ 
++import isHomeCertificateAdmissionHeader from '../../src/private/devsupport/devmenu/elementinspector/isHomeCertificateAdmissionHeader';
+ import NativeEventEmitter from '../EventEmitter/NativeEventEmitter';
+ import Platform from '../Utilities/Platform';
+ import NativeWebSocketModule from './NativeWebSocketModule';
+@@ -185,7 +186,17 @@
+       socketId: number,
+     ) {
+       if (connectCallback) {
+-        connectCallback(url, protocols, options, socketId);
++        const reportedOptions = options?.headers
++          ? {
++              ...options,
++              headers: Object.fromEntries(
++                Object.entries(options.headers).filter(
++                  ([name]) => !isHomeCertificateAdmissionHeader(name),
++                ),
++              ),
++            }
++          : options;
++        connectCallback(url, protocols, reportedOptions, socketId);
+       }
+       originalRCTWebSocketConnect.apply(this, arguments);
+     };
+diff --git a/ReactCommon/react/networking/NetworkReporter.cpp b/ReactCommon/react/networking/NetworkReporter.cpp
+--- a/ReactCommon/react/networking/NetworkReporter.cpp
++++ b/ReactCommon/react/networking/NetworkReporter.cpp
+@@ -8,6 +8,9 @@
+ #include "NetworkReporter.h"
+ 
+ #ifdef REACT_NATIVE_DEBUGGER_ENABLED
++#include <algorithm>
++#include <cctype>
++#include <string_view>
+ #include <jsinspector-modern/network/CdpNetwork.h>
+ #include <jsinspector-modern/network/NetworkHandler.h>
+ #include <jsinspector-modern/tracing/PerformanceTracer.h>
+@@ -16,6 +19,23 @@
+ #include <react/performance/timeline/PerformanceEntryReporter.h>
+ 
+ namespace facebook::react {
++
++#ifdef REACT_NATIVE_DEBUGGER_ENABLED
++namespace {
++Headers headersForDebugging(Headers headers) {
++  constexpr std::string_view admission =
++      "x-happier-home-client-certificate-admission";
++  std::erase_if(headers, [&](const auto& entry) {
++    return std::equal(
++        entry.first.begin(), entry.first.end(), admission.begin(), admission.end(),
++        [](unsigned char received, char expected) {
++          return std::tolower(received) == expected;
++        });
++  });
++  return headers;
++}
++} // namespace
++#endif
+ 
+ NetworkReporter& NetworkReporter::getInstance() {
+   static NetworkReporter instance;
+@@ -50,7 +70,7 @@
+   }
+ 
+ #ifdef REACT_NATIVE_DEBUGGER_ENABLED
+-  auto headers = requestInfo.headers.value_or(Headers{});
++  auto headers = headersForDebugging(requestInfo.headers.value_or(Headers{}));
+ 
+   // Debugger enabled: CDP event handling
+   jsinspector_modern::NetworkHandler::getInstance().onRequestWillBeSent(
+@@ -95,7 +115,8 @@
+ #ifdef REACT_NATIVE_DEBUGGER_ENABLED
+   // Debugger enabled: CDP event handling
+   jsinspector_modern::NetworkHandler::getInstance()
+-      .onRequestWillBeSentExtraInfo(requestId, headers.value_or(Headers{}));
++      .onRequestWillBeSentExtraInfo(
++          requestId, headersForDebugging(headers.value_or(Headers{})));
+ #endif
+ }
+ 
+@@ -257,7 +278,7 @@
+ #ifdef REACT_NATIVE_DEBUGGER_ENABLED
+   // Debugger enabled: CDP event handling
+   jsinspector_modern::NetworkHandler::getInstance()
+-      .onWebSocketWillSendHandshakeRequest(requestId, headers);
++      .onWebSocketWillSendHandshakeRequest(requestId, headersForDebugging(headers));
+ #endif
+ }
+ 
+diff --git a/src/private/devsupport/devmenu/elementinspector/isHomeCertificateAdmissionHeader.js b/src/private/devsupport/devmenu/elementinspector/isHomeCertificateAdmissionHeader.js
+new file mode 100644
+--- /dev/null
++++ b/src/private/devsupport/devmenu/elementinspector/isHomeCertificateAdmissionHeader.js
+@@ -0,0 +1,8 @@
++/**
++ * @flow strict-local
++ * @format
++ */
++
++export default function isHomeCertificateAdmissionHeader(name: string): boolean {
++  return name.toLowerCase() === 'x-happier-home-client-certificate-admission';
++}
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt b/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt
+--- a/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt
++++ b/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt
+@@ -116,23 +116,45 @@
+ 
+     applyCustomBuilder(okHttpBuilder)
+ 
++    val builder = Request.Builder().tag(id).url(url)
++    val headers = if (options?.hasKey("headers") == true && options.getType("headers") == ReadableType.Map) {
++      options.getMap("headers")
++    } else {
++      null
++    }
++    val admissionHeader = OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER
++    val capability = headers?.let {
++      val keys = it.keySetIterator()
++      while (keys.hasNextKey()) {
++        val name = keys.nextKey()
++        if (name.equals(admissionHeader, ignoreCase = true) && it.getType(name) == ReadableType.String) {
++          return@let it.getString(name)
++        }
++      }
++      null
++    }
++    val directHomeCertificate = try {
++      OkHttpClientProvider.useHomeCertificateDirect(okHttpBuilder, builder.build().url(), capability)
++    } catch (error: IOException) {
++      notifyWebSocketFailed(id, error.message)
++      return
++    }
+     val client = okHttpBuilder.build()
+ 
+-    val builder = Request.Builder().tag(id).url(url)
+-
+-    val cookie = this.getCookie(url)
++    val cookie = if (directHomeCertificate == null) this.getCookie(url) else null
+     if (cookie != null) {
+       builder.addHeader("Cookie", cookie)
+     }
+ 
+     var hasOriginHeader = false
+ 
+-    if (options?.hasKey("headers") == true && options.getType("headers") == ReadableType.Map) {
+-      val headers = checkNotNull(options.getMap("headers"))
++    if (headers != null) {
+       val iterator = headers.keySetIterator()
+ 
+       while (iterator.hasNextKey()) {
+         val key = iterator.nextKey()
++        if (key.equals(admissionHeader, ignoreCase = true)) continue
++        if (directHomeCertificate != null && key.equals("Cookie", ignoreCase = true)) continue
+         if (ReadableType.String == headers.getType(key)) {
+           if (key.equals("origin", ignoreCase = true)) {
+             hasOriginHeader = true
+@@ -189,88 +211,97 @@
+       )
+     }
+ 
+-    client.newWebSocket(
+-        request,
+-        object : WebSocketListener() {
+-          override fun onOpen(webSocket: WebSocket, response: Response) {
+-            webSocketConnections[id] = webSocket
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketHandshakeResponseReceived(
+-                  requestId,
+-                  response.code(),
+-                  NetworkEventUtil.okHttpHeadersToMap(response.headers()),
+-              )
+-            }
+-            val params = buildReadableMap {
+-              put("id", id)
+-              put("protocol", response.header("Sec-WebSocket-Protocol", ""))
+-            }
+-            sendEvent("websocketOpen", params)
+-          }
+-
+-          override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+-            webSocket.close(code, reason)
+-          }
+-
+-          override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketClosed(requestId)
+-            }
+-            inspectorRequestIds.remove(id)
+-            val params = buildReadableMap {
+-              put("id", id)
+-              put("code", code)
+-              put("reason", reason)
+-            }
+-            sendEvent("websocketClosed", params)
+-          }
+-
+-          override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketClosed(requestId)
+-            }
+-            inspectorRequestIds.remove(id)
+-            notifyWebSocketFailed(id, t.message)
+-          }
+-
+-          override fun onMessage(webSocket: WebSocket, text: String) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, text)
+-            }
+-            val params = Arguments.createMap()
+-            params.putInt("id", id)
+-            params.putString("type", "text")
+-
+-            val contentHandler = contentHandlers[id]
+-            if (contentHandler != null) {
+-              contentHandler.onMessage(text, params)
+-            } else {
+-              params.putString("data", text)
+-            }
+-            sendEvent("websocketMessage", params)
+-          }
+-
+-          override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, bytes)
+-            }
+-            val params = Arguments.createMap()
+-            params.putInt("id", id)
+-            params.putString("type", "binary")
+-
+-            val contentHandler = contentHandlers[id]
+-            if (contentHandler != null) {
+-              contentHandler.onMessage(bytes, params)
+-            } else {
+-              val text = bytes.base64()
+-
+-              params.putString("data", text)
+-            }
+-
+-            sendEvent("websocketMessage", params)
+-          }
+-        },
+-    )
++    val listener = object : WebSocketListener() {
++      override fun onOpen(webSocket: WebSocket, response: Response) {
++        if (directHomeCertificate != null && !directHomeCertificate.canIssue()) {
++          webSocket.cancel()
++          return
++        }
++        webSocketConnections[id] = webSocket
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketHandshakeResponseReceived(
++              requestId,
++              response.code(),
++              NetworkEventUtil.okHttpHeadersToMap(response.headers()),
++          )
++        }
++        val params = buildReadableMap {
++          put("id", id)
++          put("protocol", response.header("Sec-WebSocket-Protocol", ""))
++        }
++        sendEvent("websocketOpen", params)
++      }
++
++      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
++        webSocket.close(code, reason)
++      }
++
++      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
++        directHomeCertificate?.closed(webSocket)
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketClosed(requestId)
++        }
++        inspectorRequestIds.remove(id)
++        val params = buildReadableMap {
++          put("id", id)
++          put("code", code)
++          put("reason", reason)
++        }
++        sendEvent("websocketClosed", params)
++      }
++
++      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
++        directHomeCertificate?.closed(webSocket)
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketClosed(requestId)
++        }
++        inspectorRequestIds.remove(id)
++        notifyWebSocketFailed(id, t.message, response?.code()?.takeIf { directHomeCertificate != null })
++      }
++
++      override fun onMessage(webSocket: WebSocket, text: String) {
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, text)
++        }
++        val params = Arguments.createMap()
++        params.putInt("id", id)
++        params.putString("type", "text")
++
++        val contentHandler = contentHandlers[id]
++        if (contentHandler != null) {
++          contentHandler.onMessage(text, params)
++        } else {
++          params.putString("data", text)
++        }
++        sendEvent("websocketMessage", params)
++      }
++
++      override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, bytes)
++        }
++        val params = Arguments.createMap()
++        params.putInt("id", id)
++        params.putString("type", "binary")
++
++        val contentHandler = contentHandlers[id]
++        if (contentHandler != null) {
++          contentHandler.onMessage(bytes, params)
++        } else {
++          val text = bytes.base64()
++
++          params.putString("data", text)
++        }
++
++        sendEvent("websocketMessage", params)
++      }
++    }
++    try {
++      if (directHomeCertificate == null) client.newWebSocket(request, listener)
++      else directHomeCertificate.openSocket(client, request, listener)
++    } catch (error: IOException) {
++      notifyWebSocketFailed(id, error.message)
++    }
+   }
+ 
+   override fun close(code: Double, reason: String?, socketID: Double) {
+@@ -411,10 +442,11 @@
+     }
+   }
+ 
+-  private fun notifyWebSocketFailed(id: Int, message: String?) {
++  private fun notifyWebSocketFailed(id: Int, message: String?, scopedStatus: Int? = null) {
+     val params = buildReadableMap {
+       put("id", id)
+       put("message", message)
++      if (scopedStatus != null) put("localStatus", scopedStatus)
+     }
+     sendEvent("websocketFailed", params)
+   }
+diff --git a/React/CoreModules/RCTWebSocketModule.mm b/React/CoreModules/RCTWebSocketModule.mm
+--- a/React/CoreModules/RCTWebSocketModule.mm
++++ b/React/CoreModules/RCTWebSocketModule.mm
+@@ -7,6 +7,7 @@
+ 
+ #import <React/RCTWebSocketModule.h>
+ 
++#import <CFNetwork/CFNetwork.h>
+ #import <objc/runtime.h>
+ 
+ #import <FBReactNativeSpec/FBReactNativeSpec.h>
+@@ -18,6 +19,8 @@
+ #import "CoreModulesPlugins.h"
+ #import "RCTInspectorWebSocketReporter.h"
+ 
++static char PrivateHomeSocketKey;
++
+ @interface SRWebSocket (React)
+ 
+ /**
+@@ -104,6 +107,22 @@
+   }
+ 
+   NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:URL];
++  NSDictionary *headers = [options.headers() isKindOfClass:NSDictionary.class] ? (NSDictionary *)options.headers() : nil;
++  BOOL privateHomeSocket = NO;
++  if ([URL.scheme isEqualToString:@"ws"] && [URL.host isEqualToString:@"127.0.0.1"] &&
++      URL.port.integerValue > 0 && URL.user == nil && URL.password == nil && URL.fragment == nil) {
++    for (id key in headers) {
++      if ([key isKindOfClass:NSString.class] &&
++          [key caseInsensitiveCompare:@"x-happier-home-client-certificate-admission"] == NSOrderedSame &&
++          [headers[key] isKindOfClass:NSString.class] && [headers[key] length] > 0) {
++        privateHomeSocket = YES;
++        break;
++      }
++    }
++  }
++  if (privateHomeSocket) {
++    request.HTTPShouldHandleCookies = NO;
++  }
+ 
+   // We load cookies from sharedHTTPCookieStorage (shared with XHR and
+   // fetch). To get secure cookies for wss URLs, replace wss with https
+@@ -114,16 +133,15 @@
+   }
+ 
+   // Load and set the cookie header.
+-  if (components != nil && components.URL != nil) {
++  if (!privateHomeSocket && components != nil && components.URL != nil) {
+     NSArray<NSHTTPCookie *> *cookies = [[NSHTTPCookieStorage sharedHTTPCookieStorage] cookiesForURL:components.URL];
+     request.allHTTPHeaderFields = [NSHTTPCookie requestHeaderFieldsWithCookies:cookies];
+-  } else {
++  } else if (!privateHomeSocket) {
+     RCTLogError(@"RCTWebSocketModule: Invalid URL components - components or components.URL is nil");
+   }
+ 
+   // Load supplied headers
+-  if ([options.headers() isKindOfClass:NSDictionary.class]) {
+-    NSDictionary *headers = (NSDictionary *)options.headers();
++  if (headers != nil) {
+     [headers enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+       NSString *headerKey = [RCTConvert NSString:key];
+       NSString *headerValue = [RCTConvert NSString:value];
+@@ -136,7 +154,8 @@
+             NSStringFromClass([value class]));
+       }
+ 
+-      if (headerKey == nil) {
++      if (headerKey == nil ||
++          (privateHomeSocket && [headerKey caseInsensitiveCompare:@"cookie"] == NSOrderedSame)) {
+         return;
+       }
+ 
+@@ -145,7 +164,7 @@
+   }
+ 
+   SRWebSocket *webSocket;
+-  if (srWebSocketProvider != nullptr) {
++  if (!privateHomeSocket && srWebSocketProvider != nullptr) {
+     webSocket = srWebSocketProvider(request);
+   }
+   if (webSocket == nil) {
+@@ -154,6 +173,9 @@
+   [webSocket setDelegateDispatchQueue:[self methodQueue]];
+   webSocket.delegate = self;
+   webSocket.reactTag = @(socketID);
++  if (privateHomeSocket) {
++    objc_setAssociatedObject(webSocket, &PrivateHomeSocketKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++  }
+   // Prefer the DevTools request ID created by the JS caller, which carries the
+   // request initiator stack trace for CDP reporting.
+   NSString *devToolsRequestId = options.unstable_devToolsRequestId();
+@@ -254,8 +276,21 @@
+   [RCTInspectorWebSocketReporter reportWebSocketClosed:webSocket.inspectorRequestId];
+   _contentHandlers[socketID] = nil;
+   _sockets[socketID] = nil;
+-  NSDictionary *body =
+-      @{@"message" : error.localizedDescription ?: @"Undefined, error is nil", @"id" : socketID ?: @(-1)};
++  NSMutableDictionary *body =
++      [@{@"message" : error.localizedDescription ?: @"Undefined, error is nil", @"id" : socketID ?: @(-1)}
++          mutableCopy];
++  if (objc_getAssociatedObject(webSocket, &PrivateHomeSocketKey) != nil &&
++      [error.domain isEqualToString:SRWebSocketErrorDomain]) {
++    NSNumber *status = error.userInfo[SRHTTPResponseErrorKey];
++    if (status != nil) {
++      body[@"localStatus"] = status;
++      CFHTTPMessageRef headers = webSocket.receivedHTTPHeaders;
++      if (headers != NULL) {
++        body[@"localFailureCode"] = CFBridgingRelease(
++            CFHTTPMessageCopyHeaderFieldValue(headers, CFSTR("x-happier-home-client-certificate-failure")));
++      }
++    }
++  }
+   [self sendEventWithName:@"websocketFailed" body:body];
+ }
+ 
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt b/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt
+--- a/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt
++++ b/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt
+@@ -9,15 +9,49 @@
+ 
+ import android.content.Context
+ import java.io.File
++import java.io.IOException
+ import java.util.concurrent.TimeUnit
+ import okhttp3.Cache
++import okhttp3.HttpUrl
+ import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
+ 
+ /**
+  * Helper class that provides the same OkHttpClient instance that will be used for all networking
+  * requests.
+  */
+ public object OkHttpClientProvider {
++  public const val HOME_CERTIFICATE_ADMISSION_HEADER: String =
++      "x-happier-home-client-certificate-admission"
++
++  public interface HomeCertificateDirectRoute {
++    public fun configure(builder: OkHttpClient.Builder, url: HttpUrl)
++    public fun canIssue(): Boolean
++    public fun openSocket(client: OkHttpClient, request: Request, listener: WebSocketListener)
++    public fun closed(socket: WebSocket)
++  }
++
++  @Volatile private var homeCertificateRoute: ((String) -> HomeCertificateDirectRoute?)? = null
++
++  @JvmStatic
++  public fun setHomeCertificateDirectResolver(resolve: (String) -> HomeCertificateDirectRoute?) {
++    homeCertificateRoute = resolve
++  }
++
++  @JvmStatic
++  public fun useHomeCertificateDirect(
++      builder: OkHttpClient.Builder,
++      url: HttpUrl,
++      capability: String?,
++  ): HomeCertificateDirectRoute? {
++    if (capability == null) return null
++    val route = homeCertificateRoute?.invoke(capability) ?: throw IOException("Home certificate is unavailable")
++    route.configure(builder, url)
++    return route
++  }
++
+   // Centralized OkHttpClient for all networking requests.
+   internal var client: OkHttpClient? = null
+ 
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/network/NetworkingModule.kt b/ReactAndroid/src/main/java/com/facebook/react/modules/network/NetworkingModule.kt
+--- a/ReactAndroid/src/main/java/com/facebook/react/modules/network/NetworkingModule.kt
++++ b/ReactAndroid/src/main/java/com/facebook/react/modules/network/NetworkingModule.kt
+@@ -427,8 +427,6 @@
+     if (timeout != client.callTimeoutMillis()) {
+       clientBuilder.callTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
+     }
+-    val client = clientBuilder.build()
+-
+     val requestHeaders = extractHeaders(headers, data)
+     if (requestHeaders == null) {
+       NetworkEventUtil.onRequestError(
+@@ -442,7 +440,16 @@
+     }
+     var contentType = requestHeaders[CONTENT_TYPE_HEADER_NAME]
+     val contentEncoding = requestHeaders[CONTENT_ENCODING_HEADER_NAME]
++    val admissionHeader = OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER
++    val directHomeCertificate = OkHttpClientProvider.useHomeCertificateDirect(
++        clientBuilder, requestBuilder.build().url(), requestHeaders[admissionHeader],
++    )
++    val client = clientBuilder.build()
+     requestBuilder.headers(requestHeaders)
++    if (directHomeCertificate != null) {
++      requestBuilder.removeHeader(admissionHeader)
++      requestBuilder.removeHeader("Cookie")
++    }
+ 
+     // Check if a handler is registered
+     var handler: RequestBodyHandler? = null
+diff --git a/Libraries/Network/RCTHTTPRequestHandler.mm b/Libraries/Network/RCTHTTPRequestHandler.mm
+--- a/Libraries/Network/RCTHTTPRequestHandler.mm
++++ b/Libraries/Network/RCTHTTPRequestHandler.mm
+@@ -32,9 +32,18 @@
+   httpRequestInterceptor = interceptor;
+ }
+ 
++static BOOL isPrivateHomeCertificateLoopback(NSURLRequest *request)
++{
++  NSURL *url = request.URL;
++  return [url.scheme isEqualToString:@"http"] && [url.host isEqualToString:@"127.0.0.1"] &&
++      url.port.integerValue > 0 && url.user == nil && url.password == nil && url.fragment == nil &&
++      [request valueForHTTPHeaderField:@"x-happier-home-client-certificate-admission"].length > 0;
++}
++
+ @implementation RCTHTTPRequestHandler {
+   NSMapTable *_delegates;
+   NSURLSession *_session;
++  NSURLSession *_privateHomeSession;
+   std::mutex _mutex;
+ }
+ 
+@@ -46,14 +55,16 @@
+ {
+   std::lock_guard<std::mutex> lock(_mutex);
+   [self->_session invalidateAndCancel];
++  [self->_privateHomeSession invalidateAndCancel];
+   self->_session = nil;
++  self->_privateHomeSession = nil;
+ }
+ 
+ // Needs to lock before call this method.
+ - (BOOL)isValid
+ {
+-  // if session == nil and delegates != nil, we've been invalidated
+-  return (_session != nullptr) || (_delegates == nullptr);
++  // If both sessions are nil after creating the delegates, we've been invalidated.
++  return (_session != nil) || (_privateHomeSession != nil) || (_delegates == nil);
+ }
+ 
+ #pragma mark - NSURLRequestHandler
+@@ -73,8 +84,19 @@
+ - (NSURLSessionDataTask *)sendRequest:(NSURLRequest *)request withDelegate:(id<RCTURLRequestDelegate>)delegate
+ {
+   std::lock_guard<std::mutex> lock(_mutex);
+-  // Lazy setup
+-  if ((_session == nullptr) && [self isValid]) {
++  NSURLRequest *finalRequest = request;
++  const BOOL privateHome = isPrivateHomeCertificateLoopback(request);
++  if (!privateHome && httpRequestInterceptor != nullptr) {
++    finalRequest = httpRequestInterceptor(request) ?: request;
++  }
++  if (privateHome) {
++    NSMutableURLRequest *localRequest = [request mutableCopy];
++    localRequest.HTTPShouldHandleCookies = NO;
++    [localRequest setValue:nil forHTTPHeaderField:@"Cookie"];
++    finalRequest = localRequest;
++  }
++  NSURLSession *session = privateHome ? _privateHomeSession : _session;
++  if (session == nil && [self isValid]) {
+     // You can override default NSURLSession instance property allowsCellularAccess (default value YES)
+     //  by providing the following key to your RN project (edit ios/project/Info.plist file in Xcode):
+     // <key>ReactNetworkForceWifiOnly</key>    <true/>
+@@ -87,7 +109,14 @@
+     callbackQueue.maxConcurrentOperationCount = 1;
+     callbackQueue.underlyingQueue = [[_moduleRegistry moduleForName:"Networking"] methodQueue];
+     NSURLSessionConfiguration *configuration;
+-    if (urlSessionConfigurationProvider != nullptr) {
++    if (privateHome) {
++      configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];
++      configuration.connectionProxyDictionary = @{};
++      configuration.HTTPCookieStorage = nil;
++      configuration.HTTPShouldSetCookies = NO;
++      configuration.URLCredentialStorage = nil;
++      configuration.URLCache = nil;
++    } else if (urlSessionConfigurationProvider != nullptr) {
+       configuration = urlSessionConfigurationProvider();
+     } else {
+       configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
+@@ -100,20 +129,19 @@
+       [configuration setHTTPCookieStorage:[NSHTTPCookieStorage sharedHTTPCookieStorage]];
+     }
+     assert(configuration != nil);
+-    _session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:callbackQueue];
+-
+-    _delegates = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsStrongMemory
+-                                           valueOptions:NSPointerFunctionsStrongMemory
+-                                               capacity:0];
+-  }
+-  NSURLRequest *finalRequest = request;
+-  if (httpRequestInterceptor != nullptr) {
+-    NSURLRequest *intercepted = httpRequestInterceptor(request);
+-    if (intercepted != nil) {
+-      finalRequest = intercepted;
++    session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:callbackQueue];
++    if (privateHome) {
++      _privateHomeSession = session;
++    } else {
++      _session = session;
+     }
+-  }
+-  NSURLSessionDataTask *task = [_session dataTaskWithRequest:finalRequest];
++    if (_delegates == nil) {
++      _delegates = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsStrongMemory
++                                            valueOptions:NSPointerFunctionsStrongMemory
++                                                capacity:0];
++    }
++  }
++  NSURLSessionDataTask *task = [session dataTaskWithRequest:finalRequest];
+   [_delegates setObject:delegate forKey:task];
+   [task resume];
+   return task;
+@@ -150,6 +178,10 @@
+                     newRequest:(NSURLRequest *)request
+              completionHandler:(void (^)(NSURLRequest *))completionHandler
+ {
++  if (isPrivateHomeCertificateLoopback(task.originalRequest)) {
++    completionHandler(nil);
++    return;
++  }
+   // Reset the cookies on redirect.
+   // This is necessary because we're not letting iOS handle cookies by itself
+   NSMutableURLRequest *nextRequest = [request mutableCopy];
+diff --git a/Libraries/WebSocket/WebSocket.js b/Libraries/WebSocket/WebSocket.js
+--- a/Libraries/WebSocket/WebSocket.js
++++ b/Libraries/WebSocket/WebSocket.js
+@@ -66,7 +66,12 @@
+     | {type: 'text', id: number, data: string}
+     | {type: 'blob', id: number, data: BlobData},
+   ],
+-  websocketFailed: [{id: number, message: string}],
++  websocketFailed: [{
++    id: number,
++    message: string,
++    localStatus?: number,
++    localFailureCode?: string,
++  }],
+ };
+ 
+ /**
+@@ -281,7 +286,18 @@
+           return;
+         }
+         this.readyState = this.CLOSED;
+-        this.dispatchEvent(new Event('error'));
++        const error = new Event('error');
++        this.dispatchEvent(
++          ev.localStatus == null
++            ? error
++            : Object.assign(error, {
++                socketFailure: {
++                  status: ev.localStatus,
++                  code: ev.localFailureCode,
++                  url: this.url,
++                },
++              }),
++        );
+         this.dispatchEvent(
+           new CloseEvent('close', {
+             code: CLOSE_ABNORMAL,
+diff --git a/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewAccessibilityDelegate.kt b/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewAccessibilityDelegate.kt
+--- a/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewAccessibilityDelegate.kt
++++ b/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewAccessibilityDelegate.kt
+@@ -70,27 +70,12 @@
+           } else {
+             return
+           }
+-      var accessibilityCollectionItem: ReadableMap? =
+-          nextChild.getTag(R.id.accessibility_collection_item) as ReadableMap
+-
+-      if (nextChild !is ViewGroup) {
+-        return
+-      }
+-
+-      // If this child's accessibilityCollectionItem is null, we'll check one more
+-      // nested child.
+-      // Happens when getItemLayout is not passed in FlatList which adds an additional
+-      // View in the hierarchy.
+-      if (nextChild.childCount > 0 && accessibilityCollectionItem == null) {
+-        val nestedNextChild = nextChild.getChildAt(0)
+-        if (nestedNextChild != null) {
+-          val nestedChildAccessibility =
+-              nestedNextChild.getTag(R.id.accessibility_collection_item) as? ReadableMap
+-          if (nestedChildAccessibility != null) {
+-            accessibilityCollectionItem = nestedChildAccessibility
+-          }
+-        }
+-      }
++      // VirtualizedList adds untagged cell wrappers and spacers. A wrapper can
++      // expose its first child as the item, while a spacer has no item at all.
++      val accessibilityCollectionItem =
++          nextChild.getTag(R.id.accessibility_collection_item) as? ReadableMap
++              ?: ((nextChild as? ViewGroup)?.getChildAt(0)
++                  ?.getTag(R.id.accessibility_collection_item) as? ReadableMap)
+ 
+       if (isVisible && accessibilityCollectionItem != null) {
+         if (firstVisibleIndex == null) {

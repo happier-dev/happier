@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
+import { CodingPromptBehaviorOverridesV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -29,9 +30,12 @@ import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/sessi
 const RetainedRunStateSchema = z.strictObject({
   promoted: z.optional(z.boolean()),
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
+  parentRunId: z.optional(z.string().check(z.minLength(1))),
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),
   personStarterAccountId: z.optional(z.string().check(z.minLength(1))),
+  admittedAccountId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  admittedWithoutAccount: z.optional(z.literal('session_receipt')),
   installedReviewCustody: z.optional(z.literal('refused')),
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
   nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
@@ -51,6 +55,7 @@ const RetainedRunStateSchema = z.strictObject({
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
     runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
     reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),
+    codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     nativeSandbox: SessionOwnerCompatibilityViewV1Schema.shape.nativeSandbox,
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),

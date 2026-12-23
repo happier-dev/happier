@@ -21,11 +21,12 @@ function createHarness(ask: boolean) {
 }
 
 describe('Agent isolation Action admission', () => {
-  it('creates ordinary approval without redoing the reviewed target Preview', async () => {
+  it('asks the person in place, without a second request or redoing the reviewed target Preview', async () => {
     const harness = createHarness(true);
-    expect(await harness.executor.execute(actionId, input, harness.context)).toMatchObject({ ok: true,
-      result: { kind: 'approval_request_created', actionId, artifactId: 'isolation-review' } });
-    expect(harness.approvalsCreate).toHaveBeenCalledOnce();
+    // This harness shows no confirmation, so the change can't run.
+    expect(await harness.executor.execute(actionId, input, harness.context)).toMatchObject({ ok: false,
+      errorCode: 'action_interactive_review_required' });
+    expect(harness.approvalsCreate).not.toHaveBeenCalled();
     expect(harness.machineAgentIsolationAction).not.toHaveBeenCalled();
   });
 

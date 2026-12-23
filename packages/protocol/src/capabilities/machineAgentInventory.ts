@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import type { CapabilitiesDetectRequest } from './index.js';
 import type { PluginProjectionV2 } from '../daemon/contributionRegistryProjection.js';
-import { AcpBackendDefinitionV1Schema, AcpBackendLaunchV1Schema, type AcpBackendDefinitionV1 } from '../acp/catalog/settingsV1.js';
+import { AcpBackendDefinitionV1Schema, AcpBackendLaunchV1Schema, readConfiguredAcpLoginSupportV1, type AcpBackendDefinitionV1, type AcpCatalogAuthSupportV1 } from '../acp/catalog/settingsV1.js';
 import type { AcpCatalogSnapshotV1 } from '../acp/catalog/catalogRowsV1.js';
 import { AcpPlatformFitV1Schema } from '../acp/catalog/registry/acpPlatformFitV1.js';
 import { isNewerVersion } from '../updates/versionComparison.js';
@@ -27,6 +27,7 @@ export const MachineAcpInventoryRequestSchema = lazyZodSchema(() => z.strictObje
 const DefinitionCatalogUnavailableSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('unavailable'), reason: z.string().check(z.minLength(1)) }));
 type DefinitionInventoryInput = Readonly<{
   definitions?: readonly MachineAcpInventoryDefinition[];
+  loginSupportByDefinitionId?: ReadonlyMap<string, AcpCatalogAuthSupportV1>;
   definitionCatalog?: z.output<typeof DefinitionCatalogUnavailableSchema>;
 }>;
 
@@ -46,7 +47,9 @@ export function projectAcpCatalogForMachineInventory(catalog: AcpCatalogSnapshot
       ? (({ envByPlatform: _environment, ...facts }) => facts)(definition.launch) : definition.launch;
     return MachineAcpInventoryDefinitionSchema.parse({ definitionId: definition.id, title: definition.title, launch });
   });
-  return { definitions, ...(catalog?.status === 'ready' ? {} : { definitionCatalog: { status: 'unavailable' as const,
+  return { definitions, ...(catalog?.status === 'ready' ? {
+    loginSupportByDefinitionId: new Map(observed.map(definition => [definition.id, readConfiguredAcpLoginSupportV1(definition.auth)])),
+  } : { definitionCatalog: { status: 'unavailable' as const,
     reason: catalog?.status === 'partial' || catalog?.status === 'unavailable' ? catalog.reason : 'catalog-not-ready' } }) };
 }
 
@@ -302,8 +305,14 @@ export function projectMachineAgentsDetectResponse(input: Readonly<{
       && response.data.items.every(item => item.definitionId !== undefined
         && item.agentId === buildConfiguredAcpAgentSelectionV1(item.definitionId).agentId
         && item.title === expected.get(item.definitionId)?.title && item.managed !== undefined && item.fit !== undefined);
-    if (!input.definitionCatalog && valid && response.success) items.push(...response.data.items);
-    else for (const definition of input.definitions) {
+    if (!input.definitionCatalog && valid && response.success) {
+      for (const item of response.data.items) {
+        const loginSupport = item.definitionId === undefined ? undefined : input.loginSupportByDefinitionId?.get(item.definitionId);
+        items.push(loginSupport && loginSupport !== item.signIn.loginSupport
+          ? { ...item, signIn: { ...item.signIn, loginSupport } }
+          : item);
+      }
+    } else for (const definition of input.definitions) {
       const error = result && typeof result === 'object' ? Reflect.get(result, 'error') : undefined;
       const errorCode = input.definitionCatalog?.reason
         ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined);

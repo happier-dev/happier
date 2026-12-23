@@ -31,6 +31,7 @@ import {
 } from './collections.js';
 import type { PersistedConversationProviderContributionSelection } from './collections.js';
 import { readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
+import { projectInboundObservationBindings, readBindingsForConnection } from './inboundObservationBindings.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 import type { ConversationPairingManager } from './pairing.js';
 import { asChannelStateRow, readConversationConnectionUpdateRow, type ChannelStateRow } from './accountLocalBindingPolicy.js';
@@ -620,9 +621,18 @@ export async function readConversationProviderConnectionForInvocation(
     return reconciliationSnapshotMap([]);
   }
 
+  const bindingRows = input.includeObservationBindings === true && input.webhookEndpointId !== undefined
+    && connection.enabled && connection.deletionState === 'none'
+    ? await readBindingsForConnection({ context, connectionId: connection.connectionId })
+    : undefined;
   const derivedDemand = pairing?.requiresFullSharedMessageContent(connection.connectionId) === true
-    || await hasFullSharedMessageContentBindingForConnection(context, connection.connectionId);
-  const snapshot = projectReconciliationSnapshotForVerifiedConnection(connection, derivedDemand);
+    || (bindingRows === undefined
+      ? await hasFullSharedMessageContentBindingForConnection(context, connection.connectionId)
+      : bindingRows.some(({ row }) => fullSharedContentBindingConnectionId(row.value, connection.connectionId) !== undefined));
+  const snapshot = {
+    ...projectReconciliationSnapshotForVerifiedConnection(connection, derivedDemand),
+    ...(bindingRows === undefined ? {} : { bindings: projectInboundObservationBindings({ bindingRows }) }),
+  };
   return await withMessageSourceDemand(context, [connection], reconciliationSnapshotMap([snapshot]));
 }
 

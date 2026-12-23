@@ -115,7 +115,7 @@ describe('CLI template private Session transport', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const instance = BotTemplateFollowResultV1Schema.shape.instance.parse({ v: 1,
       source: { kind: 'artifact', serverId, artifactId: '80f7dabe-1f05-44b7-8e44-d98f2127f523' }, acceptedVersion: '1.0.0',
-      acceptedBase: { serverId, artifactId: '70f7dabe-1f05-44b7-8e44-d98f2127f523' }, skillIds: {}, mcpServerIds: {}, follow: true });
+      acceptedBase: { serverId, artifactId: '70f7dabe-1f05-44b7-8e44-d98f2127f523' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true });
     const metadata = { host: 'host', path: '/repo', machineId: 'machine', work: { templateInstance: instance,
       promptStack: [{ id: 'session.instructions', ref: { kind: 'doc' as const, serverId,
         artifactId: '60f7dabe-1f05-44b7-8e44-d98f2127f523' }, enabled: true, placement: 'system_append' as const }] } };

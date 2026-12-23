@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "檢查 Daytona 存取權",
+  "plugins.machine.daytona.actions.options": "選擇 Daytona 快照",
+  "plugins.machine.daytona.actions.acquire": "建立 Daytona 沙盒",
+  "plugins.machine.daytona.actions.reconcile": "復原 Daytona 沙盒",
+  "plugins.machine.daytona.actions.bootstrap": "準備 Daytona 客體系統",
+  "plugins.machine.daytona.actions.inspect": "檢查 Daytona 沙盒",
+  "plugins.machine.daytona.actions.power": "變更 Daytona 電源狀態",
+  "plugins.machine.daytona.actions.renew": "保持 Daytona 沙盒可用",
+  "plugins.machine.daytona.actions.destroy": "刪除 Daytona 沙盒",
+  "plugins.machine.daytona.actions.observe-cleanup": "追蹤 Daytona 刪除進度",
+  "plugins.machine.daytona.actions.prepare-build": "建置 Daytona 預備快照",
+  "plugins.machine.daytona.actions.prepare-inspect": "檢查 Daytona 預備快照",
+  "plugins.machine.daytona.actions.prepare-destroy": "刪除 Daytona 預備快照",
+  "plugins.machine.daytona.actions.exec": "在 Daytona 客體系統中執行",
+  "plugins.machine.daytona.actions.put-file": "寫入 Daytona 客體系統檔案"
+}

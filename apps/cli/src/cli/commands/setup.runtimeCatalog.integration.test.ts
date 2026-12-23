@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readFile } from 'node:fs/promises';
@@ -661,7 +662,7 @@ function withoutAgentCliPathOverrides(): () => void {
             features: {},
             capabilities: {
               server: { canonicalServerUrl: descriptor.canonicalServerUrl },
-              serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId },
+              ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId },
             },
             homeConnectionDescriptor: descriptor,
             signInService: { v: 1, mode: 'external', endpoint: serviceUrl, expectedServerIdentityId: 'srv_direct_service' },

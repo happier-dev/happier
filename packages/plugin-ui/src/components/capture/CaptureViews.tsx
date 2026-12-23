@@ -36,7 +36,7 @@ export type CaptureEndpointAction = Readonly<{
 
 /** The route column and every figure column of the Endpoints table, at their readable widths. */
 const ENDPOINT_TITLE_MIN_WIDTH = 220;
-const ENDPOINT_FIELD_MIN_WIDTHS = Object.freeze({ requests: 84, errors: 88, mean: 76, database: 92 });
+const ENDPOINT_FIELD_MIN_WIDTHS = Object.freeze({ requests: 84, errors: 88, mean: 76, database: 104 });
 const ENDPOINT_TABLE_MIN_WIDTH = Object.values(ENDPOINT_FIELD_MIN_WIDTHS)
   .reduce((sum, width) => sum + width, ENDPOINT_TITLE_MIN_WIDTH);
 

@@ -154,10 +154,10 @@ describe('Action public projection', () => {
       'teams.identity.connections.create',
       'teams.identity.connections.remove',
     ] as const;
-    expectTypeOf<Extract<PublicActionId, typeof presentUserIds[number]>>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<PublicActionId, typeof presentUserIds[number]>>().toEqualTypeOf<typeof presentUserIds[number]>();
     for (const id of presentUserIds) {
       expect(getActionSpec(id).requiredAuthority).toBe('present_user');
-      expect(PublicActionIdSchema.safeParse(id).success).toBe(false);
+      expect(PublicActionIdSchema.safeParse(id).success).toBe(true);
       expect(SignedRootActionIdSchema.safeParse(id).success).toBe(true);
     }
   });

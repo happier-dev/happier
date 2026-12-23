@@ -1,3 +1,4 @@
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
@@ -6,7 +7,7 @@ import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '.
 import { isCanonicalProviderSavedSecretIdV1 } from '../providers/settings/v1.js';
 import { AIBackendProfileSchema } from '../profiles/backendProfileSchema.js';
 import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
-import { StoredLaunchProfileV2Schema } from '../profiles/v2/schema.js';
+import { normalizeRetainedLaunchProfileVersion, StoredLaunchProfileV2Schema } from '../profiles/v2/schema.js';
 
 // Inline legacy readers intentionally strip unknown fields. A new shared document
 // must instead refuse them, including unknown fields nested inside environment rows.
@@ -41,7 +42,7 @@ export const PublishableLaunchProfileV1Schema = defineStoredReadProjection(
 );
 
 export const LaunchProfileArtifactV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('launch-profile.v1'),
+  kind: z.literal(LAUNCH_PROFILE_ARTIFACT_KIND_V1),
   profile: PublishableLaunchProfileV1Schema,
   secretBindings: z._default(z.record(EnvVarRequirementSchema.shape.name, z.string().check(z.refine((ref) => {
     if (!isCanonicalProviderSavedSecretIdV1(ref)) return false;
@@ -52,6 +53,12 @@ export const LaunchProfileArtifactV1Schema = lazyZodSchema(() => z.strictObject(
   if (variables.length > 0) ctx.addIssue({ code: 'custom', path: ['profile'], message: 'Shared launch profiles carry requirements, never environment values' });
 })));
 export type LaunchProfileArtifactV1 = z.infer<typeof LaunchProfileArtifactV1Schema>;
+
+const RetainedLaunchProfileArtifactForSharingSchema = lazyZodSchema(() => z.pipe(z.transform((raw: unknown) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('profile' in raw)) return raw;
+  const profile = normalizeRetainedLaunchProfileVersion(raw.profile);
+  return profile === raw.profile ? raw : { ...raw, profile };
+}), LaunchProfileArtifactV1Schema));
 
 /** The profile owner supplies the header projection used by opening and sharing. */
 export function buildLaunchProfileArtifactHeaderV1(content: LaunchProfileArtifactV1): Readonly<Record<string, unknown>> {
@@ -76,12 +83,12 @@ export const LaunchProfileArtifactReferenceV1Schema = defineStoredReadProjection
   }), z.object({ artifactId: z.string().check(z.minLength(1)) })),
 );
 
-function readArtifact(resource: ArtifactSharingResourceV1, schema: typeof LaunchProfileArtifactV1Schema,
+function readArtifact(resource: ArtifactSharingResourceV1, schema: z.core.$ZodType<LaunchProfileArtifactV1>,
   requireReferenceCompleteness = false): LaunchProfileArtifactV1 | null {
-  if (resource.header.kind !== 'launch-profile.v1' || typeof resource.body !== 'string') return null;
+  if (resource.header.kind !== LAUNCH_PROFILE_ARTIFACT_KIND_V1 || typeof resource.body !== 'string') return null;
   try {
     const raw: unknown = JSON.parse(resource.body);
-    const parsed = schema.safeParse(raw);
+    const parsed = z.safeParse(schema, raw);
     if (!parsed.success || parsed.data.profile.id !== resource.header.profileId || parsed.data.profile.name !== resource.header.name) return null;
     if (requireReferenceCompleteness) {
       const retained = new Set(listSavedSecretReferenceCarrierPathsV1(parsed.data));
@@ -101,8 +108,8 @@ export function readLaunchProfileArtifactForReferenceCensusV1(resource: Artifact
 }
 
 export const launchProfileArtifactSharingAdapterV1 = {
-  kind: 'launch-profile.v1',
-  canShare: (resource: ArtifactSharingResourceV1) => readArtifact(resource, LaunchProfileArtifactV1Schema) !== null,
+  kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
+  canShare: (resource: ArtifactSharingResourceV1) => readArtifact(resource, RetainedLaunchProfileArtifactForSharingSchema) !== null,
 } as const satisfies ArtifactSharingKindAdapterV1;
 
 /** FIN's opened, authorized grant results are the only source of recipient rows. */

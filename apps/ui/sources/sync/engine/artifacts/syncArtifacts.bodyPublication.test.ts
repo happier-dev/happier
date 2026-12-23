@@ -220,7 +220,7 @@ describe('Artifact body hydration publications', () => {
             const discussion = listDiscussionRequesterApprovals(artifacts, { serverId: target.serverId, discussionId: 'discussion-1' });
             expect(discussion.map(entry => entry.parsed.request.status)).toEqual(['failed', 'executed']);
             expect([ids.failed, ids.executed].map(id => readApprovalArtifactDisplayStatus(store.getState().artifacts[id]!)))
-                .toEqual(['failed', 'executed']);
+                .toEqual(['not_run', 'executed']);
             const { ApprovalRequesterThreadCard } = await import('@/components/approvals/ApprovalRequesterThreadCard');
             const failed = await renderScreen(React.createElement(ApprovalRequesterThreadCard,
                 { approval: discussion[0]!, serverId: target.serverId }));

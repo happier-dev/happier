@@ -10,7 +10,7 @@ function platformKeySettings(): Record<string, SettingDeclaration> {
 }
 
 /**
- * The Sign-in providers page: the platforms the Home signs in through (GitHub sign-in, WorkOS), its
+ * The Sign-in providers page: the platforms the Home signs in through (GitHub sign-in, WorkOS, Certificate), its
  * identity providers and GitHub Apps, where managed sign-in may reach, and what Teams may add.
  * Titles are generic translations, never a provider's own name or host.
  */
@@ -28,6 +28,13 @@ export const HOME_SIGN_IN_PROVIDERS_SETTINGS = defineSettingsPage({
         signInPlatforms: { titleKey: 'homeGovernance.signInProviders.platforms', settings: {
             githubSignIn: {},
             workos: {},
+            certificate: {},
+            // The Certificate card's five settings, each opened in place by its own anchor.
+            certificateGateway: {},
+            certificateRecognise: {},
+            certificateOpening: {},
+            certificateNewAccounts: {},
+            certificateAccountType: {},
             ...platformKeySettings(),
         } },
         homeConnections: { titleKey: 'identityAdministration.homeConnections', settings: {

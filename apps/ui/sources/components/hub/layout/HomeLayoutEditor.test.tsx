@@ -512,7 +512,7 @@ describe('Home Customize entity reorder binding', () => {
         const candidate = readWidgetDescriptor(null, definition)!;
         const setup = buildHomeWidgetAddSections({ candidates: [candidate], instances: [instance], addInstance: layout!.addInstance, scope })[0]!.entries[0]!.setup!();
         const draft = { bindings: { session: { kind: 'value' as const, value: { serverId: scope.serverId, sessionId: 'session-1' } } } };
-        await act(async () => { await expect(setup.submit(draft)).resolves.toEqual({ ok: false, message: 'widgetAdd.addFailed' }); });
+        await act(async () => { await expect(setup.submit(draft)).resolves.toEqual({ ok: false, message: 'forbidden' }); });
         expect(rejectedWrites, JSON.stringify({ errorCode: layout!.errorCode, requestedPaths })).toBeGreaterThan(0);
         expect(layout!.status).toBe('error');
         expect(layout!.canCancelFailedIntent).toBe(true);
@@ -525,7 +525,7 @@ describe('Home Customize entity reorder binding', () => {
         expect(layout!.status).toBe('ready');
         failWrite = true;
         const updatedBindings = { session: { kind: 'value' as const, value: { serverId: scope.serverId, sessionId: 'session-2' } } };
-        await act(async () => { await expect(runWidgetSetupCommand(() => layout!.setInputs(added.id, updatedBindings), 'saveFailed')).resolves.toEqual({ ok: false, message: 'saveFailed' }); });
+        await act(async () => { await expect(runWidgetSetupCommand(() => layout!.setInputs(added.id, updatedBindings), 'saveFailed')).resolves.toEqual({ ok: false, message: 'forbidden' }); });
         expect(storedInstances(artifact).find(copy => copy.id === added.id)!.bindings).toEqual(draft.bindings);
         expect(layout!.canCancelFailedIntent).toBe(true);
         failWrite = false;

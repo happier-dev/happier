@@ -1,11 +1,14 @@
-import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { readBrowserActionInputHintFields, readComputerActionInputHintFields } from './remoteControlInputHints.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { RuntimeActionIdV1Schema, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1, type RuntimeActionIdV1 } from '../actionIds.js';
+import { RuntimeActionIdV1Schema, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1, isComputerVoiceShareActionId, type RuntimeActionIdV1 } from '../actionIds.js';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
 import type { PreNormalizedActionSpec, PreNormalizedActionSurfaces } from '../actionSpecs.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '../../browser/automation/reverseDispatchV1.js';
+import { BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema } from '../../browser/automation/v1.js';
+import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { RUNTIME_DANGER_ACTION_IDS } from '../danger.js';
 import { runtimeActionSideEffectClass } from '../safety.js';
 import { isRuntimeActionExecutorReal, resolveRuntimeActionSurfaces } from '../surfaces.js';
@@ -16,13 +19,15 @@ import {
   BROWSER_RUNTIME_ACTION_INPUT_HINT_FIELDS,
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
-import type { RuntimeActionSpecFamily, RuntimeActionSpecTextMap } from './common.js';
-import type { BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
+import type { RuntimeActionSpecFamily } from './common.js';
+import { isBrowserVoiceActionIdV1, isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_SPEC_FAMILY,
+  projectComputerCaptureObservation,
   projectComputerObservationInput,
+  projectComputerRecordingAttachObservation,
   computerTargetSelectionNarrowing,
   COMPUTER_TARGET_APPROVAL_REVIEWS,
 } from './computer.js';
@@ -54,9 +59,9 @@ const RUNTIME_ACTION_SPEC_FAMILIES: readonly RuntimeActionSpecFamily[] = Object.
   SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY,
 ]);
 
-function mergeRuntimeActionTextMaps(
-  readMap: (family: RuntimeActionSpecFamily) => RuntimeActionSpecTextMap | undefined,
-): RuntimeActionSpecTextMap {
+function mergeRuntimeActionTextMaps<Text>(
+  readMap: (family: RuntimeActionSpecFamily) => Readonly<Partial<Record<RuntimeActionIdV1, Text>>> | undefined,
+): Readonly<Partial<Record<RuntimeActionIdV1, Text>>> {
   return Object.freeze(Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family) => readMap(family) ?? {})));
 }
 
@@ -108,21 +113,21 @@ type RuntimeActionOutputSchemas = Readonly<
   & typeof SIMULATOR_RUNTIME_ACTION_OUTPUT_SCHEMAS
 >;
 
-export const RUNTIME_ACTION_INPUT_SCHEMAS: RuntimeActionInputSchemas = Object.freeze({
+export const RUNTIME_ACTION_INPUT_SCHEMAS: RuntimeActionInputSchemas = lazyActionSpecRecord(() => Object.freeze({
   ...COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...PEER_MEDIATION_RUNTIME_ACTION_INPUT_SCHEMAS,
   ...SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS,
-} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>));
 
-export const RUNTIME_ACTION_OUTPUT_SCHEMAS: RuntimeActionOutputSchemas = Object.freeze({
+export const RUNTIME_ACTION_OUTPUT_SCHEMAS: RuntimeActionOutputSchemas = lazyActionSpecRecord(() => Object.freeze({
   ...COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...BROWSER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...PEER_MEDIATION_RUNTIME_ACTION_OUTPUT_SCHEMAS,
   ...SIMULATOR_RUNTIME_ACTION_OUTPUT_SCHEMAS,
-} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<RuntimeActionIdV1, z.ZodMiniType>>));
 
 // UX-3: the fail-closed projection-contract copy belongs only to runtime actions whose executor is
 // not yet real. Enabled runtime actions surface human-facing copy from the family maps.
@@ -162,7 +167,8 @@ function createRuntimeActionSpecFor<
   const { actionId } = params;
   const sideEffectClass = runtimeActionSideEffectClass(actionId);
   const agentMachineReach = readRuntimeActionAgentMachineReach(actionId, sideEffectClass);
-  const title = RUNTIME_ACTION_TITLES[actionId] ?? actionId;
+  const titleCopy = RUNTIME_ACTION_TITLES[actionId];
+  const title = typeof titleCopy === 'string' ? titleCopy : titleCopy?.title ?? actionId;
   const executorReal = isRuntimeActionExecutorReal(actionId);
   const humanDescription = RUNTIME_ACTION_DESCRIPTIONS[actionId] ?? title;
   const controlRpcMethod = Object.hasOwn(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS, actionId)
@@ -177,6 +183,7 @@ function createRuntimeActionSpecFor<
     executionPlacement: actionId === 'browser.workspace.open' || actionId === 'devices.simulator.input.orientation'
       ? 'client' : actionId === 'browser.recording.attachToComposer' ? 'session' : 'machine',
     title,
+    ...(typeof titleCopy === 'object' ? { titleKey: titleCopy.titleKey } : {}),
     ...(RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] ? { originalExecution: RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] } : {}),
     ...RUNTIME_ACTION_CONFIRMATION_FACTS[actionId],
     description: executorReal ? humanDescription : RUNTIME_ACTION_PROJECTION_CONTRACT_DESCRIPTION,
@@ -188,10 +195,29 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
-    ...(agentMachineReach ? { agentMachineReach } : {}),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
+    ...(agentMachineReach ? { agentMachineReach } : {}),
     outputSchema: params.outputSchema,
     inputSchema: params.inputSchema,
+    ...(isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId)
+      ? { bindings: { voiceActionById: 'mounted_client' as const } } : {}),
+    ...(isBrowserVoiceActionIdV1(actionId) ? { surfaceBindings: { voice: {
+      inputSchema: isBrowserVoiceViewActionIdV1(actionId)
+        ? readBrowserVoiceActionBindingV1(actionId)?.kind === 'openView'
+          ? z.strictObject({ url: BrowserHttpUrlV1Schema }) : z.strictObject({})
+        : actionId === 'browser.automation.click'
+        ? z.extend(VoiceBrowserAutomationOperandsV1Schema, { payload: BrowserReviewedClickPayloadV1Schema })
+        : VoiceBrowserAutomationOperandsV1Schema,
+      inputHints: { fields: [] },
+    } } } : {}),
+    ...(isComputerVoiceShareActionId(actionId) ? { surfaceBindings: { voice: {
+      inputSchema: actionId === 'computer.input'
+        ? z.pick(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS['computer.input'], { captureId: true, operation: true })
+        : z.strictObject({}),
+      inputHints: { fields: actionId === 'computer.input'
+        ? readComputerActionInputHintFields(params.inputSchema).filter(({ path }) => path === 'captureId' || path.startsWith('operation'))
+        : [] },
+    } } } : {}),
     ...(actionId === 'browser.profile.logins.import' ? {
       bindings: { mcpToolName: 'browser_profile_logins_import' } } : {}),
     ...(isBrowserExtensionActionIdV1(actionId) ? { bindings: { mcpToolName: actionId.replaceAll('.', '_') } } : {}),
@@ -286,6 +312,13 @@ function createRuntimeActionSpecFor<
     } : {}),
     ...(actionId !== 'computer.secret.fill' && Object.hasOwn(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)
       ? { projectObservationInput: projectComputerObservationInput } : {}),
+    ...(actionId === 'computer.capture' ? {
+      approvalResultCustody: 'projected' as const,
+      projectObservationOutput: projectComputerCaptureObservation,
+    } : {}),
+    ...(actionId === COMPUTER_RECORDING_ACTION_IDS_V1.attachToComposer ? {
+      projectObservationOutput: projectComputerRecordingAttachObservation,
+    } : {}),
     ...(actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write' ? {
       outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const,
       approvalInputCustody: 'live_only' as const,

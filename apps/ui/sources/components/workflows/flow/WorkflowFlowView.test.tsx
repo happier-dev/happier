@@ -356,6 +356,25 @@ describe('WorkflowFlowView loop item selector (07 S14)', () => {
         testIDPrefix: 'flow',
     } as const;
 
+    it.each(['queued', 'refused'] as const)('does not label the failed third-item step Reused while its replay is %s without destination rows', async state => {
+        // Items 1 and 2 completed; item 3 completed fix and failed at note.
+        // The accepted prefix has those five leaves, but not the loop itself.
+        const scope = (index: number) => [{ kind: 'iteration' as const, blockId: 'issues', index }];
+        const reusedInvocations = [
+            ...[0, 1].flatMap(index => ['fix', 'note'].map(blockId => ({ blockId, scope: scope(index) }))),
+            { blockId: 'fix', scope: scope(2) },
+        ];
+        const screen = await renderScreen(<WorkflowFlowView {...baseProps}
+            reusedInvocations={reusedInvocations} runStates={state === 'refused' ? new Map() : undefined} />);
+        expect(screen.findByTestId('flow-node-note-reused')).toBeNull();
+        expect(screen.findByTestId('flow-node-fix-reused')).toBeNull();
+        // A fully reused loop can still mark its body without destination rows.
+        await screen.update(<WorkflowFlowView {...baseProps}
+            reusedInvocations={[...reusedInvocations, { blockId: 'issues', scope: [] }]} />);
+        expect(screen.findByTestId('flow-node-note-reused')).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('draws the loop body once for the item that needs you, and swaps it with the selector', async () => {
         const screen = await renderScreen(React.createElement(WorkflowFlowView, {
             ...baseProps,

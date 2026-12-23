@@ -1,4 +1,5 @@
-import { ACTION_ID_FAMILIES_V1, SIMULATOR_STATICALLY_UNBACKED_ACTION_IDS_V1, type RuntimeActionIdV1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, SIMULATOR_STATICALLY_UNBACKED_ACTION_IDS_V1, isComputerVoiceShareActionId, type RuntimeActionIdV1 } from './actionIds.js';
+import { isBrowserVoiceActionIdV1 } from './actionIdsBrowser.js';
 import type { PreNormalizedActionSurfaces } from './actionSpecs.js';
 import {
   classifySimulatorRuntimeActionBackingV1,
@@ -58,11 +59,12 @@ export function isRuntimeActionExecutorReal(actionId: RuntimeActionIdV1): boolea
 }
 
 export function resolveRuntimeActionSurfaces(actionId: RuntimeActionIdV1): PreNormalizedActionSurfaces {
+  if (isComputerVoiceShareActionId(actionId)) return { ...RUNTIME_ACTION_ENABLED_SURFACES, voice: true };
   if (ACTION_ID_FAMILIES_V1.browser_control.some((id) => id === actionId)
     || ACTION_ID_FAMILIES_V1.browser_automation.some((id) => id === actionId)
     || ACTION_ID_FAMILIES_V1.browser_context.some((id) => id === actionId)
     || ACTION_ID_FAMILIES_V1.browser_diagnostics.some((id) => id === actionId)) {
-    return { ...RUNTIME_ACTION_ENABLED_SURFACES, cli: true };
+    return { ...RUNTIME_ACTION_ENABLED_SURFACES, cli: true, voice: isBrowserVoiceActionIdV1(actionId) };
   }
   if (actionId === 'projects.service.relocate' && isRuntimeActionExecutorReal(actionId)) {
     return { ...RUNTIME_ACTION_ENABLED_SURFACES, voice: true, cli: true };

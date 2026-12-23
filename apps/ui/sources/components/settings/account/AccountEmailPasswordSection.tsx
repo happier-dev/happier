@@ -124,8 +124,16 @@ function resolveE2eePasswordExpectedAudience(serverId: string) {
  * preparation is local, but its final mutation still crosses that same Action
  * front door.
  */
+export type PasswordApprovalForm = Readonly<{
+    operation: 'enroll' | 'change' | 'remove';
+    onComplete: (status: 'updated' | 'removed' | 'enrolled' | 'verification_sent') => void;
+    onCancel: () => void;
+    onUnavailable: () => void;
+}>;
+
 export const AccountEmailPasswordSection = React.memo(function AccountEmailPasswordSection(props: Readonly<{
     client?: AccountSecurityActionClient;
+    passwordApproval?: PasswordApprovalForm;
     /** Exact credential-bound Account when a routed Security screen already resolved it. */
     accountId?: string;
     verificationToken?: string | null;
@@ -157,7 +165,8 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         return known && initialScopeKey ? { kind: 'ready', scopeKey: initialScopeKey, projection: known } : { kind: 'loading' };
     });
     const [openForm, setOpenForm] = React.useState<OpenForm>(
-        props.verificationToken || props.connectIntent ? 'change_password' : 'none',
+        props.passwordApproval?.operation === 'remove' ? 'remove_password'
+            : props.passwordApproval || props.verificationToken || props.connectIntent ? 'change_password' : 'none',
     );
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft(props.prefilledEmail));
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
@@ -246,8 +255,6 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         activeActionRef.current = null;
         unlockedSecretRef.current?.secret.fill(0);
         unlockedSecretRef.current = null;
-        // The previous Account's facts must not survive into the new scope.
-        onProjectionRef.current?.(null);
         const known = scopeKey ? getLastKnownAccountSecurityProjection(scopeKey) : null;
         setState(known && scopeKey ? { kind: 'ready', scopeKey, projection: known } : { kind: 'loading' });
         setOpenForm(props.verificationToken || props.connectIntent ? 'change_password' : 'none');
@@ -657,6 +664,10 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     const [problemSurface, setProblemSurface] = React.useState<'form' | 'pending'>('form');
     if (!currentCredentials || !scopeKey) return null;
 
+    const approvalCancel = props.passwordApproval ? (
+        <RoundButton size="small" title={t('common.cancel')} display="inverted" onPress={props.passwordApproval.onCancel} />
+    ) : null;
+
     if (state.kind === 'loading' || state.scopeKey !== scopeKey) {
         // The rows exist before their values do: render them now so nothing
         // below this section moves when the projection lands.
@@ -670,6 +681,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     lines={1}
                     accessibilityLabel={t('settingsAccount.nativePassword.securitySectionTitle')}
                 />
+                {approvalCancel}
             </ItemGroup>
         );
     }
@@ -687,6 +699,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                         onRetry: () => reload(),
                     }}
                 />
+                {approvalCancel}
             </ItemGroup>
         );
     }
@@ -727,7 +740,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             return { secret: secret.slice(), ...(locator ? { locator } : {}) };
         }
         const requestedScopeKey = scopeKeyRef.current;
-        const entered = await presentAccountRecoveryKeyEntry();
+        const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.nativePassword.recoveryKeyRequired'));
         if (!entered) return null;
         if (!mountedRef.current || scopeKeyRef.current !== requestedScopeKey) {
             entered.secret.fill(0);
@@ -835,6 +848,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     setPendingEmail(validated.normalizedEmail);
                     setPendingEnrollment(true);
                     closeForm();
+                    props.passwordApproval?.onComplete('verification_sent');
                     return;
                 }
                 const target = {
@@ -910,6 +924,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     setPendingEmail(validated.normalizedEmail);
                     setPendingEnrollment(true);
                     closeForm();
+                    props.passwordApproval?.onComplete('verification_sent');
                     return;
                 }
                 const expectedAudience =
@@ -999,7 +1014,11 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         setOutcome(openForm === 'remove_password'
             ? 'removed'
             : enrolled ? 'changed' : 'set_up');
-        await reload();
+        if (props.passwordApproval) {
+            props.passwordApproval.onComplete(openForm === 'remove_password' ? 'removed' : enrolled ? 'updated' : 'enrolled');
+        } else {
+            await reload();
+        }
     }, e2ee ? 'accountKey' : openForm === 'remove_password' || enrolled ? 'currentPassword' : 'password');
 
     const cancelPasswordForm = () => {
@@ -1014,6 +1033,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             });
         }
         cancelForm();
+        props.passwordApproval?.onCancel();
     };
 
     // --- Row disclosure: each row expands in place to its form or its result.
@@ -1240,6 +1260,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                         size="small"
                         display="inverted"
                         title={t('common.cancel')}
+                        disabled={props.passwordApproval ? busy : undefined}
                         onPress={cancelPasswordForm}
                     />
                 </View>
@@ -1265,6 +1286,26 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (!setupExpanded) setPasswordExpanded(true);
         requestAnimationFrame(() => emailInputRef.current?.focus());
     };
+
+    if (props.passwordApproval) {
+        const requestedEnrollment = props.passwordApproval.operation === 'enroll';
+        if (requestedEnrollment === enrolled) {
+            return (
+                <View style={styles.body}>
+                    <FormError message={resolveEmailPasswordProblemMessage(describeEmailPasswordFailure(
+                        new HappyError('credential_revision_conflict', false, { code: 'credential_revision_conflict' }),
+                    ))} />
+                    <RoundButton
+                        size="small"
+                        display="inverted"
+                        title={t('common.close')}
+                        onPress={props.passwordApproval.onUnavailable}
+                    />
+                </View>
+            );
+        }
+        return renderPasswordForm();
+    }
 
     if (setsUpFirstEmail) {
         return (

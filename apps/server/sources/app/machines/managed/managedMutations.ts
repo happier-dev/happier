@@ -1,4 +1,5 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
@@ -47,11 +48,14 @@ import {
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
-import { readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { readEndedManagedMachineRunAccountIdsInTx, settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
-import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAccountIdsInTx,
-    readInstalledMachinePublisherSessionIdsInTx } from '@/app/presence/sessionPublisherPresence';
+import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAudienceInTx,
+    readInstalledMachinePublisherSessionIdsInTx, type InstalledMachinePublisher,
+    type InstalledMachinePublisherScope } from '@/app/presence/sessionPublisherPresence';
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
@@ -311,8 +315,11 @@ export async function admitManagedControl(params: Readonly<{
                 ...(!isStoredOpaquePresetMachine(row) && admitted.currentAdmission.resizeProvisioner
                     ? { resizeProvisioner: admitted.currentAdmission.resizeProvisioner } : {}) };
         }
-        if (!controller && request.action === MANAGED_POWER_SET_ACTION_ID_V1
-            && request.input.when === 'now' && request.input.intent === 'stop') {
+        const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
+            && request.input.when === 'now' && request.input.intent === 'stop';
+        const homeLifecycle = hasManagedHomeLifecycle(row, admitted);
+        const homeStop = immediateStop && homeLifecycle;
+        if (!controller && immediateStop && !homeStop) {
             throw new ManagedMachineError('controller_unavailable');
         }
         await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
@@ -471,6 +478,12 @@ export async function admitManagedControl(params: Readonly<{
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
+        if (homeLifecycle && !params.admittedCreationRecovery
+            && ((request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now') || current.desired === 'delete')) {
+            // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
+            const machineId = current.enrolledMachineId;
+            afterTx(tx, () => emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' }));
+        }
         const retainedControl = readManagedAdmissionState(current.admittedInput).currentAdmission;
         return { ...await projectControl(current), replayed: false,
             ...(!isStoredOpaquePresetMachine(current) && retainedControl?.kind === 'control' && retainedControl.resizeProvisioner
@@ -506,6 +519,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     await invalidateManagedMachineInTx(tx, current);
     if (options.hostedRetentionStop) await recordManagedInfrastructureActionInTx(tx, row.id, 'stop');
     if (options.hostedRetentionStop && row.enrolledMachineId) {
+        await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date() });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }
@@ -612,23 +626,36 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
 /** Native facts reconcile the exact submitted or still-current admitted command, never a newer intent. */
 export async function reportManagedIntent(canonical: ManagedControllerIntentReportV1,
     poolTransport?: SessionLifecyclePoolTransport) {
-    const endedGuest = (row: StoredManagedMachine, intent: string | undefined, observation: ManagedControllerIntentReportV1['observation']) => {
+    const endedGuest = (row: StoredManagedMachine, intent: string | undefined, observation: ManagedControllerIntentReportV1['observation']): InstalledMachinePublisherScope | null => {
         if (!row.enrolledMachineId) return null;
         const scope = { homeId: row.homeId, machineId: row.enrolledMachineId };
         if (intent === 'delete' && observation?.availability === 'absent') return { ...scope, deleted: true as const };
         return intent === 'stop' && observation?.power === 'stopped' ? scope : null;
     };
-    const possibleSessionIds = poolTransport ? await inReadSnapshot(async tx => {
-        const row = await readManagedMachineInTx(tx, canonical);
-        const pending = readManagedIntentReportAuthority(row, canonical);
-        const scope = pending ? endedGuest(row, pending.intent, canonical.observation) : null;
-        return scope?.deleted ? await readInstalledMachinePublisherSessionIdsInTx(tx, scope) : [];
-    }) : [];
-    const presetPoolSelectionsBySession = new Map<string, SessionLifecyclePoolSelections>();
-    if (poolTransport) for (const sessionId of new Set(possibleSessionIds)) {
-        presetPoolSelectionsBySession.set(sessionId, await prepareSessionLifecyclePoolSelections({
-            sessionId, event: 'parentTurnCancelled', transport: poolTransport }));
-    }
+    const samePublisherScope = (left: InstalledMachinePublisherScope, right: InstalledMachinePublisherScope): boolean =>
+        left.homeId === right.homeId && left.machineId === right.machineId && left.deleted === right.deleted;
+    const possibleSessionIds = poolTransport && canonical.observation?.availability === 'absent'
+        ? await inReadSnapshot(async tx => {
+            const row = await readManagedMachineInTx(tx, canonical);
+            const pending = readManagedIntentReportAuthority(row, canonical);
+            const scope = pending ? endedGuest(row, pending.intent, canonical.observation) : null;
+            return scope?.deleted ? await readInstalledMachinePublisherSessionIdsInTx(tx, scope) : [];
+        }) : [];
+    const presetPoolSelectionsBySession = new Map<string, SessionLifecyclePoolSelections>(
+        poolTransport && possibleSessionIds.length > 0
+            ? await Promise.all([...new Set(possibleSessionIds)].map(async sessionId => [
+                sessionId,
+                await prepareSessionLifecyclePoolSelections({
+                    sessionId, event: 'parentTurnCancelled', transport: poolTransport,
+                }),
+            ] as const))
+            : [],
+    );
+    let fencedPublishers: Readonly<{
+        tx: Tx;
+        scope: InstalledMachinePublisherScope;
+        publishers: readonly InstalledMachinePublisher[];
+    }> | undefined;
     return await inManagedMachinePublicationTx(canonical, async tx => {
         const row = await readManagedMachineInTx(tx, canonical);
         const admitted = readManagedAdmissionState(row.admittedInput);
@@ -651,8 +678,14 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         const publishManagedTerminalPresence = async (observation: ManagedControllerIntentReportV1['observation']): Promise<void> => {
             const scope = endedGuest(row, pending.intent, observation);
             if (!scope) return;
+            const publishers = fencedPublishers?.tx === tx && samePublisherScope(fencedPublishers.scope, scope)
+                ? fencedPublishers.publishers : undefined;
             await closeInstalledMachinePublishersInTx(tx, { ...scope, requestId: canonical.requestId,
-                presetPoolSelectionsBySession });
+                presetPoolSelectionsBySession, ...(publishers !== undefined ? { publishers } : {}) });
+            if (scope.deleted) {
+                await removeMachinePluginDeclarationsInTx(tx, { accountId: readManagedEnrollmentAccountId(row), machineId: scope.machineId });
+            }
+            await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date() });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
@@ -914,13 +947,14 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
     }, canonical.observation?.power === 'stopped' || canonical.observation?.availability === 'absent' ? {
         intent: 'content',
         async readAdditionalAccountIdsInTx(tx, row) {
+            fencedPublishers = undefined;
             const scope = endedGuest(row, readManagedIntentReportAuthority(row, canonical)?.intent, canonical.observation);
             if (!scope) return [];
-            const [publisherAccounts, guestAccounts] = await Promise.all([
-                readInstalledMachinePublisherAccountIdsInTx(tx, scope),
-                readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]),
-            ]);
-            return [...publisherAccounts, ...guestAccounts];
+            const publisherAudience = await readInstalledMachinePublisherAudienceInTx(tx, scope);
+            const guestAccounts = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]);
+            fencedPublishers = { tx, scope, publishers: publisherAudience.publishers };
+            const runAccounts = await readEndedManagedMachineRunAccountIdsInTx(tx, scope);
+            return [...publisherAudience.accountIds, ...guestAccounts, ...runAccounts];
         },
     } : undefined);
 }
@@ -1205,7 +1239,16 @@ export async function requireManagedEnrollmentRowInTx(tx: Tx, retained: StoredMa
 export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollmentCorrelationV1, accountId: string, machineId: string,
     declarationBodies?: ManagedDeclarationBodies, signInId?: string): Promise<void> {
     const row = await requireManagedMachineRegistrationInTx(tx, { accountId, machineId, enrollment: input, declarationBodies });
-    const machine = await tx.machine.findUnique({ where: { id: machineId } }).then(decodeMachineStoredContent);
+    const machine = await tx.machine.findUnique({
+        where: { id: machineId },
+        select: {
+            id: true,
+            accountId: true,
+            installationId: true,
+            revokedAt: true,
+            replacedByMachineId: true,
+        },
+    });
     if (!machine || machine.accountId !== readManagedEnrollmentAccountId(row) || classifyMachineAvailabilityState(machine) !== "available") throw new ManagedMachineError("enrollment_retired");
     if (machine.id === row.controllerMachineId || machine.installationId === row.controllerInstallationId) throw new ManagedMachineError("resource_mismatch");
     if (row.enrolledMachineId && row.enrolledMachineId !== machineId) throw new ManagedMachineError("resource_mismatch");
@@ -1217,7 +1260,13 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
     const admitted = readManagedAdmissionState(row.admittedInput);
     const { replacementEnrollment, ...retainedAdmission } = admitted;
     if (replacementEnrollment && replacementEnrollment.machineId !== machineId) {
-        const previous = await tx.machine.findUnique({ where: { id: replacementEnrollment.machineId } }).then(decodeMachineStoredContent);
+        const previous = await tx.machine.findUnique({
+            where: { id: replacementEnrollment.machineId },
+            select: {
+                id: true,
+                accountId: true,
+            },
+        });
         if (!previous || previous.accountId !== readManagedEnrollmentAccountId(row)) throw new ManagedMachineError('resource_mismatch');
         await applyMachineReplacement({ tx, accountId, oldMachineId: previous.id,
             replacementMachineId: machineId, reason: 'managed_native_rebuild', source: 'automatic',

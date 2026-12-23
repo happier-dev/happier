@@ -333,5 +333,6 @@
   "plugins.azureDevops.ui.files.added": "Aggiunto",
   "plugins.azureDevops.ui.files.deleted": "Eliminato",
   "plugins.azureDevops.ui.files.renamed": "Rinominato",
-  "plugins.azureDevops.ui.files.folder": "Cartella"
+  "plugins.azureDevops.ui.files.folder": "Cartella",
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Prepara uno spazio di lavoro per la revisione in Azure DevOps"
 }

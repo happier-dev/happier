@@ -122,7 +122,9 @@ describe('voiceAgentPrompt', () => {
     const prompt = buildVoiceClientToolAgentPrompt({ actionSpecs: specs,
       availableToolNames: [...specs.map(spec => spec.bindings!.voiceClientToolName!), 'action_execute'] });
     const documented = [...prompt.matchAll(/^- ([A-Za-z0-9_]+):/gm)].map(match => match[1]);
-    expect(documented).toEqual(expect.arrayContaining(tools.filter(name => name !== 'settings_invoke')));
+    const discoveredSettingsWrites = ['settings_set', 'settings_invoke'];
+    expect(documented).toEqual(expect.arrayContaining(tools.filter(name => !discoveredSettingsWrites.includes(name))));
+    for (const name of discoveredSettingsWrites) expect(documented).not.toContain(name);
     const local = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1' });
     // VOICE-TOOL-SIZE-1113: non-hot-path inputs are read through spec discovery.
     const hotPathNames = new Set(listVoiceActionBlockSpecs().filter(isVoicePromptHotPathSpec)
@@ -179,11 +181,28 @@ describe('voiceAgentPrompt', () => {
     expect(policy.instructions).toContain(JSON.stringify(text));
     expect(policy.instructions).toContain('wait for the user');
     expect(buildVoiceRealtimeAttemptPolicy(input).welcome).toEqual(input.welcome);
-    expect(buildVoiceRealtimeAttemptPolicy(input).instructions).toBe(buildVoiceClientToolAgentPrompt(input));
+    expect(buildVoiceRealtimeAttemptPolicy(input).instructions)
+      .toBe(buildVoiceClientToolAgentPrompt({ ...input, toolDescriptions: 'structured_tools' }));
     const welcome = { enabled: false, mode: 'immediate' as const };
     expect(buildVoiceRealtimeAttemptPolicy({ ...input, welcome, welcomeText: text }).welcome).toEqual(welcome);
     expect(buildVoiceRealtimeAttemptPolicy({ ...input, welcome, welcomeText: text }).instructions)
-      .toBe(buildVoiceClientToolAgentPrompt({ ...input, welcome }));
+      .toBe(buildVoiceClientToolAgentPrompt({ ...input, welcome, toolDescriptions: 'structured_tools' }));
+  });
+
+  it('leaves realtime tool descriptions to the structured tool definitions sent with the session', () => {
+    const specs = listVoiceToolActionSpecs();
+    const input = { actionSpecs: specs, welcome: { enabled: false, mode: 'immediate' as const },
+      availableToolNames: [...specs.map(spec => spec.bindings!.voiceClientToolName!), 'action_execute'] };
+    const indexLine = /^- (inbox_get|settings_get|searchActionSpecs): /m;
+    // The provisioned or SDK prompt keeps its index; the attempt policy does not repeat tool definitions.
+    expect(buildVoiceClientToolAgentPrompt(input)).toMatch(indexLine);
+    const policy = buildVoiceRealtimeAttemptPolicy(input).instructions;
+    expect(policy).not.toMatch(indexLine);
+    expect(policy).not.toContain('The catalog below');
+    expect(policy).toContain('use searchActionSpecs first instead of guessing');
+    expect(policy).toContain('action_execute with {actionId, input}');
+    expect(new TextEncoder().encode(policy).byteLength)
+      .toBeLessThan(new TextEncoder().encode(buildVoiceClientToolAgentPrompt(input)).byteLength);
   });
 
   it('composes attempt policy with only admitted tools, language, greeting and user prompt blocks', () => {

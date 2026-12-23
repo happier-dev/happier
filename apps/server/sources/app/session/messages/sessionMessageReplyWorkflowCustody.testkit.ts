@@ -27,7 +27,7 @@ export function workflowReplyCustodyContract(): void {
         const discussionId = created.value.discussion.id;
         expect(await inviteDiscussionParticipant({ authentication, actorAccountId: account.id, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
-        const run = await db.automationRun.create({ data: { accountId: account.id, originKind: 'direct', causeKind: null,
+        const run = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null,
             scheduledAt: new Date(), dueAt: new Date(), workflowAcceptedSnapshotEnvelope: 'accepted-by-workflow-owner', workflowCustodyState: 'pending' } });
         const invocation = await db.workflowRunInvocation.create({ data: { runId: run.id, sequence: 1n, memberOrdinal: 0n,
             lifecycle: 'completed', contentEnvelope: 'sealed-workflow-result' } });

@@ -4,6 +4,8 @@ import type {
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
+    ConversationResolvedEndpointV1ProtocolSchema,
+    defineProtocolArray,
     defineProtocolLiteral,
     defineProtocolNumber,
     defineProtocolObject,
@@ -25,6 +27,7 @@ import {
     CONVERSATION_BINDING_INPUT_MODES_V1,
     CONVERSATION_TRANSPORT_KINDS_V1,
     MAX_CONVERSATION_PROVIDER_CONNECTION_KEY_UTF8_BYTES,
+    MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES,
     MAX_CONVERSATION_AUTOMATION_EVENT_SOURCE_INSTANCE_ID_UTF8_BYTES,
 } from '../bounds.js';
 import {
@@ -140,10 +143,23 @@ const positiveSafeInteger = defineProtocolNumber({
     minimum: 1,
     maximum: Number.MAX_SAFE_INTEGER,
 });
+export const ConversationProviderObservationBindingsV1ProtocolSchema = defineProtocolArray(defineProtocolObject({
+        endpoint: ConversationResolvedEndpointV1ProtocolSchema,
+        /** Native birth messages keep their initial full-history presentation. */
+        excludedMessageIds: defineProtocolArray(defineProtocolUtf8String({
+            minLength: 1,
+            maxUtf8Bytes: MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES,
+        })).optional(),
+        scopedTriggerKind: defineProtocolUnion([defineProtocolLiteral('prComment'), defineProtocolLiteral('ciFailed')]).optional(),
+        /** Reactive evidence demand; retained links without it still refresh terminal native state. */
+        pullRequestUpdates: defineProtocolLiteral(true).optional(),
+    }, { policy: 'closed' }));
+
 const reconciliationSnapshotFields = {
     ...ConversationProviderConnectionInputV1Fields,
     authorityEpoch: positiveSafeInteger,
     requiresFullSharedMessageContent: protocolBoolean,
+    bindings: ConversationProviderObservationBindingsV1ProtocolSchema.optional(),
     webhookEndpoint: defineProtocolObject({
         webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema),
         sourceInstanceId: defineProtocolUtf8String({ minLength: 1, maxUtf8Bytes: MAX_CONVERSATION_AUTOMATION_EVENT_SOURCE_INSTANCE_ID_UTF8_BYTES }),
@@ -232,6 +248,7 @@ export const ConversationProviderConnectionsListResultV1JsonSchema: PluginJsonSc
 export const ConversationProviderConnectionReadInputV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
     webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema).optional(),
+    includeObservationBindings: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export type ConversationProviderConnectionReadInputV1 = ReturnType<
     typeof ConversationProviderConnectionReadInputV1Schema.parse

@@ -2,7 +2,7 @@ import type { ServerSelectionPresentation } from '@/sync/domains/server/selectio
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { SessionListQueryHomeState } from './sessionListQueryController';
 import type { resolveWorkflowRunHomeCoverage } from './sessionListWorkFilter';
 
@@ -660,7 +660,7 @@ export function applySessionListIndexPresentation(
         const serverName = items.find((item) => item.type === 'session' && normalizeTrimmedString(item.serverName))?.serverName
             ?? items.find((item) => item.type === 'header' && normalizeTrimmedString(item.serverName))?.serverName
             ?? null;
-        const title = resolveHomeDisplayLabel(getServerProfileById(serverId) ?? {
+        const title = resolveHomeListDisplayLabel(getServerProfileById(serverId) ?? {
             id: serverId, name: serverName ?? '', serverUrl: '',
         }, serverId);
 

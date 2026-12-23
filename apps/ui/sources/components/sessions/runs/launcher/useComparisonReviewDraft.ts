@@ -4,10 +4,10 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { applyReviewWalkthroughNarrator, resolveReviewWalkthroughPlan, type ReviewWalkthroughEngine } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import type { ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
-import { projectReviewWalkthroughEngines, startReviewOfComparison } from '@/sync/ops/reviews/reviewWalkthrough';
+import { projectReviewWalkthroughEngine, projectReviewWalkthroughEngines, startReviewOfComparison } from '@/sync/ops/reviews/reviewWalkthrough';
 import { t } from '@/text';
 import type { useReviewEngineInventory } from './useReviewEngineInventory';
-import { readReviewLauncherReviewers } from './reviewLauncherSelection';
+import { readReviewInventoryItemForReviewer, readReviewLauncherReviewers } from './reviewLauncherSelection';
 
 const EMPTY_ENGINES: readonly ReviewWalkthroughEngine[] = [];
 
@@ -45,7 +45,10 @@ export function useComparisonReviewDraft(params: Readonly<{
     const enabled = params.comparisonReview !== null;
     const engines = React.useMemo(() => inventory ? projectReviewWalkthroughEngines(inventory) : EMPTY_ENGINES, [inventory]);
     const plan = React.useMemo(() => resolveReviewWalkthroughPlan({ engines, reviewers: readReviewLauncherReviewers(params.actionInput),
-        walkthrough, narratorEngineId }), [engines, params.actionInput, walkthrough, narratorEngineId]);
+        walkthrough, narratorEngineId, resolveReviewerEngine: reviewer => {
+            const item = readReviewInventoryItemForReviewer(inventory ?? undefined, reviewer);
+            return item && { ...projectReviewWalkthroughEngine(item), engineId: reviewer.engineId };
+        } }), [engines, inventory, params.actionInput, walkthrough, narratorEngineId]);
     // The retained draft uses [] to remember an explicit findings-only choice.
     // The Action represents that choice by omitting outputs. A walkthrough carries the narrator the sheet names.
     const launchInput = React.useMemo(() => {

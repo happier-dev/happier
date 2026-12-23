@@ -1,10 +1,17 @@
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
+  decodeEncryptedDataKeyEnvelopeV1Base64,
+  openEncryptedDataKeyEnvelopeV1,
+} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ExternalActionMachineBootstrapListV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionMachineBootstrapV1, ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+
+import type { AccountE2eeCustody } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import { HappierTransportError } from './errors.js';
+import { admitMachineRowPlainMode, PLAIN_ACCOUNT_KEYS_HELD_REFUSAL, refuseUnverifiedPlain } from './homeReportedPlain.js';
+import { openAccountRecipientDataKeyEnvelope } from './openAccountRecipientDataKeyEnvelope.js';
 
 export type HappierMachine = Readonly<{
   id: string;
@@ -55,17 +62,21 @@ export type MachineProtectedActionMaterialResolution =
   | Readonly<{ kind: 'needs_account_material' }>
   | Readonly<{ kind: 'unavailable' }>;
 
-function openPublishedMachineEnvelope(
+async function openPublishedMachineEnvelope(
   published: string,
-  accountContentSecret: Uint8Array,
-): Uint8Array | null {
+  material: ProtectedActionMaterial,
+): Promise<Uint8Array | null> {
   try {
-    const envelope = decodeBase64(published);
-    if (encodeBase64(envelope) !== published) return null;
-    return openEncryptedDataKeyEnvelopeV1({
-      envelope,
-      recipientSecretKeyOrSeed: accountContentSecret,
-    });
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(published);
+    if (!envelope) return null;
+    if (envelope[0] === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: material.machineKey });
+    }
+    if (!material.contentRoot) return null;
+    if (envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG) {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot: material.contentRoot, purpose: 'machine' });
+    }
+    return await openAccountRecipientDataKeyEnvelope(envelope, material.contentRoot, 'machine');
   } catch {
     return null;
   }
@@ -124,13 +135,15 @@ function getMachineBootstrapRowIndex(rows: readonly ExternalActionMachineBootstr
   return index;
 }
 
-export function resolveMachineProtectedActionMaterial(params: Readonly<{
+export async function resolveMachineProtectedActionMaterial(params: Readonly<{
   rows: readonly ExternalActionMachineBootstrapV1[];
   target: ExternalActionTargetV1;
   homeServerIdentityId: string;
   accountId: string;
+  /** Whether the credential carries Account content keys, even before `accountMaterial` is fetched. */
+  accountE2eeCustody: AccountE2eeCustody;
   accountMaterial?: ProtectedActionMaterial;
-}>): MachineProtectedActionMaterialResolution {
+}>): Promise<MachineProtectedActionMaterialResolution> {
   const target = params.target;
   const index = getMachineBootstrapRowIndex(params.rows);
   let row: ExternalActionMachineBootstrapV1 | undefined;
@@ -162,11 +175,15 @@ export function resolveMachineProtectedActionMaterial(params: Readonly<{
       const resolution = resolvePublishedMachineDataEncryptionKeyV1({
         machine: row, openedDataEncryptionKey: null, viewerAccountId: params.accountId,
       });
-      return resolution.status === 'plain' ? { kind: 'plain' } : { kind: 'unavailable' };
+      if (resolution.status !== 'plain') return { kind: 'unavailable' };
+      const { access } = row;
+      refuseUnverifiedPlain(() => admitMachineRowPlainMode({ access, viewerAccountId: params.accountId,
+        custody: params.accountE2eeCustody }), PLAIN_ACCOUNT_KEYS_HELD_REFUSAL);
+      return { kind: 'plain' };
     }
     if (!params.accountMaterial) return { kind: 'needs_account_material' };
     const openedDataEncryptionKey = typeof row.dataEncryptionKey === 'string'
-      ? openPublishedMachineEnvelope(row.dataEncryptionKey, params.accountMaterial.machineKey)
+      ? await openPublishedMachineEnvelope(row.dataEncryptionKey, params.accountMaterial)
       : null;
     const resolution = resolvePublishedMachineDataEncryptionKeyV1({
       machine: row,
@@ -174,13 +191,13 @@ export function resolveMachineProtectedActionMaterial(params: Readonly<{
       expectedAccountMode: 'e2ee',
       viewerAccountId: params.accountId,
     });
-    return resolution.status === 'e2ee'
-      ? { kind: 'machine', material: { type: 'dataKey', machineKey: resolution.dataKey } }
-      : { kind: 'unavailable' };
+    if (resolution.status === 'e2ee') return { kind: 'machine', material: { type: 'dataKey', machineKey: resolution.dataKey } };
+    openedDataEncryptionKey?.fill(0);
+    return { kind: 'unavailable' };
   }
   if (!params.accountMaterial) return { kind: 'needs_account_material' };
   const openedDataEncryptionKey = typeof row.dataEncryptionKey === 'string'
-    ? openPublishedMachineEnvelope(row.dataEncryptionKey, params.accountMaterial.machineKey)
+    ? await openPublishedMachineEnvelope(row.dataEncryptionKey, params.accountMaterial)
     : null;
   const resolution = resolvePublishedMachineDataEncryptionKeyV1({
     machine: {
@@ -201,7 +218,7 @@ export function resolveMachineProtectedActionMaterial(params: Readonly<{
       ...(target.kind === 'session' ? { sessionId: target.sessionId } : {}),
     },
   });
-  return resolution.status === 'e2ee'
-    ? { kind: 'runner', material: { type: 'dataKey', machineKey: resolution.dataKey } }
-    : { kind: 'unavailable' };
+  if (resolution.status === 'e2ee') return { kind: 'runner', material: { type: 'dataKey', machineKey: resolution.dataKey } };
+  openedDataEncryptionKey?.fill(0);
+  return { kind: 'unavailable' };
 }

@@ -3,6 +3,17 @@ import * as socketProtocol from './socket.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import { resolveMachineRpcRoutePolicy } from '../machines/peer/mediation/rpc/routePolicyV1.js';
 
+it('retains the exact native destination in signed TARGET routing', () => {
+  const routing = { v: 1, phase: 'prepare', operationId: 'native-copy', accountServerId: 'home',
+    targetMachineId: 'controller', targetRootPath: '/same/path',
+    targetManaged: { managedId: 'guest', controller: { machineId: 'controller', installationId: 'installed-controller' } },
+    targetContext: { machineAdmission: { machineId: 'controller', installationId: 'installed-controller',
+      actorAccountId: 'account', custodianAccountId: 'account', role: 'manage', encryptionMode: 'plain' }, callerAuthority: 'present_user' } };
+  expect(socketProtocol.WorkspaceSyncTargetRoutingV1Schema.parse(routing)).toEqual(routing);
+  expect(socketProtocol.WorkspaceSyncTargetRoutingV1Schema.safeParse({ ...routing,
+    targetManaged: { ...routing.targetManaged, machineId: 'guest-machine' } }).success).toBe(false);
+});
+
 it('retains Home admission for fresh starts while a trusted admitted start receives Session scope', () => {
   const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'session-a')).toBeNull();

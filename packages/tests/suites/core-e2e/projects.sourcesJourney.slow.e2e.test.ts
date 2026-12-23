@@ -85,7 +85,7 @@ it('Source author shares with a Team, recipient reads it, and withdrawal removes
     .toMatchObject({ ok: false, error: 'source_unavailable' });
   expect(ProjectSourcesReadOutputV1Schema.parse(await action(member, 'projects.sources.read', address)))
     .toMatchObject({ ok: false, error: 'source_unavailable' });
-}, 0);
+});
 
 it('Team Source Open links the existing checkout and its recipient inherits the effective project default', async () => {
   const checkout = join(testDir, 'source-open');
@@ -190,7 +190,7 @@ it('Team Source Open links the existing checkout and its recipient inherits the 
     await ui.close();
     console.info('Source selector phase', { phase: 'ui_close_completed' });
   }
-}, 0);
+});
 
 it('Open imports a native task, preserves dirty work, and retains its receipt across two daemon restarts', async () => {
   const checkout = join(testDir, 'onboarding');
@@ -279,7 +279,7 @@ it('Open imports a native task, preserves dirty work, and retains its receipt ac
       await person.close();
     }
   }
-}, 0);
+});
 
 it('Withdrawing held Setup settles cancelled and leaves its command unexecuted', async () => {
   const root = join(testDir, 'withdrawn-setup');
@@ -308,4 +308,4 @@ it('Withdrawing held Setup settles cancelled and leaves its command unexecuted',
   expect(observed?.state).toBe('cancelled');
   await expect(access(join(root, 'setup-effect'))).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(access(join(root, 'script-effect'))).rejects.toMatchObject({ code: 'ENOENT' });
-}, 0);
+});

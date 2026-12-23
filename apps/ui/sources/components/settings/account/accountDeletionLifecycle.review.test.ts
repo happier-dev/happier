@@ -95,7 +95,7 @@ describe('ordinary Account erasure managed-resource review', () => {
 
     it('never sends the original token after its text-confirmation Account lifetime retired', async () => {
         const requests: unknown[] = [];
-        setRuntimeFetch(async (url, init) => { if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 }); requests.push(JSON.parse(String(init?.body))); return Response.json({ status: 'deleted' }); });
+        setRuntimeFetch(async (url, init) => { if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 }); requests.push(JSON.parse(String(init?.body))); return Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }); });
         retireActiveServerAccountScopeLifetime();
         let credentialsRemoved = false;
         const replace = vi.fn();
@@ -116,7 +116,7 @@ describe('ordinary Account erasure managed-resource review', () => {
             requests.push(JSON.parse(String(init?.body)));
             return requests.length <= resources.length
                 ? Response.json({ error: 'account_erasure_managed_resources_review_required', resources: [resources[requests.length - 1]] }, { status: 409 })
-                : Response.json({ status: 'deleted' });
+                : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
         });
         let credentialsRemoved = false;
         const replace = vi.fn();
@@ -126,7 +126,7 @@ describe('ordinary Account erasure managed-resource review', () => {
         });
         await flushHookEffects();
         expect(requests).toHaveLength(3);
-        await expect(deletion).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } });
+        await expect(deletion).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted', unconfirmedExternalSteps: [] } });
         expect(modal.reviews).toHaveLength(2);
         expect(requests).toEqual([{ confirmation: 'DELETE' }, ...resources.map(resource => ({ confirmation: 'DELETE',
             managedResourceDispositions: [{ managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
@@ -187,7 +187,7 @@ describe('ordinary Account erasure managed-resource review', () => {
             requests.push(JSON.parse(String(init?.body)));
             return requests.length === 1
                 ? Response.json({ error: 'account_erasure_deployment_cleanup_required', blocker }, { status: 409 })
-                : Response.json({ status: 'deleted' });
+                : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
         });
         const detachAbsentDeploymentTargets = vi.fn(async () => ({ detachedCount: 2 }));
         let credentialsRemoved = false;
@@ -196,7 +196,7 @@ describe('ordinary Account erasure managed-resource review', () => {
             deleteCurrentAccount: async options => await deleteCurrentAccount(credentials, options),
             detachAbsentDeploymentTargets,
             logout: async options => { await options?.beforeMutation?.(); credentialsRemoved = true; return { kind: 'completed' }; }, replace,
-        })).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } });
+        })).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted', unconfirmedExternalSteps: [] } });
         expect(detachAbsentDeploymentTargets).toHaveBeenCalledTimes(1);
         expect(detachAbsentDeploymentTargets).toHaveBeenCalledWith(blocker);
         expect(requests).toHaveLength(2);

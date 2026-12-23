@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Vérifier l’accès à Superserve",
+  "plugins.machine.superserve.actions.options": "Choisir un modèle Superserve",
+  "plugins.machine.superserve.actions.acquire": "Créer un bac à sable Superserve",
+  "plugins.machine.superserve.actions.reconcile": "Récupérer un bac à sable Superserve",
+  "plugins.machine.superserve.actions.bootstrap": "Préparer l’instance invitée Superserve",
+  "plugins.machine.superserve.actions.inspect": "Inspecter un bac à sable Superserve",
+  "plugins.machine.superserve.actions.power": "Gérer l’alimentation d’un bac à sable Superserve",
+  "plugins.machine.superserve.actions.destroy": "Supprimer un bac à sable Superserve",
+  "plugins.machine.superserve.actions.prepare-build": "Créer un instantané préconfiguré Superserve",
+  "plugins.machine.superserve.actions.prepare-inspect": "Inspecter un instantané préconfiguré Superserve",
+  "plugins.machine.superserve.actions.prepare-destroy": "Supprimer un instantané préconfiguré Superserve",
+  "plugins.machine.superserve.actions.exec": "Exécuter une commande dans l’instance invitée Superserve",
+  "plugins.machine.superserve.actions.put-file": "Écrire un fichier dans l’instance invitée Superserve"
+}

@@ -3,7 +3,8 @@ import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { useLayoutEffect, useState } from 'react';
 
-import type { PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import type { PluginAccountAvailabilitySelectedArtifactFact, PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { PluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -81,15 +82,6 @@ function readExecutionOriginSlot(input: Readonly<{
     if (input.accountExecutionOrigin) return 'account';
     if (!input.executionOrigin) return 'unqualified';
     return JSON.stringify(input.executionOrigin);
-}
-
-/**
- * One admitted Account plugin generation has one execution-bound slot, whichever projection placed the borrower:
- * a Session Details mount carries a Machine origin, yet its Action, resolved by name from the Account catalog,
- * must find the callback that mount registered. Without an admitted generation the exact origin still isolates.
- */
-function readExecutionBoundSlot(input: Parameters<typeof readExecutionOriginSlot>[0] & Readonly<{ pluginGenerationId?: string }>): string {
-    return input.pluginGenerationId ? 'account' : readExecutionOriginSlot(input);
 }
 
 function readAccountRecord(
@@ -229,6 +221,8 @@ type SharedScopeIdentity = Readonly<{
     occurrenceId?: string;
     /** Canonical Account selection's plugin-wide custody, shared by sibling UI Artifacts. */
     pluginGenerationId?: string;
+    /** A Machine-placed executable also selected by the Account's Artifact owner. */
+    executionAccountGenerationId?: string;
     /** Admitted presentation bytes, not executable currentness or custody. */
     artifactDigest?: PluginUiArtifactDigestV1;
     accountExecutionOrigin?: PluginUiAccountExecutableOrigin | null;
@@ -238,26 +232,52 @@ type SharedScopeIdentity = Readonly<{
 
 type SharedScopeInput = SharedScopeIdentity & Readonly<{ isCurrent(): boolean }>;
 
+type MachineArtifactSlot = Pick<PluginAccountAvailabilitySelectedArtifactFact, 'artifactId' | 'contributionId' | 'platform' | 'tier'>;
+
 export function derivePluginUiEphemeralSharedScopeIdentity(
-    identity: Omit<SharedScopeIdentity, 'pluginGenerationId'>,
+    identity: Omit<SharedScopeIdentity, 'pluginGenerationId' | 'executionAccountGenerationId'>,
     accountCustody?: Readonly<{ admission: PluginAccountExecutionAdmission | undefined; pluginVersion: string }>,
+    machineArtifactSlot?: MachineArtifactSlot,
 ): SharedScopeIdentity {
     const admission = accountCustody?.admission;
     const pluginGenerationId = identity.accountExecutionOrigin?.custodyId
         ?? (admission?.kind === 'available' && admission.manifest.version === accountCustody?.pluginVersion
             ? admission.custodyId : undefined);
-    return { ...identity, ...(pluginGenerationId === undefined ? {} : { pluginGenerationId }) };
+    if (pluginGenerationId !== undefined) return { ...identity, pluginGenerationId };
+    if (!machineArtifactSlot || !identity.executionOrigin || !identity.accountLifetime || !identity.artifactDigest) return identity;
+
+    // Machine placement remains exact for invocation. The Account's selected
+    // slot can also admit those same executable bytes for in-process sharing.
+    const reader = readPluginAccountAvailability(identity.accountLifetime.scope);
+    const artifact = reader.readCurrentArtifact({
+        pluginId: identity.pluginId, contributionId: machineArtifactSlot.contributionId,
+        tier: machineArtifactSlot.tier, platform: machineArtifactSlot.platform,
+    });
+    if (artifact.kind !== 'available' || artifact.artifact.artifactId !== machineArtifactSlot.artifactId
+        || artifact.artifact.digest !== identity.artifactDigest
+        || artifact.artifact.releaseVersion !== accountCustody?.pluginVersion) return identity;
+    const selected = admission ?? reader.readCurrentAccountExecution(identity.pluginId);
+    return selected.kind === 'available' && selected.manifest.version === artifact.artifact.releaseVersion
+        ? { ...identity, executionAccountGenerationId: selected.custodyId }
+        : identity;
 }
 
-function resolveSharedValueOwner(input: SharedScopeInput, namespace: 'presentation' | 'execution'): PluginUiEphemeralSharedScope | null {
+function readExecutionBoundScopeKey(input: SharedScopeIdentity): Readonly<{ generation: string; slot: string }> | null {
+    if (!input.occurrenceId) return null;
+    const custodyId = input.accountExecutionOrigin?.custodyId ?? input.pluginGenerationId ?? input.executionAccountGenerationId;
+    if (custodyId) return { generation: `plugin:${custodyId}`, slot: 'account' };
+    return input.executionOrigin
+        ? { generation: input.occurrenceId, slot: readExecutionOriginSlot(input) }
+        : null;
+}
+
+function resolveSharedValueOwner(
+    input: SharedScopeInput,
+    namespace: 'presentation' | 'execution',
+    generation: string | undefined,
+    executionOriginKey: string,
+): PluginUiEphemeralSharedScope | null {
     if (!input.accountLifetime || !input.isCurrent()) return null;
-    // Renderer and client registration occurrences are different lifecycle
-    // facts. Their admitted Account plugin generation is the common custody;
-    // without one, the full execution origin below isolates executable values.
-    const pluginGenerationId = input.accountExecutionOrigin?.custodyId ?? input.pluginGenerationId;
-    const generation = namespace === 'execution'
-        ? pluginGenerationId ? `plugin:${pluginGenerationId}` : input.occurrenceId
-        : readSharedScopeIdentity(input);
     const scopeIdentity = generation ? JSON.stringify([namespace, generation]) : undefined;
     if (!scopeIdentity) return null;
     const account = readAccountRecord(input.accountLifetime);
@@ -269,7 +289,6 @@ function resolveSharedValueOwner(input: SharedScopeInput, namespace: 'presentati
         account.plugins.set(input.pluginId, plugin);
     }
 
-    const executionOriginKey = namespace === 'execution' ? readExecutionBoundSlot(input) : readExecutionOriginSlot(input);
     const slotKey = JSON.stringify([namespace, executionOriginKey]);
     let slot = plugin.origins.get(slotKey);
     if (!slot) {
@@ -319,22 +338,27 @@ function resolveSharedValueOwner(input: SharedScopeInput, namespace: 'presentati
  * must not replace the mounted renderer's presentation generation.
  */
 export function getPluginUiEphemeralSharedScope(input: SharedScopeInput): PluginUiEphemeralSharedScope | null {
-    if (!input.accountLifetime || !input.isCurrent() || !readSharedScopeIdentity(input)) return null;
+    const presentationGeneration = readSharedScopeIdentity(input);
+    if (!input.accountLifetime || !input.isCurrent() || !presentationGeneration) return null;
     if (!readAccountRecord(input.accountLifetime)) return null;
+    const bindPresentation = () => resolveSharedValueOwner(input, 'presentation', presentationGeneration, readExecutionOriginSlot(input));
     // A single-identity borrower keeps the incumbent immediate retirement
     // semantics. With both identities, its first acquisition chooses whether
     // it is borrowing presentation state or executable state.
     let presentation = !input.artifactDigest || !input.occurrenceId
-        ? resolveSharedValueOwner(input, 'presentation') : undefined;
+        ? bindPresentation() : undefined;
+    const executionKey = readExecutionBoundScopeKey(input);
     let execution: PluginUiEphemeralSharedScope | null | undefined;
     const acquire: PluginUiEphemeralSharedScope['acquire'] = (localKey, create) => {
-        if (presentation === undefined) presentation = resolveSharedValueOwner(input, 'presentation');
+        if (presentation === undefined) presentation = bindPresentation();
         return presentation?.acquire(localKey, create) ?? null;
     };
     const acquireExecutionBound: PluginUiEphemeralSharedScope['acquire'] = (localKey, create) => {
-        if (!input.occurrenceId || (!input.executionOrigin && !input.accountExecutionOrigin && !input.pluginGenerationId)) return null;
-        if (execution === undefined) execution = resolveSharedValueOwner(input, 'execution');
-        return execution?.acquire(JSON.stringify([readExecutionBoundSlot(input), localKey]), create) ?? null;
+        if (!executionKey) return null;
+        if (execution === undefined) {
+            execution = resolveSharedValueOwner(input, 'execution', executionKey.generation, executionKey.slot);
+        }
+        return execution?.acquire(JSON.stringify([executionKey.slot, localKey]), create) ?? null;
     };
     return Object.freeze({ acquire, acquireExecutionBound });
 }
@@ -393,6 +417,7 @@ function isSameMountedScopeInput(state: MountedScopeState, input: MountedScopeIn
         && state.pluginId === input.pluginId
         && state.occurrenceId === input.occurrenceId
         && readSharedScopeIdentity(state) === readSharedScopeIdentity(input)
+        && state.executionAccountGenerationId === input.executionAccountGenerationId
         && readExecutionOriginSlot(state) === readExecutionOriginSlot(input)
         && state.mountLifetime === input.mountLifetime;
 }
@@ -416,20 +441,13 @@ export function usePluginUiEphemeralSharedScopeBinding(
         : { ...input, scope: null };
 
     useLayoutEffect(() => {
-        const scope = scopeIdentity ? getPluginUiEphemeralSharedScope({
-            accountLifetime: input.accountLifetime,
-            pluginId: input.pluginId,
-            ...(input.occurrenceId === undefined ? {} : { occurrenceId: input.occurrenceId }),
-            ...(input.pluginGenerationId === undefined ? {} : { pluginGenerationId: input.pluginGenerationId }),
-            ...(input.artifactDigest === undefined ? {} : { artifactDigest: input.artifactDigest }),
-            accountExecutionOrigin: input.accountExecutionOrigin,
-            executionOrigin: input.executionOrigin,
-            isCurrent: input.mountLifetime.isCurrent,
-        }) : null;
+        const scope = scopeIdentity
+            ? getPluginUiEphemeralSharedScope({ ...input, isCurrent: input.mountLifetime.isCurrent })
+            : null;
         setState((current) => isSameMountedScopeInput(current, input)
             ? { ...input, scope }
             : current);
-    }, [executionOriginSlot, input.accountLifetime, scopeIdentity, input.mountLifetime, input.occurrenceId, input.pluginId]);
+    }, [executionOriginSlot, input.accountLifetime, input.executionAccountGenerationId, scopeIdentity, input.mountLifetime, input.occurrenceId, input.pluginId]);
 
     return effectiveState.scope;
 }

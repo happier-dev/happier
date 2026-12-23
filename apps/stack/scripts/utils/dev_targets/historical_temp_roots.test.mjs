@@ -6,7 +6,7 @@ import { createConnection, createServer } from 'node:net';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
+import { observeHistoricalTempProcessReferences, reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -47,6 +47,35 @@ test('historical sweep keeps shared service bindings while expiring adjacent job
   } finally {
     server.close();
   }
+});
+
+test('a private commit-tree root owned by another user does not block adjacent scratch cleanup', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'sweep-foreign-' });
+  const parent = join(root, 'tmp');
+  const proc = join(root, 'proc');
+  const foreign = join(parent, 'happier-commit-tree');
+  const expired = join(parent, 'hstack-completed');
+  await mkdir(foreign, { recursive: true });
+  await mkdir(expired);
+  await mkdir(proc);
+  const old = new Date(Date.now() - 48 * 3600000);
+  await utimes(expired, old, old);
+
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (path, ...args) => {
+    if (path === join(foreign, 'trees')) {
+      throw Object.assign(new Error('Cannot traverse the private directory of another user'), { code: 'EACCES' });
+    }
+    const info = lstat(path, ...args);
+    if (path === foreign) info.uid++;
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const result = reapHistoricalTempRoots(parent, proc);
+  assert.deepEqual(result.reclaimedNames, ['hstack-completed']);
+  await access(foreign);
 });
 
 test('historical sweep uses exactly two real process censuses independent of candidate count', async t => {
@@ -657,6 +686,8 @@ test('process census stats each mapped path once and never stats kernel-object d
     await symlink('socket:[123]', join(proc, pid, 'fd', '3'));
     await symlink('pipe:[456]', join(proc, pid, 'fd', '4'));
   }
+  const { paths } = observeHistoricalTempProcessReferences(proc, process.getuid(), { pathnamesOnly: true });
+  assert.equal(paths.filter(path => path === library).length, 1, 'shared mappings contribute one live pathname per census');
   const statSync = fs.statSync;
   const stats = new Map();
   t.mock.method(fs, 'statSync', (path, ...args) => {
@@ -673,6 +704,38 @@ test('process census stats each mapped path once and never stats kernel-object d
   assert.equal(stats.get(library), 2);
   const kernelObjectStats = [...stats.keys()].filter(path => /\/fd\/[34]$|^(socket|pipe):/.test(path));
   assert.deepEqual(kernelObjectStats, []);
+});
+
+test('the final scratch census protects a cwd held by a live task whose leader is a zombie', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'focused-alien-task-' });
+  const held = fixture.path('hstack-alien-holder');
+  const proc = fixture.path('proc');
+  const leader = join(proc, '431');
+  const thread = join(leader, 'task/432');
+  await mkdir(join(leader, 'task/431'), { recursive: true });
+  await mkdir(join(thread, 'fd'), { recursive: true });
+  await mkdir(join(held, 'source'), { recursive: true });
+  const uids = Array(4).fill(process.getuid()).join('\t');
+  await writeFile(join(leader, 'status'), `State:\tZ\nUid:\t${uids}\nThreads:\t2\n`);
+  for (const name of ['environ', 'cmdline', 'maps']) await writeFile(join(thread, name), '');
+  await symlink(join(held, 'source'), join(thread, 'cwd'));
+  // An alien may appear after the first snapshot. The final process list
+  // must be fresh, and the dead leader's live task must still be inspected.
+  const realRead = fs.readdirSync;
+  let inventories = 0;
+  t.mock.method(fs, 'readdirSync', (path, ...args) =>
+    path === proc && ++inventories === 1 ? [] : realRead(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = reapHistoricalTempRoots(fixture.root, proc, {
+    candidateNames: ['hstack-alien-holder'], minimumAgeMs: null,
+  });
+  assert.equal(result.observationUnavailable, null);
+  assert.equal(inventories, 2);
+  assert.equal(result.reclaimedRoots, 0);
+  await access(join(held, 'source'));
 });
 
 test('a completed macOS command root is retired from the lsof census while a cwd holder keeps its root', { skip: process.platform === 'win32' }, async t => {

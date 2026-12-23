@@ -12,6 +12,16 @@ import {
   getAgentDefinitionContract,
 } from './agentDefinitions.js';
 
+it('projects the released native usage publication and source policies from Agent definitions', () => {
+  expect(getAgentCatalogDefinition('claude')).toMatchObject({
+    nativeUsageAccounting: { replayPublication: 'transcriptRecord' },
+  });
+  expect(getAgentCatalogDefinition('codex')).toMatchObject({
+    nativeUsageAccounting: { publication: 'response', source: 'bound', projectOpaqueRuntimeIdentity: false },
+  });
+  expect(getAgentCatalogDefinition('opencode')).not.toHaveProperty('nativeUsageAccounting');
+});
+
 describe('providerDefinitions', () => {
   it('assembles one provider definition for every canonical provider id', () => {
     expect(getAllAgentCatalogDefinitions().map((definition) => definition.id).sort()).toEqual(

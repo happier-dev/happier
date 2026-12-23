@@ -51,6 +51,7 @@ export type UsageRecapCardModel = Readonly<{
     qualifier?: string;
     subtitle: string;
     numericValue?: number | null;
+    modelSwitchCount?: number;
     valueTone: UsageRecapCardValueTone;
     accentTone: UsageRecapCardAccentTone;
     visual: UsageRecapCardVisualModel | null;
@@ -175,6 +176,8 @@ export function buildUsageRecapCardModels(input: Readonly<{
         .find(model => model && isKnownUsageLabel(model.key)) ?? null;
     const modelBreakdown = viewModel.breakdowns.models.find(row => row.key === topModel?.key);
     const topEngineLabel = resolveTopEngineLabel(viewModel, summary);
+    const switches = viewModel.insights.favoriteModelChangeCount;
+    const modelSwitchCount = topModel && switches > 0 ? switches : undefined;
     const modelShare = modelBreakdown && modelBreakdown.totalTokens !== null && viewModel.overview.totalTokens !== null && viewModel.overview.totalTokens > 0
         ? modelBreakdown.totalTokens / viewModel.overview.totalTokens
         : null;
@@ -252,8 +255,12 @@ export function buildUsageRecapCardModels(input: Readonly<{
             shareTestID: 'usage-recap-share-model',
             label: t('usage.summary.topModel'),
             value: input.shareFields?.names === false ? '—' : topModel ? usageDimensionLabel('model', topModel.key, topModel.label) : t('usage.board.page.unattributed'),
+            // Share the model subtitle's count with the exact-value detail.
+            ...(modelSwitchCount === undefined ? {} : { modelSwitchCount }),
             subtitle: topModel
-                ? `${formatTokenCount(viewModel.insights.favoriteModelChangeCount)} ${t('usage.modelSwitches')}${input.shareFields?.names === false ? '' : ` · ${topEngineLabel}`}`
+                ? [modelSwitchCount === undefined ? null
+                    : t('usage.modelSwitchesCount', { count: modelSwitchCount, shown: formatTokenCount(modelSwitchCount) }),
+                    input.shareFields?.names === false ? null : topEngineLabel].filter(Boolean).join(' · ')
                 : t('common.unavailable'),
             valueTone: 'compact',
             accentTone: 'purple',
@@ -268,7 +275,7 @@ export function buildUsageRecapCardModels(input: Readonly<{
             shareTestID: 'usage-recap-share-rhythm',
             label: t('usage.busiestWindow'),
             value: summary.busiestWindowLabel ?? '—',
-            subtitle: rhythmRows[0] ? `${formatTokenCount(rhythmRows[0].value)} ${t('usage.events')}` : t('common.unavailable'),
+            subtitle: rhythmRows[0] ? t('usage.eventsCount', { count: rhythmRows[0].value, shown: formatTokenCount(rhythmRows[0].value) }) : t('common.unavailable'),
             valueTone: 'compact',
             accentTone: 'green',
             visual: {

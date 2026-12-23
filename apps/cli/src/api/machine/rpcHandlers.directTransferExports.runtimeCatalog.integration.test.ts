@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { registerMachineRpcHandlers } from './rpcHandlers';
+import type { RpcHandlerContext } from '../rpc/types';
+import { createDirectPeerTransferRegistry } from '@/machines/transfer/directPeerTransport';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 
-type Handler = (data: unknown) => Promise<unknown>;
+type Handler = (data: unknown, context?: RpcHandlerContext) => Promise<unknown>;
 
 function createRpcHandlerManager(): { handlers: Map<string, Handler>; registerHandler: (method: string, handler: Handler) => void } {
     const handlers = new Map<string, Handler>();
@@ -41,30 +44,49 @@ describe('rpcHandlers (direct transfer exports)', () => {
         expect(mgr.handlers.has(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE)).toBe(true);
     });
 
-    it('delegates idempotent prepared-export release through the guarded export owner', async () => {
-        const releaseExportSession = vi.fn(() => undefined);
+    it('releases recording bytes for the admitted requester and preserves them for a different requester', async () => {
         const mgr = createRpcHandlerManager();
-
-        registerMachineRpcHandlers({
-            rpcHandlerManager: mgr as any,
+        const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
+        const transferId = 'recording-transfer';
+        const requester = 'recording-requester';
+        registry.publishTransfer({ transferId, requesterAccountId: requester, payload: Buffer.from('recording bytes') });
+        const registration = registerMachineRpcHandlers({
+            rpcHandlerManager: mgr as Parameters<typeof registerMachineRpcHandlers>[0]['rpcHandlerManager'],
             handlers: {
-                spawnSession: async () => ({ type: 'error', errorCode: 'unknown', errorMessage: 'not implemented' }) as any,
+                spawnSession: async () => { throw new Error('Unexpected spawn'); },
                 stopSession: async () => true,
                 requestShutdown: () => {},
                 directTransferExport: {
-                    prepareExportSession: async () => ({ transferId: 'transfer-release', endpointCandidates: [], expiresAt: 5_000 }),
-                    releaseExportSession,
+                    prepareExportSession: async () => { throw new Error('Already published'); },
+                    releaseExportSession: (id, scope, context) => {
+                        registry.clearPublishedTransfer(id, scope, context?.machineAdmission?.actorAccountId);
+                    },
                 },
             },
+            deps: { filesystemEffectAdmission: createFilesystemEffectAdmission({
+                readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                resolveHomeServerIdentityId: async () => 'home',
+                resolveHostIdentity: async () => ({ custodianAccountId: 'installed-owner', machineId: 'machine', installationId: 'installation' }),
+            }) },
         });
-
-        const handler = mgr.handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE);
-        if (!handler) throw new Error('expected direct transfer export release handler');
-
-        await expect(handler({ transferId: 'transfer-release' })).resolves.toEqual({ success: true });
-        await expect(handler({ transferId: 'transfer-release' })).resolves.toEqual({ success: true });
-        expect(releaseExportSession).toHaveBeenCalledTimes(2);
-        expect(releaseExportSession).toHaveBeenNthCalledWith(1, 'transfer-release');
+        const context = (actorAccountId: string): RpcHandlerContext => ({
+            signal: new AbortController().signal,
+            callerAuthority: 'account_automation',
+            verifyMachineAdmissionCurrent: async () => true,
+            machineAdmission: { actorAccountId, custodianAccountId: 'installed-owner', machineId: 'machine',
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+        });
+        const release = mgr.handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE)!;
+        try {
+            await expect(release({ transferId }, context('another-requester'))).resolves.toEqual({ success: true });
+            expect(registry.hasPublishedTransfers()).toBe(true);
+            await expect(release({ transferId }, context(requester))).resolves.toEqual({ success: true });
+            expect(registry.hasPublishedTransfers()).toBe(false);
+            await expect(release({ transferId }, context(requester))).resolves.toEqual({ success: true });
+        } finally {
+            await registration.dispose();
+            await registry.dispose();
+        }
     });
 
     it('delegates Found skill export prepare through the registered direct transfer export handler', async () => {

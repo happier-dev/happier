@@ -184,7 +184,7 @@ export type RecordingSessionFieldsV1 = z.infer<typeof RecordingSessionFieldsV1Sc
 
 export function validateRecordingSessionV1(session: RecordingSessionFieldsV1, context: {
   addIssue(issue: { code: 'custom'; path: string[]; message: string }): void;
-}): void {
+}, destination: 'session' | 'capture' = 'session'): void {
     if (session.stoppedAtMs != null && session.stoppedAtMs < session.startedAtMs) {
       context.addIssue({
         code: "custom",
@@ -202,18 +202,20 @@ export function validateRecordingSessionV1(session: RecordingSessionFieldsV1, co
         message: 'Browser recording non-active lifecycle states require an explicit outcome reason.',
       });
     }
-    if ((session.status === 'completed' || session.status === 'finalized') && !session.mediaRef) {
+    if (destination === 'session' && (session.status === 'completed' || session.status === 'finalized') && !session.mediaRef) {
       context.addIssue({
         code: "custom",
         path: ['mediaRef'],
         message: 'Completed browser recordings must reference stored media metadata.',
       });
     }
-    if ((session.status === 'discarded' || session.status === 'expired') && session.mediaRef) {
+    if ((destination === 'capture' || session.status === 'discarded' || session.status === 'expired') && session.mediaRef) {
       context.addIssue({
         code: "custom",
         path: ['mediaRef'],
-        message: 'Discarded or expired browser recordings must not retain media references.',
+        message: destination === 'capture'
+          ? 'Standalone captures must not retain Session media references.'
+          : 'Discarded or expired browser recordings must not retain media references.',
       });
     }
 }

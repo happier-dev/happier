@@ -47,19 +47,12 @@ export function TriageFirstRun(props: Readonly<{
       <Stack gap="medium">
         <TriageConnectTiles
           title={text('plugins.triage.surface.firstRun.connect.title', 'Connect a source')}
-          description={text('plugins.triage.surface.firstRun.connect.description', 'Pick where your work lives. You can add more later.')}
+          // Where the reader's work is read is said before they connect anything, in the section's own description so it
+          // stands on the section's text edge. Only the true half: pins and fix links keep a title in the Account.
+          description={`${text('plugins.triage.surface.firstRun.connect.description', 'Pick where your work lives. You can add more later.')} ${
+            text('plugins.triage.surface.firstRun.trustLive', 'Sources are read live on the machine you choose.')}`}
           offers={props.offers}
           onConnect={props.onConnect}
-        />
-        {/* Where the reader's work is read, said before they connect anything (lab Desk first run). Only the true
-            half: pins and fix links keep a title in the Account (core/SURFACE.md), so "never copied" is not said. */}
-        <Text
-          variant="micro"
-          tone="secondary"
-          value={text(
-            'plugins.triage.surface.firstRun.trustLive',
-            'Sources are read live on the machine you choose.',
-          )}
         />
       </Stack>
       <ItemGroup title={text('plugins.triage.surface.firstRun.next.title', 'What happens next')} surface="none">
@@ -130,17 +123,10 @@ export function TriageTasksFirstRun(props: Readonly<{
         <Stack gap="medium">
           <TriageConnectTiles
             title={text('plugins.triage.tasks.firstRun.trackers.title', 'Bring tasks from a tracker')}
-            description={text('plugins.triage.tasks.firstRun.trackers.description', 'They stay in their tracker. Happier reads and edits them there.')}
+            description={`${text('plugins.triage.tasks.firstRun.trackers.description', 'They stay in their tracker. Happier reads and edits them there.')} ${
+              text('plugins.triage.tasks.firstRun.trustLive', 'Trackers are read live on the machine you choose.')}`}
             offers={props.offers}
             onConnect={props.onConnect}
-          />
-          <Text
-            variant="micro"
-            tone="secondary"
-            value={text(
-              'plugins.triage.tasks.firstRun.trustLive',
-              'Trackers are read live on the machine you choose.',
-            )}
           />
         </Stack>
       )}

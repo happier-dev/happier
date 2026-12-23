@@ -1,11 +1,13 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
+import type { StorageState } from '@/sync/store/types';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { useMemo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
+import { useCallback, useMemo } from 'react';
+import { shallow } from 'zustand/shallow';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import type { SessionSelectionCandidate } from './projectSessionSelectionRows';
 
@@ -31,12 +33,17 @@ export function readSessionListIndexSessionItems(
 }
 
 const EMPTY_SESSION_FACTS: ReadonlyArray<Session | string> = [];
+const LIVE_FALLBACK_SESSION_SCOPE: StorageSubscriptionScope = Object.freeze({
+    sessions: true,
+    isDataReady: true,
+    ordinarySessionListMembershipByServerId: true,
+});
 
 export function useSessionSelectionCandidates(
     sessionListItems: readonly Extract<SessionListIndexItem, { type: 'session' }>[],
     indexedRows: ReadonlyMap<string, SessionListRenderableSession>,
 ): SessionSelectionCandidate[] {
-    const liveFallbackFacts = useStorage(useShallow(state => {
+    const selectLiveFallbackFacts = useCallback((state: StorageState): ReadonlyArray<Session | string> => {
         if (!state.isDataReady) return EMPTY_SESSION_FACTS;
         const facts: Array<Session | string> = [];
         for (const session of Object.values(state.sessions)) {
@@ -45,8 +52,9 @@ export function useSessionSelectionCandidates(
             if (!serverId || indexedRows.has(sessionAddressKey({ serverId, sessionId: session.id }))) continue;
             facts.push(session, serverId);
         }
-        return facts;
-    }), { sessions: true, isDataReady: true, ordinarySessionListMembershipByServerId: true });
+        return facts.length === 0 ? EMPTY_SESSION_FACTS : facts;
+    }, [indexedRows]);
+    const liveFallbackFacts = useStorage(selectLiveFallbackFacts, LIVE_FALLBACK_SESSION_SCOPE, shallow);
     return useMemo(() => {
         const targets: SessionSelectionCandidate[] = [];
         const seen = new Set<string>();

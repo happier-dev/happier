@@ -14,15 +14,16 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 
 import { HappyError } from '@/utils/errors/errors';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
-import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
-import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { AccountEncryptionMaterialUnavailableError, AccountRecoverySignInRequiredError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { HomeCarrierAuthenticationRefusal, ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
-import { retireHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
+import { forgetAccountWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
 import { isAuthenticationResponseStatus } from './authErrors';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from './transientConnectivityErrors';
@@ -35,8 +36,8 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'unavailable'; code: string; carrier?: 'iroh'; retryable: true }>
     | Readonly<{ kind: 'fail_closed'; code: string; fallbackAllowed: boolean; retryable: false }>
     | Readonly<{ kind: 'offline'; code: typeof SERVER_UNREACHABLE_ERROR_CODE; retryable: true }>
-    | Readonly<{ kind: 'auth_failed'; code: 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
-    | Readonly<{ kind: 'refused'; code: 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
+    | Readonly<{ kind: 'auth_failed'; code: HomeCarrierAuthenticationRefusal['code'] | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified' | AccountRecoverySignInRequiredError['code']; status?: 401 | 403; retryable: false }>
+    | Readonly<{ kind: 'refused'; code: HomeClientCertificateFailureCode | 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
         | AccountEncryptionMaterialUnavailableError['code'] | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
     /** The attempt ended without an answer any other verdict names. */
@@ -52,11 +53,22 @@ export type HomeAdmissionReadObservation = Readonly<{
     signal?: AbortSignal;
 }>;
 
+function readHomeCarrierAuthenticationRefusal(error: unknown): HomeAdmissionFailure | null {
+    if (error instanceof HomeCarrierAuthenticationRefusal) {
+        return { kind: 'auth_failed', code: error.code, retryable: false };
+    }
+    return null;
+}
+
 export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): HomeAdmissionVerdict {
     if (selection.kind !== 'fail_closed' && selection.kind !== 'unavailable') {
         return { kind: 'selected', carrier: selection.kind };
     }
     const error = selection.error;
+    if (selection.kind === 'fail_closed') {
+        const refusal = readHomeCarrierAuthenticationRefusal(error);
+        if (refusal) return refusal;
+    }
     const carrierCode = error instanceof HomeCarrierPolicyError || error instanceof IrohError
         ? error.code
         : error instanceof CredentialRequestRedirectError ? error.code : selection.kind;
@@ -66,6 +78,16 @@ export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): Hom
         ? { kind: selection.kind, code, fallbackAllowed: selection.fallbackAllowed, retryable: false }
         : { kind: selection.kind, code, retryable: true,
             ...(error instanceof IrohError ? { carrier: 'iroh' as const } : {}) };
+}
+
+const homeAdmissionExplicitRefusals = new WeakMap<object, HomeAdmissionFailure>();
+
+export function attachHomeAdmissionExplicitRefusal<T extends object>(
+    error: T,
+    refusal: HomeAdmissionFailure | null,
+): T {
+    if (refusal) homeAdmissionExplicitRefusals.set(error, refusal);
+    return error;
 }
 
 export async function readHomeAdmissionExplicitRefusal(response: Response): Promise<HomeAdmissionFailure | null> {
@@ -88,9 +110,16 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
 }
 
 export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmissionFailure | null {
+    const attached = error && typeof error === 'object' ? homeAdmissionExplicitRefusals.get(error) : undefined;
+    if (attached) return attached;
+    const certificateFailure = readHomeClientCertificateFailure(error);
+    if (certificateFailure) return { kind: 'refused', code: certificateFailure.code, retryable: false };
     // This device holds the Account's active keys and the Home reports it Plain: it stays closed and signs in again.
     if (isAccountModeDowngradeUnverifiedError(error)) {
         return { kind: 'auth_failed', code: 'account_mode_downgrade_unverified', retryable: false };
+    }
+    if (error instanceof AccountRecoverySignInRequiredError) {
+        return { kind: 'auth_failed', code: error.code, retryable: false };
     }
     if (error instanceof AccountEncryptionMaterialUnavailableError) {
         return { kind: 'refused', code: error.code, retryable: false };
@@ -119,6 +148,7 @@ export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmission
 /** Why a person's switch to a Home failed. An error no owner types still ends as a failed attempt they can repeat. */
 export function readHomeOpenFailure(error: unknown): HomeAdmissionFailure {
     return readHomeAdmissionRequestRejection(error)
+        ?? readHomeCarrierAuthenticationRefusal(error)
         ?? (error instanceof ServerScopedTransportUnavailableError
             ? { kind: 'unavailable', code: error.code, retryable: true }
             : { kind: 'failed', code: 'restore_failed', retryable: true });
@@ -154,7 +184,7 @@ export function publishHomeAdmission(
     const target = { serverId, serverUrl, generation };
     if (verdict.kind === 'auth_failed') {
         retireLocalAccountPresentation(target);
-        if (accountId) retireHomeHubLayoutWarmCache(serverId, accountId);
+        if (accountId) forgetAccountWarmCache(serverId, accountId);
     }
     readRegisteredStorageState()?.setHomeAdmission({ target, verdict });
 }

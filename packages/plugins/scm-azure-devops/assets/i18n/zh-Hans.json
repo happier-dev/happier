@@ -333,5 +333,6 @@
   "plugins.azureDevops.ui.files.added": "新增",
   "plugins.azureDevops.ui.files.deleted": "已删除",
   "plugins.azureDevops.ui.files.renamed": "已重命名",
-  "plugins.azureDevops.ui.files.folder": "文件夹"
+  "plugins.azureDevops.ui.files.folder": "文件夹",
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "准备 Azure DevOps 审查工作区"
 }

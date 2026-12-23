@@ -8,6 +8,8 @@ import {
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
+
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ColumnRow } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { usePinnedBoardRows } from '@/components/boards/usePinnedBoardRows';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
@@ -24,8 +26,12 @@ import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSe
 import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { Platform, View, type ViewToken } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import {
+    useWorkspaceFocusedPathnameEffect,
+    useWorkspaceFocusedPathnameSelector,
+} from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getSessionListScrollActive, subscribeSessionListScrollActivity } from '@/sync/domains/session/listing/sessionListScrollActivity';
 import {
     buildOlderSessionIntrinsicScreening,
@@ -35,6 +41,7 @@ import {
 } from '@/sync/domains/session/listing/nestSessionListReports';
 import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
@@ -133,7 +140,7 @@ import { useSessionListSourceShortcut } from './search/useSessionListSourceShort
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { TranslationKey } from '@/text';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { TreeDropMeasurableRef } from '@/components/ui/treeDragDrop';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
@@ -170,6 +177,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership } from '@/sync/domains/session/organization/sections';
+import { isSessionListQueryHomeCoverageComplete } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import {
     sessionSetManualReadStateWithServerScope,
@@ -403,29 +411,6 @@ function buildStringRecordSignature(value: Readonly<Record<string, string>> | nu
     return JSON.stringify(entries.sort(([left], [right]) => compareCodeUnits(left, right)));
 }
 
-/**
- * Content signature for the attention standing policy. The org view state mints a
- * fresh overrides record on every projection build, so the raw policy object would
- * invalidate every virtualized row on unrelated organization traffic; the rows are
- * only allowed to re-render when the standing CONTENT actually changed.
- */
-function buildAttentionStandingSignature(policy: SessionAttentionStandingPolicy): string {
-    const defaultPart = policy.defaultStanding ? '1' : '0';
-    const overrides = Object.entries(policy.overridesBySessionKey);
-    if (overrides.length === 0) return defaultPart;
-    return JSON.stringify([
-        defaultPart,
-        ...overrides.sort(([left], [right]) => compareCodeUnits(left, right)),
-    ]);
-}
-
-function buildStringArrayRecordSignature(value: Readonly<Record<string, readonly string[]>> | null | undefined): string {
-    if (!value) return '';
-    const entries = Object.entries(value);
-    if (entries.length === 0) return '';
-    return JSON.stringify(entries.sort(([left], [right]) => compareCodeUnits(left, right)));
-}
-
 function buildSessionFolderWorkspaceSignatureParts(workspace: SessionFolderWorkspaceRefV1): readonly (string | null)[] {
     if (workspace.t === 'managedSessions') {
         return [workspace.t, workspace.serverId, workspace.machineId];
@@ -572,6 +557,34 @@ export function useSessionListViewState(
     });
 }
 
+const EXPLICIT_PATHNAME_SENTINEL: unique symbol = Symbol('explicit session list pathname');
+const SELECT_EXPLICIT_PATHNAME = (): typeof EXPLICIT_PATHNAME_SENTINEL => EXPLICIT_PATHNAME_SENTINEL;
+
+/**
+ * Project only the route facts consumed by `useSessionListViewStateFromPaneState`:
+ * - the normalized `/session/<id>` prefix (ignoring within-session sub-routes `/details`, `/files`, `/terminal`),
+ * - `/workflows/runs/...` when a workflow run row is selected,
+ * - `''` for all other non-session routes (so non-session navigations cause 0 commits).
+ */
+function selectSessionListRouteIdentity(pathname: string | null): string | null {
+    if (pathname === null) return null;
+    if (pathname.startsWith('/session/')) {
+        const sessionIdCandidate = pathname.slice('/session/'.length).split('/')[0] ?? '';
+        if (!sessionIdCandidate) return '';
+        try {
+            const decoded = decodeURIComponent(sessionIdCandidate).trim();
+            return decoded ? `/session/${encodeURIComponent(decoded)}` : '';
+        } catch {
+            const trimmed = sessionIdCandidate.trim();
+            return trimmed ? `/session/${trimmed}` : '';
+        }
+    }
+    if (pathname.startsWith('/workflows/runs/')) {
+        return pathname;
+    }
+    return '';
+}
+
 export function useSessionListViewStateFromPaneState(
     storageKind: SessionListStorageFilter,
     sessionListPaneState: VisibleSessionListPaneState,
@@ -580,15 +593,25 @@ export function useSessionListViewStateFromPaneState(
 ) {
     const mountedAttentionInteraction = React.useContext(SessionListAttentionInteractionContext);
     const attentionInteraction = options.attentionInteraction ?? mountedAttentionInteraction;
-    const pathname = usePathname();
-    const effectivePathname = options.pathname ?? pathname;
+    useWorkspaceFocusedPathnameEffect(React.useCallback(() => {
+        attentionInteraction?.releaseKeyboard();
+    }, [attentionInteraction]));
+    const workspaceRouteIdentity = useWorkspaceFocusedPathnameSelector(
+        options.pathname !== undefined ? SELECT_EXPLICIT_PATHNAME : selectSessionListRouteIdentity,
+    );
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for the mounted list.
+    const fallbackPathname = options.pathname === undefined && workspaceRouteIdentity === null ? usePathname() : null;
+    const effectivePathname = options.pathname
+        ?? (workspaceRouteIdentity !== null && workspaceRouteIdentity !== EXPLICIT_PATHNAME_SENTINEL
+            ? workspaceRouteIdentity
+            : (fallbackPathname ?? ''));
     const surfaceOwnership = normalizeSessionListSurfaceOwnership(options.surfaceOwnership);
     const sessionListFocusBoundary = usePaneRegionFocusBoundary(
         'sessionList', Platform.OS === 'web' && surfaceOwnership.interactive, undefined, 'region',
     );
     React.useEffect(() => {
         attentionInteraction?.releaseKeyboard();
-    }, [attentionInteraction, effectivePathname, pathname]);
+    }, [attentionInteraction, options.pathname, fallbackPathname]);
     React.useEffect(() => () => attentionInteraction?.reset(), [attentionInteraction]);
     React.useEffect(() => {
         if (!surfaceOwnership.interactive) attentionInteraction?.reset();
@@ -631,10 +654,10 @@ export function useSessionListViewStateFromPaneState(
         ...readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, collapseContextKey),
         ...branches.collapsed,
     }), [branches.collapsed, collapseContextKey, storedCollapsedGroupKeysV1]);
-    const setGroupCollapsed = React.useCallback((nodeId: string, collapsed: boolean) => {
+    const setGroupCollapsed = useEventCallback((nodeId: string, collapsed: boolean) => {
         if (Object.hasOwn(branches.collapsed, nodeId)) branches.setCollapsed(nodeId, collapsed);
         else writeSessionListGroupCollapsed(collapseContextKey, nodeId, collapsed);
-    }, [branches, collapseContextKey]);
+    });
     const toggleCollapsedGroup = React.useCallback((groupKey: string) => {
         setGroupCollapsed(groupKey, !collapsedGroupKeysV1[groupKey]);
     }, [collapsedGroupKeysV1, setGroupCollapsed]);
@@ -714,10 +737,12 @@ export function useSessionListViewStateFromPaneState(
     const pinnedSessionKeysV1 = organizationListViewState.pinnedSessionKeysV1 as string[];
     const sessionListGroupOrderV1 = organizationListViewState.sessionListGroupOrderV1 as Record<string, string[]>;
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1 as Record<string, string[]>;
-    const sessionTagsV1 = React.useMemo(
-        () => projectAvailableSessionTagLabels(organizationListViewState.sessionTagsV1),
-        [organizationListViewState.sessionTagsV1],
-    );
+    const previousSessionTags = React.useRef<Record<string, string[]> | undefined>(undefined);
+    const sessionTagsV1 = React.useMemo(() => {
+        const next = retainDeep(previousSessionTags.current, projectAvailableSessionTagLabels(organizationListViewState.sessionTagsV1));
+        previousSessionTags.current = next;
+        return next;
+    }, [organizationListViewState.sessionTagsV1]);
     // Home-local tag ids per loaded Session. The legacy adapter filters by these
     // opaque ids rather than by the labels beside them, so renaming a tag keeps the
     // selection and two Homes' same-label tags never match each other's rows.
@@ -1427,7 +1452,24 @@ export function useSessionListViewStateFromPaneState(
     }) => {
         void virtualizedListRef.current?.scrollToIndex(params);
     }, []);
+    const selectedSessionListItems = React.useMemo(() => {
+        if (!sessionListSelectionSnapshot.isSelectionMode || sessionListSelectionSnapshot.selectedKeys.size === 0) {
+            return [] as Array<Extract<SessionListIndexItem, { type: 'session' }>>;
+        }
+        return renderModels.selectionScopeListItems.filter((item): item is Extract<SessionListIndexItem, { type: 'session' }> => (
+            item.type === 'session'
+            && sessionListSelectionSnapshot.selectedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts))
+        ));
+    }, [
+        renderModels.selectionScopeListItems,
+        sessionListSelectionSnapshot.isSelectionMode,
+        sessionListSelectionSnapshot.selectedKeys,
+    ]);
     const rowInteractions = useSessionListRowInteractions({
+        selectedSessions: selectedSessionListItems,
+        onKeyboardDrop: ({ label, effect, applied }) => {
+            void sessionListA11y.announceStagedDropAfterCommit(applied, { label, effect });
+        },
         presentationScopeKey: JSON.stringify([
             filterController.retentionScopeKey,
             filterController.viewContextKey,
@@ -1598,19 +1640,6 @@ export function useSessionListViewStateFromPaneState(
         surfaceOwnership.dataActive,
         sessionRowLayout,
         sessionRowDetails.latestMessage,
-    ]);
-    const selectedSessionListItems = React.useMemo(() => {
-        if (!sessionListSelectionSnapshot.isSelectionMode || sessionListSelectionSnapshot.selectedKeys.size === 0) {
-            return [] as Array<Extract<SessionListIndexItem, { type: 'session' }>>;
-        }
-        return renderModels.selectionScopeListItems.filter((item): item is Extract<SessionListIndexItem, { type: 'session' }> => (
-            item.type === 'session'
-            && sessionListSelectionSnapshot.selectedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts))
-        ));
-    }, [
-        renderModels.selectionScopeListItems,
-        sessionListSelectionSnapshot.isSelectionMode,
-        sessionListSelectionSnapshot.selectedKeys,
     ]);
     const selectedRowRenderableByKey = useSessionListRowRenderablesForItems(selectedSessionListItems);
     const sessionListSelectionTargetsByKey = React.useMemo(() => {
@@ -1937,10 +1966,24 @@ export function useSessionListViewStateFromPaneState(
     }, [renderModels.selectionScopeListItems]);
     const sectionFactsByGroupKey = React.useMemo(() => {
         const sections = organizationListViewState.sections;
+        const completeQueryHomeIds = new Set<string>();
+        if (sections.length > 0 && renderPaneState.query?.active) {
+            for (const home of filterController.pagingHomes ?? []) {
+                if (isSessionListQueryHomeCoverageComplete({
+                    state: renderPaneState.query.statesByServerId[home.serverId],
+                    requestedQueryKey: home.queryKey,
+                    query: home.query,
+                })) completeQueryHomeIds.add(home.serverId);
+            }
+        }
         const membership = projectSessionFolderSubtreeMembership(sections,
-            organizationListViewState.sectionMemberSessionKeysBySectionKey,
-            new Set(sectionGroupsWithSessions.split('\n')),
-            new Set(sectionGroupsWithRuns.split('\n')));
+            organizationListViewState.sectionMemberSessionKeysBySectionKey, {
+                groupsWithVisibleMembers: new Set(sectionGroupsWithSessions.split('\n')),
+                groupsWithVisibleRuns: new Set(sectionGroupsWithRuns.split('\n')),
+                completeMembershipByServerId: organizationListViewState.sectionMembershipCompleteByServerId,
+                completeQueryHomeIds,
+                queryMemberKeys: searchCorpus.sessionKeys,
+            });
         const parentGroupKeys = new Set(sections.flatMap(section => section.parentId
             ? [buildSessionSectionGroupKey({ serverId: section.address.serverId, sectionId: section.parentId })] : []));
         return new Map(sections.map((section) => {
@@ -1951,14 +1994,15 @@ export function useSessionListViewStateFromPaneState(
             return [groupKey, {
                 icon: section.display.status === 'available' ? section.display.value.icon : null,
                 memberCount,
-                hasRowsInView: subtree?.hasVisibleMembers ?? false,
+                outsideViewCount: subtree?.outsideViewCount,
                 hasVisibleRun: subtree?.hasVisibleRun ?? false,
                 hasFolders: parentGroupKeys.has(groupKey),
             }] as const;
         }));
     }, [organizationListViewState.sectionMemberSessionKeysBySectionKey,
         organizationListViewState.sectionMembershipCompleteByServerId, organizationListViewState.sections,
-        sectionGroupsWithSessions, sectionGroupsWithRuns]);
+        filterController.pagingHomes, renderPaneState.query?.active, renderPaneState.query?.statesByServerId,
+        searchCorpus.sessionKeys, sectionGroupsWithSessions, sectionGroupsWithRuns]);
     const writeSectionDefinition = React.useCallback((
         serverId: string | null | undefined,
         actionId: Parameters<typeof writeSessionSectionDefinition>[0]['actionId'],
@@ -2004,11 +2048,16 @@ export function useSessionListViewStateFromPaneState(
     }, [router]);
 
     const handleRenameSection = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
-        if (!item.folderId) return;
-        const name = await requestSessionSectionName(item.title);
-        if (!name) return;
-        writeSectionDefinition(item.serverId, 'session.folders.update', { folderId: item.folderId, name });
-    }, [writeSectionDefinition]);
+        const folderId = item.folderId;
+        if (!folderId) return;
+        await requestSessionSectionName(item.title, 'section', async (name) => {
+            await writeSessionSectionDefinition({
+                scope: await getAvailableOrganizationMutationScope(item.serverId),
+                actionId: 'session.folders.update',
+                input: { folderId, name },
+            });
+        });
+    }, [getAvailableOrganizationMutationScope]);
 
     const handleChangeSectionIcon = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>, icon: string) => {
         if (!item.folderId) return;
@@ -2277,16 +2326,12 @@ export function useSessionListViewStateFromPaneState(
                 onTogglePinnedSessionKey={rowInteractions.handleTogglePinnedSessionKey}
                 onSetTagsSessionKey={rowInteractions.handleSetTagsSessionKey}
                 onNativeContextMenuOpenChangeSessionKey={rowInteractions.handleNativeContextMenuOpenChangeSessionKey}
-                draggingSessionKey={rowInteractions.draggingSessionKey}
-                draggingTreeRowId={rowInteractions.activeDragSnapshot?.source.sourceRowId ?? null}
-                nativeContextMenuSessionKey={rowInteractions.nativeContextMenuSessionKey}
                 overlayShared={rowInteractions.dropOverlayShared}
                 onRegisterTreeRowBounds={rowInteractions.registerTreeRowBounds}
                 onUnregisterTreeRowBounds={rowInteractions.unregisterTreeRowBounds}
                 currentUserId={currentUserId}
                 allKnownTags={allKnownTags}
                 attentionStandingEnabled={attentionStanding.actionEnabled}
-                attentionStandingPolicy={attentionStanding.policy}
                 tagsEnabled={sessionTagsEnabled === true}
                 activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)}
                 compact={Boolean(densityViewState.compact)}
@@ -2299,9 +2344,7 @@ export function useSessionListViewStateFromPaneState(
                 rowLayout={sessionRowLayout}
                 sidebarRow={isSidebar}
                 rowContextChoices={rowContextChoices}
-                pinnedSessionKeys={orderingPersistenceState.pinnedKeySet}
                 rowViewport={rowViewport}
-                sessionTags={normalizedShellState.sessionTags}
                 showPinnedServerBadge={shellFlags.showPinnedServerBadge}
                 showServerBadge={shellFlags.showServerBadge}
                 forkActionContext={forkActionContext}
@@ -2320,7 +2363,6 @@ export function useSessionListViewStateFromPaneState(
         setSessionAppearance,
         allKnownTags,
         attentionStanding.actionEnabled,
-        attentionStanding.policy,
         currentUserId,
         densityViewState.compact,
         densityViewState.compactMinimal,
@@ -2336,12 +2378,8 @@ export function useSessionListViewStateFromPaneState(
         isFolderActionsEnabledForServerId,
         forkActionContext,
         hideInactiveSessions,
-        normalizedShellState.sessionTags,
-        orderingPersistenceState.pinnedKeySet,
         homeObservations,
         renderModels.audience,
-        rowInteractions.draggingSessionKey,
-        rowInteractions.activeDragSnapshot,
         rowInteractions.dropOverlayShared,
         rowInteractions.handleDragCancel,
         rowInteractions.handleDragStart,
@@ -2349,7 +2387,6 @@ export function useSessionListViewStateFromPaneState(
         rowInteractions.handleNativeContextMenuOpenChangeSessionKey,
         rowInteractions.handleSetTagsSessionKey,
         rowInteractions.handleTogglePinnedSessionKey,
-        rowInteractions.nativeContextMenuSessionKey,
         rowInteractions.registerTreeRowBounds,
         rowInteractions.resolveTreeDropResult,
         rowInteractions.unregisterTreeRowBounds,
@@ -2543,6 +2580,16 @@ export function useSessionListViewStateFromPaneState(
         return { firstInSectionHeaders: headers, rowHomeIds: [...homes] };
     }, [renderedListItems]);
     const agentSwitchingByServerId = useSessionListFeatureHomeSupportByServerId('sessions.agentSwitching', rowHomeIds, true);
+    // A row's Home comes from its address. Index labels can retain an earlier active Home or
+    // come from different sources, so project one peer qualifier per Home for mounted rows.
+    const serverNameByRowHomeId = React.useMemo(() => {
+        const resolveScopeId = captureServerProfileScopeResolver();
+        return new Map(rowHomeIds.map(serverId => [serverId,
+            areServerProfileIdentifiersEquivalent(serverId, activeOrganizationServerId, resolveScopeId)
+                ? null
+                : resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId, activeOrganizationServerId),
+        ]));
+    }, [activeOrganizationServerId, rowHomeIds]);
     const firstInSectionHeadersRef = React.useRef(firstInSectionHeaders);
     firstInSectionHeadersRef.current = firstInSectionHeaders;
     const renderHeaderItemRef = React.useRef(renderHeaderItem);
@@ -2554,30 +2601,31 @@ export function useSessionListViewStateFromPaneState(
     const allKnownTagsSignature = React.useMemo(() => buildStringListSignature(allKnownTags), [allKnownTags]);
     // Row labels are not cell inputs here: a Session row's label is its own id and a header's is its own
     // title, both already in that row's node, so a reorder must not redraw every mounted cell.
-    const attentionStandingSignature = React.useMemo(
-        () => buildAttentionStandingSignature(attentionStanding.policy),
-        [attentionStanding.policy],
-    );
-    const sessionTagsSignature = React.useMemo(
-        () => buildStringArrayRecordSignature(normalizedShellState.sessionTags),
-        [normalizedShellState.sessionTags],
-    );
     const workspaceLabelsSignature = React.useMemo(
         () => buildStringRecordSignature(normalizedShellState.workspaceLabels),
         [normalizedShellState.workspaceLabels],
     );
+    const draggedTreeRowId = rowInteractions.activeDragSnapshot?.source.sourceRowId ?? null;
+    const webPointerDragActive = Platform.OS === 'web' && rowInteractions.draggingSessionKey !== null;
     const rowFacts = React.useMemo<SessionListRowFacts>(() => ({
         reachableSessionDisplayById: renderModels.reachableSessionDisplayById,
         reachableSessionDisplayByKey: renderModels.reachableSessionDisplayByKey,
         projectHeaderViewModelState: renderModels.projectHeaderViewModelState,
         selection: { sessionId: selectedSessionId, serverId: selectedSessionServerId, unscopedSelectionIsUnique },
         agentSwitchingByServerId,
-    }), [agentSwitchingByServerId, renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
-        selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique]);
+        pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
+        nativeContextMenuRowId: rowInteractions.nativeContextMenuRowId,
+        draggedTreeRowId,
+        webPointerDragActive,
+        sessionTags: normalizedShellState.sessionTags,
+        attentionStandingPolicy: attentionStanding.policy,
+        serverNameByRowHomeId,
+    }), [agentSwitchingByServerId, attentionStanding.policy, draggedTreeRowId, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
+        renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
+        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, serverNameByRowHomeId, unscopedSelectionIsUnique, webPointerDragActive]);
     const virtualizedRowExtraData = React.useMemo(() => ({
         allKnownTagsSignature,
         attentionStandingEnabled: attentionStanding.actionEnabled,
-        attentionStandingSignature,
         audience: renderModels.audience,
         canDragSessionRows: shellFlags.canDragSessionRows,
         canMoveSessionRowsBetweenFolders: shellFlags.canMoveSessionRowsBetweenFolders,
@@ -2586,14 +2634,10 @@ export function useSessionListViewStateFromPaneState(
         compactMinimal: Boolean(densityViewState.compact && densityViewState.compactMinimal),
         currentUserId,
         draftScope,
-        dragSnapshotId: frozenListProjection.snapshotId,
-        draggingSessionKey: rowInteractions.draggingSessionKey,
         folderActionsEnabled,
         forkActionContext,
         hasMultipleMachines: renderModels.hasMultipleMachines,
         homeObservations,
-        nativeContextMenuSessionKey: rowInteractions.nativeContextMenuSessionKey,
-        pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
         rowHeight,
         sessionFoldersSignature,
         sessionListActiveColorMode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
@@ -2611,35 +2655,28 @@ export function useSessionListViewStateFromPaneState(
         rowContextStatusWords: sessionListStatusWords === true,
         rowLayout: sessionRowLayout,
         sessionTagsEnabled: sessionTagsEnabled === true,
-        sessionTagsSignature,
         workspaceLabelsSignature,
     }), [
         sectionFactsByGroupKey,
         allKnownTagsSignature,
         attentionStanding.actionEnabled,
-        attentionStandingSignature,
         currentUserId,
         densityViewState.compact,
         densityViewState.compactMinimal,
         rowHeight,
         draftScope,
-        frozenListProjection.snapshotId,
         folderActionsEnabled,
         forkActionContext,
         hideInactiveSessions,
         homeObservations,
-        orderingPersistenceState.pinnedKeySet,
         renderModels.audience,
         renderModels.hasMultipleMachines,
-        rowInteractions.draggingSessionKey,
-        rowInteractions.nativeContextMenuSessionKey,
         sessionListStatusWords,
         sessionRowLayout,
         sessionListActiveColorMode,
         sessionListIdentityDisplay,
         sessionFoldersSignature,
         sessionTagsEnabled,
-        sessionTagsSignature,
         shellFlags.canDragSessionRows,
         shellFlags.canMoveSessionRowsBetweenFolders,
         shellFlags.canReorderSessions,

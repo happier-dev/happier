@@ -1,5 +1,6 @@
+import { isServerFeatureEnabledForHome, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import type { Prisma } from "@prisma/client";
-import { readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
+import { readRetainedCommittedSessionInputMachineTarget, readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -312,8 +313,17 @@ export function readSessionTranscriptAuthorityFields(row: Readonly<Partial<Pick<
     };
 }
 
+export async function readSessionResponsibilitySupporterDecision(
+    rows: readonly V2SessionRowCompat[],
+    source?: HomeConfigSource,
+): Promise<boolean> {
+    return rows.some((row) => "responsibleAccount" in row && row.responsibleAccount?.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", source);
+}
+
 function readSessionResponsibilityProjection(
     row: V2SessionRowCompat,
+    supporterEnabled: boolean,
 ): Partial<Pick<V2SessionRecord, "responsibleAccountId" | "responsibleAccount">> {
     if (!("responsibleAccountId" in row)) return {};
     const value = row.responsibleAccountId;
@@ -323,7 +333,7 @@ function readSessionResponsibilityProjection(
     if (!relation || relation.id !== responsibleAccountId) {
         throw new Error("Current Session responsibility projection requires its matching Account summary");
     }
-    const profile = projectAccountDisplayProfileV1(relation);
+    const profile = projectAccountDisplayProfileV1(relation, supporterEnabled);
     return {
         responsibleAccountId,
         responsibleAccount: { kind: "account" as const, accountId: relation.id, ...profile },
@@ -379,6 +389,7 @@ export function projectSessionLegacyShare(params: Readonly<{
 type SessionRowMappingParams = Readonly<{
     row: V2SessionRowCompat;
     userId: string;
+    supporterEnabled?: boolean;
     ownerAccountMode?: SessionMetadataOwnerAccountMode;
     ownerAccountModes?: ReadonlyMap<string, SessionMetadataOwnerAccountMode>;
     /**
@@ -390,6 +401,7 @@ type SessionRowMappingParams = Readonly<{
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
     hasOtherNamedCollaborator?: boolean;
+    includeRuntimePlacement?: boolean;
     effectiveAccess?: EffectiveSessionAccess;
     recipientReadiness?: AccountRecipientEnvelopeReadinessReadScope;
     /**
@@ -426,6 +438,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
     const hasLiveFacts = publicationProjection.hasLiveFacts;
     const lifecycleStateReason = hasLiveFacts && !row.active && "runtimeMachineTarget" in row
         ? readSessionPlacementLifecycleReason(row)
+        : undefined;
+    const placement = params.includeRuntimePlacement && "runtimeMachineTarget" in row
+        ? readRetainedCommittedSessionInputMachineTarget(row)
         : undefined;
     const pendingRequestObservedAt = hasLiveFacts
         ? readNullableDateField(row, "pendingRequestObservedAt")
@@ -519,6 +534,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         archivedAt: row.archivedAt?.getTime() ?? null,
         ...(row.cloudCopyLeftAt == null ? {} : { cloudCopyLeftAt: row.cloudCopyLeftAt.getTime() }),
         encryptionMode,
+        ...(placement && "kind" in placement ? { runtimePlacement: { kind: placement.kind } } : {}),
         ...metadataProjection,
         effectiveAccess: projectSessionEffectiveAccessV1(effectiveAccess),
         ...(params.hasOtherNamedCollaborator !== undefined
@@ -572,7 +588,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         // A supporting producer always states the current value, including `null`.
         // The field stays absent only on the pre-migration projection fallback,
         // where omitted truthfully means "not projected" rather than "nobody".
-        ...readSessionResponsibilityProjection(row),
+        ...readSessionResponsibilityProjection(row, params.supporterEnabled === true),
         ...projectSessionLegacyShare({ receivesOwnerMetadata, share: viewerShare }),
     };
 }
@@ -594,10 +610,8 @@ export function mapV2SessionCompactListRow(params: Omit<SessionRowMappingParams,
 
 export function mapV2SessionOwnerRow(
     row: V2SessionOwnerRow,
-    ownerAccountMode?: SessionMetadataOwnerAccountMode,
-    discussionFacts?: ReadonlyMap<string, SessionPersonalDiscussionFacts>,
-    latestFailureSequences?: ReadonlyMap<string, number>,
-    ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>,
+    projection?: Pick<SessionRowMappingParams,
+        "ownerAccountMode" | "discussionFacts" | "latestFailureSequences" | "ruleReadStates" | "supporterEnabled">,
 ): V2SessionRecord {
     const {
         rollbackEligibleTurnStarts: _rollbackEligibleTurnStarts,
@@ -605,10 +619,7 @@ export function mapV2SessionOwnerRow(
     } = mapV2SessionListRow({
         row,
         userId: row.accountId,
-        ownerAccountMode,
-        discussionFacts,
-        latestFailureSequences,
-        ruleReadStates,
+        ...projection,
     });
     return session;
 }

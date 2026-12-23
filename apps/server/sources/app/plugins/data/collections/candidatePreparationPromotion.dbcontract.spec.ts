@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { expectBuildsShareOneStagedCopy, expectPromotedRowsMatchOrdinaryWrites, expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -115,6 +116,12 @@ describe("Collection candidate-promotion native database contract", () => {
         await db.pluginCollectionContract.deleteMany({ where: { id: { in: contractIds } } });
         await db.$disconnect();
     });
+
+    it("stores promoted rows exactly like ordinary writes", expectPromotedRowsMatchOrdinaryWrites, 120_000);
+
+    it("stages one copy per layout, whichever build prepares it", expectBuildsShareOneStagedCopy, 120_000);
+
+    it("keeps only the current layout's index and reads it once per promotion", expectPromotionKeepsOnlyTheCurrentIndex, 120_000);
 
     it(`promotes one configured maximum batch atomically on ${current}`, async () => {
         const fixture = await seedPromotionRows(maximumBatchRows);

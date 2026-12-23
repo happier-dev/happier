@@ -34,7 +34,7 @@ import { createDeploymentManagedPostgresqlBackupSourceV1, createDeploymentLogica
 import { readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { resolveEnvironmentDeploymentFactForHost } from '@/deployments/secrets/deploymentFacts';
+import { readAdmittedDeploymentUrlForHost, resolveEnvironmentDeploymentFactForHost } from '@/deployments/secrets/deploymentFacts';
 import { resolveDaemonRegistryConfigRoot } from '@/deployments/secrets/environmentRegistryConfig';
 import { preparePreviewDomainFactForHost } from '@/deployments/previewDomainForHost';
 import type { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -141,7 +141,9 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             signal.throwIfAborted();
             if (request.input.serverId !== host.serverId || request.input.environmentId !== environment.environment.id) return refuse('target_mismatch');
             const identity = readInstallationIdentityIfExistsSync();
-            const link = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId)?.targetLink;
+            const selectedLink = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId);
+            const link = selectedLink?.targetLink;
+            const nativeOrigin = selectedLink?.content?.nativeOrigin;
             const build = request.executionRole === 'build';
             const requestedMaterialization = 'materialization' in request ? request.materialization : undefined;
             const preparation = !requestedMaterialization || requestedMaterialization.kind === 'review';
@@ -414,10 +416,9 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 return `http://${address.host}:${address.port}`;
                             }
                             if (source.fact === 'domainUrl' || source.fact === 'primaryUrl') {
-                                const planned = await readPreviewDomain(source);
-                                if (source.fact === 'domainUrl' && source.domainId !== planned.domainId)
-                                    return refuse('reference_unavailable');
-                                return planned.url;
+                                const captured = content?.domainUrlFacts ?? request.context.invocationServices?.deploymentDomainUrlFacts;
+                                const planned = captured ? undefined : await readPreviewDomain(source);
+                                return readAdmittedDeploymentUrlForHost(source, captured, planned) ?? refuse('reference_unavailable');
                             }
                             return resolveEnvironmentDeploymentFactForHost(source.fact, { environmentName, commitSha,
                                 deploymentId: materialization.kind === 'review' ? undefined : materializationId,
@@ -470,7 +471,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         ...(build ? { materializationRole: 'build' as const } : {}),
                         ...(maintenanceOperationId === undefined ? {} : { maintenanceOperationId }),
                         ...(restorationForDeploymentId === undefined ? {} : { restorationForDeploymentId }),
-                        ...(repoOnlyBackup ? { repositoryOnly: true as const } : selectDeploymentSourceMaterializationForHost(capturedSource)), deploymentRoot,
+                        ...(repoOnlyBackup ? { repositoryOnly: true as const } : selectDeploymentSourceMaterializationForHost(capturedSource)),
+                        ...(nativeOrigin ? { nativeOrigin } : {}), deploymentRoot,
                         artifactDirectory: join(configuration.happyHomeDir, 'tmp', 'deployment-source') },
                     secrets,
                     ...(deferredTelemetryCollectorMachineId ? { deferredTelemetryCollectorMachineId } : {}),
@@ -691,11 +693,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     async assertAuthority() { signal.throwIfAborted(); } },
                     request: { environment, context, retainFolderExport: true, actionId: 'deployments.environments.update' } });
                 const intent = captured.sourceIntent;
+                const nativeOrigin = environment.targetLinks.find(item => item.targetLink.id === environment.environment.runtimeTargetLinkId)?.content?.nativeOrigin;
                 const port = createDeploymentSourceMaterializationPort({ async admit() {
                     return { environmentId: environment.environment.id, environmentInstanceId: placement.environmentInstanceId,
                         deploymentId: 'definition', machineId: host.machineId, installationId: identity.installationId,
                         deploymentRoot: root, artifactDirectory: join(root, 'artifacts'), assertCurrent: captured.assertSourceCurrent,
-                        ...selectDeploymentSourceMaterializationForHost(captured) };
+                        ...selectDeploymentSourceMaterializationForHost(captured), ...(nativeOrigin ? { nativeOrigin } : {}) };
                 } });
                 source = await port.materialize({ environmentId: environment.environment.id, deploymentId: 'definition' }, { signal });
                 native = createOwnServerNativeRuntime({ cwd: source.rootPath, signal, isCurrent: () => !released });

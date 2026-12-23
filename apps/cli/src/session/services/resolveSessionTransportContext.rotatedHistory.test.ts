@@ -32,7 +32,7 @@ async function pairedTerminal(dir: string) {
 
   const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
   const appStarted = await createResourceDataKey({ credentials: original, mode: 'e2ee', suite: 'self', purpose: 'session' });
-  const machineStarted = await createResourceDataKey({ credentials: original, mode: 'e2ee', suite: 'self', purpose: 'session',
+  const machineStarted = await createResourceDataKey({ credentials: original, mode: 'e2ee', purpose: 'session',
     accountRecipient: await requireOwnAccountSealRecipient({ credentials: original, homeId, accountId,
       signedXWingRecipient: account.originalCurrentness.signedXWingRecipient }) });
   if (appStarted.mode !== 'e2ee' || machineStarted.mode !== 'e2ee') throw new Error('Expected encrypted Session producers');

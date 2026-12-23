@@ -1,13 +1,5 @@
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import type { McpServer, CallToolResult, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
 import type { SdkToolSchema } from '@/mcp/sdk/protocolBoundary';
-import {
-    ListToolsRequestSchema,
-    type CallToolResult,
-    type ServerNotification,
-    type ServerRequest,
-    type ToolAnnotations,
-} from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/mini';
 
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -329,9 +321,14 @@ export function registerPreparedHostedMcpHandlers(params: Readonly<{
         const wrappedSetRequestHandler = params.server.server.setRequestHandler.bind(params.server.server) as (
             schema: unknown,
             handler: (request: unknown, extra: unknown) => unknown,
+            customHandler?: (params: unknown, extra: unknown) => unknown,
         ) => void;
-        params.server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown, extra: unknown) => unknown) => {
-            if (schema !== ListToolsRequestSchema) {
+        params.server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown, extra: unknown) => unknown, customHandler?: (params: unknown, extra: unknown) => unknown) => {
+            if (customHandler) {
+                wrappedSetRequestHandler(schema, handler, customHandler);
+                return;
+            }
+            if (schema !== 'tools/list') {
                 wrappedSetRequestHandler(schema, handler);
                 return;
             }
@@ -359,7 +356,7 @@ export function registerPreparedHostedMcpHandlers(params: Readonly<{
             meta,
             async (
                 args: unknown,
-                extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+                ctx: ServerContext,
             ) => {
                 const inputCompiled = input.getCompilation?.();
                 if (
@@ -374,8 +371,8 @@ export function registerPreparedHostedMcpHandlers(params: Readonly<{
                     return toSdkToolResult(invalidHostedToolOutput());
                 }
                 try {
-                    const signal = extra?.signal && extra.signal !== params.signal
-                        ? AbortSignal.any([params.signal, extra.signal])
+                    const signal = ctx?.mcpReq.signal && ctx.mcpReq.signal !== params.signal
+                        ? AbortSignal.any([params.signal, ctx.mcpReq.signal])
                         : params.signal;
                     const result = await tool.handler(args, {
                         pluginId: params.prepared.pluginId,

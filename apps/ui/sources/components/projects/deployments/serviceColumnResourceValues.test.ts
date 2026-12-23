@@ -91,3 +91,21 @@ it.each([
   expect(values.get('absent-key')).toEqual({ value: null });
   expect(values.get('absent-facts')).toEqual({ value: null });
 });
+
+it('reads independent keyed trends from a single service Resource row', () => {
+  const requestTrend = [{ at: 100, value: 15 }, { at: 200, value: 20 }];
+  const errorTrend = [{ at: 100, value: null }, { at: 200, value: 3 }];
+  const snapshot = PluginServiceListFieldResourceResultV1Schema.safeParse({ items: [{
+    environmentId: 'production', value: 99, trend: [{ at: 200, value: 99 }],
+    facts: { requests: { value: 20, trend: requestTrend }, errors: { value: 3, trend: errorTrend } },
+  }] });
+  expect(snapshot.success).toBe(true);
+  if (!snapshot.success) return;
+  for (const [id, value, trend] of [['requests', 20, requestTrend], ['errors', 3, errorTrend]] as const) {
+    const admitted = admitPluginListFilterFieldV1({ pluginId: 'com.acme.telemetry', factKeys: new Set(), field: {
+      id, title: id, source: { resource: 'traffic', fact: id }, value: { kind: 'number', unit: '{request}' },
+    } });
+    if (admitted.kind !== 'admitted') throw new Error('Expected public field admission');
+    expect(projectServiceColumnResourceValues(admitted.field, snapshot.data.items).get('production')).toEqual({ value, trend });
+  }
+});

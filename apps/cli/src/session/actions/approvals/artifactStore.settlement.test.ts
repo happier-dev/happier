@@ -1092,6 +1092,26 @@ describe('approval settlement through the real CLI Artifact store', () => {
     expect(nativeDispatches).toBe(1);
   });
 
+  it('settles a missing binary upload as an Artifact creation refusal before writing', async () => {
+    const store = createAccountArtifactStore({
+      credentials: { token: 'synthetic-token', encryption: null } as never,
+      getAccountEncryptionMode: async () => 'plain',
+    });
+    const execute = createCliArtifactActions({
+      store, beforeDelete: async () => { throw new Error('Artifact creation cannot delete'); },
+      resolvePublishCaller: async () => null,
+    });
+    const before = http.post.mock.calls.length;
+    const result = await execute({
+      actionId: 'artifact.create',
+      input: { artifactId: '11111111-1111-4111-8111-111111111111', header: { title: 'Design' },
+        uploadHandle: '22222222-2222-4222-8222-222222222222' },
+      context: { ...uiContext, surface: 'cli' },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'artifact_blob_stage_unavailable', effectAttempted: false });
+    expect(http.post.mock.calls).toHaveLength(before);
+  });
+
   it('settles a post-claim operand Artifact503 as failed without an effect', async () => {
     const store = createStore();
     const operands = createAccountArtifactStore({

@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "检查 Superserve 访问权限",
+  "plugins.machine.superserve.actions.options": "选择 Superserve 模板",
+  "plugins.machine.superserve.actions.acquire": "创建 Superserve 沙盒",
+  "plugins.machine.superserve.actions.reconcile": "恢复 Superserve 沙盒",
+  "plugins.machine.superserve.actions.bootstrap": "准备 Superserve 客户机",
+  "plugins.machine.superserve.actions.inspect": "检查 Superserve 沙盒",
+  "plugins.machine.superserve.actions.power": "更改 Superserve 电源状态",
+  "plugins.machine.superserve.actions.destroy": "删除 Superserve 沙盒",
+  "plugins.machine.superserve.actions.prepare-build": "构建 Superserve 预置快照",
+  "plugins.machine.superserve.actions.prepare-inspect": "检查 Superserve 预置快照",
+  "plugins.machine.superserve.actions.prepare-destroy": "删除 Superserve 预置快照",
+  "plugins.machine.superserve.actions.exec": "在 Superserve 客户机中运行",
+  "plugins.machine.superserve.actions.put-file": "写入 Superserve 客户机文件"
+}

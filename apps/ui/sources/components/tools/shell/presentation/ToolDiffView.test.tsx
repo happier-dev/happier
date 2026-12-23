@@ -9,8 +9,6 @@ import { installToolShellPresentationCommonModuleMocks } from './toolShellPresen
 
 const diffViewerSpy = vi.fn();
 let wrapLinesSetting: boolean = true;
-let inlineVirtualizationThresholdSetting: number | undefined = undefined;
-let inlineVirtualizationByteThresholdSetting: number | undefined = undefined;
 let reviewCommentsFeatureEnabled = false;
 const workspaceScopeCalls: Array<readonly [string | null | undefined, string | null | undefined]> = [];
 
@@ -30,8 +28,6 @@ installToolShellPresentationCommonModuleMocks({
         return createStorageModuleStub({
             useSetting: (key: string) => {
                 if (key === 'wrapLinesInDiffs') return wrapLinesSetting;
-                if (key === 'filesDiffInlineVirtualizationLineThreshold') return inlineVirtualizationThresholdSetting;
-                if (key === 'filesDiffInlineVirtualizationByteThreshold') return inlineVirtualizationByteThresholdSetting;
                 return undefined;
             },
             useWorkspaceReviewCommentsDrafts: () => [],
@@ -76,8 +72,6 @@ const toolDiffViewModule = import('./ToolDiffView');
 describe('ToolDiffView', () => {
     beforeEach(() => {
         wrapLinesSetting = true;
-        inlineVirtualizationThresholdSetting = undefined;
-        inlineVirtualizationByteThresholdSetting = undefined;
         reviewCommentsFeatureEnabled = false;
         workspaceScopeCalls.length = 0;
         diffViewerSpy.mockClear();
@@ -133,7 +127,6 @@ describe('ToolDiffView', () => {
 
     it('virtualizes large tool diffs to avoid rendering thousands of rows inline', async () => {
         wrapLinesSetting = true;
-        inlineVirtualizationThresholdSetting = 400;
         const { ToolDiffView } = await toolDiffViewModule;
 
         const oldLines: string[] = [];
@@ -155,15 +148,13 @@ describe('ToolDiffView', () => {
         expect(rootStyle.height).toBe(rootStyle.maxHeight);
     });
 
-    it('respects the inline virtualization threshold setting', async () => {
+    it('does not virtualize diffs below the line and byte thresholds', async () => {
         wrapLinesSetting = true;
-        inlineVirtualizationThresholdSetting = 2_000;
-        inlineVirtualizationByteThresholdSetting = undefined;
         const { ToolDiffView } = await toolDiffViewModule;
 
         const oldLines: string[] = [];
         const newLines: string[] = [];
-        for (let i = 0; i < 900; i++) {
+        for (let i = 0; i < 100; i++) {
             oldLines.push(`const a${i} = ${i};`);
             newLines.push(`const a${i} = ${i + 1};`);
         }
@@ -179,13 +170,11 @@ describe('ToolDiffView', () => {
 
     it('virtualizes diffs above the byte threshold even when line count is below the line threshold', async () => {
         wrapLinesSetting = true;
-        inlineVirtualizationThresholdSetting = 50_000;
-        inlineVirtualizationByteThresholdSetting = 100;
         const { ToolDiffView } = await toolDiffViewModule;
 
         await renderScreen(React.createElement(ToolDiffView, {
                     filePath: 'src/minified.js',
-                    oldText: 'a'.repeat(2_000),
+                    oldText: 'a'.repeat(120_001),
                     newText: 'b',
                 }));
 

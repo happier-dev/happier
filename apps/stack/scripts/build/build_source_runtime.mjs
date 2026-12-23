@@ -1,6 +1,7 @@
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { createHash, randomUUID } from 'node:crypto';
+import { resolveStackSourceRuntimeDir, sourceBundleBuildLockPath, sourceRuntimeProducerBuildLockPath } from '../runtime/shared/runtime_paths.mjs';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -20,11 +21,11 @@ import { filterCommittedMigrations } from './committed_migrations.mjs';
 import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive, observePidLiveness } from '../utils/proc/pids.mjs';
 import { getStackRuntimeProcessEntries, hasTrustedStackRuntimeLifecycle, isStackRuntimeProcessTrusted } from '../utils/stack/runtime_state.mjs';
-import { readWorkspaceBuildInputs, readSourceComponentBuildInputs, isSourceServerGeneratedInput } from '../utils/fs/workspaceBuildInputs.mjs';
+import { EMBEDDED_FEATURE_POLICIES_OUTPUT, readWorkspaceBuildInputs, readSourceComponentBuildInputs, isSourceServerGeneratedInput } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCachedFileDigestSync } from '../utils/fs/cached_file_digest.mjs';
 import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { redactFailureDiagnostic, run, runCapture } from '../utils/proc/proc.mjs';
+import { redactFailureDiagnostic, run, runCapture, runCaptureResult } from '../utils/proc/proc.mjs';
 import { BuildInputDriftError, assertBuildInputDependencies, captureBuildInputFiles, isTerminalBuildFailure, mountCapturedWorkspaceDependencies, mountInstalledNodeModules, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { assertSourceRuntimeDependenciesCurrent, sourceRuntimeDependencyIdentityMatches } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
@@ -33,15 +34,17 @@ import { readBundledPluginPackageResourceRelativePaths } from '../../../../packa
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { HISTORICAL_TEMP_RETENTION_MS, isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
-import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey } from '../runtime/shared/source_bundle_record.mjs';
+import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey, sourceRuntimeServerDependenciesAvailable } from '../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, resolveDependencyRefreshLockPath, withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
 import { diagnoseSourceReloadFailure, emitSourceReloadRefusal, isSourceBundleDiskRefusal, parseSourceReloadRefusalLine, recordSourceReloadRefusal } from '../runtime/shared/source_reload_refusal.mjs';
 import { shareSourceImmutablePayload } from './source_immutable_payload.mjs';
+import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from './server_generated_clients.mjs';
 import { emitSourceAuthorPackages, isFirstPartyBuiltInput } from './source_author_packages.mjs';
 import { readSourceRuntimeDependencyIdentity } from './source_author_inputs.mjs';
 import { buildSourceGuestPayload, readSourceGuestPayloadArchiveImports, readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment } from './source_guest_payload.mjs';
 import { readSourceRunnerPublicKey, resolveSourceRunnerServerDefine } from '../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
+import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { assertSourceReloadBundledPluginFailures } from '../runtime/launch/sourceReloadPluginFailures.mjs';
 import { rememberSourceCaptureFailure, withSourceCaptureRetry } from './source_capture_retry.mjs';
@@ -51,9 +54,10 @@ import { REVISION_DEPENDENCIES_MISMATCH_CODE, cloneTree, readRevisionServerClien
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
 import { newestPublishedRevisionDir, sweepSourceRevisionBases } from './source_revision_tree.mjs';
-import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
+import { assertControllerDiskFloor, COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
+import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
-import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveCommittedCheckoutCapture, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 import { SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS, assertSourceRuntimeCode, dropRedundantSourceRuntimeChunkImports, stripUnusedSourceRuntimeBanners, sourceExport, readWorkspacePackages, resolveWorkspaceSource, packageNameOfSpecifier, readCliSourceEntries, createCliSourceProjectionResolver, createWorkspaceSourceResolver, bundleCliSourceSidecars, runtimePackageExports } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 export { setBundleReadOnly };
@@ -112,7 +116,8 @@ function logSourceRuntimePhase(component, phase, started, status, logger = conso
 /** Both roles derive from one authored-input capture, including their imports
  * and manifests. Capturing only Protocol would mix it with later SDK/host bytes.
  * Installed third-party tools retain their existing dependency-publication owner. */
-export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, signal, env = process.env, revision, treesRoot = sourceRevisionTreesRoot(outputDir), revisionArchivePath, requestBaseArchive, dependencyRootDir: selectedDependencyRoot }) {
+export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, components = ['server', 'daemon'], signal, env = process.env, revision,
+  treesRoot = sourceRevisionTreesRoot(outputDir), revisionArchivePath, requestBaseArchive, dependencyRootDir: selectedDependencyRoot }) {
   const installPins = [];
   try {
   repoDir = resolve(repoDir);
@@ -120,14 +125,14 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
   const dependencyRootDir = selectedDependencyRoot ?? (descriptor ? await resolveRevisionDependencyRoot({ pins: installPins, pinPath: outputDir, repoDir, descriptor, treesRoot,
     archivePath: revisionArchivePath, requestBaseArchive, env, signal }) : repoDir);
   const { ensureServerGeneratedProviderOutputs } = await import('../utils/proc/pm.mjs');
-  if (!descriptor) await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps/server'), repoDir, { env, quiet: true, signal });
+  if (!descriptor && components.includes('server')) await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps/server'), repoDir, { env, quiet: true, signal });
   return await withBuildInputDependencies({ sourceDir: dependencyRootDir, env, signal }, async () => {
     let filesByComponent = {};
     let ownerDirsByComponent = {};
     const capture = await captureBuildInputFiles({ sourceDir: repoDir, captureDir: outputDir,
       readPaths: async () => {
         signal?.throwIfAborted();
-        const inputs = Object.fromEntries(await Promise.all(['server', 'daemon'].map(async component => [
+        const inputs = Object.fromEntries(await Promise.all(components.map(async component => [
           component, await readSourceCaptureBuildInputs({ repoDir, component, descriptor })])));
         filesByComponent = Object.fromEntries(Object.entries(inputs).map(([component, { files }]) => [component, files]));
         ownerDirsByComponent = Object.fromEntries(Object.entries(inputs).map(([component, { workspaceDirs }]) => [component, workspaceDirs]));
@@ -145,11 +150,12 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
         files: [...new Set([...capture.files, ...selectedFiles])],
         ownerDirs: [...new Set(Object.values(ownerDirsByComponent).flat())],
         restoreOwnerDirs: [...new Set(Object.values(restoredOwners).flat())], descriptor, env, signal });
-      // Include clients generated in the capture even when the checkout had no copy.
+      // Include inputs generated in the capture even when the checkout had no copy.
       const serverClientRoots = readRevisionServerClientRoots(outputDir);
       filesByComponent = Object.fromEntries(Object.entries(filesByComponent).map(([component, componentFiles]) => {
         const members = new Set(componentFiles);
         return [component, files.filter(path => members.has(path)
+          || (path === EMBEDDED_FEATURE_POLICIES_OUTPUT && members.has('packages/protocol/package.json'))
           || (component === 'server' && (isSourceServerGeneratedInput(path)
             || serverClientRoots.some(dir => path.startsWith(`${dir}/`))))
           || (!captured.has(path) && restoredOwners[component].some(dir => path.startsWith(`${dir}/`))))];
@@ -160,7 +166,8 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
         .map(([component, files]) => [component, files.filter(path => captured.has(path))]));
     }
     const ownDependencies = dependencyRootDir && dependencyRootDir !== repoDir ? { dependencyRootDir } : {};
-    await writeFile(join(outputDir, SHARED_SOURCE_INPUT_MANIFEST), JSON.stringify({ filesByComponent, capturedAt: capture.capturedAt,
+    await writeFile(join(outputDir, SHARED_SOURCE_INPUT_MANIFEST), JSON.stringify({
+      filesByComponent: { server: [], daemon: [], ...filesByComponent }, capturedAt: capture.capturedAt,
       ...(revisionIdentity ? { revision: revisionIdentity } : {}), ...ownDependencies }));
     return { repoDir: realpathSync(outputDir), ...(revisionIdentity ? { revision: revisionIdentity } : {}) };
   });
@@ -330,7 +337,7 @@ async function resolveProducerRevision({ repoDir, sourceRevision, env }) {
     return { ...sourceRevisionIdentity(descriptor), overlay: descriptor.overlay,
       descriptorPath: sourceRevision.descriptorPath, latest: sourceRevision.latest === true };
   }
-  if (!canResolveSourceRevisions({ repoDir, env })) return null;
+  if (!await canResolveSourceRevisions({ repoDir, env })) return null;
   const overlay = parseSourceOverlayPaths(sourceRevision?.overlay ?? env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
   const identity = await resolveSourceRevisionIdentity({ repoDir, rev: sourceRevision?.rev ?? 'HEAD', overlay });
   return { ...identity, descriptorPath: null, latest: !sourceRevision?.rev && !overlay.length };
@@ -410,6 +417,32 @@ export async function publishSourceBundleCandidate({ bundleRoot, candidateKey, o
   await writeJsonAtomic(candidatePath, candidate);
 }
 
+function sourceRuntimeInputsMatch(sourceInputDigests, resolveInput) {
+  return Object.entries(sourceInputDigests).every(([path, digest]) => {
+    // Installed dependency bytes retain their dependency-publication owner.
+    const absolute = resolveInput(path);
+    return digest && existsSync(absolute)
+      && readCachedFileDigestSync(absolute, statSync(absolute, { bigint: true })) === digest;
+  });
+}
+
+/** Committed dev still uses the live producer. Identify the selected bytes
+ * without letting a new Git revision influence reuse, migrations or cutover. */
+export async function readCommittedServerSourceCapture({ repoDir, built, env }) {
+  const capture = built.sourceCapture;
+  if (!isCommittedSourceMode(env) || !capture || capture.revision) return capture;
+  try {
+    const record = await readSourceRuntimeBundleRecord(built.entrypoint);
+    if (record?.identity !== built.identity || !Object.keys(record.sourceInputDigests ?? {}).length) return capture;
+    const selected = await resolveCommittedCheckoutCapture({ repoDir, env,
+      matchesCheckout: () => sourceRuntimeInputsMatch(record.sourceInputDigests, path => resolve(repoDir, path)) });
+    return selected ? { ...capture, ...selected } : capture;
+  } catch {
+    // Checkout movement or unavailable provenance leaves the generation usable.
+    return capture;
+  }
+}
+
 async function readReusableSourceBundle({ outputDir, record, repoDir, component, serverComponent, dbProvider, sharedSourceInputs, env, newestCompleted = false, sourceCapturedAfter }) {
   if (!record.sourceInputDigests) return null;
   // Opting in requests archives from the producer, including when a consumer
@@ -426,6 +459,8 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
   }
   if (component === 'server'
       && (record.serverComponent !== serverComponent || record.dbProvider !== (dbProvider ?? (serverComponent === 'happier-server-light' ? 'sqlite' : 'postgres')))) return null;
+  if (component === 'server' && (!record.entrypoint || !existsSync(record.entrypoint)
+    || !sourceRuntimeServerDependenciesAvailable(record))) return null;
   // A bundle carries the source Runner key it was built with; adopting it must not widen or drop trust.
   if (component === 'server' && (record.sourceRunnerPublicKey ?? null) !== await readSourceRunnerPublicKey(env)) return null;
   // A capture older than an explicit boundary is adopted only when its consumed inputs are still
@@ -446,14 +481,8 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
   // A consumed file can change and be undone during preparation. The wide
   // membership fingerprint is only a cache hint; captured load bytes decide
   // whether this emitted graph is reusable for the current source.
-  const current = Object.entries(record.sourceInputDigests).every(([path, digest]) => {
-    // Installed dependency bytes are outside the authored capture and retain
-    // their existing dependency-publication owner and physical location.
-    const absolute = resolve(sharedFiles?.has(path) ? sharedSourceInputs.repoDir : repoDir, path);
-    return digest && existsSync(absolute)
-      && readCachedFileDigestSync(absolute, statSync(absolute, {bigint:true})) === digest;
-  });
-  if (!current) return null;
+  if (!sourceRuntimeInputsMatch(record.sourceInputDigests,
+    path => resolve(sharedFiles?.has(path) ? sharedSourceInputs.repoDir : repoDir, path))) return null;
   // A freshness boundary only requires a new capture when the authored inputs
   // changed. An older capture with the same current input identity already
   // contains the exact bytes the new capture would read, so rebuilding it
@@ -463,13 +492,7 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
     dependencyPublication: { ...record.dependencyPublication, ...dependencyPublication } }};
 }
 
-export function sourceBundleBuildLockPath(bundleRoot, fingerprint) {
-  return join(bundleRoot, `build-${fingerprint}.lock`);
-}
-
-export function sourceRuntimeProducerBuildLockPath(stackBaseDir) {
-  return sourceBundleBuildLockPath(join(dirname(stackBaseDir), 'source-bundles'), 'producer');
-}
+export { sourceBundleBuildLockPath, sourceRuntimeProducerBuildLockPath };
 
 /** Runtime connection state never participates in an authored build. Keep the
  * host/tool/dependency environment, and rebase Stack identity to its producer. */
@@ -509,17 +532,22 @@ export async function assertSourceBundleWriteBudget(path, env, stackName = env.H
   // space; placed producers use the host floor carried by admission.
   const phase = 'source-bundle-disk';
   const nextAction = 'Restore free disk space on the producer and retry';
+  const controller = env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
   let budget;
   try {
     let controllerFloor = 0;
-    if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1' && isRepoStackIdentityName(stackName)) {
+    if (controller && isRepoStackIdentityName(stackName)) {
       const { config } = await loadDevTargetExecutionConfig({ stackName, env });
       if (resolveDevTargetExecutionPolicy(config).commands.mode !== 'local') controllerFloor = resolveSourceBundleRequiredFreeBytes({ need });
     }
     const configuredFloor = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
     budget = await inspectWorkerDiskBudget({ commandClass: 'source-bundle', cacheBaseDir: path,
       minimumFreeBytes: Math.max(controllerFloor, configuredFloor) });
+    if (controller) assertControllerDiskFloor(path, budget.filesystems[0]);
   } catch (cause) {
+    if (cause.code === COMMIT_GATE_DISK_LOW) {
+      throw Object.assign(cause, { phase, reason: cause.message, nextAction });
+    }
     throw Object.assign(new Error('[source-bundle] disk observation failed', { cause }), {
       code: 'HSTACK_DISK_UNAVAILABLE', phase, reason: cause.message, nextAction,
     });
@@ -593,7 +621,7 @@ async function sourceRevisionCloneIsStopped(stackBaseDir) {
 }
 
 async function readSourceRetentionStack(stackBaseDir) {
-  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
   const pending = readSourceRetentionRecord(join(sourceRoot, 'start.pending.json'));
   const state = readSourceRetentionRecord(join(stackBaseDir, 'stack.runtime.json'));
   const active = await privateSourceStackActive(stackBaseDir, state, pending);
@@ -608,7 +636,13 @@ async function readSourceRetentionStack(stackBaseDir) {
     references.push(...sourceRecordReferencePaths(state?.sourceRuntimeLaunch));
   }
   if (active && [state?.ownerPid, state?.processes?.serverPid].some(isPidAlive)) {
-    references.push(...sourceRecordReferencePaths(state?.sourceUiLaunch));
+    const { target } = resolveRuntimeRemoteServiceObservation(state, 'server');
+    const remoteServer = state?.remoteTargets?.[target];
+    // Controller state also mirrors a placed server's observed UI path. Its
+    // worker owns that path. Keep any local server launch and selection pins.
+    const remoteUiDir = !state?.processes?.serverPid && remoteServer?.services?.server === true
+      ? remoteServer.sourceUiLaunch?.uiDir : undefined;
+    references.push(...sourceRecordReferencePaths(state?.sourceUiLaunch).filter(path => path !== remoteUiDir));
   }
   // A Stack's own outputs stay pinned by its selections. A shared bundle stays
   // pinned by a selection only while its Stack runs or prepares, or while a
@@ -722,7 +756,7 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
 }
 
 async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dryRun = false, privateStackNames,
-  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, signal }) {
+  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, satisfied, signal }) {
   if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
   const revisionReferences = [];
@@ -800,7 +834,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   for (const entry of await readdir(stacksRoot, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.name === 'source-bundles') continue;
     const stackBaseDir = join(stacksRoot, entry.name);
-    const sourceRoot = join(stackBaseDir, 'source-runtime');
+    const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
     const records = await readSourceRetentionStack(stackBaseDir);
     const { active, sharedReferences } = records;
     references.push(...sharedReferences);
@@ -939,13 +973,20 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     stacks.push(result);
     nominations.push(...qualified.map(candidate => ({ ...candidate, result })));
   }
-  const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
+  const sharedRoots = [];
+  // A free-space sweep retires one product at a time, oldest first, so it can stop at its target.
+  const batches = satisfied
+    ? nominations.toSorted((a, b) => a.info.mtimeMs - b.info.mtimeMs).map(candidate => [candidate]) : [nominations];
+  for (const batch of batches) {
+    if (satisfied?.()) break;
+    sharedRoots.push(...await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: batch, dryRun, signal }));
+  }
   const revisions = { bases: [], bytes: 0 };
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), repoDir, dryRun, signal,
     references: [...canonicalReferences, ...canonicalSourceReferences(revisionReferences)], liveCommands,
     processReferences: activeRuntimeReferences, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
-    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined, guestPayloadRoot });
-  const siblings = reclaimShared && !guestPayloadRoot ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
+    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined, guestPayloadRoot, satisfied });
+  const siblings = reclaimShared && !guestPayloadRoot && !satisfied?.() ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
   return { observationUnavailable: false, stacks, sharedRoots, revisions, ...(siblings ? { siblings } : {}) };
 }
 
@@ -1018,9 +1059,9 @@ export async function reclaimPrivateSourceWebExports({ stacksRoot, repoDir, stac
 
 /** Reuse publication retention without publishing a replacement or nominating
  * any Stack's private outputs. Current selections and live readers stay pinned. */
-export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, signal }) {
+export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, satisfied, signal }) {
   return await retainSourceBundles({ stacksRoot, repoDir, bundleRoot: join(stacksRoot, 'source-bundles'),
-    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, signal });
+    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, satisfied, signal });
 }
 
 export async function retainAfterSourcePublication({ stackBaseDir, repoDir, newest, signal }) {
@@ -1126,7 +1167,7 @@ export async function readSourceRuntimeInputConflict({ stackBaseDir, replacement
   for (const component of ['server', 'daemon']) {
     records[component] = replacements[component]
       ? await readSourceRuntimeBundleRecord(replacements[component].entrypoint)
-      : await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false });
+      : await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false, forLaunch: false });
   }
   if (!records.server || !records.daemon) return null;
   const serverInputs = records.server.sourceInputDigests;
@@ -1150,6 +1191,10 @@ async function assertSourceRuntimeInputCoherence({ stackBaseDir, replacements })
   );
 }
 
+function sourceRuntimeSelection(built) {
+  return { entrypoint: built.entrypoint, ...(built.sourceCapture?.revision ? { sourceCapture: built.sourceCapture } : {}) };
+}
+
 async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, built, signal, reuseSelected, pendingRequestId, allowSuperseded }) {
   const outputDir = resolve(built.runtimeDir, '../..');
   const completed = await readOptionalJson(join(outputDir, 'source-bundle.json'));
@@ -1169,12 +1214,12 @@ async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, bui
   const selectedBundle = reuseSelected === 'if-available'
     ? await readSelectedSourceRuntimeBundle({ stackBaseDir, component, required: false }) : null;
   if (!selectedBundle) {
-    await writeJsonAtomic(join(stackBaseDir, 'source-runtime', `selected-${component}.json`), {entrypoint:built.entrypoint});
+    await writeJsonAtomic(join(stackBaseDir, 'source-runtime', `selected-${component}.json`), sourceRuntimeSelection(built));
   }
   return selectedBundle ?? built;
 }
 
-async function probePreparedSourceRuntimeBundle({ built, component, repoDir, env, signal }) {
+export async function probePreparedSourceRuntimeBundle({ built, component, repoDir, env, signal }) {
   if (component !== 'daemon') return;
   await assertSourceRuntimeDependenciesCurrent({ entrypoint: built.entrypoint, record: built, component, env, signal });
   try { await probeCliDistRuntimeImport(built.entrypoint, { cwd: built.cliDir, env, signal, timeoutMs: null }); }
@@ -1212,7 +1257,10 @@ export function normalizeSourceCapturedAfter(value) {
 }
 
 export function sourceRuntimeProducerUnavailable(cause, context) {
-  if (isSourceBundleDiskRefusal(cause)) return Object.assign(cause, { sourceStack: context.producerStackName });
+  if (isSourceBundleDiskRefusal(cause) || cause.code === 'HSTACK_DISK_UNAVAILABLE') return Object.assign(cause, {
+    phase: 'source-bundle-disk', sourceStack: context.producerStackName,
+    reason: cause.reason ?? cause.message, nextAction: cause.nextAction ?? 'Restore free disk space on the producer and retry',
+  });
   const nextAction = cause.nextAction ?? 'Repair repository producer inputs and retry the Stack reload';
   const producerCode = cause.producerFailed || cause.code === 'source_runtime_producer_failed'
     ? 'source_runtime_producer_failed' : 'source_runtime_producer_unavailable';
@@ -1284,7 +1332,7 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       const reusable = await readReusableSourceBundle({ outputDir, record, repoDir, env, serverComponent: 'happier-server-light',
         // Every component, single or paired (Systemic ruling 2026-11-13 12:43Z).
         ...descriptor, sharedSourceInputs, sourceCapturedAfter,
-        newestCompleted: revision && !captureFingerprints ? true : !requireCurrentSource });
+        newestCompleted: Boolean(revision && !captureFingerprints) || !requireCurrentSource });
       if (!reusable) continue;
       await probePreparedSourceRuntimeBundle({ built: reusable.built, component: descriptor.component, repoDir, env, signal });
       prepared[descriptor.component] = revision && captureFingerprints
@@ -1305,7 +1353,7 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
     // A completed immutable product needs no producer/fingerprint lease.
     // Publication custody validates completion and pins the chosen product;
     // probes stay outside this short publication section.
-    await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'producer-adoption' }, async () => {
+    const adopted = await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'producer-adoption' }, async () => {
       if (captureFingerprints) for (const [index, descriptor] of components.entries()) {
         const outputDir = resolve(prepared[descriptor.component].runtimeDir, '../..');
         // A content-equal capture also serves this revision from now on.
@@ -1323,8 +1371,9 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       }
       if (select) for (const [component, built] of Object.entries(prepared)) prepared[component] = await selectCompletedSourceRuntimeBundle({
         stackBaseDir, component, built, signal, reuseSelected, pendingRequestId: pending?.requestId, allowSuperseded });
+      return true;
     });
-    return prepared;
+    if (adopted) return prepared;
   }
   if (sibling) onSibling(sibling);
   return null;
@@ -1365,9 +1414,8 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
   let revision;
   // The producer's own source-dev Stack keeps its live-checkout runtime; a revision it
   // builds for QA consumers is published to the store, never selected into that Stack.
-  const select = () => !(requireCurrentSource && revision);
   const adopt = () => readCompletedProducerComponents({ repoDir, stackBaseDir, components, env: context.env,
-    signal, sourceCapturedAfter, pending, reuseSelected, requireCurrentSource, requireLastGreen, revision, pinCheckout, select: select() });
+    signal, sourceCapturedAfter, pending, reuseSelected, requireCurrentSource, requireLastGreen, revision, pinCheckout, select: !(requireCurrentSource && revision) });
   const report = prepared => {
     for (const [component, built] of Object.entries(prepared)) logger.error(`[source-bundle] adopted component=${component} producer=${context.producerStackName} rev=${built.sourceCapture?.revision ?? 'checkout'}${built.sourceCapture?.overlayDigest ? `+overlay:${built.sourceCapture.overlayDigest}` : ''} capturedAt=${built.sourceCapture?.capturedAt} inputIdentity=${built.sourceCapture?.inputIdentity}`);
     return prepared;
@@ -1375,7 +1423,9 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
   try {
     // QA consumers run a committed revision (+ declared overlay). The producer's own
     // development Stack keeps following its live checkout unless a revision is requested.
-    revision = sourceRevision || !requireCurrentSource ? await resolveProducerRevision({ repoDir, sourceRevision, env: context.env }) : null;
+    if (sourceRevision || !requireCurrentSource) {
+      revision = await resolveProducerRevision({ repoDir, sourceRevision, env: context.env });
+    }
     if (!revision && !requireCurrentSource) logger.error('[source-bundle] capture source=checkout: no revision descriptor reached this host; other lanes\' uncommitted edits can enter this capture');
     const completed = await adopt();
     const buildsCheckoutServer = !revision && components.some(component => component.component === 'server');
@@ -1391,7 +1441,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
     // Resolve before admission while the controller's archive transport is live.
     // Every worker pass consumes this root instead of re-deciding against the
     // checkout installation, which can change while the worker is queued.
-    if (!selectedDependencyRoot && revision?.descriptorPath) {
+    if (!selectedDependencyRoot && revision?.descriptorPath && context.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
       await assertSourceBundleWriteBudget(sourceRevisionTreesRoot(context.producerStackBaseDir), context.env);
     }
     const dependencyRootDir = selectedDependencyRoot ?? (revision?.descriptorPath ? await resolveRevisionDependencyRoot({ pins: installPins, repoDir,
@@ -1426,13 +1476,19 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
           args: sourceBuildNodeArgs({ repoDir, scriptPath: fileURLToPath(import.meta.url), args: [JSON.stringify({ repoDir,
             stackBaseDir: context.producerStackBaseDir, consumerStackBaseDir: stackBaseDir, pendingRequestId: pending?.requestId,
             producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource,
-            revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, trailingPass, resultPath,
+            revision: revision && { ...revision, latest: false }, pinCheckout, select: !(requireCurrentSource && revision), dependencyRootDir, trailingPass, resultPath,
             allowSuperseded })] }),
           // A revision and a moving-checkout capture share the same disk.
           // Keep the lease through the worker's publication and retirement.
           locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
-          cwd: repoDir, env: admissionEnv, signal: producerSignal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
+          cwd: repoDir, env: admissionEnv, signal: producerSignal, devStartup: true, admissionClass: 'source-bundle',
+          disk: process.platform === 'linux' && admissionEnv.HAPPIER_DEV_TARGET_EXECUTION === '1' ? {
+            cacheBaseDir: join(dirname(context.producerStackBaseDir), 'source-bundles'),
+            // Gross sum of the two nl3 bundles for 8abde9411d7e, 2026-12-20.
+            requiredAdditionalBytes: 4_480_700_416,
+          } : undefined,
+          stdio: ['ignore', 'pipe', 'pipe'],
           captureStdout: false, onStdout: chunk => stderrStream.write(chunk),
           onStderr: chunk => stderrStream.write(chunk) });
         if (result.error) throw result.error;
@@ -1537,21 +1593,25 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
     return prepared;
   };
   const prepare = async () => {
-    const sourceRoot = join(stackBaseDir, 'source-runtime');
+    const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
     await mkdir(sourceRoot, { recursive: true });
     return await withSourceRuntimeStaging(sourceRoot, async allocate => {
       if (!revision) return await withBuildLocks(checkoutFingerprints, async () => {
-        if (components.length > 1) await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
+        if (components.length > 1 && env.HAPPIER_DEV_TARGET_EXECUTION !== '1') await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
         const sharedSourceInputs = components.length > 1
           ? await captureSourceRuntimeSharedInputs({ repoDir, outputDir: await allocate('shared-inputs-'), env, signal }) : undefined;
         return await buildComponents(checkoutFingerprints, sharedSourceInputs);
       });
       // The controller describes its revision only once a capture needs it.
-      await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
+      if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1') await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
+      const captureComponents = components.map(({ component }) => component);
+      if (captureComponents.length === 1 && captureComponents[0] === 'server' && env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+        captureComponents.push('daemon');
+      }
       const descriptorPath = revision.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir, identity: revision,
-        outputDir: await allocate('revision-') });
+        outputDir: await allocate('revision-'), components: captureComponents });
       const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, env, signal, treesRoot: sourceRevisionTreesRoot(stackBaseDir), revisionArchivePath, dependencyRootDir,
-        outputDir: await allocate('shared-inputs-'), revision: { descriptorPath } });
+        outputDir: await allocate('shared-inputs-'), components: captureComponents, revision: { descriptorPath } });
       const fingerprints = await Promise.all(components.map(component => sourceBundleFingerprint({ repoDir, ...component, sharedSourceInputs, env })));
       // Digest adoption (94ce557e60c) against the revision's bytes, never the checkout's.
       const readCompletedCapture = onSibling => readCompletedProducerComponents({ ...lookup, requireCurrentSource: true,
@@ -1703,12 +1763,11 @@ async function emitSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component,
   fingerprint, sharedSourceInputs, pinCheckout, env = process.env, signal }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   const inputs = { repoDir, component, serverComponent, dbProvider, sharedSourceInputs, pinCheckout };
-  // The selected graph already has Stack retention. Borrow its inventory only
-  // as a candidate; the canonical UI owner revalidates and materializes bytes
-  // into this replacement, never leaving a link to the incumbent's output.
-  const incumbent = component === 'daemon' ? await withSourceBundlePublicationCustody({ bundleRoot, component, signal,
-    operation: 'selection-read' }, () => readSelectedSourceRuntimeBundle({ stackBaseDir, component, required: false })) : null;
-  const retainedPluginUiInventoryPath = incumbent && join(incumbent.runtimeDir, 'plugin-ui-inventory.js');
+  // The selected bundle already has Stack retention. The dependency and UI
+  // owners can share its bytes under the replacement's own paths.
+  const incumbent = await withSourceBundlePublicationCustody({ bundleRoot, component, signal,
+    operation: 'selection-read' }, () => readSelectedSourceRuntimeBundle({ stackBaseDir, component, required: false }));
+  const retainedPluginUiInventoryPath = component === 'daemon' && incumbent && join(incumbent.runtimeDir, 'plugin-ui-inventory.js');
   await assertSourceBundleWriteBudget(bundleRoot, env, basename(stackBaseDir), { need: component === 'daemon' ? 'daemon' : 'server' });
   await mkdir(bundleRoot, {recursive:true});
   // This allocation is not a claim about checkout bytes. The existing
@@ -1724,7 +1783,8 @@ async function emitSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component,
     // This worker inherits dependency custody and owns fingerprint custody and compiler admission.
     // There is no second launch/admission for the same finite graph.
     const {sourceInputDigests, inputIdentity, captureFingerprint, payloadDigests, ...built} = await buildSourceRuntimeBundleInProcess({
-      ...inputs, outputDir, retainedPluginUiInventoryPath, retainedRuntime: incumbent, recordPayloadDigests: true, env, signal,
+      ...inputs, outputDir, retainedPluginUiInventoryPath, retainedRuntime: incumbent,
+      captureServerDependencies: component === 'server', recordPayloadDigests: true, env, signal,
     });
     signal?.throwIfAborted();
     const probeStarted = performance.now();
@@ -1762,7 +1822,7 @@ export async function retainPlacedStackControl({ stackBaseDir, stackControl, pen
   if (existsSync(marker) && await withSourceBundlePublicationCustody(custody, () => readOptionalJson(marker))) return { root };
   // The worker still uses preparedRoot. Link into the private clone directly,
   // keeping comparison and directory creation outside publication custody.
-  return await withSourceRuntimeStaging(join(stackBaseDir, 'source-runtime'), async allocate => {
+  return await withSourceRuntimeStaging(resolveStackSourceRuntimeDir(stackBaseDir), async allocate => {
     const started = performance.now();
     const staging = await allocate('revision-');
     const sealedBase = await newestPublishedRevisionDir(sourceRevisionTreesRoot(stackBaseDir));
@@ -1783,18 +1843,18 @@ export async function retainPlacedStackControl({ stackBaseDir, stackControl, pen
  * that its processes have loaded it. Preparation never writes these pointers.
  * A null UI selection clears the previous export on activation. Omit it to keep that selection.
  */
-export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, stackControl, env = process.env, logger = console }) {
-  pending.signal.throwIfAborted();
+export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, signal = pending?.signal, stackControl, env = process.env, logger = console }) {
+  signal?.throwIfAborted();
   if (components.daemon) {
     const started = performance.now();
     try {
       const incumbent = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon', required: false });
       await assertSourceReloadBundledPluginFailures({ replacementCliDir: components.daemon.runtimeDir, incumbentCliDir: incumbent?.runtimeDir });
-      await assertSourceRuntimeDependenciesCurrent({ entrypoint: components.daemon.entrypoint, env, signal: pending.signal });
+      await assertSourceRuntimeDependenciesCurrent({ entrypoint: components.daemon.entrypoint, env, signal });
       await probeCliDistRuntimeImport(components.daemon.entrypoint,
-        { cwd: components.daemon.cliDir, env, signal: pending.signal, timeoutMs: null });
+        { cwd: components.daemon.cliDir, env, signal, timeoutMs: null });
     } catch (error) {
-      await diagnoseSourceReloadFailure(error, { component: 'daemon', repoDir: env.HAPPIER_STACK_REPO_DIR, env, signal: pending.signal });
+      await diagnoseSourceReloadFailure(error, { component: 'daemon', repoDir: env.HAPPIER_STACK_REPO_DIR, env, signal });
       throw error;
     } finally {
       logSourceRuntimePhase('daemon', 'replacement-loader', started, undefined, logger);
@@ -1814,24 +1874,26 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
           { code: 'source_bundle_unavailable', component: 'server', entryGraph: 'server', phase: 'replacement-smoke',
             reason: 'source_tree_smoke_missing', retryable: false });
       }
+      // A receipt for an earlier clone cannot warm this clone's loader cache.
+      const smokeStackBaseDir = components.server?.env?.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR ? null : stackBaseDir;
       await run(process.execPath, sourceBuildNodeArgs({ repoDir,
         scriptPath,
-        args: [JSON.stringify({ stackBaseDir, components, ui })] }),
-      { cwd: repoDir, env, signal: pending.signal, ownedProcessGroup: true, captureFailureDiagnostic: true });
+        args: [JSON.stringify({ stackBaseDir: smokeStackBaseDir, components, ui })] }),
+      { cwd: repoDir, env, signal, ownedProcessGroup: true, captureFailureDiagnostic: true });
     } catch (error) {
-      await diagnoseSourceReloadFailure(error, { component: 'server', repoDir: env.HAPPIER_STACK_REPO_DIR, env, signal: pending.signal });
+      await diagnoseSourceReloadFailure(error, { component: 'server', repoDir: env.HAPPIER_STACK_REPO_DIR, env, signal });
       throw error;
     } finally {
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
-  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, stackControl }) };
+  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal, stackControl }) };
 }
 
-export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, stackControl }) {
-  const sourceRoot = join(stackBaseDir, 'source-runtime');
-  return await pending.publishSelection(() => withSourceBundlePublicationCustody({
-    bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal: pending.signal, operation: 'activation',
+export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal = pending?.signal, stackControl }) {
+  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
+  const publish = () => withSourceBundlePublicationCustody({
+    bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal, operation: 'activation',
   }, async () => {
     const previous = new Map();
     try {
@@ -1843,7 +1905,7 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
         }
       }
       const selections = { ...Object.fromEntries(Object.entries(components).map(([component, built]) => [component,
-        { entrypoint: built.entrypoint, ...(stackControl ? { stackControl } : {}) }])),
+        { ...sourceRuntimeSelection(built), ...(stackControl ? { stackControl } : {}) }])),
         ...(ui === undefined ? {} : { ui }) };
       for (const [component, selection] of Object.entries(selections)) {
         const path = join(sourceRoot, `selected-${component}.json`);
@@ -1858,10 +1920,11 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
       }
       throw error;
     }
-  }));
+  });
+  return await (pending ? pending.publishSelection(publish) : publish());
 }
 
-async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests = false, env = process.env, signal }) {
+async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, captureServerDependencies = false, recordPayloadDigests = false, env = process.env, signal }) {
   if (component === 'server' && !sharedSourceInputs) {
     const { ensureServerGeneratedProviderOutputs } = await import('../utils/proc/pm.mjs');
     // A queued standalone build checks readiness at its actual capture point.
@@ -1873,7 +1936,7 @@ async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component
   try {
     return await withBuildInputDependencies({ sourceDir: dependencyRootDir, env, signal }, async (env, publication) => ({
       ...await consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider,
-        retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests,
+        retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, captureServerDependencies, recordPayloadDigests,
         env, signal, onOutputReady: () => { ownsOutput = true; } }),
       dependencyPublication: { ...publication.state,
         markerPath: resolveDependencyRefreshMarkerPath(resolveDependencyInstallRoot(dependencyRootDir)),
@@ -1886,7 +1949,11 @@ async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component
   }
 }
 
-async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests, env, signal, onOutputReady }) {
+function sourceRuntimeCargoTarget(outputDir, irohInputDigest) {
+  return join(dirname(outputDir), 'iroh-cargo-target', 'source-runtime', irohInputDigest);
+}
+
+async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, captureServerDependencies, recordPayloadDigests, env, signal, onOutputReady }) {
   if (component !== 'daemon' && component !== 'server') throw new Error(`Unsupported source runtime component: ${component}`);
   repoDir = resolve(repoDir);
   outputDir = resolve(outputDir);
@@ -1917,11 +1984,19 @@ async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, 
   try {
     const built = await emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootDir, capturedFiles: captured.files, guestPayloadTargets,
       captureDependencies: pinCheckout || Boolean(captured.revision) || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot',
-      outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests, projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal });
+      outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, captureServerDependencies,
+      recordPayloadDigests, projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal });
     if (guestPayloadTargets) {
+      const guestStarted = performance.now();
+      console.error(`[source-bundle] phase=guest-payload component=${component} status=building`);
       built.guestPayload = await buildSourceGuestPayload({ repoDir, sourceRepoDir, outputDir,
+        cargoTargetDir: built.irohInputDigest && sourceRuntimeCargoTarget(outputDir, built.irohInputDigest),
         ...(captured.dependencyRootDir ? { dependencyRootDir } : {}),
-        targets: guestPayloadTargets, sourceCapture, env, signal });
+        targets: guestPayloadTargets, sourceCapture, env, signal,
+        onTiming: ({ phase, target, elapsedMs }) => {
+          console.error(`[source-bundle] phase=${phase} component=${component} target=${target} elapsedMs=${elapsedMs}`);
+        } });
+      logSourceRuntimePhase(component, 'guest-payload-return', guestStarted);
       built.env = { ...built.env, ...sourceGuestPayloadEnvironment(built.guestPayload) };
     }
     const identityStarted = performance.now();
@@ -2013,7 +2088,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
 }
 
-async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootDir = sourceRepoDir, capturedFiles, guestPayloadTargets, captureDependencies, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests,
+async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootDir = sourceRepoDir, capturedFiles, guestPayloadTargets, captureDependencies, captureServerDependencies, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests,
   projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal }) {
   let phaseStarted = performance.now();
   let activePhase = 'input-digests';
@@ -2087,6 +2162,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       await run(process.execPath, sourceBuildNodeArgs({ repoDir, scriptPath: generatorPath,
         args: ['--daemon-projections', '--daemon-output-root', daemonProjectionRoot] }), {
         cwd: repoDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
+        terminateGroupOnExit: true,
       });
       await lstat(join(daemonProjectionRoot, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
     }
@@ -2250,6 +2326,12 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   }
   const installedProjectDir = join(dependencyRootDir, 'apps', component === 'daemon' ? 'cli' : 'server');
   if (component === 'server') {
+    const retainGeneratedFile = async (source, target) => {
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, await readSourceInput(source));
+      await chmod(target, (await lstat(source)).mode & 0o777);
+      retainedCodeFiles.push(target);
+    };
     // Keep the generated clients and the @prisma/client wrapper that loads the
     // default one with this graph after the temporary input capture is retired.
     // They sit where the server's install layout has them (apps/server).
@@ -2258,16 +2340,45 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     const clientRoots = readRevisionServerClientRoots(repoDir);
     for (const path of capturedFiles.filter(path => isSourceServerGeneratedInput(path)
       || clientRoots.some(root => path.startsWith(`${root}/`)))) {
-      const target = join(outputDir, path);
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, await readSourceInput(join(repoDir, path)));
-      await chmod(target, (await lstat(join(repoDir, path))).mode & 0o777);
-      retainedCodeFiles.push(target);
+      if (captureServerDependencies && clientRoots.some(root => root.endsWith('/@prisma/client')
+        && path.startsWith(`${root}/`))) continue; // The package closure retains the wrapper.
+      await retainGeneratedFile(join(repoDir, path), join(outputDir, path));
     }
-    await mountInstalledNodeModules({ sourceModules: join(dependencyRootDir, 'node_modules'), targetModules: join(outputDir, 'node_modules') });
-    // The captured clients stay physical; the mount fills the rest of each scope.
-    await mountInstalledNodeModules({ sourceModules: join(installedProjectDir, 'node_modules'),
-      targetModules: join(runtimeDir, 'node_modules') });
+    if (captureServerDependencies) {
+      // The captured wrapper resolves its generated sibling through the bundle's
+      // root. Keep the provider output in its original captured location.
+      const defaultLink = join(outputDir, 'node_modules/.prisma/client');
+      const defaultClient = [
+        join(runtimeDir, 'generated/default-client'),
+        ...clientRoots.filter(root => root.endsWith('/.prisma/client')).map(root => join(outputDir, root)),
+        join(runtimeDir, 'node_modules/.prisma/client'),
+      ]
+        .find(path => existsSync(path));
+      if (defaultClient && !existsSync(defaultLink)) {
+        await mkdir(dirname(defaultLink), { recursive: true });
+        await symlink(process.platform === 'win32' ? defaultClient : relative(dirname(defaultLink), defaultClient),
+          defaultLink, process.platform === 'win32' ? 'junction' : 'dir');
+      } else if (!defaultClient && !existsSync(defaultLink) && manifest.dependencies?.['@prisma/client']) {
+        // A checkout-owned installation can generate the default client inside
+        // its dependency generation. Capture it under the same reader and
+        // match its stamp against the schema from the captured Server.
+        const [client] = resolveServerGeneratedClients({ repoDir: sourceRepoDir, sourceDir: dependencyRootDir });
+        const generated = join(sourceRepoDir, client.client);
+        const readIfPresent = path => existsSync(path) ? readFileSync(path) : null;
+        if (readStaleServerGeneratedClients({ clients: [client],
+          readSchema: path => path === client.schema ? readIfPresent(join(repoDir, path)) : null,
+          readStamp: path => readIfPresent(join(sourceRepoDir, path)),
+        }).length) throw new BuildInputDriftError('[source-bundle] installed default Prisma client does not match the captured Server schema');
+        for (const path of readWorkspaceBuildInputs(generated, { sourceRoots: [], additionalInputPaths: ['.'], stat: statSync })) {
+          await retainGeneratedFile(join(generated, path), join(defaultLink, path));
+        }
+      }
+    } else {
+      await mountInstalledNodeModules({ sourceModules: join(dependencyRootDir, 'node_modules'), targetModules: join(outputDir, 'node_modules') });
+      // The captured clients stay physical; the mount fills the rest of each scope.
+      await mountInstalledNodeModules({ sourceModules: join(installedProjectDir, 'node_modules'),
+        targetModules: join(runtimeDir, 'node_modules') });
+    }
   } else if (!captureDependencies) {
     await linkInstalledDirectory(join(dependencyRootDir, 'node_modules'), join(outputDir, 'node_modules'));
     await linkInstalledDirectory(join(installedProjectDir, 'node_modules'), join(runtimeDir, 'node_modules'));
@@ -2287,7 +2398,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     // A cold nl3 Rust build measured 76 s. Share intermediates beside the
     // external runtime outputs, never inside the checkout Metro watches or a
     // completed read-only bundle. Runtimes only load their private addon copy.
-    const cargoTargetDir = join(dirname(outputDir), 'iroh-cargo-target', 'source-runtime', irohInputDigest);
+    const cargoTargetDir = sourceRuntimeCargoTarget(outputDir, irohInputDigest);
     const addonPath = await buildNodeAddon({ packageDir: join(repoDir, packagePath),
       artifactDir: join(irohPackageRoot, 'native'), cargoTargetDir, env,
       runCommand: (command, args, options) => runCapture(command, args, { ...options, signal }) });
@@ -2434,16 +2545,21 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   // launch demand compares the closure this retained CLI actually imports.
   // Unbundled sidecars keep relative imports to their retained siblings; those
   // files already participate in the bundle identity above, not the install.
-  const runtimeImports = component === 'daemon' ? [...new Map([...Object.values(result.metafile.outputs)
-    .flatMap(output => output.imports).filter(item => item.external && !item.path.startsWith('.'))
+  const runtimeImports = component === 'daemon' || captureServerDependencies ? [...new Map([...Object.values(result.metafile.outputs)
+    .flatMap(output => output.imports).filter(item => item.external && !item.path.startsWith('.')
+      && (!captureServerDependencies || !isAbsolute(item.path)))
     .map(item => {
-      const entry = { path: item.path, resolveFrom: join(dependencyRootDir, 'apps/cli/package.json') };
+      const entry = { path: item.path, resolveFrom: join(installedProjectDir, 'package.json') };
       return entry;
     }), ...authorRuntimeImports].map(entry => [JSON.stringify(entry), entry])).values()] : null;
-  const runtimeDependencyClosure = runtimeImports ? (captureDependencies
+  const runtimeDependencyClosure = runtimeImports ? (captureDependencies || captureServerDependencies
     ? await captureRuntimeDependencies({ imports: runtimeImports, outputDir, sourceRepoDir: dependencyRootDir,
-      manifestPath: join(projectDir, 'package.json'), retainedRuntime, signal })
+      manifestPath: join(projectDir, 'package.json'), retainedRuntime, server: captureServerDependencies, signal })
     : { imports: runtimeImports, identity: readSourceRuntimeDependencyIdentity({ imports: runtimeImports, signal }) }) : null;
+  const defaultClientManifest = 'node_modules/.prisma/client/package.json';
+  if (captureServerDependencies && existsSync(join(outputDir, defaultClientManifest))) {
+    runtimeDependencyClosure.packageFiles.push(defaultClientManifest);
+  }
   const hash = createHash('sha256');
   // Sharing uses these same final emitted bytes from the sealed bundle record.
   const payloadDigests = recordPayloadDigests && process.platform !== 'win32' ? new Map() : null;

@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Check Daytona access",
+  "plugins.machine.daytona.actions.options": "Choose Daytona snapshot",
+  "plugins.machine.daytona.actions.acquire": "Create Daytona sandbox",
+  "plugins.machine.daytona.actions.reconcile": "Recover Daytona sandbox",
+  "plugins.machine.daytona.actions.bootstrap": "Prepare Daytona guest",
+  "plugins.machine.daytona.actions.inspect": "Inspect Daytona sandbox",
+  "plugins.machine.daytona.actions.power": "Change Daytona power",
+  "plugins.machine.daytona.actions.renew": "Keep an active Daytona sandbox available",
+  "plugins.machine.daytona.actions.destroy": "Delete Daytona sandbox",
+  "plugins.machine.daytona.actions.observe-cleanup": "Observe Daytona deletion",
+  "plugins.machine.daytona.actions.prepare-build": "Build Daytona prepared snapshot",
+  "plugins.machine.daytona.actions.prepare-inspect": "Inspect Daytona prepared snapshot",
+  "plugins.machine.daytona.actions.prepare-destroy": "Delete Daytona prepared snapshot",
+  "plugins.machine.daytona.actions.exec": "Run in Daytona guest",
+  "plugins.machine.daytona.actions.put-file": "Write Daytona guest file"
+}

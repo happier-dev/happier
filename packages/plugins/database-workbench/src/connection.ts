@@ -3,12 +3,42 @@ import {
     type DatabaseEngineIdV1,
     type DatabaseCapabilityV1,
     type DatabaseOperationClassV1,
+    type DatabaseDescriptorV1,
+    type DatabaseOperationInputV1,
+    type DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
-import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
-import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
+import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1, type DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
+import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
+
+/** Free engines need no SQL execution to quote an admitted statement. */
+export async function executeDatabaseWorkbenchOperation(
+    descriptor: Pick<DatabaseDescriptorV1, 'capabilities'>,
+    connection: Pick<DatabaseWorkbenchConnection, 'execute'>,
+    input: DatabaseOperationInputV1,
+    signal?: AbortSignal,
+): Promise<DatabaseOperationResultV1> {
+    signal?.throwIfAborted();
+    if (input.operation === 'statement.run' && input.mode === 'read'
+        && (input.pricing?.kind === 'estimate' || input.pricing?.kind === 'free' || input.pricing?.kind === 'billing')) {
+        const priced = descriptor.capabilities.some(capability => capability.operation === 'statement.run'
+            && capability.available && capability.pricing === 'provider_bytes');
+        if (!priced && input.pricing.kind === 'billing') {
+            return { ok: false, status: 'unavailable', code: 'database_operation_unavailable', reason: 'This source cannot read provider billing.' };
+        }
+        if (!priced && input.pricing.kind === 'estimate') return { ok: true, operation: 'statement.run', results: [] };
+        if (priced && input.pricing.kind === 'free') {
+            return { ok: false, status: 'unavailable', code: 'paid_automatic_work_requires_person', reason: 'This source now requires paid work.' };
+        }
+        if (input.pricing.kind === 'free') {
+            const { pricing: _admittedFree, ...statement } = input;
+            return await connection.execute(statement, signal);
+        }
+    }
+    return await connection.execute(input, signal);
+}
 
 function selectDatabaseConnection(address: string | URL, databaseEngines?: DatabaseEnginesServiceV1) {
     const url = typeof address === 'string' ? databaseConnectionUrl(address) : address;
@@ -55,12 +85,18 @@ export function describeDatabaseConnection(connectionString: string, databaseEng
 /** Credential acquisition and access admission remain with the invoking target owner. */
 export async function openDatabaseConnection(input: Readonly<{
     connectionString: string; access: DatabaseOperationClassV1; signal?: AbortSignal; databaseEngines?: DatabaseEnginesServiceV1;
+    providerEndpoint?: DeploymentDatabaseEndpointV1;
+    verify?: true;
 }>): Promise<DatabaseWorkbenchConnection> {
     input.signal?.throwIfAborted();
-    const descriptor = selectDatabaseConnection(input.connectionString, input.databaseEngines);
+    const bound = input.providerEndpoint
+        ? bindManagedDatabaseLogin(readManagedDatabaseEndpoint(input.providerEndpoint), input.connectionString, 'database_connection_unavailable')
+        : undefined;
+    const connectionString = bound?.connectionString ?? input.connectionString;
+    const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
     if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
-        connectionString: input.connectionString, access: input.access, signal: input.signal,
+        connectionString, access: input.access, signal: input.signal, verify: input.verify,
     });
     const databaseName = publicDatabaseName(descriptor.connection);
     const facts = databaseName ? { databaseName } : {};
@@ -69,15 +105,15 @@ export async function openDatabaseConnection(input: Readonly<{
         switch (engine) {
             case 'postgresql': {
                 const { openPostgresqlConnection } = await import('./postgresql.js');
-                return { engine, ...facts, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
+                return { engine, ...facts, ...await openPostgresqlConnection(connectionString, input.signal, { access: input.access, tls: bound?.tls }) };
             }
             case 'mysql': {
                 const { openMysqlConnection } = await import('./mysql.js');
-                return { engine, ...facts, ...await openMysqlConnection(input.connectionString, input.signal) };
+                return { engine, ...facts, ...await openMysqlConnection(connectionString, input.signal, { tls: bound?.tls }) };
             }
             case 'sqlite': {
                 const { openSqliteConnection } = await import('./sqlite.js');
-                return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
+                return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(connectionString)), { readOnly: input.access === 'read' }) };
             }
         }
     } catch (error) {
@@ -96,8 +132,14 @@ export async function openDatabaseConnection(input: Readonly<{
         }
         if (engine === 'mysql') {
             const { MysqlOperationError } = await import('@happier-dev/databases/mysql');
-            // The MySQL owner's typed refusal (for example a MariaDB server) passes through with its own code.
-            if (error instanceof MysqlOperationError) throw new PluginError({ code: error.failure.code, message: error.message });
+            if (error instanceof MysqlOperationError) {
+                const failure = error.failure;
+                const cause = 'cause' in failure ? failure.cause : undefined;
+                throw new PluginError({ code: failure.code, message: error.message, ...(cause ? { failureCause: {
+                    phase: 'database.connection.open', errorClass: 'Error', errorCode: failure.code,
+                    httpStatus: null, nativeErrorCode: cause.code,
+                } } : {}) });
+            }
         }
         if (engine !== 'postgresql') throw error;
         const { postgresqlFailureCause } = await import('@happier-dev/databases/postgresql');

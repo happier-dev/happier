@@ -11,6 +11,7 @@ import { controlNativeServiceForHost } from './nativeServiceControl';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machine/services';
 
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -18,7 +19,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
-async function createSystemdHostFixture() {
+async function createSystemdHostFixture(unitCount = 1) {
     const root = await mkdtemp(join(tmpdir(), 'happier-bundled-systemd-'));
     const callsPath = join(root, 'calls.jsonl');
     const statePath = join(root, 'state');
@@ -42,8 +43,8 @@ const user = args.includes('--user');
 const unit = user ? 'worker.service' : 'system-worker.service';
 const facts = JSON.parse(fs.readFileSync(${JSON.stringify(factsPath)}, 'utf8'));
 if (!user && fs.existsSync(${JSON.stringify(denySystemPath)})) process.exit(5);
-if (args.includes('list-units')) process.stdout.write(unit+' loaded '+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+' running Worker\\n');
-else if (args.includes('show')) process.stdout.write('LoadState='+fs.readFileSync(${JSON.stringify(loadPath)},'utf8')+'\\nActiveState='+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+'\\nSubState='+fs.readFileSync(${JSON.stringify(subPath)},'utf8')+'\\nMemoryCurrent='+(facts.memoryBytes??'[not set]')+'\\nExecMainStartTimestamp='+(facts.startedAt??'')+'\\nActiveEnterTimestamp='+(facts.activeSince??'')+'\\n');
+if (args.includes('list-units')) process.stdout.write(Array.from({length:${unitCount}},(_,index)=>(index?'extra-'+index+'-'+unit:unit)+' loaded '+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+' running Worker\\n').join(''));
+else if (args.includes('show')) process.stdout.write((args.includes('*.service')?Array.from({length:${unitCount}},(_,index)=>index?'extra-'+index+'-'+unit:unit):args.slice(args.indexOf('--')+1)).map(selected=>'Id='+selected+'\\nLoadState='+fs.readFileSync(${JSON.stringify(loadPath)},'utf8')+'\\nActiveState='+(user?fs.readFileSync(${JSON.stringify(statePath)},'utf8'):'active')+'\\nSubState='+fs.readFileSync(${JSON.stringify(subPath)},'utf8')+'\\nMemoryCurrent='+(facts.memoryBytes??'[not set]')+'\\nExecMainStartTimestamp='+(facts.startedAt??'')+'\\nActiveEnterTimestamp='+(facts.activeSince??'')+'\\n').join('\\n'));
 else if (user && args.includes('stop')) { fs.writeFileSync(${JSON.stringify(statePath)},'inactive'); fs.writeFileSync(${JSON.stringify(loadPath)},'not-found'); fs.writeFileSync(${JSON.stringify(subPath)},'dead'); }
 else if (user && (args.includes('start') || args.includes('restart'))) { fs.writeFileSync(${JSON.stringify(statePath)},'active'); fs.writeFileSync(${JSON.stringify(loadPath)},'loaded'); fs.writeFileSync(${JSON.stringify(subPath)},'running'); }
 else process.exitCode=17;
@@ -53,7 +54,9 @@ else process.exitCode=17;
     const target = { serverId: 'home', machineId: 'machine' };
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
     let metadata: MachineMetadataFieldReadV1 = { status: 'ready', metadataVersion: 1, metadata: { displayName: 'Original' } };
+    let metadataWrites = 0;
     const port: MachineMetadataFieldPortV1 = { read: async () => metadata, compareAndSwap: async input => {
+        metadataWrites++;
         if (metadata.status !== 'ready') return metadata;
         if (metadata.metadataVersion !== input.expectedMetadataVersion) return { ...metadata, status: 'conflict' };
         metadata = { status: 'ready', metadataVersion: metadata.metadataVersion + 1, metadata: input.metadata };
@@ -61,10 +64,56 @@ else process.exitCode=17;
     } };
     const runtime = createMachineServicesRuntime({ target, readMetadata: () => metadata, captureMetadataPort: () => port });
     return { root, callsPath, statePath, loadPath, subPath, factsPath, denySystemPath, sourceFacts,
-        target, context, runtime, readMetadata: () => metadata };
+        target, context, runtime, readMetadata: () => metadata, readMetadataWrites: () => metadataWrites };
 }
 
 describe('bundled systemd Machine services', () => {
+    it.skipIf(process.platform !== 'linux').each([2, 20])('watches one reviewed selection with one native scan and policy update for %i rows per manager', async unitCount => {
+        const { root, callsPath, target, context, runtime, readMetadata, readMetadataWrites, sourceFacts } = await createSystemdHostFixture(unitCount);
+        let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        try {
+            fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+                runtimeOptions: { pluginIds: ['happier.machine.services'] } });
+            vi.stubEnv('PATH', root);
+            const adapter = { pluginId: 'happier.machine.services', localId: 'systemd' };
+            const discovered = MachineServicesDiscoveryResultV1Schema.parse(await runtime.execute({
+                actionId: 'machines.services.discovery', input: { ...target, adapter }, context,
+            }));
+            if (discovered.kind !== 'snapshot') throw new Error('Expected native discovery');
+            expect(discovered.candidates).toHaveLength(unitCount * 2);
+            const choices = discovered.candidates.map(candidate => ({ candidateId: candidate.candidateId, expectedRevision: candidate.revision }));
+            const stale = choices.at(-1)!;
+            const selection = choices.map(choice => choice === stale ? { ...choice, expectedRevision: 'stale-revision' } : choice);
+            const before = (await readFile(callsPath, 'utf8')).length;
+            const result = await runtime.execute({ actionId: 'machines.services.watch', context,
+                input: { ...target, selection, lifecyclePurpose: 'development' } });
+            expect(result).toMatchObject({ kind: 'selection', outcomes: selection.map(choice => ({ candidateId: choice.candidateId,
+                result: { kind: choice === selection.at(-1) ? 'conflict' : 'applied' } })) });
+            const parsed = MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS['machines.services.watch'].parse(result);
+            if (parsed.kind !== 'selection') throw new Error('Expected selection outcomes');
+            expect(parsed.outcomes.at(-1)).toMatchObject({ result: { kind: 'conflict', revision: stale.expectedRevision } });
+            expect(readMetadataWrites()).toBe(1);
+            const calls = (await readFile(callsPath, 'utf8')).slice(before).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
+            const nativeCalls = calls.filter(args => args.includes('--no-ask-password'));
+            expect(nativeCalls.filter(args => args.includes('list-units'))).toHaveLength(2);
+            expect(nativeCalls.filter(args => args.includes('show'))).toHaveLength(2);
+            const beforeList = await readFile(callsPath, 'utf8');
+            const listed = MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list', input: target, context }));
+            expect(listed).toMatchObject({ kind: 'snapshot', services: Array.from({ length: choices.length - 1 }, () => ({ authority: 'machine', state: 'running',
+                accounting: { memoryBytes: sourceFacts.memoryBytes }, health: { since: Date.parse(sourceFacts.activeSince) } })) });
+            expect(await readFile(callsPath, 'utf8')).toBe(beforeList);
+            expect(readMetadata()).toMatchObject({ metadata: { displayName: 'Original', serviceWatchesV1: { watches: expect.arrayContaining(
+                parsed.outcomes.flatMap(outcome => 'watch' in outcome.result && outcome.result.watch ? [outcome.result.watch] : [])),
+            } } });
+            const replay = MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS['machines.services.watch'].parse(await runtime.execute({ actionId: 'machines.services.watch', context,
+                input: { ...target, selection, lifecyclePurpose: 'development' } }));
+            if (replay.kind !== 'selection') throw new Error('Expected selection outcomes');
+            expect(replay.outcomes.map(outcome => outcome.result.kind)).toEqual(selection.map((_, index) => index === selection.length - 1 ? 'conflict' : 'unchanged'));
+            expect(readMetadataWrites()).toBe(1);
+        } finally {
+            await runtime.dispose(); await fixture?.dispose(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true });
+        }
+    });
     it.skipIf(process.platform !== 'linux')('activates the actual bundle, watches passively and controls only its daemon-user unit', async ({ onTestFailed }) => {
         const { root, callsPath, statePath, loadPath, subPath, factsPath, denySystemPath, sourceFacts,
             target, context, runtime, readMetadata } = await createSystemdHostFixture();
@@ -125,7 +174,7 @@ describe('bundled systemd Machine services', () => {
                 .trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
             expect(inspectCalls.filter(args => args.includes('--no-ask-password')), JSON.stringify(inspectCalls)).toEqual([[
                 '--user', '--no-ask-password', 'show', '--no-pager',
-                '--property=LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp', '--', 'worker.service',
+                '--property=Id,LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp', '--', 'worker.service',
             ]]);
             stage = 'unavailable and recovered native facts';
             await writeFile(loadPath, 'not-found');

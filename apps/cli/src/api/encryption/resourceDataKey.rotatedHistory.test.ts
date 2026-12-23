@@ -32,7 +32,7 @@ async function pairedTerminal(dir: string) {
   const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
 
   const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
-  const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', suite: 'self', purpose: 'artifact',
+  const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', purpose: 'artifact',
     accountRecipient: await requireOwnAccountSealRecipient({ credentials: original, homeId, accountId,
       signedXWingRecipient: account.originalCurrentness.signedXWingRecipient }) });
   if (key.mode !== 'e2ee') throw new Error('Expected an encrypted producer');

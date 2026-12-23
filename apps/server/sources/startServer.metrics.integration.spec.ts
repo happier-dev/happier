@@ -27,7 +27,7 @@ vi.mock('@/app/serverIdentity/serverIdentity', () => ({
     initializeServerIdentityCache: vi.fn(async () => 'srv_metricsTest'),
 }));
 vi.mock('@/flavors/light/sqliteMigrations', () => ({
-    applySqliteMigrationsIfNeeded: vi.fn(async () => {}),
+    applySqliteMigrationsIfNeeded: vi.fn(async () => ({ applied: [] })),
     resolveSqliteDatabaseFilePath: vi.fn(() => null),
 }));
 

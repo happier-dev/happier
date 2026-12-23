@@ -26,6 +26,7 @@ export function isMcpToolNameAlias(name: string): boolean {
 export function projectMcpToolNames(
   names: readonly string[],
   toolNameMaxLength?: number,
+  publishedAliases?: ReadonlyMap<string, string>,
 ): readonly Readonly<{ originalName: string; projectedName: string }>[] {
   if (toolNameMaxLength !== undefined && (!Number.isSafeInteger(toolNameMaxLength) || toolNameMaxLength <= ALIAS_PREFIX.length)) {
     throw new Error('MCP tool-name budget cannot hold a transport alias');
@@ -37,7 +38,7 @@ export function projectMcpToolNames(
       || (originalName.length <= toolNameMaxLength && VALID_MCP_TOOL_NAME_RE.test(originalName) && !isMcpToolNameAlias(originalName))
       ? originalName
       : `${ALIAS_PREFIX}${sha256HexCached(originalName).slice(0, hashLength)}`;
-    const prior = originalsByAlias.get(projectedName);
+    const prior = originalsByAlias.get(projectedName) ?? publishedAliases?.get(projectedName);
     if (prior !== undefined && prior !== originalName) throw new Error('MCP transport tool-name alias collision');
     originalsByAlias.set(projectedName, originalName);
     return { originalName, projectedName };

@@ -122,6 +122,12 @@ export const DaemonVoiceModelPackLicenseReviewV1Schema = lazyZodSchema(() => z.s
 }));
 export type DaemonVoiceModelPackLicenseReviewV1 = z.infer<typeof DaemonVoiceModelPackLicenseReviewV1Schema>;
 
+/**
+ * Host install diagnostic in `lastError` when the install's requester cancelled it. Retry
+ * resumes the retained partial download; Discard reclaims it.
+ */
+export const DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR = 'inference_install_cancelled';
+
 export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.object({
   packId: z.string().check(z.minLength(1)),
   /** Null is the built-in/legacy namespace; non-null is a structured public-plugin identity. */

@@ -1,4 +1,4 @@
-import type { DatabaseCellV1, DatabaseFailureV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseCellV1, DatabaseFailureV1, DatabaseOperationResultV1, DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
@@ -10,7 +10,7 @@ import {
     type PluginUiDeclarativeNodeV2,
 } from '@happier-dev/plugin-sdk/ui';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_OPEN_ACTION_ID } from './actionIds.js';
-import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
+import { AnalyticsViewWidgetCaptureInputV1Schema, AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 import type { AnalyticsViewDetail } from './viewDetail.js';
 import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
@@ -98,10 +98,19 @@ const productMeasureLabels = {
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 
+function addSourceObservation(children: PluginUiDeclarativeNodeV2[], observedAtMs?: number, sourceRevision?: number) {
+    if (sourceRevision !== undefined) children.push({ kind: 'status', label: 'Saved query revision', value: String(sourceRevision) });
+    if (observedAtMs !== undefined) children.push({ kind: 'status', label: 'Observed at', value: new Date(observedAtMs).toISOString() });
+    return {
+        ...(sourceRevision === undefined ? {} : { sourceRevision }),
+        ...(observedAtMs === undefined ? {} : { observedAtMs }),
+    };
+}
+
 function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
-        const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
-        const { parameters, ...viewBinding } = input;
+        const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
+        const { pricing, parameters, ...viewBinding } = input;
         const openView: PluginUiDeclarativeNodeV2[] = detailPage ? [] : [{
             kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open saved view', variant: 'secondary',
             input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
@@ -109,7 +118,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail) {
             return JSON.stringify(detailPage ? { document, detail } : document);
         }
-        const outcome = await read(readAction, { ...input, includeTrust: true }, { signal });
+        const outcome = await read(readAction, { ...viewBinding, ...(parameters === undefined ? {} : { parameters }),
+            ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
         if (!outcome.ok) {
             throw new PluginError({
                 code: outcome.errorCode,
@@ -120,8 +130,11 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             });
         }
         const value = outcome.result;
+        if (pricing?.kind === 'estimate' && value !== null && typeof value === 'object'
+            && 'kind' in value && value.kind === 'source-estimate') return JSON.stringify(value);
         if (value !== null && typeof value === 'object' && 'ok' in value && value.ok === false) {
-            const failure = value as DatabaseFailureV1;
+            const { cost: _cost, sourceBillingOperand: _operand, ...failure } =
+                value as DatabaseFailureV1 & { cost?: DatabaseStatementCostV1; sourceBillingOperand?: unknown };
             throw new PluginError({ code: failure.code, details: failure });
         }
         if (value && typeof value === 'object' && 'unavailable' in value && value.unavailable === collectorViewUnavailable
@@ -135,19 +148,21 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         }
         if (value && typeof value === 'object' && 'chart' in value && 'title' in value
             && 'source' in value && 'measure' in value && typeof value.title === 'string') {
-            const { chart, measure, source } = value as ProductChart;
+            const { chart, measure, source, observedAtMs } = value as ProductChart;
             const { query } = source;
-            const document = renderChart([
+            const children: PluginUiDeclarativeNodeV2[] = [
                 { kind: 'text', text: value.title },
                 { kind: 'text', text: 'Source: Product Analytics' },
                 ...openView,
-            ], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
+            ];
+            const observation = detailPage ? addSourceObservation(children, observedAtMs) : undefined;
+            const document = renderChart(children, productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
                 environmentId: query.input.environmentId,
-                chartSelection: { style: chart.style, measure },
+                chartSelection: { style: chart.style, measure }, ...observation,
             });
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
@@ -167,15 +182,21 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             children.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
                 ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
         }
-        if (!result.ok) throw new PluginError({ code: result.code, details: result });
+        if (!result.ok) {
+            if (!('cost' in result)) throw new PluginError({ code: result.code, details: result });
+            const { cost: _cost, ...failure } = result;
+            throw new PluginError({ code: failure.code, details: failure });
+        }
+        const observedAtMs = 'observedAtMs' in value && typeof value.observedAtMs === 'number' ? value.observedAtMs : undefined;
+        const observation = detailPage ? addSourceObservation(children, observedAtMs, result.provenance?.savedQuery.revision) : undefined;
         if (result.completeness?.complete === false) children.push({ kind: 'text', text: 'Some results are unavailable.' });
-        if ('chartSeries' in value && 'observedAtMs' in value && typeof value.observedAtMs === 'number') {
+        if ('chartSeries' in value && observedAtMs !== undefined) {
             const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
-            const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs: value.observedAtMs, result });
+            const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             const document = renderChart(children, mapping.measureColumn, chart, 'period');
             return resourceContent(document, {
                 sourceKind: 'database-query', dimensions: ['period'], period: input.range,
-                chartSelection: { style: chart.style, measure: mapping.measureColumn },
+                chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
             });
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
@@ -222,7 +243,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             if (statement.completeness.complete && rows.length === statement.rows.length) delete table.incomplete;
         }
         return resourceContent(definePluginDeclarativeDocumentV1(document), {
-            sourceKind: 'database-query', dimensions: [], period: input.range,
+            sourceKind: 'database-query', dimensions: [], period: input.range, ...observation,
         });
     };
     return {

@@ -98,6 +98,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
 // Collect the mounted editor after registering its platform boundaries so cold
 // module transforms do not consume the first interaction's deadline.
 const { default: ProfileEditScreen } = await import('@/app/(app)/new/pick/profile-edit');
+const { LaunchProfileEditForm } = await import('@/components/profiles/edit');
 
 async function respondToProfileRequest(url: Parameters<RuntimeFetch>[0], init?: RequestInit): Promise<Response | null> {
     const path = new URL(String(url)).pathname;
@@ -250,6 +251,8 @@ describe('ProfileEditScreen (header buttons)', () => {
         profileData = '';
         profileId = 'p1';
         const screen = await renderProfileEditor();
+        // The choices offered are those of the Account and Home the Preset is saved to.
+        expect(screen.findByType(LaunchProfileEditForm).props.scope).toEqual(scope);
         await editName(screen);
         await act(async () => publish(8));
         const save = stackOptionsCapture.getResolved()?.headerRight?.()?.props.onPress;

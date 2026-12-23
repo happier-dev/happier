@@ -2,16 +2,23 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { SessionAvatar } from '@/components/sessions/bots/face/SessionAvatar';
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
+import {
+  areSessionBotFaceFactsEqual,
+  readSessionBotFaceFacts,
+  type SessionBotFaceFacts,
+} from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { useSession, useSessionSelector } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { t } from '@/text';
 import {
+  getSessionAvatarId,
   getSessionName,
 } from '@/utils/sessions/sessionUtils';
 
@@ -45,6 +52,25 @@ export function useVoiceTargetOnScreen(address: SessionAddress | null | undefine
   return Boolean(address) && areSessionAddressesEqual(address, focused);
 }
 
+type VoiceTargetIdentityFacts = Readonly<{
+  name: string;
+  avatarId: string;
+  botFaceFacts: SessionBotFaceFacts | null;
+}>;
+
+function areVoiceTargetIdentityFactsEqual(
+  left: VoiceTargetIdentityFacts | null,
+  right: VoiceTargetIdentityFacts | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.name === right.name
+    && left.avatarId === right.avatarId
+    && areSessionBotFaceFactsEqual(left.botFaceFacts, right.botFaceFacts)
+  );
+}
+
 /**
  * "Who you are talking to" in Voice presence (lab `b-voice A/O`): the target Session's own seeded
  * avatar and its name. It rides the status line of the existing containers; there is no Bot pill.
@@ -58,16 +84,42 @@ export const VoiceTargetIdentity = React.memo(function VoiceTargetIdentity(
     testID?: string;
   }>,
 ): React.ReactElement | null {
-  const session = useSession(props.address.sessionId, props.address.serverId);
+  const serverId = props.address.serverId;
+  const lastFactsRef = React.useRef<VoiceTargetIdentityFacts | null>(null);
+  const selectIdentityFacts = React.useCallback(
+    (session: Session | null): VoiceTargetIdentityFacts | null => {
+      if (!session) {
+        lastFactsRef.current = null;
+        return null;
+      }
+      const botFaceFacts = readSessionBotFaceFacts(session, serverId ?? null);
+      const next: VoiceTargetIdentityFacts = {
+        name: getSessionName(session, serverId),
+        avatarId: botFaceFacts ? '' : getSessionAvatarId(session, serverId),
+        botFaceFacts,
+      };
+      if (areVoiceTargetIdentityFactsEqual(lastFactsRef.current, next)) {
+        return lastFactsRef.current;
+      }
+      lastFactsRef.current = next;
+      return next;
+    },
+    [serverId],
+  );
+  const identity = useSessionSelector(props.address.sessionId, serverId, selectIdentityFacts);
   const isSessionVisible = useSessionRecordingVisibility();
-  if (!session) return null;
+  if (!identity) return null;
   const identityVisible = isSessionVisible(props.address);
   const pill = props.size === 'pill';
-  const name = identityVisible ? getSessionName(session, props.address.serverId) : t('message.provenanceSession');
+  const avatarSize = pill ? 16 : 18;
+  const name = identityVisible ? identity.name : t('message.provenanceSession');
+  const avatar = identityVisible
+    ? (identity.botFaceFacts
+      ? <SessionBotFace facts={identity.botFaceFacts} size={avatarSize} />
+      : <Avatar id={identity.avatarId} size={avatarSize} hasUnreadMessages={false} />)
+    : null;
   if (props.avatarOnly) {
-    return identityVisible ? (
-      <SessionAvatar session={session} serverId={props.address.serverId} size={pill ? 16 : 18} />
-    ) : null;
+    return avatar;
   }
   return (
     <View
@@ -75,7 +127,7 @@ export const VoiceTargetIdentity = React.memo(function VoiceTargetIdentity(
       style={styles.row}
       accessibilityLabel={name}
     >
-      {identityVisible ? <SessionAvatar session={session} serverId={props.address.serverId} size={pill ? 16 : 18} /> : null}
+      {avatar}
       <Text numberOfLines={1} style={pill ? styles.namePill : styles.nameHero}>
         {name}
       </Text>

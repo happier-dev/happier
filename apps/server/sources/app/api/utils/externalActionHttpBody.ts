@@ -1,3 +1,5 @@
+import type { FastifyRequest } from 'fastify';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import type { Fastify } from '../types';
 import {
     decodeExternalActionHttpBodyV1,
@@ -7,7 +9,10 @@ import {
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 /** Restore the logical signed request before its existing schema and authentication. */
-export function enableExternalActionHttpBody(app: Fastify): void {
+export function enableExternalActionHttpBody(app: Fastify): (request: FastifyRequest) => unknown {
+    // Fastify substitutes null for an absent body when it runs a schema.
+    // The signed proof needs the original absence, including for decoded frames.
+    const absentSignedBodies = new WeakSet<FastifyRequest>();
     // Constrained aliases keep signed reads in their original route scope while
     // allowing ordinary POST routes at the same URL to retain their semantics.
     app.addConstraintStrategy({
@@ -42,7 +47,11 @@ export function enableExternalActionHttpBody(app: Fastify): void {
 
     app.addHook('preValidation', async (request, reply) => {
         const marker = request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1];
-        if (marker === undefined) return;
+        if (marker === undefined) {
+            if (request.body === undefined && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== undefined)
+                absentSignedBodies.add(request);
+            return;
+        }
         const isRead = marker === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1;
         if ((marker !== 'v1' && !isRead)
             || (isRead && request.method !== 'POST')
@@ -56,5 +65,7 @@ export function enableExternalActionHttpBody(app: Fastify): void {
         if (isRead) request.raw.method = 'GET';
         Object.assign(request.headers, decoded.headers);
         request.body = decoded.body;
+        if (decoded.body === undefined) absentSignedBodies.add(request);
     });
+    return request => request.body === null && absentSignedBodies.has(request) ? undefined : request.body;
 }

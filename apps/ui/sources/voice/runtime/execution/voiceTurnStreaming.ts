@@ -169,6 +169,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
                         : {}),
                 });
             const toolTurn = { turnOrigin: options?.turnOrigin,
+                ...(options?.personTurnSeq !== undefined ? { personTurnSeq: options.personTurnSeq } : {}),
                 ...(options?.playHostText ? { playHostText: options.playHostText } : {}) };
             if (handle.toolTurnContext) handle.toolTurnContext.current = toolTurn;
             let response: Awaited<ReturnType<typeof send>>;

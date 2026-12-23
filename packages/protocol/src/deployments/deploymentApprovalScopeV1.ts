@@ -83,7 +83,8 @@ export async function resolveInitialDeploymentApprovalV1(input: Omit<Environment
 export function createDeploymentApprovalScopeResolverV1(
   read: NonNullable<ActionExecutorDeps['deploymentAction']>,
   readMetadata?: ApprovalMetadataRead,
-  assertEnvironmentGetResultCurrent?: (context: ActionExecutorContext) => void,
+  checkEnvironmentGetResultCurrent?: (context: ActionExecutorContext, serverId: string) =>
+    void | ActionExecuteFailure | Promise<void | ActionExecuteFailure>,
 ): NonNullable<ActionExecutorDeps['resolveEnvironmentApprovalScope']> {
   return async ({ actionId, input, context }): Promise<ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure> => {
     if (isTelemetryCollectorDestructiveActionV1(actionId)) return resolveCollectorClearApprovalScope(read, actionId, input, context);
@@ -129,12 +130,10 @@ export function createDeploymentApprovalScopeResolverV1(
     const admission = readDeploymentEnvironmentApprovalScopeV1(environment);
     // Only the plain GET shares the full preflight response. Other Actions and
     // requested projections still obtain their result from their effect transport.
-    if ('ok' in admission || !assertEnvironmentGetResultCurrent || actionId !== 'deployments.environments.get'
+    if ('ok' in admission || !checkEnvironmentGetResultCurrent || actionId !== 'deployments.environments.get'
       || !('targetLinks' in current) || !sameStrictJsonValue(target, { serverId, environmentId })) return admission;
-    return { ...admission, readAdmittedEnvironment: effectContext => {
-      assertEnvironmentGetResultCurrent(effectContext);
-      return current;
-    } };
+    return { ...admission, readAdmittedEnvironment: async effectContext =>
+      (await checkEnvironmentGetResultCurrent(effectContext, serverId)) ?? current };
   };
 }
 

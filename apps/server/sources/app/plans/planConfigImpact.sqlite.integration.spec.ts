@@ -8,6 +8,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
+import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
+import { countAccountServerMonitorsInTx } from './accountPlanEntitlement';
 import { previewPlanConfigImpactInTx } from './planConfigImpact';
 
 let harness: LightSqliteHarness;
@@ -79,15 +81,37 @@ it('returns one aggregate per Account in the monitor capacity preview', async ()
     const automation = await db.automation.create({ data: {
         accountId: owner.id, name: 'Monitors', templateCiphertext: 'fixture',
     } });
-    await db.automationTrigger.createMany({ data: Array.from({ length: 5 }, (_, index) => ({
+    const watcher = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+    const variants = [
+        {},
+        {},
+        {},
+        { enabled: false },
+        { subjectKind: BUNDLED_HOME_MONITOR_SUBJECT_KINDS[0], subjectKey: watcher.id },
+        { subjectKind: BUNDLED_HOME_MONITOR_SUBJECT_KINDS[1], subjectKey: watcher.id },
+        {
+            watcherMachineId: watcher.id,
+            watcherMachineInstallationId: 'fixture-installation',
+            watcherPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId,
+            watcherMaterializationId: 'fixture-materialization',
+        },
+        { deletedAt: new Date(), enabled: false, observationTransport: null, definitionEnvelope: null },
+        { eventLocalId: 'other-event' },
+    ];
+    await db.automationTrigger.createMany({ data: variants.map((variant, index) => ({
         automationId: automation.id, kind: 'pluginEvent',
-        enabled: index !== 3, subjectKind: index === 4 ? 'managedServerHealth' : null,
-        subjectKey: index === 4 ? 'fixture-machine' : null,
+        enabled: true,
         eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId,
         eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
         sourceSelectorId: `monitor-${index}`, sourceContractVersion: 1,
         observationTransport: 'checkpointedPull', definitionEnvelope: '{}',
+        ...variant,
     })) });
+    const configured = await db.automationTrigger.count({
+        where: { ...configuredHomeMonitorWhere, automationId: automation.id, subjectKind: null },
+    });
+    expect(configured).toBe(3);
+    await expect(inReadSnapshot(tx => countAccountServerMonitorsInTx(tx, owner.id))).resolves.toBe(configured);
     const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
     const candidate = { ...config, plans: config.plans.map(plan => plan.id === 'pro'
         ? { ...plan, limits: { ...plan.limits, includedServerMonitors: 0 } }

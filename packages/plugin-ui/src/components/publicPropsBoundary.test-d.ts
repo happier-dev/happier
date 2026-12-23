@@ -61,10 +61,10 @@ type _AuthorCollectionKeysAreCurated = Assert<IsEqual<keyof CollectionProps<unkn
   | 'columns' | 'onColumnsFit' | 'hideListColumnHeader'
 >>;
 type _AuthorCollectionAnatomyKeysAreCurated = Assert<IsEqual<keyof CollectionAnatomy<unknown>,
-  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleSuffix' | 'titleControls' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
+  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleSuffix' | 'titleSuffixOnTitleLine' | 'titleControls' | 'titleControlsOnTitleLine' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
   | 'titlePending' | 'reason' | 'listFact' | 'listDetail' | 'signal'
   | 'agent' | 'age' | 'titleMeta' | 'titleMetaAlign' | 'titleMetaCaption'
-  | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'accessibilityLabel' | 'accessibilityHint'
+  | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'actionContentEndInset' | 'accessibilityLabel' | 'accessibilityHint'
   | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'titleCell' | 'columnTitles' | 'titleSubtitle'
 >>;
 type _AuthorCollectionRowRoleIsPublic = Assert<IsEqual<
@@ -256,6 +256,8 @@ type _AuthorListSectionPropKeysAreCurated = Assert<IsEqual<keyof ListSectionProp
   | 'title'
   | 'testID'
   | 'style'
+  | 'count'
+  | 'titleRole'
 >>;
 
 type _AuthorListSelectionRetainsOpaqueHiddenKeys = Assert<IsEqual<
@@ -276,6 +278,7 @@ type _AuthorItemGroupPropKeysAreCurated = Assert<IsEqual<keyof ItemGroupProps,
   | 'description'
   | 'descriptionKey'
   | 'action'
+  | 'actionLayout'
   | 'surface'
   | 'accessibilityRole'
   | 'accessibilityLabel'

@@ -4,7 +4,7 @@ import type { VoiceConversationSelection } from '@/voice/binding/voiceConversati
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { storage } from '@/sync/domains/state/storage';
 import { captureVoiceAttemptRecoveryTarget } from './voiceAttemptRecoveryTarget';
-import { isVoiceSessionSnapshotEqual, canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, type VoiceSessionEndReason } from './voiceSessionStore';
+import { isVoiceSessionSnapshotEqual, canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, retireVoiceSessionAttempt, type VoiceSessionEndReason } from './voiceSessionStore';
 import type { VoiceAdapterController, VoiceAdapterId, VoiceSessionSnapshot } from './types';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -38,6 +38,7 @@ import {
     areSessionAddressesEqual,
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type VoiceSessionLifecycleController = Readonly<{
     observeSyncedConversationMessages: (address: SessionAddress, messages: readonly Message[]) => void;
@@ -170,11 +171,6 @@ function isTerminalRetryableRecovery(snapshot: VoiceSessionSnapshot): boolean {
         && (snapshot.errorRecoveryAction === 'retry' || snapshot.errorRecoveryAction === 'reconnect');
 }
 
-function isAbortError(error: unknown): boolean {
-    return Boolean(error)
-        && typeof error === 'object'
-        && (error as Readonly<{ name?: unknown }>).name === 'AbortError';
-}
 
 function requiresCurrentUiContextToolSetReplacement(adapter: VoiceAdapterController): boolean {
     // Realtime tool definitions are frozen for a connection. Local Agent Voice
@@ -470,6 +466,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (existingStop && !existingStop.failed) {
             if (retireAttempt && !existingStop.retireAttempt) {
                 existingStop.retireAttempt = true;
+                retireVoiceSessionAttempt(adapter.id, sessionId);
                 publishSnapshot();
             }
             await existingStop.completion;
@@ -486,7 +483,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         // Start behind it. The adapter still owns the physical release fact;
         // keep its Stop control until it publishes terminal cleanup.
         adapterStopPromises.set(stopKey, stop);
-        if (retireAttempt) publishSnapshot();
+        if (retireAttempt) {
+            retireVoiceSessionAttempt(adapter.id, sessionId);
+            publishSnapshot();
+        }
         void (async () => {
             try {
                 await adapter.stop({ sessionId, signal: stop.controller.signal, ...(reason ? { reason } : {}) });
@@ -1470,6 +1470,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             suppressedTerminalFailureAdapterId = null;
             recoveryBinding = null;
             configuredProviderId = providerId;
+            if (publishedSnapshot.adapterId !== providerId) {
+                retireVoiceSessionAttempt(publishedSnapshot.adapterId, publishedSnapshot.sessionId);
+            }
             publishSnapshot();
         },
         setCurrentUiContextToolSetEnabled: (enabled) => {

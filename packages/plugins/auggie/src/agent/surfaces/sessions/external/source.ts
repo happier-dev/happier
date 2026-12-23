@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { canonicalizePathSync, isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { foldPiV3SessionTree, isPiV3SessionFileRecord, scanJsonlTranscriptWindow,
   type PiV3SessionTreeEntry } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
@@ -41,9 +41,16 @@ export function auggieStampKey(stamp: AuggieFileStamp): string {
   return `${stamp.dev}:${stamp.ino}:${stamp.size}:${stamp.mtimeNs}:${stamp.ctimeNs}`;
 }
 
+function auggieHome(env: NodeJS.ProcessEnv): string { return join(resolveHomeDirFromEnvironment(env), '.augment'); }
+
+export function prepareOpenedAuggieTranscriptSource(env: NodeJS.ProcessEnv) {
+  const augmentHome = canonicalizePathSync(auggieHome(env));
+  return () => ({ kind: 'auggieHome', augmentHome });
+}
+
 export async function resolveAuggieStore(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<AuggieStore> {
   if (source.kind !== 'auggieHome' || Object.keys(source).some(key => !['kind', 'augmentHome'].includes(key))) throw new AuggieSourceError('source_invalid');
-  const home = source.augmentHome ?? join(resolveHomeDirFromEnvironment(env), '.augment');
+  const home = source.augmentHome ?? auggieHome(env);
   if (typeof home !== 'string' || !isAbsolute(home)) throw new AuggieSourceError('source_invalid');
   const root = await realpath(home);
   const [sessions, journals] = await Promise.all(['sessions', 'sessions-v2'].map(async name => {

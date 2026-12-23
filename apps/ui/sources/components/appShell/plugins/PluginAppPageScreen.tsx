@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readWorkspacePluginAppPageAddress } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
+import { useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
 import { resolvePluginPageForRoute, usePluginPages, selectPluginPagePlacements } from '@/components/plugins/pages/pluginPages';
 import { buildPluginAppPageRoutePath, pluginAppPageRouteSelectsEntry, readPluginAppPageLocation } from '@/components/plugins/pages/pluginPageRoute';
@@ -13,6 +16,9 @@ import {
     subscribeColdActiveServerRestore,
 } from '@/sync/runtime/orchestration/connectionManager';
 import { useIsDataReady } from '@/sync/store/hooks';
+
+const selectWindowPage = (instance: DestinationInstanceContextValue | null) => instance?.navigation?.readBackTarget
+    ? { target: instance.ref, readBackTarget: instance.navigation.readBackTarget } : null;
 
 export function PluginAppPageScreen(props: Readonly<{
     pluginId: string; localId: string; subPath: string | null;
@@ -49,6 +55,15 @@ export function PluginAppPageScreen(props: Readonly<{
     const routePathFor = React.useCallback((subPath: string, view: string | null) => buildPluginAppPageRoutePath({
         pluginId: props.pluginId, localId: props.localId, subPath, view, machine,
     }), [props.pluginId, props.localId, machine]);
+    const windowPage = useDestinationInstance(selectWindowPage);
+    const readBackLocation = React.useCallback((): string | undefined => {
+        if (!windowPage) return undefined;
+        const target = windowPage.readBackTarget(windowPage.target);
+        const previous = target && readWorkspacePluginAppPageAddress(target);
+        if (!previous || previous.pluginId !== props.pluginId || previous.localId !== props.localId) return undefined;
+        const previousLocation = readPluginAppPageLocation(previous.subPath ?? '');
+        return previousLocation && sameStrictJsonValue(previousLocation.machine, machine) ? previousLocation.subPath : undefined;
+    }, [windowPage, props.pluginId, props.localId, machine]);
     const renderContent = React.useCallback((content: React.ReactElement) => <DetailsPaneSlotHost testID="plugin-app-page-details" mainColumn={{
         hideLabel: t('panes.mainColumn.hidePage', { title }),
         showLabel: t('panes.mainColumn.showPage', { title }),
@@ -59,6 +74,7 @@ export function PluginAppPageScreen(props: Readonly<{
     return <PluginPageContent key={machine ? JSON.stringify(machine) : undefined}
         pluginId={props.pluginId} localId={props.localId} subPath={location?.subPath ?? null}
         page={page} views={pages} projection={projection} routePathFor={routePathFor}
+        readBackLocation={windowPage ? readBackLocation : undefined}
         joinedArtifact={props.joinedArtifact}
         contextualExecutionTarget={executionTarget}
         initialView={props.view ?? null}

@@ -1,9 +1,11 @@
+import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Session } from 'node:inspector/promises';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { db } from '@/storage/db';
+import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
@@ -14,10 +16,12 @@ import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQ
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
 import { pruneProviderAccountUsageSummaryDetail } from '../providerAccountUsage/daySummaryStorage';
 import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS,
+    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryResponseV1Schema,
     sealProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getProviderAccountUsageQuota, type ProviderAccountUsageQuotaReadOptions } from '../../../../../../../ui/sources/sync/api/account/apiProviderAccountUsage';
-import { serveAccountHomes } from '../../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveAccountHomes } from '../../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
+import { captureLazyActionAccountContext } from '../../../../../../../ui/sources/sync/ops/actions/actionAccountContext';
 import { storage } from '../../../../../../../ui/sources/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '../../../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '../../../../../../../ui/sources/sync/domains/scope/activeServerAccountScope';
@@ -553,6 +557,154 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             const after = await read();
             expect(after.history?.entries.map(entry => entry.snapshot)).toEqual([current]);
             expect(after.unusedCapacity?.windows).toEqual(before.unusedCapacity?.windows);
+        });
+    });
+
+    it('reads seven disjoint accepted quota history ranges from Home in parallel', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': account.id };
+        const ref = { service: { pluginId: 'example.connected-accounts', localId: 'novel-service' }, accountId: 'parallel-ranges' };
+        const source = { ref, bindingKind: 'account' as const };
+        const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
+        const windowStart = Math.floor(Date.now() / day) * day;
+        const now = windowStart + 3_600_000;
+        const days = [12, 10, 8, 6, 4, 2, 0].map(offset => windowStart - offset * day);
+        const samplesByDay = days.map((start, index) => [0, 1].map(offset => {
+            const fetchedAt = start === windowStart ? now - (1 - offset) * 100 : start + 1_000 + offset * 100;
+            const base = createUsageSnapshot({ fetchedAt });
+            const used = (index + 1) * 5 + offset;
+            return { ...base, observedAtMs: start === windowStart ? fetchedAt : windowStart + 1_000 + index * 200 + offset * 100,
+                staleAfterMs: day, meters: base.meters.map(meter => ({ ...meter, used, utilizationPct: used,
+                    usedPct: used, remaining: 100 - used, remainingPct: 100 - used,
+                    resetsAt: windowStart + day, windowDurationMs: day })) };
+        }));
+        const samples = samplesByDay.flat();
+        const current = samples.at(-1)!;
+        const range = { startAtMs: days[0]!, endAtMs: windowStart + day };
+        const recordUrl = '/v4/connect/qualified/provider-account-usage';
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                ref, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'test' } },
+                metadata: { scopes: [], providerIdentity: { accountId: current.recordKey.accountSubjectId } },
+            } });
+            expect(credential.statusCode, credential.body).toBe(200);
+            for (const snapshot of samples) {
+                const written = await app.inject({ method: 'POST', url: recordUrl, headers, payload: {
+                    source, expectedCredentialRevision: credential.json().credentialRevision, expectedConfigurationRevision: null,
+                    recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok',
+                    snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+                } });
+                expect(written.statusCode, written.body).toBe(200);
+            }
+            const summaryUrl = `${recordUrl}/day-summaries`;
+            const readPending = await app.inject({ method: 'GET', url: summaryUrl, headers, query: { query: JSON.stringify({
+                recordId: current.recordId, range, includeMissingDays: true,
+            }) } });
+            expect(readPending.statusCode, readPending.body).toBe(200);
+            const pending = ProviderAccountUsageDaySummaryResponseV1Schema.parse(readPending.json()).missingDays;
+            expect(pending.map(entry => entry.dayStartAtMs)).toEqual(days);
+            for (const [index, entry] of pending.entries()) {
+                const summary = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: entry.dayStartAtMs,
+                    snapshots: samplesByDay[index]!, completeDayHistory: true });
+                const published = await app.inject({ method: 'PUT', url: summaryUrl, headers, payload: {
+                    recordId: current.recordId, dayStartAtMs: entry.dayStartAtMs, payload: {
+                        v: 1, coverage: entry.coverage, clockBoundsVersion: 1, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
+                        content: { t: 'plain', v: packProviderAccountUsageDaySummaryV1(summary) },
+                    },
+                } });
+                expect(published.statusCode, published.body).toBe(200);
+            }
+            const starts: number[] = [];
+            const releaseHistory = createDeferred<void>();
+            const request = async (url: string, init?: RequestInit) => {
+                const parsed = new URL(url, 'https://test.invalid');
+                const query = JSON.parse(parsed.searchParams.get('query') ?? '{}');
+                const exact = parsed.pathname.endsWith('/history') && query.history !== undefined;
+                if (exact) {
+                    starts.push(query.history.range.startAtMs);
+                    await releaseHistory.promise;
+                }
+                const response = await app.inject({ method: init?.method === 'PUT' ? 'PUT' : 'GET', url,
+                    headers: { ...headers, ...Object.fromEntries(new Headers(init?.headers)) },
+                    ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                return new Response(response.statusCode === 304 ? null : response.body, { status: response.statusCode,
+                    headers: { 'content-type': String(response.headers['content-type']) } });
+            };
+            const read = getProviderAccountUsageQuota({ token: 'test' }, { source, projection: { range, resolution: 'accepted_observations' } },
+                { accountMode: 'plain', request, nowMs: now, historyView: 'daily', includePendingWork: false,
+                    readAllHistory: { onProgress: () => {} } });
+            try {
+                await expect.poll(() => starts.length).toBeGreaterThan(1);
+            } finally { releaseHistory.resolve(); }
+            const result = await read;
+            expect(result.pageFacts?.historyStatus).toBe('complete');
+            expect(starts.sort((a, b) => a - b)).toEqual(days);
+            expect(result.pace).toEqual(expect.arrayContaining([expect.objectContaining({ meterId: 'weekly', value: expect.objectContaining({
+                status: 'available',
+                observedCurve: samples.map(sample => ({
+                    observedAtMs: sample.observedAtMs, usedFraction: sample.meters[0]!.used! / 100,
+                })),
+            }) })]));
+        });
+    });
+
+    it('reuses typed results returned by Home on consecutive mounted Action refreshes', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': owner.id };
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: 'mounted-accounting', encryptionMode: 'plain', metadata: '{}',
+            } });
+            const ingest = async (start: number, end: number) => {
+                for (let index = start; index < end; index++) {
+                    const written = await app.inject({ method: 'POST', url: '/v2/usage-events', headers,
+                        payload: { sessionId: session.id, turnId: `turn-${index}`, observedAt: 100 + index, agentId: 'claude',
+                            externalKey: `mounted-${index}`, source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                            tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+                            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+                    expect(written.statusCode, written.body).toBe(200);
+                }
+            };
+            await ingest(0, 4);
+            const restore = await installRealActionExecutorModuleLoader();
+            const home = await serveAccountHomes({ homes: [{ key: 'main', serverUrl: 'https://mounted-accounting.test',
+                accountId: owner.id, accountMode: 'plain' }], route: async request => {
+                if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path !== '/v2/usage/query' && request.path !== '/v2/usage/query-batch') return undefined;
+                const response = await app.inject({ method: 'POST', url: request.url.pathname + request.url.search,
+                    headers: { ...Object.fromEntries(request.headers), ...headers, 'content-type': 'application/json' },
+                    payload: JSON.stringify(request.body) });
+                expect(response.statusCode, response.body).toBe(200);
+                return new Response(new Uint8Array(response.rawPayload), { status: response.statusCode,
+                    headers: { 'content-type': String(response.headers['content-type']) } });
+            } });
+            const account = await captureLazyActionAccountContext(home.homes.main!.id);
+            const parse = vi.spyOn(UsageQueryBatchResultSchema, 'parse');
+            const safeParse = vi.spyOn(UsageQueryBatchResultSchema, 'safeParse');
+            try {
+                const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeQuota: false,
+                    includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+                const callerContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+                const entry = getUsageQueryResourceStore(account).getEntry({
+                    hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }),
+                });
+                const first = await entry.refresh({ callerContext });
+                expect(first.error).toBeUndefined();
+                expect(decodeUsageQueryResource(first.value!).results[0]?.accounting?.totals.eventCount).toBe(4);
+                await ingest(4, 9);
+                const second = await entry.refresh({ callerContext });
+                expect(second.error).toBeUndefined();
+                expect(decodeUsageQueryResource(second.value!).results[0]?.accounting?.totals.eventCount).toBe(9);
+                const validatedFacts = [...parse.mock.calls, ...safeParse.mock.calls].filter(([batch]) =>
+                    !!batch && typeof batch === 'object' && 'results' in batch && Array.isArray(batch.results) && batch.results.length > 0);
+                expect(validatedFacts, 'batch validation passes over facts on two local reads').toHaveLength(0);
+            } finally {
+                parse.mockRestore();
+                safeParse.mockRestore();
+                account.dispose();
+                await home.dispose();
+                restore();
+            }
         });
     });
 

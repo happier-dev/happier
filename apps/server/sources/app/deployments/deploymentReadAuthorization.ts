@@ -14,10 +14,15 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
-    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
@@ -38,6 +43,55 @@ type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly 
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
     | Readonly<{ ok: false; placement: ActionExecuteFailure }> | null;
+
+const environmentSavedHealthTrigger = {
+    kind: 'pluginEvent', deletedAt: null, observationTransport: 'checkpointedPull',
+    eventPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, eventLocalId: HEALTH_CHECK_EVENT_REFS_V1.status.localId,
+} as const;
+
+export async function listEnvironmentSavedHealthWatchersInTx(tx: Tx, input: Readonly<{
+    accountId: string; serverId: string; environmentId?: string; cursor?: string; authentication: DeploymentAuthentication;
+}>) {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return null;
+    const source = await resolveProjectSourceQueryScopeInTx(tx, {
+        actorAccountId: input.accountId, authentication: input.authentication, includeDeleted: true,
+    });
+    if (!source.ok) return null;
+    const limit = AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS;
+    const { sql, raw, empty } = prismaRuntime;
+    const exact = input.environmentId;
+    const trigger = environmentSavedHealthTrigger;
+    // The exact read retains a null watcher row for an admitted Environment
+    // with an empty page. Aggregate discovery only needs matching watchers.
+    const join = raw(exact === undefined ? 'JOIN' : 'LEFT JOIN');
+    const page = sql`
+        SELECT e."id" AS "environmentId", w."triggerId", w."machineId", w."installationId", w."authorAccountId"
+        FROM "DeploymentEnvironment" e
+        JOIN "ProjectSource" s ON s."id" = e."projectSourceId"
+        ${join} (
+            SELECT a."deploymentEnvironmentId" AS "environmentId", a."accountId" AS "authorAccountId",
+                t."id" AS "triggerId", t."watcherMachineId" AS "machineId", t."watcherMachineInstallationId" AS "installationId"
+            FROM "Automation" a JOIN "AutomationTrigger" t ON a."id" = t."automationId"
+            WHERE a."accountId" <> ${input.accountId} AND a."deletedAt" IS NULL AND t."deletedAt" IS NULL
+                AND t."kind" = ${raw("'" + trigger.kind + "'")} AND t."observationTransport" = ${raw("'" + trigger.observationTransport + "'")}
+                AND t."eventPluginId" = ${trigger.eventPluginId} AND t."eventLocalId" = ${trigger.eventLocalId}
+                AND t."watcherMachineId" IS NOT NULL AND t."watcherMachineInstallationId" IS NOT NULL
+                ${input.cursor === undefined ? empty : sql`AND t."id" > ${input.cursor}`}
+        ) w ON w."environmentId" = e."id"
+        WHERE e."deletedAt" IS NULL AND ${source.where}
+            ${exact === undefined ? empty : sql`AND e."id" = ${exact}`}
+        ORDER BY w."triggerId" ASC LIMIT ${limit + 1}`;
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const query = dialect === 'postgres' ? page.text : dialect === 'mysql' ? page.sql.replaceAll('"', '`') : page.sql;
+    type Watcher = { environmentId: string; triggerId: string; machineId: string; installationId: string; authorAccountId: string };
+    const rows = await tx.$queryRawUnsafe<(Watcher | { environmentId: string; triggerId: null })[]>(query, ...page.values);
+    if (exact !== undefined && rows.length === 0) return null;
+    const watchers = rows.filter((row): row is Watcher => row.triggerId !== null);
+    return {
+        savedHealthWatchers: watchers.slice(0, limit),
+        nextCursor: watchers.length > limit ? watchers[limit - 1]!.triggerId : null,
+    };
+}
 
 /** Registry demand selects current metadata only; the Environment remains its private-content authority. */
 export async function readRegistryAppUpdateAuthorizationInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
@@ -112,18 +166,32 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     if (!deploymentId) return null;
     const receiptSelect = { ...select, targetLinkId: true, targetLink: { select: { ...select, environmentId: true } } };
     // The exact receipt selects its own link; an omitted id never reaches a lookup (Prisma reads undefined as no filter).
-    const [environment, receipt] = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
-        ? [preloadedEnvironment, await tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-            select: receiptSelect })]
-        : await Promise.all([
-            tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect }),
-            tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-                select: receiptSelect }),
-        ]);
+    const environment = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
+        ? preloadedEnvironment
+        : await tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect });
+    const receipt = await tx.deployment.findFirst({
+        where: { id: deploymentId, environmentId: admission.environmentId },
+        select: receiptSelect,
+    });
     if (!environment || !receipt || !hasDeploymentReceiptContentV1(receipt)
         || admission.targetLinkId !== undefined && receipt.targetLinkId !== admission.targetLinkId) return null;
     const link = receipt.targetLink && receipt.targetLink.environmentId === admission.environmentId ? receipt.targetLink : null;
     return link ? { environment, artifactContents: [environment, link, receipt], receiptTargetLinkId: receipt.targetLinkId } : null;
+}
+
+/** Admits listing on the exact Environment controller before exposing installed carrier facts. */
+export async function readDeploymentDatabaseEnvironmentControllerInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    machineId: string;
+    scope: Extract<DeploymentReadAdmissionV1, { databaseEnvironment: unknown }>;
+    authentication: DeploymentAuthentication;
+}>) {
+    const { environmentId, databaseEnvironment: { serverId, projectSourceId } } = input.scope;
+    const loaded = await loadDeploymentEnvironmentForReadInTx(tx, input.accountId, serverId, environmentId,
+        input.authentication, { linkGrant: { kind: 'environment' } });
+    if (!loaded.ok) return loaded;
+    if (loaded.row.deletedAt || loaded.row.projectSourceId !== projectSourceId || loaded.row.controllerMachineId !== input.machineId) return null;
+    return { ok: true } as const;
 }
 
 /** Resource reads remain Source-authorized. Native occurrence and private builder custody stay with the installed owner. */
@@ -132,8 +200,35 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     callerAuthority?: ExternalActionBindingAuthorityV1,
 ): Promise<DeploymentTargetAuthorization> {
     if ('action' in admission) {
+        if ('telemetryComparison' in admission) {
+            const { serverId, environmentId } = admission.telemetryComparison;
+            if (binding.actionId !== admission.actionId || binding.environmentId !== environmentId
+                || binding.serverIdentityId !== serverId) return null;
+            const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, serverId, environmentId, authentication);
+            return loaded.ok && !loaded.row.deletedAt && loaded.admission.canDeployMember ? { ok: true, artifactIds: [] }
+                : { ok: false, code: 'source_access_denied' };
+        }
         if (binding.actionId !== admission.actionId || binding.target.kind !== 'machine'
             || binding.target.machineId !== binding.machineId) return null;
+        const readInstalledController = () => tx.machine.findFirst({ where: { id: binding.machineId,
+            installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } });
+        if ('savedHealthWatcher' in admission) {
+            const { serverId, environmentId, triggerIds } = admission.savedHealthWatcher;
+            const denied = { ok: false, code: 'source_access_denied' } as const;
+            if (serverId !== binding.serverIdentityId) return denied;
+            const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, serverId, environmentId, authentication);
+            if (!loaded.ok || loaded.row.deletedAt) return denied;
+            for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1 })) {
+                const count = await tx.automationTrigger.count({ where: {
+                    ...environmentSavedHealthTrigger,
+                    id: { in: [...ids] }, watcherMachineId: binding.machineId,
+                    watcherMachineInstallationId: binding.installationId,
+                    automation: { accountId: binding.custodianAccountId, deploymentEnvironmentId: environmentId, deletedAt: null },
+                } });
+                if (count !== ids.length) return denied;
+            }
+            return { ok: true, artifactIds: [] };
+        }
         if ('telemetryCollector' in admission) {
             if (admission.telemetryCollector.serverId !== binding.serverIdentityId) return null;
             const { environmentIds } = admission.telemetryCollector;
@@ -172,11 +267,12 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 }] };
             }
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
-            const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1
-                || actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+            const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1;
+            const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || isRegressionCompare;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
                 & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null;
-                    telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null }
+                    telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
+                    runtimeTargetLink?: { activeDeploymentId: string | null } | null }
                 & Partial<DeploymentContentReference>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
@@ -185,7 +281,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         ...deploymentTelemetryCapabilitiesSelect, telemetryTokenHash: includeAssignment,
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
-                        contentBodyVersion: includeEnvironmentContent },
+                        contentBodyVersion: includeEnvironmentContent,
+                        runtimeTargetLink: isRegressionCompare && { select: { activeDeploymentId: true } } },
                 })) rows.set(row.id, row);
             }
             if (rows.size !== environmentIds.length) return null;
@@ -198,103 +295,90 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 const source = row && sources.get(row.projectSourceId);
                 if (!source?.ok || !row) return null;
                 // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
-                if (actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !source.canDeployMember) return null;
+                if (isRegressionCompare && !source.canDeployMember) return null;
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
                 return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined
                         ? { environmentContent: { contentArtifactId, contentHeaderVersion, contentBodyVersion } } : {}),
+                    ...(isRegressionCompare ? { servingDeploymentId: row.runtimeTargetLink?.activeDeploymentId ?? null } : {}),
                     ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string'
                         && row.telemetryPendingTokenHash === null && row.telemetryPendingTargetLinkId === null } : {}) };
             });
             return facts.every(fact => fact !== null) ? { ok: true, artifactIds: [], deploymentTelemetryRead: facts } : null;
         }
+        if ('databaseEnvironment' in admission) {
+            if (admission.databaseEnvironment.serverId !== binding.serverIdentityId) return null;
+            const scope = await readDeploymentDatabaseEnvironmentControllerInTx(tx, {
+                accountId: binding.accountId, machineId: binding.machineId, scope: admission, authentication,
+            });
+            return scope?.ok && await readInstalledController() ? { ok: true, artifactIds: [] } : null;
+        }
         const loaded = await loadDeploymentEnvironmentForReadInTx(tx, binding.accountId, binding.serverIdentityId,
             admission.environmentId, authentication, {
-                linkGrant: 'databaseTarget' in admission
-                    ? { kind: 'link', targetLinkId: admission.targetLinkId }
-                    : { kind: 'environment' },
+                linkGrant: { kind: 'link', targetLinkId: admission.targetLinkId },
             });
         if (!loaded.ok || loaded.row.deletedAt) return null;
         const setup = readDeploymentDatabaseReadAccessSetupV1(admission);
         if (setup && !loaded.admission.canManage) return null;
-        if ('databaseTarget' in admission) {
-            const target = admission.databaseTarget;
-            if (target.environment.serverId !== binding.serverIdentityId || target.environment.projectSourceId !== loaded.row.projectSourceId
-                || target.environment.environmentId !== admission.environmentId || target.targetLinkId !== admission.targetLinkId) return null;
-            const requester = resolveDatabaseRequesterKindV1({ agentCaller: false,
-                authority: readExternalActionBindingAuthority(binding, callerAuthority) });
-            if (!requester) return null;
-            if (target.kind === 'deployment_service') {
-                const [policy, selected, mayReadRequestedLink] = await Promise.all([
-                    readDeploymentDatabasePolicyInTx(tx, loaded.row),
-                    readDeploymentTargetAuthorizationInTx(tx, loaded.row, {
-                        actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: admission.environmentId,
-                        deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
-                        machineId: binding.machineId, installationId: binding.installationId,
-                    }, undefined, binding),
-                    loaded.linkGrantOnly
-                        ? Promise.resolve(true)
-                        : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.targetLinkId, authentication),
-                ]);
-                const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
-                if (!policy || !agentLevel.success) return null;
-                const nativeStatisticsSetup = isNativeDeploymentDatabaseStatisticsSetupV1(admission);
-                const summary = nativeStatisticsSetup && binding.admittedMachineRole !== 'manage'
-                    ? { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' as const }
-                    : summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
-                        person: nativeStatisticsSetup ? { mayWrite: true, editingOff: false }
-                            : { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } });
-                const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id,
-                    policyRevision: policy.revision, summary, ...(nativeStatisticsSetup ? { nativeStatisticsSetup: true as const } : {}) };
-                if (selected?.ok && !loaded.linkGrantOnly) {
-                    const mayReadLink = selected.receiptTargetLinkId === target.targetLinkId
-                        ? mayReadRequestedLink
-                        : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId, authentication);
-                    if (!mayReadLink) return null;
-                }
-                return selected?.ok ? { ...selected,
-                    artifactIds: stripLinkOnlyEnvironmentArtifactId(selected.artifactIds, loaded),
-                    deploymentDatabaseAccess } : selected;
-            }
-            if (loaded.row.controllerMachineId !== binding.machineId) return null;
-            const [policy, controller, scope, mayReadTargetLink] = await Promise.all([
-                readDeploymentDatabasePolicyInTx(tx, loaded.row),
-                tx.machine.findFirst({ where: { id: binding.machineId,
-                    installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } }),
-                readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row),
-                loaded.linkGrantOnly
-                    ? Promise.resolve(true)
-                    : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, admission.targetLinkId, authentication),
-            ]);
+        const target = admission.databaseTarget;
+        if (target.environment.serverId !== binding.serverIdentityId || target.environment.projectSourceId !== loaded.row.projectSourceId
+            || target.environment.environmentId !== admission.environmentId || target.targetLinkId !== admission.targetLinkId) return null;
+        const requester = resolveDatabaseRequesterKindV1({ agentCaller: false,
+            authority: readExternalActionBindingAuthority(binding, callerAuthority) });
+        if (!requester) return null;
+        if (target.kind === 'deployment_service') {
+            const policy = await readDeploymentDatabasePolicyInTx(tx, loaded.row);
+            const selected = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, {
+                actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: admission.environmentId,
+                deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
+                machineId: binding.machineId, installationId: binding.installationId,
+            }, undefined, binding);
+            const mayReadRequestedLink = loaded.linkGrantOnly
+                ? true
+                : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.targetLinkId, authentication);
             const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
-            if (!policy || !agentLevel.success || !controller || !scope) return null;
-            const scopeTargetLinkId = scope.receiptTargetLinkId ?? admission.targetLinkId;
-            const mayReadLink = loaded.linkGrantOnly
-                || (scopeTargetLinkId === admission.targetLinkId
-                    ? mayReadTargetLink
-                    : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication));
-            if (!mayReadLink) return null;
-            const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id, policyRevision: policy.revision,
-                summary: summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
-                    person: { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } }) };
-            return {
-                ok: true,
-                artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded),
-                deploymentDatabaseAccess,
-            };
+            if (!policy || !agentLevel.success) return null;
+            const nativeStatisticsSetup = isNativeDeploymentDatabaseStatisticsSetupV1(admission);
+            const summary = nativeStatisticsSetup && binding.admittedMachineRole !== 'manage'
+                ? { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' as const }
+                : summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
+                    person: nativeStatisticsSetup ? { mayWrite: true, editingOff: false }
+                        : { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } });
+            const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id,
+                policyRevision: policy.revision, summary, ...(nativeStatisticsSetup ? { nativeStatisticsSetup: true as const } : {}) };
+            if (selected?.ok && !loaded.linkGrantOnly) {
+                const mayReadLink = selected.receiptTargetLinkId === target.targetLinkId
+                    ? mayReadRequestedLink
+                    : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId, authentication);
+                if (!mayReadLink) return null;
+            }
+            return selected?.ok ? { ...selected,
+                artifactIds: stripLinkOnlyEnvironmentArtifactId(selected.artifactIds, loaded),
+                deploymentDatabaseAccess } : selected;
         }
         if (loaded.row.controllerMachineId !== binding.machineId) return null;
-        const controller = await tx.machine.findFirst({ where: { id: binding.machineId,
-            installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } });
-        if (!controller) return null;
-        // The Environment database listing reads only this admitted Environment on its controller.
-        if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId === binding.serverIdentityId
-            && admission.databaseEnvironment.projectSourceId === loaded.row.projectSourceId ? { ok: true, artifactIds: [] } : null;
+        const policy = await readDeploymentDatabasePolicyInTx(tx, loaded.row);
+        const controller = await readInstalledController();
         const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row);
-        const scopeTargetLinkId = scope?.receiptTargetLinkId;
-        return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication))
-            ? { ok: true,
-                artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded) } : null;
+        const mayReadTargetLink = loaded.linkGrantOnly
+            ? true
+            : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, admission.targetLinkId, authentication);
+        const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
+        if (!policy || !agentLevel.success || !controller || !scope) return null;
+        const scopeTargetLinkId = scope.receiptTargetLinkId ?? admission.targetLinkId;
+        const mayReadLink = loaded.linkGrantOnly
+            || (scopeTargetLinkId === admission.targetLinkId
+                ? mayReadTargetLink
+                : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication));
+        if (!mayReadLink) return null;
+        const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id, policyRevision: policy.revision,
+            summary: summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
+                person: { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } }) };
+        return {
+            ok: true,
+            artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded),
+            deploymentDatabaseAccess,
+        };
     }
     if (admission.actionId !== binding.actionId || binding.target.kind !== 'machine'
         || binding.target.machineId !== binding.machineId

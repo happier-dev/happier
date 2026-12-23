@@ -158,7 +158,7 @@ describe('Encryption native crypto worker routing default', () => {
         try {
             const keys = [new Uint8Array(32).fill(83), new Uint8Array(32).fill(84), new Uint8Array(32).fill(85)];
             const envelopes = await sealDataKeys(encryption, keys);
-            await expect(encryption.decryptEncryptionKeys(envelopes)).resolves.toEqual(keys);
+            await expect(encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: undefined })).resolves.toEqual(keys);
             expect(bridgePayloads).toHaveLength(1);
             expect(bridgePayloads[0]?.match(/"recipientSecretKeyOrSeedBase64":/g)).toHaveLength(1);
         } finally {
@@ -181,9 +181,9 @@ describe('Encryption native crypto worker routing default', () => {
         const key = new Uint8Array(32).fill(82);
         const [envelope] = await sealDataKeys(encryption, [key]);
         const first = new AbortController(), second = new AbortController();
-        const abandoned = encryption.decryptEncryptionKey(envelope!, { signal: first.signal, workClass: 'interactive' });
+        const abandoned = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, signal: first.signal, workClass: 'interactive' });
         await entered.promise;
-        const survivor = encryption.decryptEncryptionKey(envelope!, { signal: second.signal, workClass: 'interactive' });
+        const survivor = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, signal: second.signal, workClass: 'interactive' });
         try {
             first.abort();
             await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
@@ -200,6 +200,42 @@ describe('Encryption native crypto worker routing default', () => {
         resetDefaultNativeCryptoWorkerRoutingForTests();
         resetNativeCryptoWorkerCapabilityCacheForTests();
         resetNativeCryptoWorkerQueueLifecycleForTests();
+    });
+
+    it.each(['bulk', 'interactive'] as const)('opens a current Session key queued behind a predecessor-only %s read', async (workClass) => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(81));
+        const { worker } = createRecordingCryptoWorker();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        encryption.configureNativeCryptoWorker({ worker: { ...worker,
+            decryptDataKeyEnvelopeV1: async request => {
+                entered.resolve();
+                await release.promise;
+                return worker.decryptDataKeyEnvelopeV1(request);
+            },
+        }, routing: { mode: 'require', minPayloadBytes: 0 } });
+        const predecessorKey = new Uint8Array(32).fill(82);
+        const currentKey = new Uint8Array(32).fill(83);
+        const [predecessor] = await sealDataKeys(encryption, [predecessorKey]);
+        const current = encodeBase64(await encryption.encryptEncryptionKey(currentKey, { suite: 'self', purpose: 'session' }), 'base64');
+        const otherAccount = await Encryption.create(new Uint8Array(32).fill(91));
+        const foreign = encodeBase64(await otherAccount.encryptEncryptionKey(currentKey, { suite: 'self', purpose: 'session' }), 'base64');
+        const scope = { dataKeyPurpose: 'session', workClass } as const;
+        const first = encryption.decryptEncryptionKeys([predecessor!], scope);
+        try {
+            await entered.promise;
+            const second = encryption.decryptEncryptionKeys([current, foreign], scope);
+            // The second read joins the shared queue while the first dispatch is still held.
+            await new Promise(resolve => setTimeout(resolve, 0));
+            release.resolve();
+            await expect(first).resolves.toEqual([predecessorKey]);
+            await expect(second).resolves.toEqual([currentKey, null]);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([first]);
+            encryption.retireAccountMaterial();
+            otherAccount.retireAccountMaterial();
+        }
     });
 
     it('keeps later callers live after the first shared-owner dispatch is cancelled', async () => {
@@ -220,12 +256,12 @@ describe('Encryption native crypto worker routing default', () => {
         const first = new AbortController(), next = new AbortController();
         syncPerformanceTelemetry.configure({ enabled: true });
         syncPerformanceTelemetry.reset();
-        const abandoned = encryption.decryptEncryptionKey(envelopes[0]!, { signal: first.signal, workClass: 'interactive' });
+        const abandoned = encryption.decryptEncryptionKey(envelopes[0]!, { dataKeyPurpose: undefined, signal: first.signal, workClass: 'interactive' });
         const pending: Array<Promise<Uint8Array | null>> = [abandoned];
         try {
             await entered.promise;
-            const second = encryption.decryptEncryptionKey(envelopes[1]!, { signal: next.signal, workClass: 'interactive' });
-            const third = encryption.decryptEncryptionKey(envelopes[2]!, { signal: next.signal, workClass: 'interactive' });
+            const second = encryption.decryptEncryptionKey(envelopes[1]!, { dataKeyPurpose: undefined, signal: next.signal, workClass: 'interactive' });
+            const third = encryption.decryptEncryptionKey(envelopes[2]!, { dataKeyPurpose: undefined, signal: next.signal, workClass: 'interactive' });
             pending.push(second, third);
             await vi.waitFor(() => expect(syncPerformanceTelemetry.snapshot().events.find(event =>
                 event.name === 'sync.crypto.worker.queueDepth')?.fieldStats?.queueDepth?.max).toBe(2));
@@ -260,9 +296,9 @@ describe('Encryption native crypto worker routing default', () => {
         const key = new Uint8Array(32).fill(84);
         const [envelope] = await sealDataKeys(encryption, [key]);
         const first = new AbortController(), second = new AbortController();
-        const abandoned = encryption.decryptEncryptionKey(envelope!, { signal: first.signal });
+        const abandoned = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, signal: first.signal });
         await entered.promise;
-        const peer = encryption.decryptEncryptionKey(envelope!, { signal: second.signal });
+        const peer = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, signal: second.signal });
         try {
             first.abort();
             await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
@@ -275,7 +311,7 @@ describe('Encryption native crypto worker routing default', () => {
             expect(physicalSignal?.aborted).toBe(true);
             hold = false;
             release.resolve();
-            const fresh = await encryption.decryptEncryptionKey(envelope!);
+            const fresh = await encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined });
             expect(fresh?.every((byte, index) => byte === key[index])).toBe(true);
             // The retired bridge cannot supply the fresh scope's opening.
             expect(batches.flatMap(batch => batch.items)).toHaveLength(2);
@@ -302,16 +338,16 @@ describe('Encryption native crypto worker routing default', () => {
         const key = new Uint8Array(32).fill(86);
         const [envelope] = await sealDataKeys(encryption, [key]);
         const caller = new AbortController();
-        const abandoned = encryption.decryptEncryptionKey(envelope!, { signal: caller.signal });
+        const abandoned = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, signal: caller.signal });
         try {
             await entered.promise;
             caller.abort();
             await expect(abandoned).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
             release.resolve();
-            const retained = await encryption.decryptEncryptionKey(envelope!);
+            const retained = await encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined });
             expect(retained).toEqual(key);
             retained!.fill(0);
-            expect(await encryption.decryptEncryptionKey(envelope!)).toEqual(key);
+            expect(await encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined })).toEqual(key);
             expect(batches.flatMap(batch => batch.items)).toHaveLength(1);
         } finally {
             release.resolve(); caller.abort();
@@ -336,9 +372,9 @@ describe('Encryption native crypto worker routing default', () => {
         });
         const keys = [new Uint8Array(32).fill(25), new Uint8Array(32).fill(26)];
         const [a, b] = await sealDataKeys(encryption, keys);
-        const first = encryption.decryptEncryptionKeys([a!, b!, a!]);
+        const first = encryption.decryptEncryptionKeys([a!, b!, a!], { dataKeyPurpose: undefined });
         await entered.promise;
-        const second = encryption.decryptEncryptionKeys([b!, a!]);
+        const second = encryption.decryptEncryptionKeys([b!, a!], { dataKeyPurpose: undefined });
         release.resolve();
         const [firstKeys, secondKeys] = await Promise.all([first, second]);
         expect(firstKeys).toEqual([keys[0], keys[1], keys[0]]);
@@ -366,16 +402,16 @@ describe('Encryption native crypto worker routing default', () => {
         scope: { accountId: 'account', serverId: 'home-a', generation: 0 } });
         const key = new Uint8Array(32).fill(27);
         const [envelope] = await sealDataKeys(encryption, [key]);
-        const first = encryption.decryptEncryptionKey(envelope!);
+        const first = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined });
         await entered.promise;
         encryption.configureNativeCryptoWorker({ scope: { accountId: 'account', serverId: 'home-a', generation: 1 } });
-        const next = encryption.decryptEncryptionKey(envelope!);
+        const next = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined });
         release.resolve();
         // The retired generation's opening is cancelled; the current one is a real refusal.
         await expect(first).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
         expect(await next).toBeNull();
         refuse = false;
-        expect(await encryption.decryptEncryptionKey(envelope!)).toEqual(key);
+        expect(await encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined })).toEqual(key);
         expect(batches).toHaveLength(3);
     });
 
@@ -394,11 +430,11 @@ describe('Encryption native crypto worker routing default', () => {
         }, routing: { mode: 'auto', minPayloadBytes: 0 } });
         const key = new Uint8Array(32).fill(28);
         const [envelope] = await sealDataKeys(encryption, [key]);
-        const first = encryption.decryptEncryptionKey(envelope!);
+        const first = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined });
         await entered.promise;
-        const qualified = encryption.decryptEncryptionKey(envelope!, { shouldContinue: () => true });
+        const qualified = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, shouldContinue: () => true });
         let current = true;
-        const retired = encryption.decryptEncryptionKey(envelope!, { shouldContinue: () => current });
+        const retired = encryption.decryptEncryptionKey(envelope!, { dataKeyPurpose: undefined, shouldContinue: () => current });
         current = false;
         release.resolve();
         expect(await first).toEqual(key);
@@ -423,7 +459,7 @@ describe('Encryption native crypto worker routing default', () => {
         ];
         const envelopes = await sealDataKeys(encryption, dataKeys);
 
-        const decrypted = await encryption.decryptEncryptionKeys(envelopes);
+        const decrypted = await encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: undefined });
 
         expect(decrypted).toEqual(dataKeys);
         expect(batches).toHaveLength(1);
@@ -438,7 +474,7 @@ describe('Encryption native crypto worker routing default', () => {
         const dataKey = new Uint8Array(32).fill(24);
         const envelopes = await sealDataKeys(encryption, [dataKey]);
 
-        expect(await encryption.decryptEncryptionKeys(envelopes)).toEqual([dataKey]);
+        expect(await encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: undefined })).toEqual([dataKey]);
         expect(batches).toHaveLength(1);
     });
 
@@ -466,8 +502,8 @@ describe('Encryption native crypto worker routing default', () => {
         const envelopesB = await sealDataKeys(accountB, keysB);
 
         const [decryptedA, decryptedB] = await Promise.all([
-            accountA.decryptEncryptionKeys(envelopesA),
-            accountB.decryptEncryptionKeys(envelopesB),
+            accountA.decryptEncryptionKeys(envelopesA, { dataKeyPurpose: undefined }),
+            accountB.decryptEncryptionKeys(envelopesB, { dataKeyPurpose: undefined }),
         ]);
 
         expect(decryptedA).toEqual(keysA);
@@ -497,7 +533,7 @@ describe('Encryption native crypto worker routing default', () => {
         const dataKeys = [new Uint8Array(32).fill(31), new Uint8Array(32).fill(32)];
         const envelopes = await sealDataKeys(encryption, dataKeys);
 
-        expect(await encryption.decryptEncryptionKeys(envelopes)).toEqual(dataKeys);
+        expect(await encryption.decryptEncryptionKeys(envelopes, { dataKeyPurpose: undefined })).toEqual(dataKeys);
         expect(batches).toHaveLength(0);
     });
 });

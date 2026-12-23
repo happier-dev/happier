@@ -19,7 +19,8 @@ describe('UI execution-run preflight through real capability observation', () =>
     it.each([
         ['transport failure', new Error('offline'), 'execution_run_target_unavailable'],
         ['method absence', Object.assign(new Error('missing'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }), 'execution_run_protocol_unsupported'],
-        ['unavailable method', Object.assign(new Error('missing'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }), 'execution_run_protocol_unsupported'],
+        // The Home answers this while the Machine's daemon is away, so it says nothing about support (2acedee024d).
+        ['unavailable method', Object.assign(new Error('missing'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }), 'execution_run_target_unavailable'],
         ['cancellation', Object.assign(new Error('cancelled'), { name: 'AbortError' }), 'cancelled'],
         ['server switch', new ServerFetchAbortedForServerSwitchError(), 'cancelled'],
     ])('classifies %s at the RPC boundary', async (_label, error, errorCode) => {

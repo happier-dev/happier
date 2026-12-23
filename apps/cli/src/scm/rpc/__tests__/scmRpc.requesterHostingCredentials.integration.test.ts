@@ -22,8 +22,14 @@ import {
 
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { configuration } from '@/configuration';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
+import { runWithScmRequesterCredentials } from '@/scm/accountScope';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -127,15 +133,16 @@ function requesterAuthorization(
   accountId: string,
 ): ExternalActionExecutionAuthorizationV1 {
   const projection = {};
-  Object.defineProperty(projection, requesterActionContext, {
-    value: { accountId, savedSecretOperationContext: {} },
-    enumerable: false,
-  });
   // Boundary fixture: the signed Home authorization is not reconstructed here.
-  return {
+  const authorization = {
     binding: { accountId, custodianAccountId: 'owner' },
     requesterAccountProjection: projection,
   } as unknown as ExternalActionExecutionAuthorizationV1;
+  Object.defineProperty(projection, requesterActionContext, {
+    value: { authorization, savedSecretOperationContext: {} },
+    enumerable: false,
+  });
+  return authorization;
 }
 
 function admittedContext(
@@ -347,6 +354,14 @@ async function setup(input: Readonly<{ visibility?: 'public' | 'private' }> = {}
   // The local branches each case pushes.
   for (const branch of ['guest-work', 'other-work', 'owner-work', 'guest-local']) runGit(workspace, ['branch', branch]);
 
+  const prepareRequesterCredentials: NonNullable<Parameters<typeof runWithScmRequesterCredentials>[0]['prepare']> = async account => {
+    const accountId = account.authorization.binding.accountId;
+    prepared.push(accountId);
+    const connectedAccounts = requesterOwners.get(accountId);
+    if (!connectedAccounts) throw new Error('unknown requester');
+    return { connectedAccounts, prepareConnectedAccountOperationSelection: connectedAccounts.prepareOperationSelection,
+      dispose: async () => { disposed.push(accountId); } };
+  };
   const handlers = new Map<string, RpcHandler>();
   registerScmHandlers(
     {
@@ -358,18 +373,7 @@ async function setup(input: Readonly<{ visibility?: 'public' | 'private' }> = {}
     {
       registry,
       accessPolicy: { kind: 'restrictedRoots', roots: [workspace] },
-      prepareRequesterCredentials: async (account: unknown) => {
-        const accountId = String(Reflect.get(account as object, 'accountId'));
-        prepared.push(accountId);
-        const connectedAccounts = requesterOwners.get(accountId);
-        if (!connectedAccounts) throw new Error('unknown requester');
-        return {
-          connectedAccounts,
-          dispose: async () => {
-            disposed.push(accountId);
-          },
-        };
-      },
+      prepareRequesterCredentials,
     } as Parameters<typeof registerScmHandlers>[2],
   );
   const call = async (
@@ -396,12 +400,15 @@ async function setup(input: Readonly<{ visibility?: 'public' | 'private' }> = {}
     ].join('\n');
   return {
     workspace,
+    root,
     forge,
     call,
     calls,
     prepared,
     disposed,
     providerRequests,
+    requesterOwners,
+    prepareRequesterCredentials,
     helperInvoked,
     capturedText,
   };
@@ -415,6 +422,96 @@ afterEach(() => {
 });
 
 describe("a guest on someone else's Machine uses their own hosting account", () => {
+  it.each(['credential scope', 'daemon Action'] as const)(
+    '%s prepares the private Review with the selected requester account and refuses a different requester', async route => {
+    const fixture = await setup();
+    const runtime = await createAdmittedPluginRuntimeFixture({
+      happyHomeDir: join(fixture.root, 'plugin-home'),
+      controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.backend.git', GITHUB.id] },
+    });
+    onTestFinished(runtime.dispose);
+    const head = runGit(fixture.forge.bareRepositoryPath, ['rev-parse', 'refs/heads/main']);
+    const signal = new AbortController().signal;
+    const request = {
+      cwd: fixture.workspace,
+      displayName: 'Private Review',
+      sourceTip: {
+        repository: { kind: 'github', deployment: 'https://github.com', repository: 'guest/project' },
+        cloneUrl: REPOSITORY_URL,
+        branch: 'private-review',
+        sourceHeadSha: head,
+        fetchRef: 'refs/heads/main',
+      },
+      connectedAccount: {
+        providerId: GITHUB_SCM_HOSTING_PROVIDER_ID,
+        account: { service: { pluginId: GITHUB.id, localId: 'github-account' }, accountId: 'guest' },
+      },
+    };
+    const materializeInScope = (requester: 'guest' | 'other-guest') => runWithScmRequesterCredentials({
+      account: readRequesterAccountActionContext(requesterAuthorization(requester)),
+      signal,
+      prepare: async () => {
+        const owner = fixture.requesterOwners.get(requester)!;
+        return { connectedAccounts: owner, prepareConnectedAccountOperationSelection: owner.prepareOperationSelection,
+          dispose: async () => {} };
+      },
+    }, () => executeScmActionOperation({
+      actionId: 'scm.reviewWorkspace.materializePrepared',
+      input: request,
+      workingDirectory: fixture.workspace,
+      accessPolicy: { kind: 'restrictedRoots', roots: [fixture.workspace] },
+      actionContext: { actionRequestId: `review-${requester}` },
+      signal,
+    }));
+
+    const materializeThroughAction = (requester: 'guest' | 'other-guest') => {
+      const serverId = configuration.activeServerId;
+      const machineId = 'machine-1';
+      const installationId = 'installation-1';
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
+      const unavailable = () => { throw new Error('Checkout is a local admitted Machine Action'); };
+      const machineActionDirectTargetTransport = { machineId, invoke: unavailable,
+        prepareRequesterCredentials: fixture.prepareRequesterCredentials };
+      const execute = createSessionBoundScmAction({ token, credentials: { token, encryption: null },
+        sessionId: '', serverId, serverIdentityId: serverId, externalActionMachineInstallationId: installationId,
+        machineActionDirectTargetTransport }, {
+        callMachineAction: unavailable, invokeSessionPullRequestBinding: unavailable,
+        isMachineActionServerScopeCurrent: async () => true,
+        normalizeStringValue: value => typeof value === 'string' ? value : null,
+        readCurrentMachineControlIdentity: async () => ({ machineId, host: null, homeDir: fixture.workspace }),
+        readTransportSessionOwnerMetadata: unavailable, resolveServerRequestHeaders: unavailable,
+        resolveTransportForSession: unavailable,
+      });
+      const received = admittedContext(requester);
+      const authorization = received.callerInputAuthorization!;
+      return execute({ actionId: 'scm.reviewWorkspace.materializePrepared', input: request,
+        context: { serverId, authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: `review-${requester}`,
+          machineAdmission: { ...received.machineAdmission!, role: 'manage' },
+          verifyMachineAdmissionCurrent: async () => true,
+          externalActionTarget: { kind: 'machine', machineId },
+          externalActionExecutionAuthorization: { ...authorization, binding: { ...authorization.binding,
+            serverIdentityId: serverId, machineId, installationId } }, signal,
+        }, executeCanonicalAction: unavailable });
+    };
+    const materialize = route === 'daemon Action' ? materializeThroughAction : materializeInScope;
+
+    await expect(materialize('other-guest')).resolves.toMatchObject({
+      success: false,
+      errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+    });
+    expect(fixture.providerRequests).toEqual([]);
+    const prepared = await materialize('guest');
+    expect(prepared).toMatchObject({ success: true, branchName: 'private-review', created: true });
+    if (!prepared || typeof prepared !== 'object' || !('targetPath' in prepared) || typeof prepared.targetPath !== 'string') {
+      throw new Error('Review Prepare did not return a checkout');
+    }
+    expect(runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(fixture.providerRequests).toEqual(expect.arrayContaining([{ kind: 'git', authorization: basic(GUEST_TOKEN) }]));
+    expect(fixture.providerRequests.every(({ authorization }) => authorization === basic(GUEST_TOKEN))).toBe(true);
+    expect(await fixture.helperInvoked()).toBe(false);
+  });
+
   it("(1)(5) push and fetch carry only the guest's credential; the owner's login and accounts are never consulted", async () => {
     const fixture = await setup();
     const pushed = await fixture.call(

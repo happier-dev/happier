@@ -2,7 +2,7 @@ import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/mac
 
 import { readMachinePublishedResources, type MachineAttentionSubject } from '@/components/machines/summary/machineResourceSentences';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
-import { isMachineDisplayHydrating } from '@/utils/sessions/machineDisplayNames';
+import { isMachineDisplayHydrating, type getMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -20,7 +20,9 @@ export type MachineAttentionFact = Readonly<{
     /** Its platform, so its row draws the same kind glyph as the table, sidebar and picker. */
     platform?: string | null;
 }>;
-export type MachineAttentionEntry = MachineAttentionFact & MachineAttentionSubject;
+export type MachineAttentionEntry = MachineAttentionFact & MachineAttentionSubject & Readonly<{
+    titleParts?: ReturnType<typeof getMachineDisplayNameParts>;
+}>;
 export type MachineAttentionReport = Readonly<{ entry: MachineAttentionFact; reporting: boolean }>;
 
 /** The published managed-services failing count the machine row shows; 0 when it reports none. */

@@ -7,6 +7,7 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import type { SignedMachineRepairBrokerCredentialMutationV1 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
@@ -21,13 +22,13 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 const nativeStorage = vi.hoisted(() => ({
     values: new Map<string, string>(),
     beforeRead: undefined as ((key: string) => Promise<void>) | undefined,
-    beforeDelete: undefined as ((key: string) => void) | undefined,
+    beforeDelete: undefined as ((key: string) => void | Promise<void>) | undefined,
     beforeWrite: undefined as ((key: string) => Promise<void>) | undefined,
 }));
 const nativeStorageBoundary = {
     getItemAsync: async (key: string) => { await nativeStorage.beforeRead?.(key); return nativeStorage.values.get(key) ?? null; },
     setItemAsync: async (key: string, value: string) => { await nativeStorage.beforeWrite?.(key); nativeStorage.values.set(key, value); },
-    deleteItemAsync: async (key: string) => { nativeStorage.beforeDelete?.(key); nativeStorage.values.delete(key); },
+    deleteItemAsync: async (key: string) => { await nativeStorage.beforeDelete?.(key); nativeStorage.values.delete(key); },
 };
 installTokenStorageWebPlatformMocks({ secureStore: () => nativeStorageBoundary });
 // Install storage and transport boundaries before runtime-bearing helpers load their consumers.
@@ -86,18 +87,19 @@ describe('AuthContext with the production connection manager', () => {
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
         const credentials = { token: 'e30.eyJzdWIiOiJ3aXRoZHJhd24tbG9naW4ifQ.login' };
-        nativeStorage.beforeWrite = async key => {
-            if (!key.includes('auth_auto_redirect_suppressed_until')) return;
+        // An explicit sign-in forgets the Home's deliberate sign-out before it is presented.
+        nativeStorage.beforeDelete = async key => {
+            if (!key.includes('home_deliberate_sign_out')) return;
             entered.resolve();
             await release.promise;
         };
         let login: ReturnType<NonNullable<ReturnType<typeof getCurrentAuth>>['loginWithCredentials']> | undefined;
         try {
             await act(async () => {
-                login = getCurrentAuth()!.loginWithCredentials(credentials);
+                login = getCurrentAuth()!.loginWithCredentials(credentials, { signInMethodId: 'email_password' });
                 await Promise.race([
                     entered.promise,
-                    login.then(() => { throw new Error('Login completed before the native preference write'); }),
+                    login.then(() => { throw new Error('Login completed before the native preference changed'); }),
                 ]);
                 expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
                 expect(await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBe(true);
@@ -124,11 +126,11 @@ describe('AuthContext with the production connection manager', () => {
             const url = new URL(String(input));
             if (url.origin !== 'https://login-pending.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
-            if (url.pathname === '/v1/account/encryption') {
+            // The launch reads the Account's encryption state here, once.
+            if (url.pathname === '/v1/account/encryption/currentness') {
                 modeStarted.resolve();
                 return await mode.promise;
             }
-            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/machines') {
                 return Response.json([]);
             }
@@ -161,13 +163,13 @@ describe('AuthContext with the production connection manager', () => {
             // Plain credentials have no encryption material to resolve before the transport applies.
             // Account content bootstrap can still be pending after that connection is available.
             expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
+            mode.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
             await act(async () => {
                 await connection.switchConnectionToActiveServer();
             });
             expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
         } finally {
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
+            mode.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
             await connection.switchConnectionToActiveServer();
             await screen.unmount();
         }
@@ -196,7 +198,7 @@ describe('AuthContext with the production connection manager', () => {
             const url = new URL(String(input));
             if (url.origin !== 'https://restore.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
-            if (url.pathname === '/v1/account/encryption') {
+            if (url.pathname === '/v1/account/encryption/currentness') {
                 if (holdMode) {
                     modeStarted.resolve();
                     return await new Promise<Response>((_resolve, reject) => {
@@ -205,11 +207,10 @@ describe('AuthContext with the production connection manager', () => {
                         else init?.signal?.addEventListener('abort', abort, { once: true });
                     });
                 }
-                return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                return Response.json({ mode: 'e2ee', version: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+                    updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             }
-            if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'e2ee', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
-                updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             if (url.pathname === '/v1/machines') return Response.json([row]);
             if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -260,20 +261,17 @@ describe('AuthContext with the production connection manager', () => {
         }
     });
 
-    it('refreshes same-Account Auth transport while retaining captured Action authority', async () => {
+    it('keeps the open Account and its admitted Actions through a token renewal', async () => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
         vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
         vi.stubGlobal('document', {});
-        const mode = createDeferred<Response>();
-        let holdMode = false;
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(async input => {
             const url = new URL(String(input));
             if (url.origin !== 'https://credential.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (url.pathname === '/test/captured-action') return Response.json({ ok: true });
-            if (url.pathname === '/v1/account/encryption') return holdMode ? mode.promise : Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -286,8 +284,11 @@ describe('AuthContext with the production connection manager', () => {
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const home = await profiles.upsertServerProfile({ serverUrl: 'https://credential.example.test' });
         await profiles.setActiveServerId(home.id, { scope: 'device' });
-        const original = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.original' };
-        const refreshed = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.refreshed' };
+        // A renewal keeps the sign-in and changes only its lifetime.
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const signIn = { currentAccount: true, signInId: 'sign-in-a' } as const;
+        const original = { token: createAccountTokenForTests('account-a', signIn) };
+        const refreshed = { token: createAccountTokenForTests('account-a', { ...signIn, expiresAtSeconds: 4_102_448_400 }) };
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, original)).toBe(true);
         const connection = await import('@/sync/runtime/orchestration/connectionManager');
@@ -305,35 +306,26 @@ describe('AuthContext with the production connection manager', () => {
         const actionAccount = await captureLazyActionAccountContext(home.id);
         const actionRetired = vi.fn();
         actionAccount.accountLifetime.onRetire(actionRetired);
-        const reapplied = createDeferred<void>();
-        const release = connection.subscribeAppliedActiveServerRuntimeAvailability(available => {
-            if (available) reapplied.resolve();
-        });
         try {
             await act(async () => {
                 expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { ...original })).toBe(true);
             });
             expect(captureActiveServerAccountScopeLifetime()).toBe(lifetime);
             expect(lifetime.isCurrent()).toBe(true);
-            holdMode = true;
-            expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, refreshed)).toBe(true);
-            expect(lifetime.isCurrent()).toBe(false);
-            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, refreshed)).toBe(true);
+            });
+            await flushHookEffects({ cycles: 30 });
+            // The same sign-in goes on: nothing reloads, and work already admitted keeps running on the new bearer.
+            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: refreshed });
+            expect(captureActiveServerAccountScopeLifetime()).toBe(lifetime);
+            expect(lifetime.isCurrent()).toBe(true);
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
             expect(actionAccount.accountLifetime.isCurrent()).toBe(true);
             expect(actionRetired).not.toHaveBeenCalled();
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
-            await act(async () => { await reapplied.promise; });
-            await flushHookEffects({ cycles: 30 });
-            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: refreshed });
-            const replacement = captureActiveServerAccountScopeLifetime();
-            expect(replacement).not.toBe(lifetime);
-            expect(replacement?.isCurrent()).toBe(true);
-            expect(replacement?.scope).toEqual(lifetime.scope);
             await expect(actionAccount.runPrepared(async () => (await actionAccount.request('/test/captured-action')).json())).resolves.toEqual({ ok: true });
         } finally {
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
             actionAccount.dispose();
-            release();
             await screen.unmount();
         }
     });
@@ -428,15 +420,19 @@ describe('AuthContext with the production connection manager', () => {
         { name: 'waived Account deletion with exact retained-resource dispositions', entrypoint: 'delete-waived' },
         { name: 'Account deletion pending and completed feedback', entrypoint: 'delete-feedback' },
         { name: 'disabled Account with cleanup pending feedback', entrypoint: 'delete-finishing' },
+        { name: 'deleted Account with outside cleanup pending', entrypoint: 'delete-outside-pending' },
+        { name: 'disabled Account with an unconfirmed cloud Machine', entrypoint: 'delete-cloud-unconfirmed' },
         { name: 'failed Account deletion preserves credentials and typed cause', entrypoint: 'delete-failure' },
         { name: 'refused Account deletion', entrypoint: 'delete-reject' },
         { name: 'retired Account deletion confirmation', entrypoint: 'delete-stale' },
+        { name: 'Account deletion with a Repair key remaining on an unreachable guest', entrypoint: 'delete-repair-pending' },
         { name: 'cancelled Account resource removal review', entrypoint: 'delete-resource-cancel' },
     ] as const)('runs $name through the real Auth owner with exact credential custody', async ({ entrypoint }) => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
-        if (entrypoint === 'stale-forget') {
-            // Native secure-storage reads provide a real asynchronous custody boundary.
+        const repairErasure = entrypoint === 'delete-repair-pending';
+        if (entrypoint === 'stale-forget' || repairErasure) {
+            // Exercise the real Account custody and native signing owners.
             const { Platform } = await import('react-native');
             const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
             Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
@@ -479,6 +475,25 @@ describe('AuthContext with the production connection manager', () => {
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
         const erasureResponse = createDeferred<Response>();
+        const repairHomeId = `srv_${'r'.repeat(32)}`;
+        const repairMachineId = 'repair-machine';
+        const recoverySecret = new Uint8Array(32).fill(27);
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { MACHINE_REPAIR_BROKER_HOME_ENROLLMENT_HTTP_PATH_V1, MACHINE_REPAIR_BROKER_HOME_WITHDRAWAL_HTTP_PATH_V1,
+            SignedMachineRepairBrokerCredentialMutationV1Schema, verifyMachineRepairBrokerCredentialMutationV1 } =
+            await import('@happier-dev/protocol/machines/managed/repairBrokerV1');
+        const signedWithdrawals: SignedMachineRepairBrokerCredentialMutationV1[] = [];
+        const recipient = repairErasure ? (await makeSignedAccountResourceRecipient({
+            homeId: repairHomeId, accountId: 'account-a', recoverySecret,
+            pqSigningSeed: deriveAccountSigningSeedV2(recoverySecret),
+        })).projection : undefined;
+        const repairPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h';
+        const bindingId = crypto.randomUUID();
+        const pendingFeedback = entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing'
+            || entrypoint === 'delete-outside-pending' || entrypoint === 'delete-cloud-unconfirmed';
         // Bearers each Home was asked to sign out with; the Home is the network boundary.
         const homeSignOutBearers: string[] = [];
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -490,13 +505,39 @@ describe('AuthContext with the production connection manager', () => {
             }
             if (url.pathname === ACCOUNT_ERASURE_HTTP_PATH_V1) {
                 erasureRequests.push(AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body))));
-                if (entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing' || entrypoint === 'delete-failure') return await erasureResponse.promise;
+                if (pendingFeedback || entrypoint === 'delete-failure') return await erasureResponse.promise;
                 return erasureRequests.length <= retainedResources.length
                     ? Response.json({ error: 'account_erasure_managed_resources_review_required',
                         resources: [retainedResources[erasureRequests.length - 1]] }, { status: 409 })
-                    : Response.json({ status: 'deleted' });
+                    : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
             }
-            if (url.pathname === '/v1/auth/account/delete/preview') return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false });
+            if (url.pathname === '/v1/auth/account/delete/preview') return Response.json({
+                sharedEnvironments: [], managedResources: [], erasureBlocked: false,
+                ...(repairErasure && url.searchParams.get('includeRepairCleanup') === 'true'
+                    ? { repairCleanup: { machines: [{ machineId: repairMachineId, state: 'active' }] } } : {}),
+            });
+            if (recipient && url.origin === 'https://action-logout.test') {
+                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (url.pathname === '/v1/account/encryption/currentness' || url.pathname === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+                    return Response.json({ ...createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret }), ...recipient });
+                }
+                if (url.pathname === MACHINE_REPAIR_BROKER_HOME_ENROLLMENT_HTTP_PATH_V1.replace(':id', repairMachineId)) {
+                    return Response.json({ kind: 'active', enrollment: { v: 1, brokerId: 'repair-broker', bindingId,
+                        homeId: repairHomeId, accountId: 'account-a', machineId: repairMachineId, installationId: 'repair-installation',
+                        credentialRevision: 3, proofLifetimeMs: 60_000, repairPublicKey, dispatchKeyId: 'repair-dispatch',
+                        brokerDispatchPublicKey: recipient.signedXWingRecipient.binding.ed25519Pk,
+                        repairTarget: { address: 'repair.example', port: 22, hostKey: repairPublicKey },
+                        signature: encodeBase64(new Uint8Array(64).fill(5), 'base64url'),
+                    } });
+                }
+                if (url.pathname === MACHINE_REPAIR_BROKER_HOME_WITHDRAWAL_HTTP_PATH_V1.replace(':id', repairMachineId)) {
+                    const signed = SignedMachineRepairBrokerCredentialMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                    expect(await verifyMachineRepairBrokerCredentialMutationV1({ signed,
+                        accountSigningPublicKey: recipient.signedXWingRecipient.binding.mlDsa65Pk })).toBe(true);
+                    signedWithdrawals.push(signed);
+                    return Response.json({ kind: 'withdrawn', remoteCleanup: { kind: 'pending' } });
+                }
+            }
             if (url.pathname === '/v1/account/profile') return Response.json({ id: url.origin === 'https://action-keep.test' ? 'account-b' : 'account-a' });
             if (url.pathname === '/test/approval') return Response.json({ ok: true });
             if (url.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -512,12 +553,15 @@ describe('AuthContext with the production connection manager', () => {
             return new Response('{}', { status: 404 });
         });
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const home = await profiles.upsertServerProfile({ serverUrl: 'https://action-logout.test' });
+        const home = repairErasure ? await profiles.adoptHomeProfile({ descriptor: { serverUrl: 'https://action-logout.test',
+            homeServerIdentityId: repairHomeId, displayName: 'Repair owner' }, source: 'manual' })
+            : await profiles.upsertServerProfile({ serverUrl: 'https://action-logout.test' });
         const otherHome = await profiles.upsertServerProfile({ serverUrl: 'https://action-keep.test' });
-        retainedResources = [7, 8].map(revision => ({ ...createManagedResourceDependencyFixture(revision),
+        retainedResources = (repairErasure ? [] : [7, 8]).map(revision => ({ ...createManagedResourceDependencyFixture(revision),
             homeId: home.id, custodianAccountId: 'account-a' }));
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }),
+            ...(repairErasure ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
         const other = { token: createAccountTokenForTests('account-b', { currentAccount: true }) };
         const replacement = { token: createAccountTokenForTests('replacement-account', { currentAccount: true }) };
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -583,7 +627,9 @@ describe('AuthContext with the production connection manager', () => {
                 visiblePresentations.add(id);
                 return id;
             },
-            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => { visiblePresentations.clear(); }, updateCustomModalProps: (id, props) => {
+            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => {
+                for (const { id, config } of presentations) if (!('host' in config) || config.host !== 'root') visiblePresentations.delete(id);
+            }, updateCustomModalProps: (id, props) => {
                 presentationUpdates.push({ id, props });
             },
         }) : undefined;
@@ -701,7 +747,7 @@ describe('AuthContext with the production connection manager', () => {
                 try {
                     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
                     await waitForHomeGovernance(() => expect(presentations.length > 0 || erasureRequests.length > 0).toBe(true));
-                    expect(await pending).toMatchObject({ ok: true, result: { status: 'deleted' } });
+                    expect(await pending).toMatchObject({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
                     expect(request).toBeNull();
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
                     expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
@@ -729,7 +775,7 @@ describe('AuthContext with the production connection manager', () => {
                     expect(visiblePresentations.size).toBe(0);
                     expect(presentations.filter(p => p.config.type === 'alert')).toEqual([]);
                 } finally {
-                    erasureResponse.resolve(Response.json({ status: 'deleted' }));
+                    erasureResponse.resolve(Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }));
                     await pendingFailure.catch(() => undefined);
                 }
                 return;
@@ -746,22 +792,62 @@ describe('AuthContext with the production connection manager', () => {
                     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, replacement);
                 }
                 confirmations[0]!.resolve(entrypoint !== 'delete-reject');
-                if (entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing') {
+                if (repairErasure) {
+                    await vi.waitFor(() => expect(erasureRequests.length > 0
+                        || presentations.some(presentation => presentation.config.type === 'confirm')).toBe(true));
+                    expect(signedWithdrawals).toMatchObject([{ request: { bindingId, homeId: repairHomeId,
+                        accountId: 'account-a', machineId: repairMachineId, credentialRevision: 3 } }]);
+                    expect(erasureRequests).toEqual([]);
+                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
+                    const warning = presentations.find(presentation => presentation.config.type === 'confirm');
+                    if (!warning) throw new Error('Expected to review the leftover key before erasing the Account');
+                    Modal.resolveConfirm(warning.id, true);
+                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: { status: 'deleted' } });
+                    expect(erasureRequests).toHaveLength(1);
+                    expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
+                    return;
+                }
+                if (pendingFeedback) {
                     await vi.waitFor(() => expect(erasureRequests).toHaveLength(1));
                     // The Home request is the pending authority, and credentials remain until it settles.
                     expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toHaveLength(1);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
-                    erasureResponse.resolve(Response.json({ status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' }));
+                    const erasure = entrypoint === 'delete-outside-pending'
+                        ? { status: 'deleted', unconfirmedExternalSteps: ['billing'] }
+                        : entrypoint === 'delete-cloud-unconfirmed'
+                            ? { status: 'disabled_pending_completion',
+                                unconfirmedMachines: [{ managedId: 'machine-still-running', provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' } }] }
+                            : entrypoint === 'delete-finishing' ? { status: 'disabled_pending_completion' }
+                                : { status: 'deleted', unconfirmedExternalSteps: [] };
+                    erasureResponse.resolve(Response.json(erasure));
                     await vi.waitFor(() => expect(presentationUpdates).toHaveLength(1));
-                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: { status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' } });
                     // The admitted wait remains the same presentation through Auth retirement.
                     const progress = presentations.find(p => p.config.type === 'custom')!;
                     expect(visiblePresentations).toEqual(new Set([progress.id]));
                     expect(presentations.filter(p => p.config.type === 'alert')).toEqual([]);
+                    const { t } = await import('@/text');
+                    const warning = entrypoint === 'delete-outside-pending'
+                        ? t('settingsAccount.accountErasureRetryingExternalSteps', {
+                            steps: t('settingsAccount.accountErasureExternalStepBilling'),
+                        })
+                        : entrypoint === 'delete-cloud-unconfirmed'
+                            ? t('settingsAccount.accountErasureUnconfirmedCloud', {
+                                machines: t('settingsAccount.accountErasureMachineAtProvider', {
+                                    machine: 'machine-still-running', provider: 'happier.machine.e2b',
+                                }),
+                            })
+                            : undefined;
                     expect(presentationUpdates).toEqual([expect.objectContaining({ id: progress.id,
-                        props: expect.objectContaining({ kind: entrypoint === 'delete-finishing' ? 'warning' : 'success' }) })]);
+                        props: expect.objectContaining({
+                            kind: entrypoint === 'delete-feedback' ? 'success' : 'warning',
+                            ...(warning ? { reason: expect.stringContaining(warning) } : {}),
+                        }) })]);
+                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: erasure });
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
                     const outcome = presentationUpdates[0]!.props;
+                    if (entrypoint === 'delete-cloud-unconfirmed') {
+                        expect(outcome.reason).toContain(t('settingsAccount.deleteAccountFinishing'));
+                    }
                     const action = outcome.action as { onPress(): void };
                     action.onPress();
                     expect(visiblePresentations.size).toBe(0);
@@ -795,7 +881,7 @@ describe('AuthContext with the production connection manager', () => {
                                 expectedRecovery: resource.recovery, responsibility: 'manual' }],
                         }))]);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
-                    expect(settled).toMatchObject({ ok: true, result: { status: 'deleted' } });
+                    expect(settled).toMatchObject({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
                 } else {
                     expect(erasureRequests).toHaveLength(entrypoint === 'delete-resource-cancel' ? 1 : 0);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))
@@ -829,7 +915,7 @@ describe('AuthContext with the production connection manager', () => {
             expect([...homeSignOutBearers].sort()).toEqual((forgetting
                 ? [credentials.token, other.token] : [credentials.token]).map(token => `Bearer ${token}`).sort());
         } finally {
-            erasureResponse.resolve(Response.json({ status: 'deleted' }));
+            erasureResponse.resolve(Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }));
             for (const confirmation of confirmations) confirmation.resolve(false);
             for (const presentation of presentations) {
                 if (presentation.config.type === 'prompt') Modal.resolvePrompt(presentation.id, null);
@@ -863,7 +949,7 @@ describe('AuthContext with the production connection manager', () => {
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             if (!['https://erase-a.example.test', 'https://erase-b.example.test'].includes(url.origin)) throw new Error(`Unexpected Home: ${url.origin}`);
-            if (url.pathname === '/v1/auth/account/delete') { erasures.push(url.origin); return Response.json({ status: 'deleted' }); }
+            if (url.pathname === '/v1/auth/account/delete') { erasures.push(url.origin); return Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }); }
             if (erasures.length && new Headers(init?.headers).get('authorization') === `Bearer ${original.token}`) {
                 requestsWithErasedBearer.push(url.pathname);
                 return new Response(null, { status: 401 });
@@ -939,7 +1025,7 @@ describe('AuthContext with the production connection manager', () => {
                 await expect(resolveBootCredentials('ios')).resolves.toBeNull();
             } else {
                 nativeStorage.beforeDelete = undefined;
-                await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } }); });
+                await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted', unconfirmedExternalSteps: [] } }); });
                 if (native) expect(failure.cause).toMatchObject({
                     code: 'account_erasure_credential_remove_failed',
                     cause: { code: 'ERR_SECURESTORE_DELETE' },

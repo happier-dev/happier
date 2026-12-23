@@ -16,7 +16,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow public
 
     it.each(["postgres", "pglite"])("locks retained Runs with the %s profile", async backend => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const run = await db.automationRun.create({ data: { accountId: account.id, originKind: "direct", causeKind: null,
+        const run = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, originKind: "direct", causeKind: null,
             workflowAcceptedSnapshotEnvelope: "{}", workflowCustodyState: "pending",
             state: "queued", scheduledAt: new Date(), dueAt: new Date() } });
         const previous = process.env.HAPPIER_DB_PROVIDER;

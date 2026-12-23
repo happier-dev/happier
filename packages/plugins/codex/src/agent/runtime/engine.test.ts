@@ -196,7 +196,7 @@ describe('createCodexAgentRuntime', () => {
       },
     }, context)).rejects.toMatchObject({
       name: 'PluginError',
-      code: 'codex_startup_instructions_unsupported_in_acp',
+      code: 'agent_session_startup_instructions_unsupported',
       retryable: false,
       remediation: { kind: 'openSettings', path: '/settings/agents/codex' },
     });

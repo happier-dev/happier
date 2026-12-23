@@ -1,4 +1,14 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import {
     hostedVoiceBalanceSchema,
@@ -50,6 +60,28 @@ function isVoiceTokenResponse(value: unknown): value is VoiceTokenResponse {
     return false;
 }
 
+const VOICE_BALANCE_CACHE_NAMESPACE = 'voice-balance-v1';
+const VOICE_BALANCE_PATH = '/v1/voice/balance';
+
+function resolveVoiceBalanceConditionalScope(params: Readonly<{
+    credentials?: AuthCredentials;
+    accountId?: string;
+    serverId?: string | null;
+    request?: object;
+}>): ResolvedHttpConditionalScope | null {
+    const token = params.credentials?.token;
+    const accountId = params.accountId;
+    if (!token && !accountId) return null;
+    return resolveHttpConditionalScope({
+        namespace: VOICE_BALANCE_CACHE_NAMESPACE,
+        token,
+        credentials: params.credentials,
+        accountId,
+        serverId: params.serverId,
+        request: params.request,
+    });
+}
+
 export async function fetchHappierVoiceToken(
     credentials: AuthCredentials,
     opts?: { sessionId?: string | null; purpose?: HostedVoicePurpose; personaId?: HappierVoicePersonaId;
@@ -69,6 +101,8 @@ export async function fetchHappierVoiceToken(
         }
     }
 
+    const balanceScope = resolveVoiceBalanceConditionalScope({ credentials, request: opts?.request });
+    if (balanceScope) invalidateConditionalHttpCacheForScope(balanceScope);
     let response: Response;
     try {
         const sessionId = typeof opts?.sessionId === 'string' ? opts.sessionId.trim() : '';
@@ -88,6 +122,7 @@ export async function fetchHappierVoiceToken(
             signal: controller.signal,
         }, { includeAuth: false, retry: 'none' });
     } finally {
+        if (balanceScope) invalidateConditionalHttpCacheForScope(balanceScope);
         clearTimeout(timeout);
         if (upstreamSignal) {
             upstreamSignal.removeEventListener('abort', onAbort);
@@ -119,15 +154,62 @@ export class HostedVoiceBalanceRequestError extends Error {
 
 export async function fetchHostedVoiceBalance(
     credentials?: AuthCredentials,
-    options?: { signal?: AbortSignal; request?: ServerFetch },
+    options?: { signal?: AbortSignal; request?: ServerFetch; accountId?: string; serverId?: string | null },
 ): Promise<HostedVoiceBalance> {
-    const response = await (options?.request ?? serverFetch)('/v1/voice/balance', {
-        method: 'GET',
-        ...(credentials ? { headers: { Authorization: `Bearer ${credentials.token}` } } : {}),
-        signal: options?.signal,
-    }, { includeAuth: credentials === undefined, retry: 'none' });
-    if (!response.ok) throw new HostedVoiceBalanceRequestError(response.status);
-    return hostedVoiceBalanceSchema.parse(await response.json());
+    const request = options?.request ?? serverFetch;
+    const scope = resolveVoiceBalanceConditionalScope({
+        credentials,
+        accountId: options?.accountId,
+        serverId: options?.serverId,
+        request: options?.request,
+    });
+    if (!scope) {
+        const response = await request(VOICE_BALANCE_PATH, {
+            method: 'GET',
+            ...(credentials ? { headers: { Authorization: `Bearer ${credentials.token}` } } : {}),
+            signal: options?.signal,
+        }, { includeAuth: credentials === undefined, retry: 'none' });
+        if (!response.ok) throw new HostedVoiceBalanceRequestError(response.status);
+        return hostedVoiceBalanceSchema.parse(await response.json());
+    }
+    const cacheKey = buildHttpConditionalCacheKey(scope, VOICE_BALANCE_PATH);
+    return await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isCurrent) => {
+        const cached = readConditionalHttpCache<HostedVoiceBalance>(cacheKey);
+        const headers: Record<string, string> = {
+            ...(credentials ? { Authorization: `Bearer ${credentials.token}` } : {}),
+            ...(cached ? { 'If-None-Match': cached.etag } : {}),
+        };
+        const response = await request(VOICE_BALANCE_PATH, {
+            method: 'GET',
+            ...(Object.keys(headers).length > 0 ? { headers } : {}),
+            signal: sharedSignal,
+        }, { includeAuth: credentials === undefined, retry: 'none' });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new HostedVoiceBalanceRequestError(304);
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            throw new HostedVoiceBalanceRequestError(response.status);
+        }
+        const parsed = hostedVoiceBalanceSchema.parse(await response.json());
+        if (isCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+        }
+        return parsed;
+    }, options?.signal);
 }
 
 export { fetchHostedVoiceBalance as fetchHappierVoiceBalance };
@@ -144,6 +226,8 @@ async function postHappierVoiceSessionLifecycle(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+    const balanceScope = resolveVoiceBalanceConditionalScope({ credentials, request: options?.request });
+    if (balanceScope) invalidateConditionalHttpCacheForScope(balanceScope);
     try {
         const response = await (options?.request ?? serverFetch)(path, {
             method: 'POST',
@@ -161,6 +245,7 @@ async function postHappierVoiceSessionLifecycle(
             throw new Error(`${errorPrefix} (${response.status})`);
         }
     } finally {
+        if (balanceScope) invalidateConditionalHttpCacheForScope(balanceScope);
         clearTimeout(timer);
     }
 }

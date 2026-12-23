@@ -176,6 +176,7 @@ export type ResolveProviderConnectionForMachineInput = Readonly<{
   providerSettings: ProviderSettingsV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
+  additionalEndpointTemplateIds?: readonly string[];
   localCandidateUrlsByConnectionId?: ReadonlyMap<
     ProviderConnectionId,
     ReadonlyMap<string, string>

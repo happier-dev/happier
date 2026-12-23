@@ -12,6 +12,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { Server } from 'socket.io';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -716,7 +717,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
 
     it.each([false, true])('uses the selected Role Artifact in its captured Account lifetime (retired=%s)', async retired => {
         const roleId = 'selected-workflow-role';
-        const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions: 'Reply READY', runsAs: { kind: 'session' },
+        const role = RoleArtifactV1Schema.parse({ name: 'Selected', instructions: roleInstructionsFromTextV1('Reply READY'), runsAs: { kind: 'session' },
             engine: { agentTargetKey: 'agent:happier.agent.test/test' }, workspaceWrites: 'deny', enabled: true, secondOpinion: 'off' });
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'work',
             execution: { roleId }, document: { text: 'Reply READY', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };

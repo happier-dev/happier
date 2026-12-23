@@ -20,7 +20,7 @@
  * dimension other than Agent is a review-rejectable regression.
  */
 
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useRef } from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { createAgentDisplayColors, type AgentDisplayPopulationMember } from '@happier-dev/agents/presentation';
 import { readUsageScopeOptions } from '@happier-dev/protocol/usage/usageFilterOptions';
@@ -28,6 +28,7 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
 import { mixHappierColorOverPaper, resolveHappierSeriesRampColor, type UsageChartPaint } from '@happier-dev/plugin-ui/presentation';
 import { getNeutralAgentIdentityColor, readAgentIdentityColor } from '@/agents/catalog/catalog';
 import { agentIdFromEngineKey, resolveUsageMeasuredTokens } from '@/sync/api/account/usageAnalytics';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 type UsageAccentThemeSlice = Readonly<{
     colors: Readonly<{
@@ -69,6 +70,19 @@ export function createUsageAgentSeriesColor(
         identityColor: agentId => readAgentIdentityColor(theme, agentId),
         overflow: rank => resolveHappierSeriesRampColor(ink, theme.colors.surface?.base, rank),
     });
+}
+
+/** Publish the palette shared by a Usage view's chart bodies and filters. */
+export function useUsageAgentSeriesColor(
+    theme: UsageAccentThemeSlice & Readonly<{ dark: boolean }>,
+    population: readonly UsageAgentPopulationMember[],
+): UsageAgentColor {
+    // Header and filter reads can replace an equal population. Keep those arrivals local
+    // instead of publishing a new color function to every chart.
+    const previousPopulation = useRef<readonly UsageAgentPopulationMember[] | undefined>(undefined);
+    const retainedPopulation = retainDeep(previousPopulation.current, population);
+    previousPopulation.current = retainedPopulation;
+    return useMemo(() => createUsageAgentSeriesColor(theme, retainedPopulation), [theme, retainedPopulation]);
 }
 
 type UsageAccounting = NonNullable<UsageQueryResultSlice['accounting']>;
