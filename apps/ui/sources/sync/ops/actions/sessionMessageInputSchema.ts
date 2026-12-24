@@ -62,7 +62,9 @@ export async function readSessionMessageInputSchema(params: Readonly<{
         const advertised = await readCompleteActionSpecV1({ actionId: 'session.message.send', includeOutputSchema: false, signal: physicalSignal,
             read: async input => {
                 const result = await execute({ actionId: 'action.spec.get', input,
-                    context: { ...context, signal: physicalSignal }, signal: physicalSignal });
+                    // Voice knows Send in a form of its own, but the App delivers its message in the ordinary one.
+                    context: { ...context, ...(context.surface === 'voice' ? { surface: 'ui' as const } : {}), signal: physicalSignal },
+                    signal: physicalSignal });
                 if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
                 return result;
             } }).catch(error => {

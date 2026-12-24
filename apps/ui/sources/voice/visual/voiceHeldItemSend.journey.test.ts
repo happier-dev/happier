@@ -7,11 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readVoiceHostText } from '@/voice/session/types';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ComputerRecordingActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -208,9 +207,14 @@ async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
         await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: TARGET_MACHINE,
             additionalMachines: [{ machineId: SOURCE_MACHINE }], actionId,
-            execute(input, { requestId }) {
-                if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(
-                    getActionSpec('session.message.send'), { surface: 'agent', includeOutputSchema: true }) };
+            async execute(input, { requestId, invocation }) {
+                if (actionId === 'action.spec.get') {
+                    // The Session's Machine describes Send in the form of the surface the App names.
+                    const described = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_held', runtimeAccountId: accountId,
+                        actionCaller: { kind: 'host' }, surface: invocation?.surface ?? 'ui', authority: 'account_automation',
+                        actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
+                    return described.ok ? described.result : described;
+                }
                 const message = input as Record<string, any>;
                 received.push(message);
                 // What the Home answers when it lost the Session's Machine while it waited.
@@ -241,7 +245,7 @@ async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: string | (() => Readonly<{ text: string; continuesPersonTurn: boolean }>), _context?: string, admit?: () => boolean) {
             if (admit?.() === false) return;
-            const { text, continuesPersonTurn } = typeof message === 'function' ? message() : { text: message, continuesPersonTurn: false };
+            const { text, continuesPersonTurn } = readVoiceHostText(message);
             told.push({ text, continues: continuesPersonTurn });
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const waiting = () => feature.waitingRequests.read().map(({ artifactId }) => artifactId); // The cards beside the call.
