@@ -396,6 +396,22 @@ $guard$`;
         expect(await connection.execute({ ...operand, key: [...operand.key], range: { offset: 0, length: Number.MAX_SAFE_INTEGER, unit: 'utf8_bytes' } })).toMatchObject({ ok: true, value: { type: 'text', value: 'a🌍b' }, completeness: { complete: true } });
     });
 
+    it('refuses to overwrite a text somebody else changed only in case, where the column ignores case', async () => {
+        const write = (...statements: string[]) => connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+            statements: statements.map(sql => ({ sql, parameters: [] })) });
+        expect(await write("CREATE COLLATION nocase (provider=icu, locale='und-u-ks-level2', deterministic=false)",
+            'CREATE TABLE nocase_items (id int PRIMARY KEY, label text COLLATE nocase, fixed char(9))',
+            "INSERT INTO nocase_items VALUES (1,'ALICE','ab')")).toMatchObject({ ok: true });
+        const apply = (column: string, from: string, to: string) => connection.execute({ operation: 'edits.apply', target,
+            relation: { schema: 'public', name: 'nocase_items' }, changes: [{ kind: 'update', key: [{ column: 'id', value: { type: 'integer', value: '1' } }],
+                original: [{ column, value: { type: 'text', value: from } }], values: [{ column, value: { kind: 'value', cell: { type: 'text', value: to } } }] }] });
+        try {
+            expect(await apply('label', 'alice', 'Bob')).toMatchObject({ ok: false, status: 'conflict', reason: 'row_changed' });
+            expect(await apply('label', 'ALICE', 'Bob')).toMatchObject({ ok: true, updated: '1' });
+            expect(await apply('fixed', 'ab       ', 'cd')).toMatchObject({ ok: true, updated: '1' });
+        } finally { await write('DROP TABLE nocase_items', 'DROP COLLATION nocase'); }
+    });
+
     it('reports a dropped staged relation as a reload conflict', async () => {
         expect((await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
             { sql: 'CREATE TABLE dropped_fixture(id int PRIMARY KEY, note text)', parameters: [] },

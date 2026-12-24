@@ -4,10 +4,17 @@ export type { MysqlLexicalOptions } from '../statement.js';
 export const mysqlStatementRanges = (sql: string, options?: MysqlLexicalOptions) => scanSqlStatements(sql, 'mysql', options).ranges;
 export const normalizeMysqlStatement = (sql: string, options?: MysqlLexicalOptions) => normalizeScannedStatement(sql, scanSqlStatements(sql, 'mysql', options));
 
-/** MySQL 8.4 implicit-commit and non-rollbackable statements cannot participate
- * in the caller-owned transaction (including an ordered write batch).
+/** Changes to tables, indexes and rights. MySQL 8.4 commits each by itself, with whatever ran before it.
  * https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html */
-export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexicalOptions): string {
+const schemaChanges: ReadonlySet<string | undefined> = new Set(['ALTER', 'CREATE', 'DROP', 'TRUNCATE', 'RENAME', 'GRANT', 'REVOKE',
+    'ANALYZE', 'CHECK', 'OPTIMIZE', 'REPAIR']);
+export function mysqlStatementCommits(sql: string, options?: MysqlLexicalOptions): boolean {
+    return schemaChanges.has(databaseStatementWords(sql, scanSqlStatements(sql, 'mysql', options).tokens)[0]);
+}
+
+/** A read stays inside its read-only transaction. A write may also change the schema: the Console says those changes stay.
+ * Neither may end the transaction or change the session it runs in. */
+export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexicalOptions, mode: 'read' | 'write' = 'read'): string {
     const { tokens, ranges, hasExecutableComments } = scanSqlStatements(sql, 'mysql', options);
     if (ranges.length !== 1) throw new DatabaseStatementError('unsupported_multi_result');
     // MariaDB skips some MySQL version comments and executes its own. The first
@@ -16,8 +23,8 @@ export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexical
     const words = databaseStatementWords(sql, tokens);
     const first = words[0];
     const transaction = ['BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'START', 'XA'].includes(first ?? '');
-    const implicitCommit = ['ALTER', 'CREATE', 'DROP', 'TRUNCATE', 'RENAME', 'GRANT', 'REVOKE', 'INSTALL', 'UNINSTALL',
-        'LOCK', 'UNLOCK', 'ANALYZE', 'CACHE', 'CHECK', 'FLUSH', 'LOAD', 'OPTIMIZE', 'REPAIR', 'RESET', 'STOP', 'CHANGE', 'SHUTDOWN'].includes(first ?? '');
+    const implicitCommit = (mode === 'read' && schemaChanges.has(first)) || ['INSTALL', 'UNINSTALL',
+        'LOCK', 'UNLOCK', 'CACHE', 'FLUSH', 'LOAD', 'RESET', 'STOP', 'CHANGE', 'SHUTDOWN'].includes(first ?? '');
     // SQL PREPARE/EXECUTE could hide an implicit commit in the statement body.
     const dynamicSql = first === 'PREPARE' || first === 'EXECUTE' || first === 'DEALLOCATE' || first === 'CALL';
     // MariaDB's SET STATEMENT can wrap commands that commit the enclosing transaction.

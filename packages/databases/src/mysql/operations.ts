@@ -294,6 +294,7 @@ export function decodeMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: Da
         columns: plan.selected.map(column => metadata.columns.find(item => item.name === column)!),
     });
 }
+const textBytes = (expression: string) => `CAST(CONVERT(${expression} USING utf8mb4) AS BINARY)`;
 export function compileMysqlEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: DatabaseRelationStructureV1): MysqlCompiledStatement {
     if (metadata.kind !== 'table') unavailable('relation_read_only');
     const capability = metadata.capabilities.find(item => item.operation === 'edits.apply');
@@ -317,7 +318,9 @@ export function compileMysqlEdit(relation: DatabaseRelationV1, change: DatabaseE
         if (change.kind === 'update') for (const item of change.values) {
             const original = change.original.find(value => value.column === item.column);
             if (!original) invalid('missing_original_value');
-            predicates.push(`${quoteMysqlIdentifier(item.column)} <=> ${bind(statement, original.value)}`);
+            const column = quoteMysqlIdentifier(item.column); const value = bind(statement, original.value);
+            // The column's collation may ignore case, accents or trailing spaces; somebody else's change must not.
+            predicates.push(original.value.type === 'text' ? `${textBytes(column)} <=> ${textBytes(value)}` : `${column} <=> ${value}`);
         }
         statement.text = change.kind === 'update' ? `UPDATE ${qualified(relation)} SET ${assignments.join(',')} WHERE ${predicates.join(' AND ')}` : `DELETE FROM ${qualified(relation)} WHERE ${predicates.join(' AND ')}`;
     }
@@ -331,7 +334,7 @@ async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1, optio
     const binary = definition.semanticType === 'binary';
     if (input.range.unit !== (binary ? 'bytes' : 'utf8_bytes')) invalid('invalid_cell_range_unit');
     const column = quoteMysqlIdentifier(input.column);
-    const bytes = binary ? `CAST(${column} AS BINARY)` : `CAST(CONVERT(${column} USING utf8mb4) AS BINARY)`;
+    const bytes = binary ? `CAST(${column} AS BINARY)` : textBytes(column);
     const statement: MysqlCompiledStatement = { text: '', values: [input.range.offset + 1, input.range.length] };
     const predicates = input.key.map(item => `${quoteMysqlIdentifier(item.column)} <=> ${bind(statement, item.value)}`);
     statement.text = `SELECT /*+ NO_MERGE(cell) */ SUBSTRING(bytes,?,?),OCTET_LENGTH(bytes)
@@ -394,7 +397,7 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
         }
         case 'statement.run': {
             const statements = (input.mode === 'read' ? [input.statement] : input.statements).map(statement => ({
-                text: admitMysqlWorkbenchStatement(statement.sql, options), values: statement.parameters.map(mysqlParameter),
+                text: admitMysqlWorkbenchStatement(statement.sql, options, input.mode), values: statement.parameters.map(mysqlParameter),
             }));
             const results: DatabaseStatementResultV1[] = [];
             for (const [statementIndex, statement] of statements.entries()) {
@@ -418,7 +421,12 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             return { ok: true, operation: input.operation, format: textPlan ? 'text' : 'json', plan: native.rows.map(row => scalar(row, 0)).join('\n'), completeness: { complete: true } };
         }
         case 'edits.apply': {
-            const metadata = await structure(query, input.relation, options);
+            const metadata = await structure(query, input.relation, options).catch((error: unknown) => {
+                if (error instanceof MysqlOperationError && 'reason' in error.failure && error.failure.reason === 'relation_missing') {
+                    throw new MysqlOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'relation_changed' });
+                }
+                throw error;
+            });
             // Compile every change before the first mutation, using the one metadata result.
             const statements = input.changes.map(change => compileMysqlEdit(input.relation, change, metadata));
             let inserted = 0n; let updated = 0n; let deleted = 0n;

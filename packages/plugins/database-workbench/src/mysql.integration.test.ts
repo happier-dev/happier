@@ -207,6 +207,38 @@ suite('MySQL 8 real transport fixture', () => {
         expect(await connection.execute({ operation: 'edits.apply', target, relation: relation('items'), changes: [update('A😀éZ', 'A😀éZ')] })).toMatchObject({ ok: true, status: 'committed', updated: '1' });
     });
 
+    it('refuses to overwrite a text somebody else changed only in case, accents or trailing spaces', async () => {
+        const key = [{ column: 'a', value: { type: 'integer' as const, value: '1' } }, { column: 'b', value: { type: 'integer' as const, value: '1' } }];
+        const change = (b: string, from: string, to: string) => ({ kind: 'update' as const, key: [key[0]!, { column: 'b', value: { type: 'integer' as const, value: b } }],
+            original: [{ column: 'label', value: { type: 'text' as const, value: from } }],
+            values: [{ column: 'label', value: { kind: 'value' as const, cell: { type: 'text' as const, value: to } } }] });
+        const apply = (changes: ReturnType<typeof change>[]) => connection.execute({ operation: 'edits.apply', target, relation: relation('pages'), changes });
+        try {
+            for (const theirs of ['ALICE', 'alicé', 'alice ']) {
+                await bootstrap.execute('UPDATE pages SET label=? WHERE a=1 AND b=1', [theirs]);
+                expect(await apply([change('2', 'a', 'mine too'), change('1', 'alice', 'Bob')]), theirs)
+                    .toMatchObject({ ok: false, status: 'conflict', changeIndex: 1, reason: 'row_changed' });
+                const [rows] = await bootstrap.query('SELECT label FROM pages WHERE a=1 ORDER BY b');
+                expect(rows).toEqual([[theirs], ['a']]);
+            }
+            expect(await apply([change('1', 'alice ', 'Bob')])).toMatchObject({ ok: true, updated: '1' });
+        } finally { await bootstrap.query("UPDATE pages SET label='a' WHERE a=1"); }
+    });
+
+    it('runs schema changes in Write mode; earlier ones stay when a later statement fails', async () => {
+        const write = (...statements: string[]) => connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+            statements: statements.map(sql => ({ sql, parameters: [] })) });
+        expect(await write('CREATE TABLE made(id INT PRIMARY KEY,label VARCHAR(20))', 'CREATE INDEX by_label ON made(label)',
+            "INSERT INTO made VALUES (1,'x')")).toMatchObject({ ok: true, results: [{}, {}, { affectedRows: '1' }] });
+        expect(await write('ALTER TABLE made ADD extra INT', 'INSERT INTO missing_table VALUES (1)'))
+            .toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'ER_NO_SUCH_TABLE', statementIndex: 1 } });
+        expect(await run('SELECT extra FROM made')).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'null' }] }] }] });
+        expect(await write('DROP TABLE made')).toMatchObject({ ok: true });
+        expect(await connection.execute({ operation: 'edits.apply', target, relation: relation('made'), changes: [{ kind: 'delete',
+            key: [{ column: 'id', value: { type: 'integer', value: '1' } }] }] }))
+            .toMatchObject({ ok: false, status: 'conflict', code: 'database_edit_conflict', reason: 'relation_changed', changeIndex: 0 });
+    });
+
     it('keeps keyless inserts available and views/nontransactional tables unavailable for edits', async () => {
         const insert = { kind: 'insert' as const, values: [{ column: 'label', value: { kind: 'value' as const, cell: { type: 'text' as const, value: 'value' } } }] };
         expect(await connection.execute({ operation: 'edits.apply', target, relation: relation('keyless'), changes: [insert] })).toMatchObject({ ok: true, inserted: '1' });

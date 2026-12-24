@@ -198,6 +198,21 @@ it('keeps confirmed MySQL cancellation when releasing the control stream fails',
     }
 });
 
+it('answers with the lost statement when undoing and releasing the connection also fail', async () => {
+    const native = nativeConnection();
+    const lost = Object.assign(new Error('Connection lost'), { code: 'ECONNRESET' });
+    const openStream = vi.fn().mockResolvedValue({ stream: new PassThrough(), close: async () => { throw new Error('Could not release the tunnel'); } });
+    const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture', undefined, { openStream });
+    native.execute.mockRejectedValue(lost);
+    native.query.mockImplementation(async sql => {
+        if (sql === 'ROLLBACK') throw lost;
+        return [[], []];
+    });
+    await expect(connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+        statements: [{ sql: 'UPDATE items SET id=1', parameters: [] }] }))
+        .resolves.toMatchObject({ ok: false, status: 'failed', code: 'database_transport_error', cause: { code: 'ECONNRESET' } });
+});
+
 it('keeps absent selected-database facts unavailable', async () => {
     nativeConnection(null);
     const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid');

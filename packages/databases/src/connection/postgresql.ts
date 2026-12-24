@@ -1,6 +1,6 @@
 import { Client, Query, type ClientConfig } from 'pg';
 import type { Duplex } from 'node:stream';
-import type { DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseFailureCauseV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { statsOperationResultV1 } from '../stats.js';
 import { databaseStatementReadPrefix } from '../resultEnvelope.js';
 import { databaseConnectionUrlWithoutOptions, databaseTlsVerification, withDatabaseConnectionUrlOptions, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
@@ -102,6 +102,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
     let activeQuery: Query<Array<string | null>, PostgresqlCompiledStatement['values']> | undefined;
     let activeCompletion: Promise<void> | undefined;
     let cancellation: Promise<void> | undefined;
+    let cancellationFailure: DatabaseFailureCauseV1 | undefined;
     let tail: Promise<unknown> = Promise.resolve();
     const cancelActive = (): Promise<void> => {
         if (cancellation) return cancellation;
@@ -109,7 +110,10 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         const native = activeQuery;
         const completion = activeCompletion;
         cancellation = (async () => {
-            const borrowed = await openClient();
+            const borrowed = await openClient().catch((error: unknown) => {
+                cancellationFailure = postgresqlFailureCause(error);
+                throw error;
+            });
             const sender = borrowed.client;
             try {
                 // Opening a borrowed stream is asynchronous. The original
@@ -117,13 +121,14 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 if (activeQuery !== native) return;
                 const delivered = new Promise<void>(resolve => {
                     sender.connection.once('end', resolve);
-                    sender.connection.once('error', () => { sender.connection.stream.destroy(); void client.end().catch(() => {}); resolve(); });
+                    sender.connection.once('error', (error: unknown) => { if (activeQuery === native) cancellationFailure = postgresqlFailureCause(error); sender.connection.stream.destroy(); void client.end().catch(() => {}); resolve(); });
                 });
                 // pg 8.23.1 exposes native CancelRequest here; @types/pg omits this driver method.
                 const boundary = sender as Client & { cancel(target: Client, native: Query<Array<string | null>, PostgresqlCompiledStatement['values']>): void };
                 boundary.cancel(client, native);
                 await Promise.all([delivered, completion]);
-            } finally { sender.connection.stream.destroy(); await borrowed.transport?.close(); }
+                // Releasing the borrowed stream says nothing about the statement that was stopped.
+            } finally { sender.connection.stream.destroy(); await borrowed.transport?.close().catch(() => {}); }
         })();
         return cancellation;
     };
@@ -249,6 +254,9 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 catch { await close().catch(() => {}); }
             }
             if (!indexAdvice && (committing || signalsBackend) && (closed || operationSignal?.aborted || postgresqlFailureCause(error).source === 'transport')) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: postgresqlFailureCause(error) };
+            if (cancellationFailure) return { ok: false, status: 'failed',
+                code: cancellationFailure.source === 'engine' ? 'database_engine_error' : 'database_transport_error',
+                cause: { ...cancellationFailure, hint: 'PostgreSQL did not confirm the statement stopped. It may still be running.' } };
             if (operationSignal?.aborted || closedByOwner) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
             if (error instanceof PostgresqlOperationError) return error.failure;
             if (error instanceof PostgresqlInputError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
@@ -275,7 +283,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             if (indexAdvice && (transaction || operationSignal?.aborted)) {
                 await close().catch(() => {});
             } else {
-                if (cancellation) await cancellation;
+                // The answer above already says when the stop could not be sent.
+                await cancellation?.catch(() => {});
                 if (operationSignal?.aborted) await close().catch(() => {});
             }
         }

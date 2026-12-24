@@ -5,9 +5,9 @@ import type { DatabaseFailureCauseV1, DatabaseOperationInputV1, DatabaseOperatio
 import { statsOperationResultV1 } from '../stats.js';
 import { DatabaseStatementError } from '../statement.js';
 import { mysqlStatsVisibilityRestricted } from '../mysql/stats.js';
-import { normalizeMysqlStatement } from '../mysql/statement.js';
+import { mysqlStatementCommits, normalizeMysqlStatement } from '../mysql/statement.js';
 import { databaseStatementReadPrefix, fitDatabaseOperationResult } from '../resultEnvelope.js';
-import { databaseConnectionUrlWithoutOptions, parseDatabaseConnectionUrl, withDatabaseConnectionUrlOptions, databaseTlsVerification, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
+import { databaseConnectionUrlWithoutOptions, isLoopbackDatabaseHost, parseDatabaseConnectionUrl, withDatabaseConnectionUrlOptions, databaseTlsVerification, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
 import {
     executeMysqlOperation, mysqlFailureCause, MysqlOperationError, type MysqlCompiledStatement, type MysqlExecutionOptions,
     type MysqlNativeField, type MysqlNativeResult, type MysqlNativeValue,
@@ -91,9 +91,9 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             return { core: createConnection({
                 ...connectionOptions,
                 ...(transport ? { stream: transport.stream } : {}),
-                // The admitted Docker stream already selects the peer. Keep mysql2's
-                // default policy for other peers and keep configured TLS in force.
-                ...(!options.tls && transport?.peer === 'container-loopback' ? { allowPublicKeyRetrieval: true } : {}),
+                // This computer's own MySQL, dialed directly or through the admitted Docker stream: no network
+                // to substitute the key on. Other peers keep mysql2's default policy, and configured TLS stays in force.
+                ...(!options.tls && (transport ? transport.peer === 'container-loopback' : isLoopbackDatabaseHost(connectionString)) ? { allowPublicKeyRetrieval: true } : {}),
             }), transport };
         }
         catch (error) { await transport?.close(); throw error; }
@@ -215,6 +215,8 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         const consoleStatement = input.operation === 'statement.run' || input.operation === 'statement.explain';
         const maxRows = databaseStatementReadPrefix(input);
         const query = async (statement: MysqlCompiledStatement): Promise<MysqlNativeResult> => {
+            // MySQL commits a schema change by itself: from here a lost or stopped connection leaves an unknown outcome.
+            if (input.operation === 'statement.run' && input.mode === 'write' && mysqlStatementCommits(statement.text, lexical)) committing = true;
             if (maxRows !== undefined) {
                 // Without a callback mysql2 emits prepared rows without holding its own copy.
                 let onError: (error: Error) => void;
@@ -293,12 +295,14 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             }
             if (transaction && !closed) {
                 try { await control('ROLLBACK'); }
-                catch { await close(); }
+                // A failing release never replaces what the statement itself answered.
+                catch { await close().catch(() => {}); }
             }
-            if (committing && (closed || mysqlFailureCause(error).source === 'transport')) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: mysqlFailureCause(error) };
-            if (error instanceof MysqlOperationError) return error.failure;
+            const failure = error instanceof MysqlOperationError ? error.failure : undefined;
+            const cause = failure && 'cause' in failure && failure.cause ? failure.cause : mysqlFailureCause(error);
+            if (committing && (closed || cause.source === 'transport')) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause };
+            if (failure) return failure;
             if (error instanceof DatabaseStatementError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
-            const cause = mysqlFailureCause(error);
             if (input.operation === 'stats.read' && executionOptions.stats
                 && mysqlStatsVisibilityRestricted(cause.code)) {
                 return statsOperationResultV1('mysql', input.request,

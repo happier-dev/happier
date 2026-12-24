@@ -442,7 +442,9 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
                 const column = quotePostgresqlIdentifier(item.column);
                 // JSON and unsupported native types (for example XML) may lack equality; compare their original native text.
                 const cast = definition?.nativeType === 'json' || definition?.semanticType === 'unknown' ? '::text' : '';
-                predicates.push(matchValue(column, original.value.type === 'null' ? null : bind(statement, original.value), cast));
+                // A column's collation may ignore case or accents; somebody else's change must not be ignored with it.
+                const exact = /^(?:text|character)\b/u.test(definition?.nativeType ?? '') ? ' COLLATE "C"' : cast;
+                predicates.push(matchValue(column, original.value.type === 'null' ? null : bind(statement, original.value), exact));
             }
             statement.text = `UPDATE ${qualified(relation)} SET ${change.values.map(item => `${quotePostgresqlIdentifier(item.column)}=${write(item.column, item.value)}`).join(',')} WHERE ${predicates.join(' AND ')}`;
         } else statement.text = `DELETE FROM ${qualified(relation)} WHERE ${predicates.join(' AND ')}`;

@@ -16,6 +16,14 @@ describe('MySQL lexical boundary', () => {
         '/*!80000 COMMIT */'])('refuses transaction or implicit-commit escape %s', sql => {
         expect(() => admitMysqlWorkbenchStatement(sql)).toThrow(expect.objectContaining({ code: 'unsupported_action' }));
     });
+    it('lets a write create, change and drop tables, and still refuses to end or change the transaction itself', () => {
+        for (const sql of ['CREATE INDEX by_label ON t(label)', 'ALTER TABLE t ADD id int', 'TRUNCATE t', 'DROP TABLE t']) {
+            expect(admitMysqlWorkbenchStatement(sql, undefined, 'write')).toBe(sql);
+        }
+        for (const sql of ['COMMIT', 'SET autocommit=1', 'LOCK TABLES t WRITE', 'EXECUTE p']) {
+            expect(() => admitMysqlWorkbenchStatement(sql, undefined, 'write')).toThrow(expect.objectContaining({ code: 'unsupported_action' }));
+        }
+    });
     it('keeps ordinary read and write effects at the engine', () => {
         expect(admitMysqlWorkbenchStatement('EXPLAIN ANALYZE SELECT 1')).toBe('EXPLAIN ANALYZE SELECT 1');
         expect(admitMysqlWorkbenchStatement('UPDATE t SET value = ?')).toBe('UPDATE t SET value = ?');

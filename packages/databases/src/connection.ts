@@ -64,6 +64,11 @@ export function parseDatabaseConnectionUrl(input: string | URL): DatabaseConnect
     return readConnectionUrl(input).connection;
 }
 
+/** A server on the computer that opens the connection: nothing travels a network. */
+export function isLoopbackDatabaseHost(input: string | URL): boolean {
+    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(parseDatabaseConnectionUrl(input).hostname.toLowerCase());
+}
+
 /** What a built-in address takes from the computer it opens on, beyond the network: a database file, a local
  * socket, or the certificate files and saved passwords the drivers read as the user they run as. */
 export function databaseConnectionComputerUse(input: string | URL): 'file' | 'local' | undefined {

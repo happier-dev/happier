@@ -16,9 +16,11 @@ const message = (type: string, body: Buffer = Buffer.alloc(0)) => {
 const terminated = message('E', Buffer.from('SFATAL\0VFATAL\0C57P01\0Mterminating connection due to administrator command\0\0'));
 
 /** The real driver over a real socket; only the PostgreSQL server is a small one that ends the connection at one statement. */
-async function openLosingConnection(lossAt: string, loss: Loss) {
+async function openLosingConnection(lossAt: string, loss: Loss | 'never answers', borrowed?: () => Promise<{ stream: Socket; close: () => Promise<void> }>) {
     const seen: string[] = [];
     let clientSocket!: Socket;
+    let reached!: () => void;
+    const atStatement = new Promise<void>(resolve => { reached = resolve; });
     const server = createServer(socket => {
         socket.on('error', () => {});
         let pending = Buffer.alloc(0);
@@ -52,6 +54,7 @@ async function openLosingConnection(lossAt: string, loss: Loss) {
                         continue;
                     }
                     lost = true;
+                    if (loss === 'never answers') { reached(); continue; }
                     if (loss === '57P01') socket.end(terminated);
                     else if (loss === '57P01, socket closed later') { socket.write(terminated); setTimeout(() => socket.end(), 50); }
                     else if (loss === 'ECONNRESET') socket.resetAndDestroy();
@@ -66,12 +69,13 @@ async function openLosingConnection(lossAt: string, loss: Loss) {
     closers.push(() => { clientSocket?.destroy(); server.close(); });
     const connection = await openPostgresqlConnection('postgresql://shop@database.invalid/shop', undefined, {
         openStream: async () => {
+            if (clientSocket && borrowed) return borrowed();
             clientSocket = connect((server.address() as AddressInfo).port, '127.0.0.1');
             await once(clientSocket, 'connect');
             return { stream: clientSocket, close: async () => { clientSocket.destroy(); } };
         },
     });
-    return { connection, seen };
+    return { connection, seen, atStatement };
 }
 
 const update = "UPDATE orders SET status='shipped' WHERE id=1";
@@ -94,5 +98,28 @@ it.each(losses)('names the lost connection, not a cancellation, when it is lost 
         code: loss.startsWith('57P01') ? 'database_engine_error' : 'database_transport_error',
         cause: { code, source: loss.startsWith('57P01') ? 'engine' : 'transport' } });
     expect(seen).not.toContain('COMMIT');
+    await connection.close().catch(() => {});
+});
+
+const cancelStream = async () => { throw Object.assign(new Error('The tunnel closed'), { code: 'ECONNREFUSED' }); };
+
+it('says a stopped statement may still run when the stop could not be sent, and never a success', async () => {
+    const { connection, atStatement } = await openLosingConnection(update, 'never answers', cancelStream);
+    const stop = new AbortController();
+    const result = connection.execute(input, stop.signal);
+    await atStatement;
+    stop.abort();
+    expect(await result).toMatchObject({ ok: false, status: 'failed', code: 'database_transport_error',
+        cause: { code: 'ECONNREFUSED', hint: 'PostgreSQL did not confirm the statement stopped. It may still be running.' } });
+    await connection.close().catch(() => {});
+});
+
+it('keeps the unknown outcome of a COMMIT when the stop could not be sent', async () => {
+    const { connection, atStatement } = await openLosingConnection('COMMIT', 'never answers', cancelStream);
+    const stop = new AbortController();
+    const result = connection.execute(input, stop.signal);
+    await atStatement;
+    stop.abort();
+    expect(await result).toMatchObject({ ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' });
     await connection.close().catch(() => {});
 });

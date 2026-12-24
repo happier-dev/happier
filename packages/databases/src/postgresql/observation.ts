@@ -1,6 +1,6 @@
 import { isBaseCredentialDiagnosticKey, isUnsafeTelemetryDataKey } from '@happier-dev/plugin-sdk';
 import { computeHttpHmacSha256 } from '@happier-dev/plugin-sdk/http';
-import { maskDatabaseConnectionUrl, parseDatabaseConnectionUrl } from '../connection.js';
+import { isLoopbackDatabaseHost, maskDatabaseConnectionUrl, parseDatabaseConnectionUrl } from '../connection.js';
 import { PostgresqlInputError, type PostgresqlLexicalToken } from './input.js';
 import { normalizePostgresqlStatement, POSTGRESQL_TRANSACTION_CONTROL_COMMANDS } from './statement.js';
 import { postgresqlStatementWords } from './identifiers.js';
@@ -94,7 +94,7 @@ export function postgresqlCaptureUrl(input: string): PostgresqlCaptureUrl {
   const connection = parseDatabaseConnectionUrl(input);
   if (connection.engine !== 'postgresql') return {eligible:false,reason:'unsupported_database_url'};
   const host = connection.hostname.replace(/^\[|\]$/g,'');
-  if (!['localhost','127.0.0.1','::1'].includes(host)) return {eligible:false,reason:'unsupported_loopback_authority'};
+  if (!isLoopbackDatabaseHost(input)) return {eligible:false,reason:'unsupported_loopback_authority'};
   for (const [key,value] of Object.entries(connection.options)) {
    const name=key.toLowerCase();
    if (['host','hostaddr','port','service'].includes(name)) return {eligible:false,reason:'host_override'};
