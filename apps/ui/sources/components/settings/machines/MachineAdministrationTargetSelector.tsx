@@ -282,19 +282,18 @@ function buildPickerGroups(
 function resolvePickerAvailability(
     machine: MachineAdministrationPickerMachine,
     policy: MachineAdministrationExplicitSelectionPolicy = 'live',
-): Readonly<{
-    detail: string;
-    selectable: boolean;
-}> {
+): MachineSelectionAvailability {
     const presentation = presentMachineAdministrationTargetState(resolveMachineAdministrationTargetState({
         storedTarget: machine.target, candidates: [machine.candidate],
     }));
+    const selectable = isMachineAdministrationCandidateExplicitlySelectable(machine.candidate, policy);
     return {
         // The shared row already states presence, including last-seen. Administration adds only
         // a different obstruction; repeating Offline here loses the row's useful identity detail.
+        // An empty reason would hide that detail on a choosable row, so only a locked row says it has none.
         detail: machine.candidate.availability === 'online' || machine.candidate.availability === 'offline'
-            ? '' : presentation.detail ?? presentation.title,
-        selectable: isMachineAdministrationCandidateExplicitlySelectable(machine.candidate, policy),
+            ? (selectable ? undefined : '') : presentation.detail ?? presentation.title,
+        selectable,
     };
 }
 
