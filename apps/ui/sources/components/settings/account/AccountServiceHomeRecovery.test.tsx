@@ -11,6 +11,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage, digestAccountDirectoryCredentialToken } from '@/auth/storage/tokenStorage';
 import { AuthProvider } from '@/auth/context/AuthContext';
+import { Modal } from '@/modal';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId, setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { completeAccountServicePostAuth } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
@@ -30,7 +31,7 @@ const boundary = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/settings/account' }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restore: (() => void) | undefined;
@@ -57,8 +58,11 @@ afterEach(async () => {
 
 it.each(['account', 'approval'])('%s Settings resumes exact Home authentication without another enrollment or focus', async (surface) => {
     boundary.request.mockClear();
+    vi.mocked(Modal.confirm).mockClear();
     restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
+    // This device holds no key of that Home's Account yet.
+    await TokenStorage.removeCredentialsForServerUrl(fixture.home.canonicalServerUrl, { serverId: fixture.home.homeServerIdentityId });
     const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor, homeServerIdentityId: 'srv_home_a',
         canonicalServerUrl: 'https://home-a.test', endpoints: [{ kind: 'https', url: 'https://home-a.test' }] },
         source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
@@ -142,6 +146,8 @@ it.each(['account', 'approval'])('%s Settings resumes exact Home authentication 
     const requestsBeforeAuth = boundary.request.mock.calls.filter(([, path]) => path.includes('/login-assertion')).length;
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });
     await screen.pressByTestIdAsync('restore-manual-submit');
+    // This Home keeps the Account unencrypted: the person who typed a key is asked before it signs in.
+    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce(), { timeout: 5000 });
     await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
         { serverId: fixture.home.homeServerIdentityId })).toEqual({ token: fixture.token, secret: 'A'.repeat(43), custody: 'historical' }));
     await vi.waitFor(() => expect(screen?.findByTestId('restore-manual-secret-input')).toBeNull());

@@ -930,8 +930,11 @@ function CurrentUiContextProviderContent(props: Readonly<{
                             || currentMountRecordRef.current !== record) { finish(false); return; }
                         if (committedSnapshotRef.current?.mountRecord !== record) return;
                         const committed = readCurrentUiContext();
+                        // Reveal targets and other host commands on the page share this record; only the caller's own must be current.
                         finish(Boolean(canActivateCurrentUiContextMount(committed)
-                            && record.semanticCommands.every(command => committed?.commands.some(({ id }) => id === command.id))));
+                            && record.semanticCommands.every(({ id, command }) =>
+                                !enrichment.commands?.some(entry => entry.command === command)
+                                || committed?.commands.some(entry => entry.id === id))));
                     };
                     readerListenersRef.current.add(check);
                     retirementSignal.addEventListener('abort', cancelled, { once: true });
