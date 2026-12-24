@@ -46,7 +46,7 @@ import { createLocalServicePublicQuickTunnelOpener } from "@/app/local/services/
 import type { CloudflaredExecutableAvailability } from "@happier-dev/cli-common/relayAccess";
 import { isLocalServicePublicAudienceEligible, isLocalServicePublicAudienceMember } from "@/app/local/services/public/peopleAudience";
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { resolveEffectiveWebappBaseUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { resolveWebappBaseUrlForHome } from '@/app/serverUrls/effectiveServerUrls';
 import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
 import { LocalServicePublicPreviewExchangeRequestV1Schema, LocalServicePublicPreviewExchangeResponseV1Schema, resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
@@ -299,7 +299,7 @@ export function registerLocalServiceRoutes(
         getStatus: (request) => runtimes.public.getSnapshot(request),
         createExposure: (input) => runtimes.public.createExposure(input),
         validateAudience: isLocalServicePublicAudienceEligible,
-        resolveLandingBaseUrl: async (request) => resolveEffectiveWebappBaseUrl(await readRequestHomeEnv(request)),
+        resolveLandingBaseUrl: async (request) => resolveWebappBaseUrlForHome(await readRequestHomeEnv(request)),
         admitViewer: (input) => runtimes.public.admitViewer(input),
         resolveExposure: (exposureId) => runtimes.public.resolveExposure(exposureId),
         resolveExposureByHost: (hostname) => runtimes.public.resolveExposureByHost(hostname),

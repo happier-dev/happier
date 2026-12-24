@@ -4,6 +4,7 @@ import {
     resolveConfiguredCanonicalServerUrl,
     resolveConfiguredPublicServerUrl,
     resolveDerivedLocalUiWebappUrl,
+    resolveWebappBaseUrlForHome,
 } from "./effectiveServerUrls";
 import { buildHomeConfigEnv } from "@/app/home/settings/homeConfigOverlay";
 
@@ -55,5 +56,15 @@ describe("effective server URL ownership", () => {
             ...base,
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test/base",
         })).toBe("https://home.example.test/base/ui");
+    });
+
+    it("names this Home in a link other people open in the web app", () => {
+        expect(resolveWebappBaseUrlForHome({
+            HAPPIER_WEBAPP_URL: "https://app.example.test/happier",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+        } as NodeJS.ProcessEnv)).toBe("https://app.example.test/happier?server=https%3A%2F%2Fhome.example.test");
+        // Without an address of its own a Home has nothing to name.
+        expect(resolveWebappBaseUrlForHome({ HAPPIER_WEBAPP_URL: "https://app.example.test" } as NodeJS.ProcessEnv))
+            .toBe("https://app.example.test");
     });
 });

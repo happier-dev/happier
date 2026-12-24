@@ -334,6 +334,17 @@ describe("local service public exposure runtime", () => {
             audience: [{ kind: "account", accountId: "viewer_b" }], landingBaseUrl: "https://app.happier.test" });
     }
 
+    it("keeps the app's address and the Home it names in a people share's link", () => {
+        const runtime = createPeopleRuntime();
+        const created = runtime.createExposure({ preview, requestedMode: "people", requestedTtlMs: 60_000, actorId: "sharer_a",
+            sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: "default",
+            audience: [{ kind: "account", accountId: "viewer_b" }],
+            landingBaseUrl: "https://app.happier.test/happier?server=https%3A%2F%2Fhome.example.test" });
+        if (!created.ok) throw new Error(created.reasonCode);
+        expect(created.exposure.publicUrl)
+            .toBe("https://app.happier.test/happier/preview-link/public_preview_1?server=https%3A%2F%2Fhome.example.test");
+    });
+
     it("links a people share to the app landing and admits only the viewer cookie its one-use admission minted", async () => {
         const runtime = createPeopleRuntime();
         const created = createPeopleExposure(runtime);

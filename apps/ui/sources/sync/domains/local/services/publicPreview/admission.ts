@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { serverFetch } from '@/sync/http/client';
+import { createServerRequestWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 /** What the people-share landing shows; the server decided the admission once. */
 export type LocalServicePublicPreviewAdmission =
@@ -21,7 +22,8 @@ export type LocalServicePublicPreviewAdmission =
 export async function requestLocalServicePublicPreviewAdmission(exposureId: string): Promise<LocalServicePublicPreviewAdmission> {
     let response: Response;
     try {
-        response = await serverFetch(`/v1/local-services/public-admission/${encodeURIComponent(exposureId)}`, { method: 'POST' });
+        // The link is usually the first thing a tab opens, before the app has connected to the Home.
+        response = await createServerRequestWithServerScope({ activeRequest: serverFetch })(`/v1/local-services/public-admission/${encodeURIComponent(exposureId)}`, { method: 'POST' });
     } catch {
         return { kind: 'unavailable' };
     }

@@ -495,8 +495,9 @@ export function createLocalServicePublicRuntime(
             return { ok: false, reasonCode: "public_origin_unavailable" };
         }
         const issuedAt = decisionNowMs;
-        const landingUrl = landingBase
-            ? new URL(formatLocalServicePublicPreviewLandingPathV1(exposureId), landingBase).toString() : null;
+        // The app's own path and the Home it names (`?server=`) stay part of the link.
+        if (landingBase) landingBase.pathname = `${landingBase.pathname.replace(/\/+$/u, "")}${formatLocalServicePublicPreviewLandingPathV1(exposureId)}`;
+        const landingUrl = landingBase?.toString() ?? null;
         const parsed = LocalServicePublicExposureV1Schema.safeParse({
             exposureId,
             previewId: createInput.preview.previewId,

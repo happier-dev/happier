@@ -1,4 +1,5 @@
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { buildConfigureServerLinks } from '@happier-dev/cli-common/links';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '@happier-dev/protocol/server/urls/hostedWebappUrl';
@@ -81,4 +82,12 @@ export function resolveEffectiveWebappUrl(env: NodeJS.ProcessEnv): string | unde
 
 export function resolveEffectiveWebappBaseUrl(env: NodeJS.ProcessEnv): string {
     return resolveEffectiveWebappUrl(env) ?? DEFAULT_WEBAPP_URL;
+}
+
+/** The web app's address for a link other people open: it names this Home, because their app may know another one. */
+export function resolveWebappBaseUrlForHome(env: NodeJS.ProcessEnv): string {
+    return buildConfigureServerLinks({
+        webappUrl: resolveEffectiveWebappBaseUrl(env),
+        serverUrl: resolveConfiguredPublicServerUrl(env) ?? "",
+    }).webUrl;
 }

@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import {
+  getAppliedActiveServerSnapshot,
+  publishAppliedActiveServerSnapshot,
+} from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -47,6 +51,7 @@ const credentials = {
 
 async function renderLanding(reasonCode: string) {
   fetchBoundary.reasonCode = reasonCode;
+  publishAppliedActiveServerSnapshot(getAppliedActiveServerSnapshot());
   const { LocalServicePreviewLanding } =
     await import('./LocalServicePreviewLanding');
   const screen = await renderScreen(

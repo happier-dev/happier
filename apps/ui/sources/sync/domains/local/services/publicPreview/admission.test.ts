@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fetchSpy = vi.hoisted(() => vi.fn<(path: string, init?: RequestInit) => Promise<Response>>());
 vi.mock('@/sync/http/client', () => ({ serverFetch: fetchSpy }));
 
+import { getAppliedActiveServerSnapshot, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { requestLocalServicePublicPreviewAdmission } from './admission';
 
 function reply(status: number, body: unknown): Response {
@@ -11,13 +12,17 @@ function reply(status: number, body: unknown): Response {
 }
 
 describe('requestLocalServicePublicPreviewAdmission', () => {
-    beforeEach(() => fetchSpy.mockReset());
+    beforeEach(() => {
+        fetchSpy.mockReset();
+        // The app is connected to its Home; admission.coldOpen covers the link that opens before that.
+        publishAppliedActiveServerSnapshot(getAppliedActiveServerSnapshot());
+    });
 
     it('asks the Home once for the exposure and returns its one-use URL', async () => {
         fetchSpy.mockResolvedValueOnce(reply(200, { protocolVersion: 1, admissionUrl: 'https://p-1.preview.example.test/v1/local-services/public/p%201?publicToken=x', expiresAt: 5 }));
         await expect(requestLocalServicePublicPreviewAdmission('p 1')).resolves.toEqual({ kind: 'admitted',
             admissionUrl: 'https://p-1.preview.example.test/v1/local-services/public/p%201?publicToken=x' });
-        expect(fetchSpy).toHaveBeenCalledWith('/v1/local-services/public-admission/p%201', { method: 'POST' });
+        expect(fetchSpy.mock.calls.map(([path, init]) => [path, init?.method])).toEqual([['/v1/local-services/public-admission/p%201', 'POST']]);
     });
 
     it.each([
