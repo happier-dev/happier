@@ -1,3 +1,4 @@
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import type { ReactTestInstance } from 'react-test-renderer';
@@ -34,6 +35,11 @@ async function renderScreen(element: React.ReactElement) {
     const screen = await renderPanelScreen(<runtime.Wrapper>{element}</runtime.Wrapper>);
     await act(async () => runtime.pane.openRight({ tabId: initialTabId }));
     return screen;
+}
+
+/** On the web the overlay states its pointer events as a style. */
+function pointerEventsOf(node: ReactTestInstance) {
+    return node.props.pointerEvents ?? flattenTestStyle(node.props.style).pointerEvents;
 }
 
 describe('SessionRightPanel (keep mounted tabs)', () => {
@@ -102,9 +108,7 @@ describe('SessionRightPanel (keep mounted tabs)', () => {
             <SessionRightPanel sessionId="s1" scopeId="session:s1" />
         </SessionCompanionRevealPortProvider>);
         const opacity = (testID: string) => {
-            const node = screen.findByTestId(testID)!;
-            const styles = Array.isArray(node.props.style) ? node.props.style : [node.props.style];
-            return styles.find((entry: unknown) => entry && typeof entry === 'object' && 'opacity' in entry)?.opacity;
+            return flattenTestStyle(screen.findHostByTestId(testID)!.props.style).opacity;
         };
         expect(screen.findAllByType(SessionCompanionScreen)).toHaveLength(0);
 
@@ -114,9 +118,9 @@ describe('SessionRightPanel (keep mounted tabs)', () => {
 
         expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'companion' });
         expect(screen.findAllByType(SessionCompanionScreen)).toHaveLength(1);
-        expect(screen.findByTestId('session-rightpanel-surface-companion')!.props.pointerEvents).toBe('auto');
+        expect(pointerEventsOf(screen.findHostByTestId('session-rightpanel-surface-companion')!)).toBe('auto');
         expect(opacity('session-rightpanel-surface-companion')).toBe(1);
-        expect(screen.findByTestId('session-rightpanel-surface-git')!.props.pointerEvents).toBe('none');
+        expect(pointerEventsOf(screen.findHostByTestId('session-rightpanel-surface-git')!)).toBe('none');
         expect(opacity('session-rightpanel-surface-git')).toBe(0);
         // One ⋯ in the panel header: the Companion's own options, and no "Add to Companion" for the Companion itself.
         const menus = screen.findAll((node) => node.props.testID === 'session-rightpanel-header.menu' && Array.isArray(node.props.actions));
@@ -138,15 +142,7 @@ describe('SessionRightPanel (keep mounted tabs)', () => {
             </>,
         );
 
-        const getStyleValue = (node: ReactTestInstance, key: string) => {
-            const styles = Array.isArray(node.props.style) ? node.props.style : [node.props.style];
-            for (const entry of styles) {
-                if (entry && typeof entry === 'object' && key in entry) {
-                    return (entry as Record<string, unknown>)[key];
-                }
-            }
-            return undefined;
-        };
+        const getStyleValue = (node: ReactTestInstance, key: string) => flattenTestStyle(node.props.style)[key];
 
         expect(screen.findAllByType(SessionGitSurface)).toHaveLength(1);
         // Lazy-mount inactive tabs for faster initial open.
@@ -157,18 +153,18 @@ describe('SessionRightPanel (keep mounted tabs)', () => {
         expect(screen.findAllByType(SessionGitSurface)).toHaveLength(1);
         expect(screen.findAllByType(SessionBrowseFilesSurface)).toHaveLength(1);
         expect(screen.findByType(SessionBrowseFilesSurface)).toBeTruthy();
-        expect(screen.findByTestId('session-rightpanel-surface-git')!.props.pointerEvents).toBe('none');
-        expect(getStyleValue(screen.findByTestId('session-rightpanel-surface-git')!, 'opacity')).toBe(0);
-        expect(screen.findByTestId('session-rightpanel-surface-files')!.props.pointerEvents).toBe('auto');
-        expect(getStyleValue(screen.findByTestId('session-rightpanel-surface-files')!, 'opacity')).toBe(1);
+        expect(pointerEventsOf(screen.findHostByTestId('session-rightpanel-surface-git')!)).toBe('none');
+        expect(getStyleValue(screen.findHostByTestId('session-rightpanel-surface-git')!, 'opacity')).toBe(0);
+        expect(pointerEventsOf(screen.findHostByTestId('session-rightpanel-surface-files')!)).toBe('auto');
+        expect(getStyleValue(screen.findHostByTestId('session-rightpanel-surface-files')!, 'opacity')).toBe(1);
 
         // Switching back keeps both mounted.
         await screen.pressByTestIdAsync('session-rightpanel-tab:git');
         expect(screen.findAllByType(SessionGitSurface)).toHaveLength(1);
         expect(screen.findAllByType(SessionBrowseFilesSurface)).toHaveLength(1);
-        expect(screen.findByTestId('session-rightpanel-surface-git')!.props.pointerEvents).toBe('auto');
-        expect(getStyleValue(screen.findByTestId('session-rightpanel-surface-git')!, 'opacity')).toBe(1);
-        expect(screen.findByTestId('session-rightpanel-surface-files')!.props.pointerEvents).toBe('none');
-        expect(getStyleValue(screen.findByTestId('session-rightpanel-surface-files')!, 'opacity')).toBe(0);
+        expect(pointerEventsOf(screen.findHostByTestId('session-rightpanel-surface-git')!)).toBe('auto');
+        expect(getStyleValue(screen.findHostByTestId('session-rightpanel-surface-git')!, 'opacity')).toBe(1);
+        expect(pointerEventsOf(screen.findHostByTestId('session-rightpanel-surface-files')!)).toBe('none');
+        expect(getStyleValue(screen.findHostByTestId('session-rightpanel-surface-files')!, 'opacity')).toBe(0);
     });
 });

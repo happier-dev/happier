@@ -6,7 +6,7 @@ import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import type { AuthCredentials, HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
 import {
     AccountSettingsV2GetResponseSchema,
@@ -17,6 +17,8 @@ import {
 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { answerOtherComputerSignInForTests } from '../fixtures/otherComputerSignIn';
 import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
 import { createUsageQueryBatchHttpBoundary } from './usageQueryBatchHttpBoundary';
@@ -136,6 +138,28 @@ export async function installRealActionExecutorModuleLoader(): Promise<() => voi
     return bridge.dispose;
 }
 
+/** A test that serves its Machines by id or as a list serves the batch read of the same rows too. */
+async function answerMachineReadBatch(
+    request: ServedHomeRequest,
+    route: (request: ServedHomeRequest) => Response | Promise<Response | undefined> | undefined,
+): Promise<Response | undefined> {
+    if (request.path !== '/v1/machines/read-batch' || request.method !== 'POST') return undefined;
+    const read = async (path: string): Promise<unknown> => {
+        const response = await route({ ...request, method: 'GET', path, url: new URL(path, request.url), body: undefined });
+        return response?.ok ? await response.json() : undefined;
+    };
+    const listed = await read('/v1/machines');
+    const rows = new Map<string, unknown>();
+    for (const machineId of MachineReadBatchRequestV1Schema.parse(request.body).machineIds) {
+        const exact = await read(`/v1/machines/${encodeURIComponent(machineId)}`);
+        const row: unknown = exact && typeof exact === 'object' ? Reflect.get(exact, 'machine')
+            : Array.isArray(listed) ? listed.find(machine => machine?.id === machineId) : undefined;
+        if (row) rows.set(machineId, row);
+    }
+    return rows.size === 0 && !Array.isArray(listed) ? undefined
+        : createMachineReadBatchResponseFixture(request.body, machineId => rows.get(machineId) ?? null);
+}
+
 /**
  * Real Homes behind a fake network: every Home is a real server profile and every account
  * context, scoped transport and credential reader runs for real. HTTP and native/browser storage
@@ -240,7 +264,13 @@ export async function serveAccountHomes(params: Readonly<{
         if (settingsResponse) return settingsResponse;
         const otherComputerSignIn = answerOtherComputerSignInForTests(target, init, authenticatedAccountId);
         if (otherComputerSignIn) return otherComputerSignIn;
-        const answer = await route(request);
+        const answer = await route(request) ?? await answerMachineReadBatch(request, params.route);
+        // A current Home reports an encrypted Account's key bindings; one a test makes older or broken answers above.
+        const encrypted = specsByHome.get(home);
+        if (!answer && target.pathname === '/v1/account/encryption/currentness' && encrypted?.accountMode === 'e2ee'
+            && encrypted.credentials && authenticatedAccountId === encrypted.accountId) {
+            return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(encrypted.credentials));
+        }
         return (!answer || answer.status === 404 ? createEmptyActionAutomationIndexHttpResponse(target.pathname) : null) ?? answer;
     }, { preferExactSnapshot: true });
     setRuntimeFetch(homeFetch);

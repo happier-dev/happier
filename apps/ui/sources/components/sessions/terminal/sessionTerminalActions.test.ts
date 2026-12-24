@@ -16,7 +16,8 @@ import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPan
 import { buildProjectTerminalKey } from '@/components/projects/detail/projectTerminalScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { createPlainMachineRowFixture } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit';
+import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
 // Machine transport is outside the deterministic pane/Action ownership boundary.
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -52,13 +53,22 @@ describe('mounted terminal Actions', () => {
         const first = { id: 'accepted', serverId, machineId: 'machine', rootPath: '/accepted', projectKey: 'project', createdAtMs: 1 };
         const second = { ...first, id: 'worktree', rootPath: '/worktree' };
         const worker = { ...first, id: 'worker', machineId: 'worker-machine', rootPath: '/worker' };
-        const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-actions.test', accountId: 'bob',
+        const serverUrl = 'https://project-actions.test';
+        const machine = createPlainMachineRowFixture({ id: 'machine', accountId: 'bob', machine: createMachineFixture({ id: 'machine',
+            activeAt: Date.now(), installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
+        const relay = await createServedTerminalActionRelay({ machineIds: ['machine'], machineRpc: request => machineRpc(request),
+            homes: [{ serverId, serverUrl, serverIdentityId: serverId, accountId: 'bob' }] });
+        const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl, accountId: 'bob', currentAccount: true,
             serverIdentityId: serverId,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.close': ['ui'] } } } }],
-            route: request => request.path === '/v1/machines'
-                ? Response.json([createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' })])
-                : request.path === '/v1/account/project-rows/list'
-                    ? Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [first, second, worker] })) : undefined });
+            route: async request => {
+                if (request.path === '/v1/machines') return Response.json([machine]);
+                // A Machine terminal Action reads the one Machine it names, and the Home relays it.
+                if (request.path === '/v1/machines/machine') return Response.json({ machine });
+                if (request.path === '/v1/account/project-rows/list')
+                    return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [first, second, worker] }));
+                return await relay.handle(request) ?? undefined;
+            } });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const scopeId = buildProjectPaneScopeId(first.id, serverId, 'destination');
         const workspace = { serverId, workspaceId: first.id, machineId: first.machineId, rootPath: first.rootPath };
