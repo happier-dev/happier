@@ -442,9 +442,11 @@ describe('presented workspace push through Session and Project demand', () => {
             observation?.({ status: 'unavailable', reason: { code: 'ENOSPC', message: 'Workspace watch limit reached' } });
             await vi.advanceTimersByTimeAsync(0);
         });
+        // Losing the watch reads once by itself; a command's hint reads again once that read is half a minute old.
+        await advance(31_000);
         current = { ...initial, branch: { ...initial.branch, head: 'unknown-recovery' } };
         ingestWorkspaceMutationMessages('watch-session', [toolMessage('unknown-recovery', 'bash', { command: 'echo recovery' })], scope.serverId);
-        await advance(31_000);
+        await advance(1_000);
         expect(hook.getCurrent().snapshot?.branch.head).toBe('unknown-recovery');
         await hook.unmount();
     });

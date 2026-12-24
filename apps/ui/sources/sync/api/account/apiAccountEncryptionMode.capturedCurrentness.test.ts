@@ -91,7 +91,7 @@ it.each(['active', 'historical'] as const)('settles a Plain socket update with %
     const accountId = `plain-conversion-push-${custody}`;
     const serverUrl = `https://plain-conversion-push-${custody}.test`;
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
-        secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url'), custody };
+        secret: encodeBase64(new Uint8Array(32).fill(27), 'base64url'), ...(custody === 'historical' ? { custody } : {}) };
     const serverId = await home.addHome({ name: 'Plain conversion push', serverUrl, accountId, credentials,
         accountEncryptionMode: 'e2ee', currentAccount: true });
     let currentness: AccountEncryptionCurrentnessResponse = { ...createPlainAccountEncryptionCurrentnessFixture(),
@@ -246,14 +246,16 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
         const answers = await Promise.all(machines.map(machine => apiSocket.machineRPC(
             machine.id, RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {})));
         expect(answers).toEqual(machines.map(() => ({ ready: true })));
-        expect(rpc).toHaveBeenCalledTimes(171);
+        // The connection also says who is present and what it still reads; those are not Machine reads.
+        const machineReads = () => rpc.mock.calls.filter(([event]) => event === 'rpc-call').length;
+        expect(machineReads()).toBe(171);
         const scopedAnswers = await Promise.all(machines.map(machine => machineRpcWithServerScope({
             machineId: machine.id, serverId, accountId, preferScoped: true,
             method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, payload: {},
             onIssued: () => {},
         })));
         expect(scopedAnswers).toEqual(machines.map(() => ({ ready: true })));
-        expect(rpc).toHaveBeenCalledTimes(342);
+        expect(machineReads()).toBe(342);
         await Promise.all(Array.from({ length: 171 }, readIdentity));
         await Promise.all(Array.from({ length: 171 }, () => fetchAccountEncryptionMode(
             context.credentials, { request: context.request, usage: 'identity' })));

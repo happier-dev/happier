@@ -39,7 +39,6 @@ async function setup(secret?: string) {
     await switchConnectionToActiveServer();
     const target = await upsertServerProfile({ serverUrl: 'https://target.example', name: 'Target' });
     const { storage } = await import('@/sync/domains/state/storageStore');
-    storage.getState().activateProfileScope({ serverId: active.id, accountId: 'active-account' });
     const token = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     // Persistent credentials and the network are the only replaced boundaries.
@@ -66,6 +65,13 @@ async function setup(secret?: string) {
             contentKeyFingerprint: accountEncryption.contentKeyFingerprint, updatedAt: 1 });
         return request(String(url), init);
     });
+    // The Home's saved sign-in is known before its Account is applied, as it is in the App.
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    (await captureLazyActionAccountContext(active.id)).dispose();
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    storage.getState().activateProfileScope({ serverId: active.id, accountId: 'active-account' });
     return { target, request, credentials, token, storage, active, TokenStorage, accountEncryption, actionSettings };
 }
 
@@ -668,7 +674,7 @@ describe('Follow exact Home Action transport', () => {
             .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
         env.request.mockResolvedValue(Response.json({ error: 'credential_scope_denied', details: {} }, { status: 403 }));
         await expect(sessionFollowAction({ actionId, input, serverId: env.target.id, context: {} }))
-            .resolves.toEqual({ ok: false, errorCode: 'network_error', error: 'unavailable' });
+            .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
     });
 
     it('edits declared auto-follow defaults on the captured Home without Account or device writes', async () => {
