@@ -19,6 +19,8 @@ import type { RestoreRedirectReason, RestoreRedirectNotice } from '@/auth/provid
 import { Text } from '@/components/ui/text/Text';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { useReversePairingSession } from '@/hooks/auth/useReversePairingSession';
+import { useHomeCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     formatHomeEnrollmentTargetLabel,
@@ -309,7 +311,16 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     const targetLabel = 'descriptor' in pairing && pairing.descriptor !== undefined
         ? formatHomeEnrollmentTargetLabel(pairing.descriptor)
         : null;
-    const recoveryButton = presentation.recoveryAction === 'retry_retained_home' && targetLabel
+    const certificate = useHomeCertificateProblem(
+        props.targetProfileId ? getServerProfileById(props.targetProfileId) : null,
+        pairing.phase === 'target_failure' ? pairing.certificateFailure?.code : null,
+        () => { void reversePairing.start(); },
+    );
+    const recoveryButton = certificate?.action ? {
+        testID: certificate.action.testID,
+        title: certificate.action.label,
+        action: certificate.action.onPress,
+    } : presentation.recoveryAction === 'retry_retained_home' && targetLabel
         ? {
             testID: 'restore-requester-retry-retained-home',
             title: t('connect.retryRetainedHome', { home: targetLabel }),
@@ -447,7 +458,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                 size="line"
                                 lineLayout="notice"
                                 kind={presentation.activity ? 'loading' : presentation.liveRegion === 'assertive' ? 'warning' : 'empty'}
-                                title={t(presentation.primaryTranslationKey)}
+                                title={certificate?.title ?? t(presentation.primaryTranslationKey)}
+                                reason={certificate?.body}
                                 accessibilitySemantics={presentation.liveRegion === 'assertive' ? 'alert' : 'status'}
                                 action={chooseHome}
                                 actionGlyph={chooseHome ? 'forward' : undefined}
@@ -456,7 +468,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                     </View>
                 ) : (
                     <Text style={styles.sectionLead}>
-                        {t(pendingCode ? 'connect.showRequesterQrInstructions' : presentation.primaryTranslationKey)}
+                        {certificate ? `${certificate.title}\n${certificate.body}`
+                            : t(pendingCode ? 'connect.showRequesterQrInstructions' : presentation.primaryTranslationKey)}
                     </Text>
                 )}
 

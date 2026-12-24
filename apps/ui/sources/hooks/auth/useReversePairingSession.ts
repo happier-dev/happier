@@ -19,6 +19,7 @@ import {
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -36,7 +37,7 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'generating' }>
     /** No saved Home matches the requested target: the person picks one before a code can exist. */
     | Readonly<{ phase: 'no_target' }>
-    | Readonly<{ phase: 'target_failure'; reason: ReversePairingHomeFailure; descriptor?: HomeConnectionDescriptorV1 }>
+    | Readonly<{ phase: 'target_failure'; reason: ReversePairingHomeFailure; descriptor?: HomeConnectionDescriptorV1; certificateFailure?: HomeClientCertificateFailure }>
     | Readonly<{ phase: 'ready'; invite: HomeQrInviteV2; link: string; qrAvailable: boolean; descriptor: HomeConnectionDescriptorV1 }>
     | Readonly<{ phase: 'adding'; descriptor: HomeConnectionDescriptorV1; expiresAtMs: number }>
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
@@ -59,8 +60,17 @@ type ReverseAttempt = {
     presentationAttached: boolean;
 };
 
-function readTargetProbeFailure(snapshot: ServerFeaturesSnapshot): ReversePairingHomeFailure | undefined {
-    return snapshot.status === 'error' && snapshot.reason !== 'response_status' ? snapshot.reason : undefined;
+type TargetFailure = Readonly<{ reason: ReversePairingHomeFailure; certificateFailure?: HomeClientCertificateFailure }>;
+
+/** The gateway turned this device's certificate away before the Home was reached. A bare 400 names no cause. */
+function certificateTargetFailure(certificateFailure: HomeClientCertificateFailure | undefined): TargetFailure | undefined {
+    return certificateFailure && certificateFailure.code !== 'http_bad_request' ? { reason: 'network', certificateFailure } : undefined;
+}
+
+function readTargetProbeFailure(snapshot: ServerFeaturesSnapshot): TargetFailure | undefined {
+    if (snapshot.status !== 'error') return undefined;
+    return certificateTargetFailure(snapshot.certificateFailure)
+        ?? (snapshot.reason === 'response_status' ? undefined : { reason: snapshot.reason });
 }
 
 function isTransientStatus(status: number): boolean {
@@ -191,7 +201,7 @@ export function useReversePairingSession(params: Readonly<{
                 if (!isCurrent(attempt)) return;
                 const failure = readTargetProbeFailure(publicDiscovery);
                 if (failure) {
-                    publish(attempt, { phase: 'target_failure', reason: failure });
+                    publish(attempt, { phase: 'target_failure', ...failure });
                     return;
                 }
                 if (isServerFeaturesProbeRetryable(publicDiscovery)) {
@@ -222,7 +232,10 @@ export function useReversePairingSession(params: Readonly<{
                 return;
             }
             if (!transportResolution.ok) {
-                publish(attempt, { phase: 'retryable_error', descriptor, partialCommit: null });
+                const failure = certificateTargetFailure(transportResolution.certificateRepair?.failure);
+                publish(attempt, failure
+                    ? { phase: 'target_failure', ...failure, descriptor }
+                    : { phase: 'retryable_error', descriptor, partialCommit: null });
                 return;
             }
             const target: HomeQrEnrollmentTarget = { ...transportResolution.transport, serverId: profile.id };
@@ -237,7 +250,7 @@ export function useReversePairingSession(params: Readonly<{
             if (!isCurrent(attempt)) return;
             const failure = readTargetProbeFailure(featureSnapshot);
             if (failure) {
-                publish(attempt, { phase: 'target_failure', reason: failure, descriptor });
+                publish(attempt, { phase: 'target_failure', ...failure, descriptor });
                 return;
             }
             if (featureSnapshot.status !== 'ready') {
@@ -459,9 +472,14 @@ export function useReversePairingSession(params: Readonly<{
             if (isCurrent(attempt)) {
                 publish(attempt, { phase: 'succeeded', descriptor: adoptionDescriptor, profileId: adoptedProfileId });
             }
-        } catch {
+        } catch (error) {
             if (!isCurrent(attempt)) return;
             const descriptor = attempt.target?.descriptor;
+            const failure = certificateTargetFailure(readHomeClientCertificateFailure(error));
+            if (failure) {
+                publish(attempt, { phase: 'target_failure', ...failure, ...(descriptor ? { descriptor } : {}) });
+                return;
+            }
             publish(attempt, {
                 phase: 'retryable_error',
                 ...(descriptor ? { descriptor } : {}),

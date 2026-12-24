@@ -370,6 +370,24 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(way?.props.accessibilityState?.disabled).not.toBe(true);
     });
 
+    it("names the certificate when the Home's gateway turned this device away, and makes the code once it lets it in", async () => {
+        let admitted = false;
+        setRuntimeFetch((input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            return !admitted && url.origin === descriptor.canonicalServerUrl
+                ? Promise.resolve(new Response('<title>400 The SSL certificate error</title>', { status: 400, headers: { 'content-type': 'text/html' } }))
+                : pairingFetch(input, init);
+        });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} />
+        </AuthProvider>);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedTitle')));
+        expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedInstallBody'));
+        admitted = true;
+        await screen.pressByTestIdAsync('restore-requester-retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('restore-requester-qr')).toBeTruthy());
+    });
+
     it('renders the exact known-target requester QR with no code or approval controls', async () => {
         const screen = await mount();
         expect(parseHomeQrInviteDeepLink(link)?.invite.home).toEqual(descriptor);
