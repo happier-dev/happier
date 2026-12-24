@@ -41,6 +41,8 @@ type Props = Readonly<{
     costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
     inheritedModel?: ReviewLauncherInheritedModel;
     transcriptAvailable: boolean;
+    /** A Session can take the fixes: the one this start belongs to, or the one that runs what a selection returns. */
+    fixable?: boolean;
     focusInComposer?: ReviewStartStepsProps['focusInComposer'];
     inventory?: ReviewEngineInventory;
     walkthrough: boolean;
@@ -56,7 +58,6 @@ type Props = Readonly<{
     }>;
     /** Why this roster can't start, said under the reviewers it is about. */
     problem?: string | null;
-    children?: React.ReactNode;
     narrator?: ReviewStartOptionsProps['narrator'];
     credentials?: React.ReactNode;
     onSaveAsWorkflow?: () => void;
@@ -70,7 +71,7 @@ type Props = Readonly<{
         commit?: Readonly<{ renderBase: () => React.ReactNode }> | null;
         /** The comparison captured in Changes, when this start reviews it: the field names it and offers nothing else. */
         capturedComparison?: Readonly<{ label: string; detail?: string | null }> | null }> | null;
-    /** Launch settings the sheet asks once, inside Advanced. */
+    /** Launch settings the form asks once, inside Advanced. */
     more?: React.ReactNode;
 }>;
 
@@ -236,9 +237,8 @@ export function ReviewStartBody(props: Props) {
             transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}
             presentReviewer={presentReviewer} renderWho={renderWho} />
         {props.problem ? <SurfaceStateCard testID="review-start-problem" size="line" kind="denied" title={props.problem} /> : null}
-        {props.children}
         <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}
-            onThenChange={then => props.onChange(previous => ({ ...previous, then }))}
+            onThenChange={props.fixable ? then => props.onChange(previous => ({ ...previous, then })) : null}
             walkthrough={props.walkthrough}
             onWalkthroughChange={walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
             narrator={props.narrator} credentials={props.credentials} costs={costs} disabled={props.disabled}

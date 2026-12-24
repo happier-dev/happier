@@ -43,7 +43,6 @@ describe('resolveReviewWalkthroughPlan', () => {
         const plan = resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1(['codex']), walkthrough: true, narratorEngineId: null });
         expect(plan.narrator).toMatchObject({ reason: 'own', engineId: 'codex' });
         expect(plan.narrator?.candidates.map(engine => engine.engineId)).toEqual(['claude', 'codex']);
-        expect(plan.footer).toEqual({ kind: 'review_then_walkthrough' });
         expect(plan.canStart).toBe(true);
         const changed = resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1(['codex']), walkthrough: true, narratorEngineId: 'claude' });
         expect(changed.narrator).toMatchObject({ reason: 'own', engineId: 'claude' });
@@ -63,13 +62,11 @@ describe('resolveReviewWalkthroughPlan', () => {
         const plan = resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1(['coderabbit', 'codex', 'claude']), walkthrough: true, narratorEngineId: null });
         expect(plan.narrator).toMatchObject({ reason: 'several', engineId: 'claude' });
         expect(plan.narrator?.candidates.map((engine) => engine.engineId)).toEqual(['claude', 'codex']);
-        expect(plan.footer).toEqual({ kind: 'review_then_walkthrough' });
     });
 
     it('names the narrator a findings-only engine needs and preselects the first model engine', () => {
         const plan = resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1(['coderabbit']), walkthrough: true, narratorEngineId: null });
         expect(plan.narrator).toMatchObject({ reason: 'findings_only', engineId: 'claude' });
-        expect(plan.footer).toEqual({ kind: 'reviewer_then_narrator', reviewer: 'CodeRabbit', narrator: 'Claude Code' });
         expect(plan.canStart).toBe(true);
     });
 
@@ -87,7 +84,7 @@ describe('resolveReviewWalkthroughPlan', () => {
         expect(none.canStart).toBe(false);
         expect(none.blocked).toBe('no_narrator');
         const off = resolveReviewWalkthroughPlan({ engines: [RABBIT], reviewers: reviewReviewersForEngineIdsV1(['coderabbit']), walkthrough: false, narratorEngineId: null });
-        expect(off).toMatchObject({ canStart: true, narrator: null, footer: null });
+        expect(off).toMatchObject({ canStart: true, narrator: null });
         expect(resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1([]), walkthrough: false, narratorEngineId: null }).blocked).toBe('no_engine');
     });
 });

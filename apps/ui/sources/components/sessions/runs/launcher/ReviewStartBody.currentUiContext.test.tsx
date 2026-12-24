@@ -86,7 +86,7 @@ it('edits the mounted Review controls through semantic commands and the existing
                 renderBase: (value, onChange) => <ReviewStartBranchBase head="feature" value={value}
                     onChange={onChange} sessionId={null} serverId={server.id} workspace={{ machineId: 'machine-a', cwd: '/repo' }}
                     disabled={disabled} /> } }}
-            transcriptAvailable walkthrough={walkthrough}
+            transcriptAvailable fixable walkthrough={walkthrough}
             narrator={{ plan, onSelect: engineId => draft.setUserActionInput(previous => ({ ...previous, narrator: { engineId } })) }}
             disabled={disabled} />;
     }

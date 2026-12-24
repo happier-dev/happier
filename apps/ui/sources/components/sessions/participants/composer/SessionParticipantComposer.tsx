@@ -211,6 +211,8 @@ type SessionParticipantComposerProps = Readonly<{
     /** What the empty input says ("Reply to GPT-6 Sol…"); the generic prompt otherwise. */
     placeholder?: string;
     submitAccessibilityLabel?: string;
+    /** What sending does, in words on the button ("Start review"); the arrow otherwise. */
+    submitLabel?: string;
     /** What an empty box sends, for a host that can start without words (a Review). An attachment alone still sends without text. */
     emptyInputText?: string;
     /** Who answers, named and not chosen (a walkthrough's model); exclusive with `engine`. */
@@ -1077,6 +1079,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 sessionAddress={participantSessionAddress}
                 onSend={handleParticipantSend}
                 submitAccessibilityLabel={props.submitAccessibilityLabel}
+                submitLabel={props.submitLabel}
                 autocompleteKinds={props.sessionId === null ? [] : PARTICIPANT_COMPOSER_SUGGESTION_KINDS}
                 autocompleteSuggestions={(query, signal) => props.sessionId === null ? Promise.resolve([]) : resolveSessionComposerSuggestions(props.sessionId, query, {
                     kinds: PARTICIPANT_COMPOSER_SUGGESTION_KINDS,

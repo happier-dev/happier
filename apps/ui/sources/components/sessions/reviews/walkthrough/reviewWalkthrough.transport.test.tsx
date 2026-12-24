@@ -342,20 +342,12 @@ describe('review walkthrough transport', () => {
             comparisonReview={{ cwd: '/repo', comparison: { kind: 'workingTree' }, comparisonId: comparison.id,
                 scopeLabel: 'Pending changes', defaultWalkthrough }} />);
         await flushHookEffects({ cycles: 10 });
-        // The walkthrough question lives in its composer chip (lab flRun `compare`).
-        const walkthroughChoice = async () => {
-            const composer = screen.root.findAll(node => Array.isArray(node.props.extraActionChips))[0]!;
-            const chip = (composer.props.extraActionChips as readonly { key: string; collapsedContentPopover?: { renderContent: unknown } }[])
-                .find(item => item.key === 'execution-run-start-walkthrough')!;
-            const renderContent = chip.collapsedContentPopover?.renderContent as (ctx: Readonly<{ requestClose: () => void; maxHeight: number }>) => React.ReactNode;
-            return fixture.render(<>{renderContent({ requestClose: vi.fn(), maxHeight: 800 })}</>);
-        };
-        const choice = await walkthroughChoice();
-        expect(choice.findByTestId('start-review-walkthrough')?.props.disabled).not.toBe(true);
-        expect(choice.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(defaultWalkthrough);
-        await choice.pressByTestIdAsync('start-review-walkthrough');
+        const walkthrough = () => screen.root.find(node => node.props.testID === 'review-start-walkthrough' && 'accessibilityChecked' in node.props);
+        expect(walkthrough().props.disabled).not.toBe(true);
+        expect(walkthrough().props.accessibilityChecked).toBe(defaultWalkthrough);
+        await screen.pressByTestIdAsync('review-start-walkthrough');
         await flushHookEffects({ cycles: 5 });
-        expect((await walkthroughChoice()).findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(!defaultWalkthrough);
+        expect(walkthrough().props.accessibilityChecked).toBe(!defaultWalkthrough);
         expect(fixture.requests.some(request => request.method === 'execution.run.start')).toBe(false);
     });
     it('requests finished narration and targeted explanation on the original Machine and propagates a saved revision conflict', async () => {

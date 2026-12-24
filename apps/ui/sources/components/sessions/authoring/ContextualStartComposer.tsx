@@ -315,7 +315,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const [accessoryOpen, setAccessoryOpen] = React.useState(false);
     const accessoryAnchorRef = React.useRef<View | null>(null);
     const closeAccessory = React.useCallback(() => setAccessoryOpen(false), []);
-    const [expanded, setExpanded] = React.useState(false);
+    const single = choice === 'single';
+    // Null while folded. Show all keeps what was chosen then in front, so a tile ticked in the open list stays put.
+    const [expandedLead, setExpandedLead] = React.useState<ReadonlySet<string> | null>(null);
     const [localWhoFilter, setLocalWhoFilter] = React.useState<WhoFilter>('all');
     const tabFilter = useDetailsTabPresentationField(presentationKey ? `contextual-start:${presentationKey}:who-filter` : null);
     const whoFilter = tabFilter ? WHO_FILTER_KINDS.find(kind => kind === tabFilter.value) ?? 'all' : localWhoFilter;
@@ -403,18 +405,13 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             ? { ...section, title: headed ? section.title : undefined, rightAccessory: undefined, count: undefined,
                 options: section.options.map(decorate) }
             : headed ? section : { ...section, title: undefined };
-        const rank = (id: string) => WHO_SECTION_ORDER.indexOf(categoryOf.get(id) ?? (id === 'who:added' ? 'newAgent' : 'session'));
+        const rank = (id: string) => WHO_SECTION_ORDER.indexOf(categoryOf.get(id) ?? 'session');
         const byKind = (sections: readonly SelectionListSectionDescriptor[]) => [...sections].sort((a, b) => rank(a.id) - rank(b.id));
-        // Agents the person added are new agents: they lead that kind's section, under its heading.
-        const withAdded = (sections: readonly SelectionListSectionDescriptor[], added: readonly SelectionListOption[]) => {
-            if (added.length === 0) return sections;
-            const models = sections.find(section => categoryOf.get(section.id) === 'newAgent' && section.kind === 'static');
-            const source = models ?? agentSections.find(section => categoryOf.get(section.id) === 'newAgent');
-            const merged: SelectionListSectionDescriptor = { kind: 'static', id: models?.id ?? 'who:added',
-                ...(source?.title ? { title: source.title } : {}),
-                options: [...added, ...(models?.kind === 'static' ? models.options : [])] };
-            return [merged, ...sections.filter(section => section !== models)];
-        };
+        // Whoever is chosen stands first, before the kinds (lab `review-pane`): the agents the person added, then the
+        // chosen rows. A host with one choice keeps its tiles in place and marks the one taken.
+        const chosenFirst = (options: readonly SelectionListOption[]): SelectionListSectionDescriptor[] =>
+            addedOptions.length + options.length === 0 ? []
+                : [{ kind: 'static', id: 'who:chosen', options: [...addedOptions, ...options.map(decorate)] }];
         const selectedIds = new Set([...model.selectedIds, ...addedOptions.map(option => option.id)]);
         const isState = (option: SelectionListOption) => option.id.startsWith('sessions:');
         const candidates = agentSections.flatMap(section => section.kind === 'static'
@@ -432,25 +429,34 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
         const foldable = candidates.length > WHO_PREVIEW.total && whoQuery.trim() === '';
-        if (expanded || !foldable) {
-            const kinds = withAdded(byKind([...agentSections, ...peopleSections]).map(section => decorateSection(section, true)), addedOptions);
-            return { step: { ...model.rootStep, sections: splitWhoCommands([...kinds, ...addSection]) }, selectedIds };
+        if (expandedLead || !foldable) {
+            const leads = (option: SelectionListOption) => whoQuery.trim() === '' && expandedLead?.has(option.id) === true;
+            const kinds = byKind([...agentSections, ...peopleSections]).flatMap(section => {
+                const rest = section.kind === 'static' && section.options.some(leads)
+                    ? { ...section, options: section.options.filter(option => !leads(option)) } : section;
+                return rest !== section && rest.kind === 'static' && rest.options.length === 0 ? [] : [decorateSection(rest, true)];
+            });
+            return { step: { ...model.rootStep, sections: [
+                ...chosenFirst(candidates.map(candidate => candidate.option).filter(leads)),
+                ...splitWhoCommands([...kinds, ...addSection])] }, selectedIds };
         }
         // Lab flows `ask`: a short mixed list of top picks. Whatever is chosen (or open) leads, then the
         // owner's first new agents, Session and Bot, in the order the owner already ranks them.
         const shown = new Set<string>();
         const top: Array<Readonly<{ option: SelectionListOption; sectionId: string }>> = [];
         const pinnedOf = new Map<string, number>();
+        const lead: SelectionListOption[] = [];
         for (const { option, category, sectionId } of candidates) {
             if (!selectedIds.has(option.id)) continue;
-            shown.add(option.id); top.push({ option, sectionId });
+            shown.add(option.id);
+            if (single) top.push({ option, sectionId }); else lead.push(option);
             pinnedOf.set(category, (pinnedOf.get(category) ?? 0) + 1);
         }
         // A chosen row counts toward its kind, so the picks stay mixed (lab: chosen model, model, Session, Bot).
         const take = (category: string, quota: number) => {
             let count = quota - (pinnedOf.get(category) ?? 0);
             for (const { option, category: kind, sectionId } of candidates) {
-                if (count <= 0 || top.length >= Math.max(WHO_PREVIEW.total, shown.size)) return;
+                if (count <= 0 || shown.size >= WHO_PREVIEW.total) return;
                 if (kind !== category || shown.has(option.id)) continue;
                 shown.add(option.id); top.push({ option, sectionId }); count -= 1;
             }
@@ -463,7 +469,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         take('engine', WHO_PREVIEW.engine);
         // A kind with nothing to offer leaves its place to the next candidates in the owner's order.
         for (const { option, sectionId } of candidates) {
-            if (top.length >= WHO_PREVIEW.total) break;
+            if (shown.size >= WHO_PREVIEW.total) break;
             if (!shown.has(option.id)) { shown.add(option.id); top.push({ option, sectionId }); }
         }
         const stateRows = agentSections.flatMap(section => section.kind === 'static'
@@ -472,23 +478,23 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             id: 'who:show-all', testID: 'second-opinion.reviewers-more', command: true,
             icon: <Icon name="caret-down" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
             label: t('session.collaboration.discussion.secondOpinion.showAllReviewers', { count: candidates.length }),
-            disabled: busy, onSelect: () => setExpanded(true),
+            disabled: busy, onSelect: () => setExpandedLead(new Set(lead.map(option => option.id))),
         };
         // The picks keep their kinds' sections and headings, in the owner's order within each.
-        const topSections = withAdded(byKind(agentSections).flatMap((section): SelectionListSectionDescriptor[] => {
+        const topSections = byKind(agentSections).flatMap((section): SelectionListSectionDescriptor[] => {
             const picks = top.filter(entry => entry.sectionId === section.id).map(entry => entry.option);
             if (picks.length > 0) return [decorateSection({ kind: 'static', id: section.id, title: section.title, options: picks }, true)];
             // A kind that failed to load says so with its Retry, folded or not.
             return section.kind === 'static' && section.status?.kind === 'failed' ? [decorateSection(section, true)] : [];
-        }), addedOptions);
+        });
         const commandSection: SelectionListSectionDescriptor = { kind: 'static', id: 'who:commands',
             options: [...stateRows, showAll, ...(addRow ? [addRow] : [])] };
         // People live inside Show all; ones already chosen stay in sight, as tiles under the picks.
         return { step: { ...model.rootStep, inputPlaceholder: peopleChosen ? model.rootStep.inputPlaceholder : undefined,
-            sections: byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])])
-                .concat(commandSection) }, selectedIds };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, expanded, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
-    const single = choice === 'single';
+            sections: [...chosenFirst(lead),
+                ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
+                commandSection] }, selectedIds };
+    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, expandedLead, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);

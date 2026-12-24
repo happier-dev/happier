@@ -21,7 +21,8 @@ export type { ReviewStartCostConsent } from './ReviewCostConsentRows';
 
 export type ReviewStartOptionsProps = Readonly<{
   then: 'report' | 'fix';
-  onThenChange: (then: 'report' | 'fix') => void;
+  /** Null when no Session can take the fixes: the report is then the only outcome, so nothing is asked. */
+  onThenChange: ((then: 'report' | 'fix') => void) | null;
   walkthrough: boolean;
   onWalkthroughChange: (walkthrough: boolean) => void;
   /**
@@ -55,17 +56,18 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     [],
   );
   const costs = props.costs;
-  const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [{
+  const onThenChange = props.onThenChange;
+  const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [...(onThenChange ? [{
     key: 'review.start.then',
     title: t('reviewWalkthrough.start.then'),
     description: 'review.start.then — Choose what follows the Review with {value: "report" | "fix"}.',
-    invoke: input => {
+    invoke: (input: PluginUiJsonValueV1 | undefined) => {
       if (!isJsonObject(input)) return false;
       const option = thenOptions.find(option => option.id === input.value);
       if (!option) return false;
-      props.onThenChange(option.id);
+      onThenChange(option.id);
     },
-  }, {
+  }] : []), {
     key: 'review.start.walkthrough',
     title: t('reviewWalkthrough.start.walkMeThrough'),
     description: 'review.start.walkthrough — Request a walkthrough with {value: boolean}.',
@@ -88,7 +90,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
   return (
     <HappierBodyEdgeContext.Provider value>
     <View testID="review-start-options">
-      <SegmentedChoiceItem
+      {onThenChange ? <SegmentedChoiceItem
         testID="review-start-then"
         testIDPrefix="review-start-then"
         title={
@@ -102,7 +104,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
         onChange={value => { void commands.invoke('review.start.then', { value }); }}
         disabled={props.disabled}
         compact
-      />
+      /> : null}
       {props.audience}
       <Item
         testID="review-start-walkthrough"

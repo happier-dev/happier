@@ -26,20 +26,15 @@ export type ReviewWalkthroughNarrator = Readonly<{
     candidates: readonly ReviewWalkthroughEngine[];
 }>;
 
-export type ReviewWalkthroughFooter =
-    | Readonly<{ kind: 'review_then_walkthrough' }>
-    | Readonly<{ kind: 'reviewer_then_narrator'; reviewer: string; narrator: string }>;
-
 export type ReviewWalkthroughPlan = Readonly<{
     selected: readonly ReviewWalkthroughEngine[];
     reviewers: readonly ReviewReviewerSelectionV1[];
     walkthrough: boolean;
     /**
      * Present whenever a walkthrough is requested (Start sheet › Advanced › Narrator, U8 R3 E2); `reason` says
-     * whether one is needed, and a comparison chip asks only when it is (lab WT5-R4, R7).
+     * whether one is needed.
      */
     narrator: ReviewWalkthroughNarrator | null;
-    footer: ReviewWalkthroughFooter | null;
     canStart: boolean;
     blocked: 'no_engine' | 'no_narrator' | null;
 }>;
@@ -72,7 +67,7 @@ export function resolveReviewWalkthroughPlan(params: Readonly<{
         return true;
     });
     if (!params.walkthrough) {
-        return { selected, reviewers, walkthrough: false, narrator: null, footer: null, canStart: reviewers.length > 0,
+        return { selected, reviewers, walkthrough: false, narrator: null, canStart: reviewers.length > 0,
             blocked: reviewers.length > 0 ? null : 'no_engine' };
     }
     const reviewerOptions = selected.map((engine, index) => ({ engine, reviewerId: String(index) }));
@@ -94,24 +89,18 @@ export function resolveReviewWalkthroughPlan(params: Readonly<{
             ?? defaultNarrator ?? null;
         const narrator = { reason: 'own' as const, engineId: own?.engineId ?? null, candidates };
         // Nobody chosen yet: nothing can start, but the narrator stays offered while the walkthrough is on.
-        if (reviewers.length === 0) return { selected, reviewers, walkthrough: true, narrator, footer: null, canStart: false, blocked: 'no_engine' };
-        return { selected, reviewers, walkthrough: true, narrator, footer: { kind: 'review_then_walkthrough' }, canStart: true, blocked: null };
+        if (reviewers.length === 0) return { selected, reviewers, walkthrough: true, narrator, canStart: false, blocked: 'no_engine' };
+        return { selected, reviewers, walkthrough: true, narrator, canStart: true, blocked: null };
     }
     const chosen = candidates.find((engine) => engine.engineId === params.narratorEngineId)
         ?? candidates[0]
         ?? null;
     const reason = selected.length > 1 ? 'several' as const : 'findings_only' as const;
-    const footer: ReviewWalkthroughFooter | null = !chosen
-        ? null
-        : reason === 'findings_only'
-            ? { kind: 'reviewer_then_narrator', reviewer: selected[0]!.label, narrator: chosen.label }
-            : { kind: 'review_then_walkthrough' };
     return {
         selected,
         reviewers,
         walkthrough: true,
         narrator: { reason, engineId: chosen?.engineId ?? null, candidates },
-        footer,
         canStart: chosen !== null,
         blocked: chosen ? null : 'no_narrator',
     };

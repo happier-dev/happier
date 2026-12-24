@@ -41,7 +41,7 @@ import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/compo
 import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
 
-import { changeTextTestInstance, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
+import { changeTextTestInstance, collectNodeText, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1796,6 +1796,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         if (text) await type(text);
         expect(sendButton().props.accessibilityLabel).toBe(t('runPage.launcher.start.review', { count: 1 }));
         expect(sendButton().props.disabled).toBe(false);
+        // The button says it in words, in the box docked under the fields that scroll, and the form's Advanced is the only one.
+        const said = (testID: string) => screen.findByTestId(testID)?.findAllByType('Text' as never).flatMap(collectNodeText);
+        expect(said('execution-run-start-dock')).toContain(t('runPage.launcher.start.review', { count: 1 }));
+        expect(said('execution-run-start-form')).not.toContain(t('runPage.launcher.start.review', { count: 1 }));
+        expect(composer().extraActionChips?.map(item => item.key).filter(key => /advanced|report|walkthrough/.test(key))).toEqual([]);
         await act(async () => { await sendButton().props.onPress(); });
         await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
         expect(relayedReviewStarts[0]?.instructions).toBe(t('reviewWalkthrough.dialog.defaultInstructions'));
@@ -3323,6 +3328,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             ...(workspace ? { sessionId: null, workspace } : {}),
             initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } },
             content => <AppPaneProvider>{content}</AppPaneProvider>);
+        // "Fix in this session" needs a Session, so a start without one doesn't ask what follows.
+        expect(screen.findHostByTestId('review-start-then') !== null).toBe(!workspace);
         const visibleSubject = screen.findByTestId('review-start-subject-field');
         const subjectText = visibleSubject?.findAll(node => typeof node.type === 'string')
             .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
@@ -3347,12 +3354,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             comparison: { kind: 'branch', base: 'main', head: 'HEAD' }, comparisonId: capturedBranchComparisonId,
             scopeLabel: 'main → HEAD', defaultWalkthrough: true } });
         expect(screen.findByTestId('review-start-subject-field')).not.toBeNull();
-        const walkthrough = await renderChipContent('execution-run-start-walkthrough');
-        expect(walkthrough.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(true);
-        await walkthrough.pressByTestIdAsync('start-review-walkthrough');
+        // The form asks it once, after the reviewers; the box repeats none of its questions.
+        expect(composer().extraActionChips?.map(item => item.key)).not.toContain('execution-run-start-walkthrough');
+        expect(screen.root.find(node => node.props.testID === 'review-start-walkthrough' && 'accessibilityChecked' in node.props).props.accessibilityChecked).toBe(true);
+        await screen.pressByTestIdAsync('review-start-walkthrough');
         await settle();
-        const after = await renderChipContent('execution-run-start-walkthrough');
-        expect(after.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(false);
+        expect(screen.root.find(node => node.props.testID === 'review-start-walkthrough' && 'accessibilityChecked' in node.props).props.accessibilityChecked).toBe(false);
         expect(relayedReviewStarts).toEqual([]);
     });
     it('retains the Review draft when the Machine refuses its composed Workflow admission', async () => {
@@ -3426,9 +3433,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
         await reviewers(walkthrough ? ['claude', 'codex'] : ['claude']);
         if (walkthrough) {
-            const narrators = await renderChipContent('execution-run-start-walkthrough');
-            await waitFor(() => expect(narrators.findByTestId('start-review-narrator:codex')).not.toBeNull());
-            await narrators.pressByTestIdAsync('start-review-narrator:codex');
+            await screen.pressByTestIdAsync('review-start-advanced:header');
+            await waitFor(() => expect(screen.root.findAllByProps({ testID: 'review-start-narrator' })
+                .some(node => Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'codex'))).toBe(true));
+            await act(async () => screen.root.findAllByProps({ testID: 'review-start-narrator' })
+                .find(node => typeof node.props.onSelect === 'function')!.props.onSelect('codex'));
             await settle();
         }
         await send();
@@ -3957,8 +3966,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: findingsOnly } });
         await reviewers(['claude']);
         if (findingsOnly) {
-            const walkthrough = await renderChipContent('execution-run-start-walkthrough');
-            await walkthrough.pressByTestIdAsync('start-review-walkthrough');
+            await screen.pressByTestIdAsync('review-start-walkthrough');
         }
         await settle();
         await send('Keep this review request');

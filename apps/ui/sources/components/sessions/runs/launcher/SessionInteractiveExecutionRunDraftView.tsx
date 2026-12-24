@@ -108,6 +108,7 @@ import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { ReviewChangeTypeSchema, type ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
@@ -136,7 +137,7 @@ import { useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
 import { useComparisonReviewDraft, type ComparisonReviewDraftInput } from './useComparisonReviewDraft';
 import { useReviewEngineInventory } from './useReviewEngineInventory';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { ComparisonReviewFailure, ComparisonWalkthroughChoice } from './ComparisonReviewFields';
+import { ComparisonReviewFailure } from './ComparisonReviewFields';
 import { ReviewStartBody } from './ReviewStartBody';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -185,16 +186,20 @@ type BoundedStartRetry = Readonly<{
 }>;
 
 /**
- * The start's fields, reading from the top. A Details pane's form scrolls itself; a flow sheet's stands on the sheet's
- * one gutter inside the frame's scroll, which takes a phone's question head with it.
+ * The start's fields, reading from the top, with the box that starts it always in sight. A Details pane's form scrolls
+ * itself over its docked box (lab presets-crews-final `review-pane`); a flow sheet's stands on the sheet's one gutter
+ * inside the frame's scroll, which takes a phone's question head with it, and its frame pins the Start.
  */
-function StartForm(props: Readonly<{ sheetHosted: boolean; children: React.ReactNode }>) {
+function StartForm(props: Readonly<{ sheetHosted: boolean; dock: React.ReactNode; children: React.ReactNode }>) {
     const styles = stylesheet;
     const sheetGutterPx = useFlowSheetGutterPx();
     return props.sheetHosted
-        ? <View testID="execution-run-start-form" style={[styles.root, { paddingHorizontal: sheetGutterPx }]}>{props.children}</View>
-        : <ScrollView testID="execution-run-start-form" style={styles.scroll} contentContainerStyle={styles.root}
-            keyboardShouldPersistTaps="handled">{props.children}</ScrollView>;
+        ? <View testID="execution-run-start-form" style={[styles.root, { paddingHorizontal: sheetGutterPx }]}>{props.children}{props.dock}</View>
+        : <View style={styles.pane}>
+            <ScrollView testID="execution-run-start-form" style={styles.scroll} contentContainerStyle={styles.root}
+                keyboardShouldPersistTaps="handled">{props.children}</ScrollView>
+            <KeyboardStickyFooter testID="execution-run-start-dock" style={styles.dock}>{props.dock}</KeyboardStickyFooter>
+        </View>;
 }
 
 /** A review's scope fields: What to review (ReviewStartSubject) asks these, Advanced asks the rest. */
@@ -211,8 +216,18 @@ function choiceRunsAgent(choice: ExecutionRunLauncherBackendChoice, agentTargetK
 const stylesheet = StyleSheet.create((theme) => ({
     // The view owns its gutter and its one scroll, so the Details pane and the phone Start sheet frame
     // it the same way (lab flRun `review`/`reviewP`): the start reads from the top, under the header.
+    pane: {
+        flex: 1,
+        minHeight: 0,
+    },
     scroll: {
         flex: 1,
+    },
+    dock: {
+        gap: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s12,
     },
     // The footer's Machine chip with its state word (lab `start-unavailable`: "MacBook Pro · Offline").
     footerWhere: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 1 },
@@ -1018,6 +1033,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reportToSession = actionInput.notifyParentOnCompletion === true;
     const onPatch = options.onPatch;
     const sheetHosted = props.sheet !== undefined && intent === 'review';
+    // A Review's own form asks its walkthrough, report and launch settings (ReviewStartOptions); its box asks none again.
+    const reviewForm = intent === 'review' && !credentialSelectionOnly;
     const chipRevision = sheetHosted ? null : JSON.stringify([actionInput, editable]);
     const renderOptions = React.useCallback((
         sections: React.ComponentProps<typeof ExecutionRunLauncherOptions>['sections'],
@@ -1117,22 +1134,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 ),
             }));
         }
-        // A captured comparison asks one more question (lab flRun `compare`): a walkthrough after the
-        // findings, and who writes it. Its chip names the choice; the content holds the narrator rows.
-        const comparisonFields = props.comparisonReview ? comparisonReview.fields : null;
-        if (comparisonFields) {
-            chips.push(createExecutionRunStartContentChip({
-                ...getExecutionRunStartChipDefinition('walkthrough'), pending: true,
-                label: comparisonFields.walkthrough ? t('reviewWalkthrough.dialog.walkMeThroughAfter') : t('reviewWalkthrough.dialog.findingsOnlyChoice'),
-                testID: 'execution-run-start-walkthrough-chip',
-                disabled,
-                requirement: comparisonFields.plan.blocked === 'no_narrator' ? { code: 'no_narrator', fieldPath: 'narrator' } : null,
-                revision: `${chipRevision}:${comparisonFields.walkthrough}:${comparisonFields.plan.narrator?.engineId ?? ''}:${comparisonFields.plan.narrator?.candidates.length ?? 0}:${comparisonFields.plan.footer?.kind ?? ''}`,
-                renderContent: () => <ComparisonWalkthroughChoice plan={comparisonFields.plan} walkthrough={comparisonFields.walkthrough}
-                    onToggleWalkthrough={comparisonFields.onToggleWalkthrough} onSelectNarrator={comparisonFields.onSelectNarrator} />,
-            }));
-        }
-        if (props.sessionId !== null) chips.push(createExecutionRunReportChip({
+        if (props.sessionId !== null && !reviewForm) chips.push(createExecutionRunReportChip({
             pending: true,
             value: reportToSession,
             disabled,
@@ -1143,7 +1145,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             && !(path === 'modelId' && intent !== 'review');
         const hasAdvancedFields = options.fields.some((field) => field.visible !== false && isAdvancedFieldPath(field.path)
             && !['backendTargetKeys', 'reviewers', 'instructions', 'notifyParentOnCompletion', 'secretReferenceOverlay', 'teamCredentialModel', 'teamCredentialSessionBindingConsent'].includes(field.path));
-        if (options.profileChoices.length > 0 || hasAdvancedFields || (intent === 'review' && teamCredential.picker)) {
+        if (!reviewForm && (options.profileChoices.length > 0 || hasAdvancedFields || (intent === 'review' && teamCredential.picker))) {
             chips.push(createExecutionRunStartContentChip({
                 ...getExecutionRunStartChipDefinition('advanced'), pending: true,
                 label: t('agentStart.chips.advanced'),
@@ -1159,7 +1161,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             }));
         }
         return chips;
-    }, [sheetHosted, props.sessionId, props.comparisonReview, comparisonReview.fields, chipRevision, editable, routeChoice, routeFollowed, routeInFoot, intent, onPatch, onSelectBackend, roleItem?.name, roleValue, rolesRail, rolesStatus, options.backendChoices, options.fields, options.profileChoices.length, options.selectedBackendTargetKeys, options.selectedPermissionMode, options.targetMatchesParent, options.targetRequirement, options.visiblePermissionModeOptions, renderOptions, reportToSession, teamCredential.picker, exactModelSubtitle, exactModelPresentation.accessibilityLabel, demandRouteModel, chooseDraftModel]);
+    }, [reviewForm, props.sessionId, chipRevision, editable, routeChoice, routeFollowed, routeInFoot, intent, onPatch, onSelectBackend, roleItem?.name, roleValue, rolesRail, rolesStatus, options.backendChoices, options.fields, options.profileChoices.length, options.selectedBackendTargetKeys, options.selectedPermissionMode, options.targetMatchesParent, options.targetRequirement, options.visiblePermissionModeOptions, renderOptions, reportToSession, teamCredential.picker, exactModelSubtitle, exactModelPresentation.accessibilityLabel, demandRouteModel, chooseDraftModel]);
 
     // Why it can't start yet, said above the kept draft (lab `convo-ST` "Machine offline"): still
     // reading what the machine offers, or the reason agents can't start in this Session.
@@ -1192,14 +1194,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewFolder = (reviewDirectory !== null && reviewDirectory === sessionMetadata?.path
         && readSessionDirectoryKind(sessionMetadata) === 'managed' ? null : leafFolderName(reviewDirectory))
         ?? t('agentStart.thisFolder');
-    const startCount = intent === 'review' ? Math.max(1, options.selectedBackendTargetKeys.length) : 1;
-    const startsWhenYouSend = t('agentStart.startsWhenYouSend', { count: startCount });
     const conversationPermissionLabel = !intent && props.sessionId !== null && options.selectedPermissionMode
         ? getPermissionModeLabel(executionRunPermissionIntentV1(options.selectedPermissionMode)) : null;
     const startFoot = [
         routeInFoot ? routeChoice?.label : null,
         conversationPermissionLabel ? `${t('agentInput.permissionMode.title')} · ${conversationPermissionLabel}` : null,
-        startsWhenYouSend,
+        t('agentStart.startsWhenYouSend', { count: 1 }),
     ].filter(Boolean).join(' · ');
 
     const childParentSelection = pendingChildChoice?.parentModelSelection ?? inheritedModelSelection ?? null;
@@ -1437,11 +1437,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         void requestRegisteredComposerSubmit({ ref: mountedComposerRef, scope: accountLifetime.scope,
             ...(sheetHosted ? { options: { inputTextOverride: t('reviewWalkthrough.dialog.defaultInstructions') } } : {}) });
     });
-    // The composer's chips live in the sheet's own Advanced: one Advanced, no second set. The sheet already asks
+    // The composer's chips live in the form's own Advanced: one Advanced, no second set. The form already asks
     // every Review field the person chooses (what, who, Focus, Then, walkthrough, narrator, keys), so only launch
-    // profiles and report back join it; the action's raw field list stays out of the sheet (U8 R2 SB1).
-    const sheetMore = sheetHosted ? <>
+    // profiles, a Team's model and report back join it; the action's raw field list stays out of the form (U8 R2 SB1).
+    const reviewMore = reviewForm ? <>
         {renderOptions(['profiles'])}
+        {teamCredential.picker}
         {props.sessionId !== null ? <Item title={t('agentStart.reportToSession')} mode="info" showChevron={false}
             rightElement={<Switch testID="review-start-report-switch" value={reportToSession} disabled={!editable}
                 onValueChange={next => onPatch({ notifyParentOnCompletion: next })} accessibilityLabel={t('agentStart.reportToSession')} />} /> : null}
@@ -1494,6 +1495,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 serverId={serverId}
                 canSendMessages={canSendMessages}
                 placeholder={intent === 'review' ? t('agentStart.placeholders.review') : undefined}
+                // Work with a name starts from a button that says it (lab `review-pane`: Start review); a plain message sends.
+                submitLabel={intent ? submitLabel : undefined}
                 submitAccessibilityLabel={submitLabel}
                 emptyInputText={intent === 'review' ? t('reviewWalkthrough.dialog.defaultInstructions') : undefined}
                 disabled={!editable}
@@ -1511,7 +1514,61 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 extraActionChips={startChips}
             /></View>;
     return (
-        <StartForm sheetHosted={sheetHosted}>
+        <StartForm sheetHosted={sheetHosted} dock={<>
+            {phase === 'starting' || phase === 'reconciling' ? (
+                <Text testID="execution-run-conversation-phase" style={{ color: theme.colors.text.secondary }}>
+                    {phase === 'starting'
+                        ? t('sessionDrafts.executionRunStart.starting')
+                        : t('sessionDrafts.executionRunStart.reconciling')}
+                </Text>
+            ) : null}
+            {errorMessage ? <View ref={errorRef}>{failurePresentation && error && typeof error !== 'string' ? (
+                <SurfaceStateCard testID="execution-run-conversation-error" kind="error" size="line"
+                    title={t('common.error')} reason={errorMessage ?? failurePresentation.reason} diagnosticCode={error.errorCode}
+                    diagnosticDetail={failurePresentation.technicalDetails.filter(detail => detail.key !== 'code')
+                        .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
+                    accessibilitySemantics="alert" />
+            ) : (
+                <Text testID="execution-run-conversation-error" style={{ color: theme.colors.status?.error ?? theme.colors.text.primary }}>
+                    {errorMessage}
+                </Text>
+            )}</View> : null}
+            <PoliteAccessibilityStatus
+                statusTestID="execution-run-conversation-accessibility-status"
+                transitionKey={errorMessage ? `error:${errorMessage}` : `phase:${phase}`}
+                announcement={failurePresentation ? '' : errorMessage ?? (phase === 'starting'
+                    ? t('sessionDrafts.executionRunStart.starting')
+                    : phase === 'reconciling'
+                        ? t('sessionDrafts.executionRunStart.reconciling')
+                        : '')}
+            />
+            {phase === 'unresolved' ? (
+                <HappierPressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('sessionDrafts.startAnother')}
+                    testID="execution-run-conversation-start-another"
+                    onPress={() => {
+                        runIdRef.current = null;
+                        notifiedRunIdRef.current = null;
+                        setIdentity(createDraftIdentity());
+                        setError(null);
+                        setPhase('idle');
+                    }}
+                    style={({ pressed }) => ({
+                        alignSelf: 'flex-start',
+                        paddingVertical: theme.space.s8,
+                        paddingHorizontal: theme.space.s10,
+                        borderRadius: 10,
+                        backgroundColor: theme.colors.surface.inset,
+                        opacity: pressed ? motionTokens.press.opacity : 1,
+                    })}
+                >
+                    <Text style={{ color: theme.colors.text.primary }}>{t('sessionDrafts.startAnother')}</Text>
+                </HappierPressable>
+            ) : null}
+            {startQuestion}
+            {intent === 'review' ? null : <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text>}
+        </>}>
             {/* What this start is, right above the composer where the answer will appear (lab S1/S3).
                 An Ask Agent draft leads with the lead and the selected context instead (collab lab R1). */}
             {props.launchOrigin && selectionContext ? (
@@ -1569,75 +1626,19 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepControls={reviewStepControls}
-                transcriptAvailable={props.sessionId !== null} focusInComposer={!sheetHosted} walkthrough={comparisonReview.fields.walkthrough}
+                transcriptAvailable={props.sessionId !== null} fixable={props.sessionId !== null || selectingReviewInput} focusInComposer={!sheetHosted} walkthrough={comparisonReview.fields.walkthrough}
                 disabled={!editable} details={agentDetails}
                 credentials={reviewOptions.controls}
                 onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}
-                subject={reviewSubject} more={sheetMore}
+                subject={reviewSubject} more={reviewMore}
                 problem={reviewHandsOffRefusal ? t('agentStart.changesFiles', reviewHandsOffRefusal) : null}
-                narrator={reviewNarrator}>
-                {startQuestion}
-            </ReviewStartBody> : <ContextualStartComposerBody model={contextualComposer}
+                narrator={reviewNarrator} /> : <ContextualStartComposerBody model={contextualComposer}
                 // A crew row's Role is part of the row, so this start offers no other.
                 whoAccessory={crewRowId ? undefined : { label: roleItem?.name ?? (rolesStatus === 'loading' ? t('common.loading') : roleValue ?? t('roles.rail.title')),
                     render: close => rolesRail.renderDetailContent?.({ onRequestClose: close }) ?? null }}
                 details={agentDetails}
-                whoContent={intent === 'review' && credentialSelectionOnly ? reviewOptions.modelChoice : null}
-                question={startQuestion} />}
-
-            {sheetHosted || selectingReviewInput ? null : <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text>}
+                whoContent={intent === 'review' && credentialSelectionOnly ? reviewOptions.modelChoice : null} />}
             {intent !== 'review' || credentialSelectionOnly ? reviewOptions.controls : null}
-            {phase === 'starting' || phase === 'reconciling' ? (
-                <Text testID="execution-run-conversation-phase" style={{ color: theme.colors.text.secondary }}>
-                    {phase === 'starting'
-                        ? t('sessionDrafts.executionRunStart.starting')
-                        : t('sessionDrafts.executionRunStart.reconciling')}
-                </Text>
-            ) : null}
-            {errorMessage ? <View ref={errorRef}>{failurePresentation && error && typeof error !== 'string' ? (
-                <SurfaceStateCard testID="execution-run-conversation-error" kind="error" size="line"
-                    title={t('common.error')} reason={errorMessage ?? failurePresentation.reason} diagnosticCode={error.errorCode}
-                    diagnosticDetail={failurePresentation.technicalDetails.filter(detail => detail.key !== 'code')
-                        .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
-                    accessibilitySemantics="alert" />
-            ) : (
-                <Text testID="execution-run-conversation-error" style={{ color: theme.colors.status?.error ?? theme.colors.text.primary }}>
-                    {errorMessage}
-                </Text>
-            )}</View> : null}
-            <PoliteAccessibilityStatus
-                statusTestID="execution-run-conversation-accessibility-status"
-                transitionKey={errorMessage ? `error:${errorMessage}` : `phase:${phase}`}
-                announcement={failurePresentation ? '' : errorMessage ?? (phase === 'starting'
-                    ? t('sessionDrafts.executionRunStart.starting')
-                    : phase === 'reconciling'
-                        ? t('sessionDrafts.executionRunStart.reconciling')
-                        : '')}
-            />
-            {phase === 'unresolved' ? (
-                <HappierPressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('sessionDrafts.startAnother')}
-                    testID="execution-run-conversation-start-another"
-                    onPress={() => {
-                        runIdRef.current = null;
-                        notifiedRunIdRef.current = null;
-                        setIdentity(createDraftIdentity());
-                        setError(null);
-                        setPhase('idle');
-                    }}
-                    style={({ pressed }) => ({
-                        alignSelf: 'flex-start',
-                        paddingVertical: theme.space.s8,
-                        paddingHorizontal: theme.space.s10,
-                        borderRadius: 10,
-                        backgroundColor: theme.colors.surface.inset,
-                        opacity: pressed ? motionTokens.press.opacity : 1,
-                    })}
-                >
-                    <Text style={{ color: theme.colors.text.primary }}>{t('sessionDrafts.startAnother')}</Text>
-                </HappierPressable>
-            ) : null}
         </StartForm>
     );
 });

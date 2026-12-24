@@ -91,10 +91,10 @@ export function useComparisonReviewDraft(params: Readonly<{
         if (!comparison.ok) retainCapturedComparison();
         return { comparison, actionResult, capturedComparisonId };
     }, [params.comparisonReview, params.sessionId, params.machineId, params.serverId, params.setActionInput, plan]);
-    // One identity while nothing it shows changes: the walkthrough chip's content and revision read it.
+    // One identity while nothing it shows changes: the form's options read it.
     const { setActionInput, reviewInventory: { refresh } } = params;
     const fields = React.useMemo(() => ({
-        plan, walkthrough, onToggleWalkthrough: () => setActionInput(previous => ({ ...previous, outputs: walkthrough ? [] : ['walkthrough'] })),
+        plan, walkthrough,
         onSelectNarrator: (engineId: string) => setActionInput(previous => ({ ...previous, narrator: { engineId } })),
         error: enginesError,
         failure: enginesFailure,

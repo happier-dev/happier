@@ -57,16 +57,11 @@ export type ReviewWalkthroughTranslations = {
         instructionsPlaceholder: string;
         defaultInstructions: string;
         alsoWalkthrough: string;
-        alsoWalkthroughBody: string;
         narrator: string;
         chooseNarrator: string;
         narratorSeveral: (params: Count) => string;
         narratorFindingsOnly: (params: Readonly<{ engine: string }>) => string;
         noNarrator: string;
-        footerReviewThenWalkthrough: string;
-        footerHandover: (params: Readonly<{ reviewer: string; narrator: string }>) => string;
-        walkMeThroughAfter: string;
-        findingsOnlyChoice: string;
     };
     start: {
         scopeRepositoryOnly: string;
@@ -413,16 +408,11 @@ export const en: ReviewWalkthroughTranslations = {
         instructionsPlaceholder: 'What should the review look at?',
         defaultInstructions: 'Review these changes for correctness, risk and missing tests.',
         alsoWalkthrough: 'Also write a walkthrough',
-        alsoWalkthroughBody: 'When the findings are in, the same run writes the walkthrough with them in context. Nothing reads the changes twice.',
         narrator: 'Narrator',
         chooseNarrator: 'Choose a narrator',
         narratorSeveral: ({ count }) => `${count} engines review; one model writes the walkthrough from all their findings.`,
         narratorFindingsOnly: ({ engine }) => `${engine} returns findings, not prose. A model writes the walkthrough from them.`,
         noNarrator: 'None of these engines can write a walkthrough. Add a model engine, or turn the walkthrough off.',
-        footerReviewThenWalkthrough: 'Reviewing, then writing the walkthrough',
-        footerHandover: ({ reviewer, narrator }) => `${reviewer} reviews · ${narrator} writes`,
-        walkMeThroughAfter: 'Walk me through after',
-        findingsOnlyChoice: 'Findings only',
     },
     start: {
         scopeRepositoryOnly: 'Whole repository only. Start it from a Hunt.',

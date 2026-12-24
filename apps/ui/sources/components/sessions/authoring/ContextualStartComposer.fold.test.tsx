@@ -232,26 +232,31 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
         })}
       />,
     );
-    // The mixed picks keep their kinds' sections, what is chosen first in its own; Show all stays a row under them.
+    // Whoever is chosen stands first, then the mixed picks in their kinds' sections; Show all stays a row under them.
     expect(shownIds(screen)).toEqual([
+      'session:4',
       'model:0',
       'model:1',
       'model:2',
-      'session:4',
       'session:0',
       'bot:0',
       'who:show-all',
     ]);
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
-    expect(shownIds(screen)).toEqual([
+    // The open list keeps it first, and a tile ticked there stays where it is.
+    const opened = [
+      'session:4',
       'model:0',
       'model:1',
       'model:2',
-      ...options('session', 6).map((option) => option.id),
+      ...options('session', 6).map((option) => option.id).filter((id) => id !== 'session:4'),
       'bot:0',
       'bot:1',
       'people',
-    ]);
+    ];
+    expect(shownIds(screen)).toEqual(opened);
+    await screen.update(<Composer source={source({ models: 3, sessions: 6, bots: 2, selected: ['session:4', 'bot:1'] })} />);
+    expect(shownIds(screen)).toEqual(opened);
     await screen.unmount();
   });
 
