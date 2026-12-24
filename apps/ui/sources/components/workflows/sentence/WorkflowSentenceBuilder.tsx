@@ -339,6 +339,7 @@ function WorkflowSentenceBuilderBody(
             onSelectBlock={selectSentenceBlock}
             whenClause={whenClause}
             place={place}
+            {...(project === null && props.intent.project === null ? { placeNote: t('workflows.sentence.remoteWorkspaceProject') } : {})}
             composerScope={host.composerScope}
             renderStepCard={(blockId) => (
               <WorkflowBlockListEditor

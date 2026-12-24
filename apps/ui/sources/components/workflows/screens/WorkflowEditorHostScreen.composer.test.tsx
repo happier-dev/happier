@@ -1579,7 +1579,8 @@ describe('editor workflow composer', () => {
         await screen.unmount();
     });
 
-    it('starts a Workflow from Automate in the exact managed Project checkout', async () => {
+    it.each(['in the box', 'in the editor'] as const)('Automate on a Project in a remote workspace says so, fills in no place and runs where the person picks one %s', async (picked) => {
+        const { WorkflowSentenceView } = await import('../sentence/WorkflowSentenceView');
         const { ProjectAutomationsWidgetBody } = await import('@/components/projects/widgets/ProjectAutomationsWidgetBody');
         const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
         const { WidgetFrameBodyMetaContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
@@ -1603,6 +1604,14 @@ describe('editor workflow composer', () => {
                 measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
         await screen.pressByTestIdAsync('subject-triggers-add');
+        const note = () => screen.findByTestId('workflow-builder-sentence-where-note');
+        const chosenProject = { machineId: 'machine-1', directory: '/repo' };
+        expect(note()?.props.children).toBe('workflows.sentence.remoteWorkspaceProject');
+        expect(screen.root.findByType(WorkflowSentenceView).props.place.target).toBeNull();
+        if (picked === 'in the box') {
+            await act(async () => { screen.root.findByType(WorkflowSentenceView).props.place.onChange?.(chosenProject); });
+            expect(note()).toBeNull();
+        }
         await screen.pressByTestIdAsync('workflow-builder-open-editor');
         const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
         if (typeof entry !== 'object' || typeof entry.params?.definitionDraftSeedId !== 'string') {
@@ -1611,8 +1620,11 @@ describe('editor workflow composer', () => {
         await screen.update(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new',
             definitionDraftSeedId: entry.params.definitionDraftSeedId }} /></AppPaneProvider>);
         const body = screen.root.findByType(WorkflowEditorBody);
-        const expectedProject = { machineId: 'machine-1', directory: checkout.rootPath, workspaceRefId: checkout.id };
-        expect.soft(body.props.projectTarget).toEqual(expect.objectContaining(expectedProject));
+        if (picked === 'in the box') expect(body.props.projectTarget).toEqual(chosenProject);
+        else {
+            expect(body.props.projectTarget).toBeNull();
+            await act(async () => { body.props.onChangeProjectTarget?.(chosenProject); });
+        }
         await act(async () => {
             const draft = body.props.draftStore.get();
             body.props.onChange({ ...draft, defaults: savedAgentDefinition().defaults,
@@ -1627,7 +1639,7 @@ describe('editor workflow composer', () => {
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(runStart.mock.calls.map(([, acceptedProject]) => acceptedProject)).toEqual([expect.objectContaining(expectedProject)]);
+        expect(runStart.mock.calls.map(([, acceptedProject]) => acceptedProject)).toEqual([expect.objectContaining(chosenProject)]);
     });
 
     it('runs the reviewed saved draft with its granted Team without saving or substituting saved contents', async () => {

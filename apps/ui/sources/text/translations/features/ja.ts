@@ -24661,6 +24661,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         stepOf: ({ index, count }: { index: number; count: number }) => `ステップ ${index}/${count}`,
         chooseMachine: 'マシンを選択',
         aFolder: 'フォルダー',
+        remoteWorkspaceProject: 'このプロジェクトはリモートワークスペースにあります。このワークフローのマシンとフォルダーを選択してください。',
         changeTrigger: 'トリガーを変更',
         removeTrigger: 'このトリガーを削除',
         reportsSheet: '結果',

@@ -24664,6 +24664,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Paso ${index} de ${count}`,
         chooseMachine: 'elige una máquina',
         aFolder: 'una carpeta',
+        remoteWorkspaceProject: 'Este proyecto está en un espacio de trabajo remoto. Elige una máquina y una carpeta para este workflow.',
         changeTrigger: 'Cambiar disparador',
         removeTrigger: 'Quitar este disparador',
         reportsSheet: 'Informa',

@@ -48,7 +48,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     deploymentEvent?: WorkflowTriggerDraftSeedIntent['deploymentEvent'];
     deploymentEnvironmentName?: string;
     scheduleEnvironment?: import('@happier-dev/protocol/deployments/deploymentEnvironmentRefV1').DeploymentEnvironmentRefV1 | null;
-    project?: WorkflowProjectTargetV1;
+    /** `null`: the page's own place can't run a Workflow, so the person picks one and nothing is filled in. */
+    project?: WorkflowProjectTargetV1 | null;
     /** Session lifetime is independent of the event's watched subject and execution placement. */
     lifetimeSession?: Extract<WorkflowTriggerAddRequestV1, { observationOnly?: never }>['lifetimeSession'];
     /** In-memory Session/resource intake follows the draft into the ordinary editor. */

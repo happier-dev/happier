@@ -909,7 +909,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setProjectTargetState(nextProjectTarget);
         savedProjectTargetRef.current = nextProjectTarget;
         authoredProjectTargetRef.current = false;
-        seededContextualTargetRef.current = nextProjectTarget !== null || (!withdrawn && definitionDraftSeed?.sessionTarget !== undefined);
+        seededContextualTargetRef.current = nextProjectTarget !== null || (!withdrawn
+            && (definitionDraftSeed?.sessionTarget !== undefined || definitionDraftSeed?.project === null));
     }
 
     /**

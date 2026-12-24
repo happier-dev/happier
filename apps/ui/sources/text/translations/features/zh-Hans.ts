@@ -24601,6 +24601,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         stepOf: ({ index, count }: { index: number; count: number }) => `第 ${index} 步，共 ${count} 步`,
         chooseMachine: '选择机器',
         aFolder: '一个文件夹',
+        remoteWorkspaceProject: '此项目位于远程工作区。请为此工作流选择机器和文件夹。',
         changeTrigger: '更改触发器',
         removeTrigger: '移除此触发器',
         reportsSheet: '返回结果',

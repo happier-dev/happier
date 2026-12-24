@@ -68,8 +68,8 @@ export type ResourceAutomationsSectionInput = Readonly<{
     contextSubjects?: readonly AutomationSubjectV1[];
     /** The physical host's selected catalog Machine, independent of workflow execution placement. */
     machineId?: string;
-    /** Execution placement is independent of the selected resource's identity. */
-    executionContext?: WorkflowProjectTargetV1;
+    /** Execution placement is independent of the selected resource's identity; `null`: a remote workspace, which can't run one. */
+    executionContext?: WorkflowProjectTargetV1 | null;
     serverId?: string;
     subjectName?: string;
     deploymentEnvironment?: DeploymentEnvironmentRefV1;

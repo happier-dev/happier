@@ -24725,6 +24725,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Passaggio ${index} di ${count}`,
         chooseMachine: 'scegli una macchina',
         aFolder: 'una cartella',
+        remoteWorkspaceProject: 'Questo progetto si trova in un workspace remoto. Scegli una macchina e una cartella per questo workflow.',
         changeTrigger: 'Cambia trigger',
         removeTrigger: 'Rimuovi questo trigger',
         reportsSheet: 'Riporta',

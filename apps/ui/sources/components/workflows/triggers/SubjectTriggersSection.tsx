@@ -111,7 +111,7 @@ export type SubjectTriggersSectionProps = Readonly<{
       contextSubjects?: readonly AutomationSubjectV1[];
       /** The admitted host Machine for Action/event catalogs; does not imply an execution directory. */
       machineId?: string;
-      executionContext?: WorkflowProjectTargetV1;
+      executionContext?: WorkflowProjectTargetV1 | null;
       serverId?: string;
       /** The host's mounted Account lifetime, when its read borrows one; explicit null makes no read. */
       accountLifetime?: ServerAccountScopeLifetime | null;
@@ -314,13 +314,13 @@ export const SubjectTriggersSectionContent = React.memo(
         when: { ...actionWhen, actionIds: [actionId!] }, enabled: true, sessionId: null,
       }) : null;
       const intent = session ? session.createSentenceIntent(options) : { name: props.subjectName, scheduleEnvironment,
-        ...(project ? { project } : {}), ...(eventSeed ? { eventSeed } : {}), ...(trigger ? { trigger } : {}),
+        ...(project ? { project } : props.executionContext === null ? { project: null } : {}), ...(eventSeed ? { eventSeed } : {}), ...(trigger ? { trigger } : {}),
         ...(deploymentEvent ? { deploymentEvent, deploymentEnvironmentName: props.subjectName } : {}) };
       if (!intent) return false;
       sentenceKey.current += 1;
       setOpening({ kind: 'sentence', anchor, lifetime, key: sentenceKey.current, intent });
       return true;
-    }, [accountLifetime, legacy, actionId, props.deploymentEnvironment, props.controllerMachineId, props.subjectName, project, session, scheduleEnvironment]);
+    }, [accountLifetime, legacy, actionId, props.deploymentEnvironment, props.controllerMachineId, props.subjectName, props.executionContext, project, session, scheduleEnvironment]);
     const openAutomate = React.useCallback(() => openSentence(null, addAnchor), [openSentence]);
     const openLink = React.useCallback(() => setOpening({ kind: 'link', anchor: linkAnchor }), [setOpening]);
     const subjectContextKey = React.useMemo(() => JSON.stringify(props.subject), [props.subject]);

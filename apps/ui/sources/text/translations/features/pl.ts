@@ -24753,6 +24753,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Krok ${index} z ${count}`,
         chooseMachine: 'wybierz maszynę',
         aFolder: 'folder',
+        remoteWorkspaceProject: 'Ten projekt jest w zdalnym środowisku. Wybierz maszynę i folder dla tego workflow.',
         changeTrigger: 'Zmień wyzwalacz',
         removeTrigger: 'Usuń ten wyzwalacz',
         reportsSheet: 'Zwraca',

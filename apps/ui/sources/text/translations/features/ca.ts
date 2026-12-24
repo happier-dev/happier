@@ -24742,6 +24742,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Pas ${index} de ${count}`,
         chooseMachine: 'tria una màquina',
         aFolder: 'una carpeta',
+        remoteWorkspaceProject: 'Aquest projecte és en un espai de treball remot. Tria una màquina i una carpeta per a aquest workflow.',
         changeTrigger: 'Canvia el disparador',
         removeTrigger: 'Treu aquest disparador',
         reportsSheet: 'Informa',

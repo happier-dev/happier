@@ -24222,6 +24222,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Schritt ${index} von ${count}`,
         chooseMachine: 'Rechner wählen',
         aFolder: 'einen Ordner',
+        remoteWorkspaceProject: 'Dieses Projekt liegt in einem entfernten Workspace. Wähle einen Rechner und einen Ordner für diesen Workflow.',
         changeTrigger: 'Auslöser ändern',
         removeTrigger: 'Diesen Auslöser entfernen',
         reportsSheet: 'Meldet',

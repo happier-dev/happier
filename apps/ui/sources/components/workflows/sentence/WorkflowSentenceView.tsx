@@ -17,6 +17,8 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Typography } from '@/constants/Typography';
+import { Text } from '@/components/ui/text/Text';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SessionPlacementChipTrigger } from '@/components/sessions/new/placement/SessionPlacementChips';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -70,6 +72,8 @@ export type WorkflowSentenceViewProps = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     onChange?: (target: WorkflowAuthoringTarget) => void;
   }>;
+  /** Why no place is filled in, under the "on ⟨Machine⟩ in ⟨folder⟩" line. */
+  placeNote?: string;
   composerScope?: AuthoringComposerScope;
   currentWorkflowRef?: string | null;
   /** The selected step's own card: the block list's row for that block. */
@@ -170,6 +174,9 @@ export function WorkflowSentenceView(
             testIDPrefix={props.testIDPrefix}
           />
         </View>
+        {props.placeNote === undefined ? null : (
+          <Text testID={`${props.testIDPrefix}-sentence-where-note`} style={styles.placeNote}>{props.placeNote}</Text>
+        )}
         <WorkflowSentenceWhereStatus slot={whereStatus} />
         {props.verbClause !== undefined ? null : <WorkflowSentenceSteps
           blocks={blocks}
@@ -541,4 +548,5 @@ const styles = StyleSheet.create((theme) => ({
   card: {
     marginTop: theme.space.s24,
   },
+  placeNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
 }));

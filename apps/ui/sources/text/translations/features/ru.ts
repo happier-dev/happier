@@ -24764,6 +24764,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Шаг ${index} из ${count}`,
         chooseMachine: 'выберите машину',
         aFolder: 'папку',
+        remoteWorkspaceProject: 'Этот проект находится в удалённом рабочем пространстве. Выберите машину и папку для этого workflow.',
         changeTrigger: 'Изменить триггер',
         removeTrigger: 'Удалить этот триггер',
         reportsSheet: 'Возвращает',

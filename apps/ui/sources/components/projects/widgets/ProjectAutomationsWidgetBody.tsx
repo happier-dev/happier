@@ -17,7 +17,8 @@ export function ProjectAutomationsWidgetBody(props: Readonly<{ target: ProjectSu
     const subject = React.useMemo((): AutomationSubjectV1 => ({ kind: 'project', serverId: props.serverId, projectKey }),
         [props.serverId, projectKey]);
     const placement = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : undefined, [checkout]);
-    const executionContext = placement?.kind === 'machine' ? placement.target : undefined;
+    // A checkout in a remote workspace can't run a Workflow: the person picks another place, nothing is guessed.
+    const executionContext = placement?.kind === 'machine' ? placement.target : placement ? null : undefined;
     const source = props.target.source?.source ?? null;
     const sourceAudience = React.useMemo(
         () => getProjectSourceSharingAudience({ current: source, canManage: true, detailStatus: 'ready' }),

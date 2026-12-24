@@ -364,7 +364,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             if (source.lifetime === null) return null;
             const { step: _step, definition: _definition, project: _project, trigger: _trigger, eventSeed: _eventSeed, nativeEvent: _nativeEvent, payloadSchema: _payloadSchema,
                 lifetimeSession: _lifetimeSession, deploymentEvent: _deploymentEvent, deploymentEnvironmentName: _environmentName, ...seed } = source.intent;
-            return prepareWorkflowSentenceEditorEntry({ ...seed, ...(projectRef.current === null ? {} : { project: projectRef.current }),
+            return prepareWorkflowSentenceEditorEntry({ ...seed, ...(projectRef.current === null && source.intent.project !== null ? {} : { project: projectRef.current }),
                 ...(triggers.lifetimeSession === undefined ? {} : { lifetimeSession: triggers.lifetimeSession }),
                 ...settingsRef.current, name: source.store.get().name }, source.lifetime, { draft: source.store.get(),
                 triggers: triggers.captureSnapshot(), incompleteTriggers: triggers.incomplete });

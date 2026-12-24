@@ -24802,6 +24802,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         stepOf: ({ index, count }: { index: number; count: number }) => `Étape ${index} sur ${count}`,
         chooseMachine: 'choisir une machine',
         aFolder: 'un dossier',
+        remoteWorkspaceProject: 'Ce projet se trouve dans un espace de travail distant. Choisis une machine et un dossier pour ce workflow.',
         changeTrigger: 'Changer le déclencheur',
         removeTrigger: 'Retirer ce déclencheur',
         reportsSheet: 'Renvoie',

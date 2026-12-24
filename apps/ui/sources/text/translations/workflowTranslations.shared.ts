@@ -417,6 +417,7 @@ export const en = {
         stepOf: ({ index, count }: { index: number; count: number }) => `Step ${index} of ${count}`,
         chooseMachine: 'choose a Machine',
         aFolder: 'a folder',
+        remoteWorkspaceProject: 'This Project is in a remote workspace. Choose a Machine and folder for this workflow.',
         changeTrigger: 'Change trigger',
         removeTrigger: 'Remove this trigger',
         reportsSheet: 'Reports',

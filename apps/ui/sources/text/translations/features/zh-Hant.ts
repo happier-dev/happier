@@ -24621,6 +24621,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         stepOf: ({ index, count }: { index: number; count: number }) => `第 ${index} 步，共 ${count} 步`,
         chooseMachine: '選擇機器',
         aFolder: '一個資料夾',
+        remoteWorkspaceProject: '此專案位於遠端工作區。請為此工作流程選擇機器和資料夾。',
         changeTrigger: '變更觸發條件',
         removeTrigger: '移除此觸發條件',
         reportsSheet: '回傳結果',
