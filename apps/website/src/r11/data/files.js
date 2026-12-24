@@ -424,7 +424,7 @@ export default {
         { icon: 'search', href: '/features/search', title: 'Quick Open (⌘P) with live preview', text: 'Jump to Recent or Changed files, search paths, or open path:line with a side preview.' },
         { icon: 'markdown', href: '/features/search', title: '@ Symbols &amp; Markdown outline', text: 'Jump to functions, classes, and Markdown headings inside the active file.' },
         { icon: 'clock', title: 'Latest commit per file', text: 'See the latest commit touching every visible file and folder in Project Code.' },
-        { icon: 'sessions', href: '/features/agents', title: 'Clickable transcript file links', text: 'In 0.3, tap an inline file path in an agent reply or Thinking to open it beside the chat. A line suffix jumps straight to that line.' },
+        { icon: 'sessions', href: '/features/agents', title: 'Clickable transcript file links', text: 'Tap an inline file path in an agent reply or Thinking to open it beside the chat. A line suffix jumps straight to that line.' },
         { icon: 'folder', title: 'Open in default app &amp; Finder', text: 'Hand any file to macOS Quick Look, your default desktop app, or Show in Finder/Explorer.' },
         { icon: 'apps', title: 'Custom plugin file viewers', text: 'Plugins register custom viewers for domain-specific file formats. Files previews Word, Excel, PowerPoint, EPUB and ZIP, and the optional Asciinema plugin plays terminal recordings (.cast).' },
         { icon: 'cloud', href: '/features/remote-workspaces', title: 'Linked Synced Workspaces', text: 'Mirror a repo across machines as a Replica or Editable copy.' },

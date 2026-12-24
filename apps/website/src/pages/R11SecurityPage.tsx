@@ -396,9 +396,9 @@ export function R11SecurityPage() {
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">POST-QUANTUM</p>
-                            <h2 id="sec-pq-h">Post-quantum protections in 0.3 preview</h2>
+                            <h2 id="sec-pq-h">Post-quantum protections</h2>
                             <p className="ed-lede">
-                                Happier 0.3 preview introduces new ways to protect Session keys. In the new own-Account format, your devices
+                                Happier protects Session keys with post-quantum-ready encryption. In the own-Account format, your devices
                                 protect the keys to your Sessions with symmetric keys derived from your Account’s secret key. A hybrid wrap
                                 for a verified, eligible recipient combines X25519 and ML-KEM-768.
                             </p>

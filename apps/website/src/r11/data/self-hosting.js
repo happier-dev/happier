@@ -1044,11 +1044,11 @@ export default {
         ],
         [
           'How do backups and moving to a new server work?',
-          '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Personal Home local data can stay unencrypted on disk for local search; for encrypted off-site backups with customer-held recovery material, see <a href="/plans#addons">Backup Vault</a>.',
+          '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Operators can run scoped remote maintenance from the Home or authorized SSH, and capacity gates still let existing customers manage or restore service. Personal Home local data can stay unencrypted on disk for local search; for encrypted off-site backups with customer-held recovery material, see <a href="/plans#addons">Backup Vault</a>.',
         ],
         [
           'Can I move a light stack to the full server?',
-          'The experimental hstack migration copies chat data from a PGlite light stack to PostgreSQL. It preserves Session IDs and refuses Team-linked Sessions. Follow the <a href="https://docs.happier.dev/hstack/server-flavors#migrating-between-flavors-light--full">migration guide</a> and back up the matching keys with the database so you can <a href="https://docs.happier.dev/self-hosting/encryption">restore encrypted data</a>.',
+          'The hstack migration copies chat data from a PGlite light stack to PostgreSQL. It preserves Session IDs and refuses Team-linked Sessions. Follow the <a href="https://docs.happier.dev/hstack/server-flavors#migrating-between-flavors-light--full">migration guide</a> and back up the matching keys with the database so you can <a href="https://docs.happier.dev/self-hosting/encryption">restore encrypted data</a>.',
         ],
         [
           'Where can I see what my Home costs to run?',
@@ -1056,7 +1056,7 @@ export default {
         ],
         [
           'Which sign-in providers work?',
-          'Any OpenID Connect provider, such as Okta, Entra ID, Auth0, or Keycloak, plus GitHub, WorkOS, and client certificates checked by your proxy. Directory sync keeps Teams current through WorkOS or a GitHub organization. Happier doesn’t offer its own SCIM endpoint. With client certificates, people choose Sign in with certificate and use the one installed on their device; if the browser presents none, or one the Home doesn’t accept, the sign-in screen says which.',
+          'Any OpenID Connect provider, such as Okta, Entra ID, Auth0, or Keycloak, plus GitHub, WorkOS, and client certificates checked by your proxy. Directory sync keeps Teams current through WorkOS or a GitHub organization. Happier doesn’t offer its own SCIM endpoint. Homes that require client certificates support managed identity or private CA enrollment, connection testing, renewal and device recovery—even over another supported transport. With client certificates, people choose Sign in with certificate and use the one installed on their device; if the browser presents none, or one the Home doesn’t accept, the sign-in screen says which.',
         ],
         [
           'How does it scale across servers?',
@@ -1068,7 +1068,7 @@ export default {
         ],
         [
           'What license is the server under?',
-          'The server source is public under the Functional Source License (FSL) and free to self-host for your team or business. The Happier apps, CLI, and daemon use the MIT license.',
+          'The server source is public under the Functional Source License (FSL) and free to self-host for your team or business. The Happier apps, CLI, daemon and core Voice use the MIT license; screen guidance and Voice computer control are included in builds with the separate source-available visual feature.',
         ],
       ],
     },

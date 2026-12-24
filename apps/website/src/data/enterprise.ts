@@ -71,13 +71,18 @@ export const ENTERPRISE_ACCESS: ReadonlyArray<EnterpriseCapability> = [
     },
     {
         id: 'mtls',
-        title: 'mTLS client certificates from your MDM',
-        body: 'Terminate mTLS at your reverse proxy and forward a verified identity to Happier. Map it from the certificate’s SAN email or SAN UPN so a device rotating its certificate is still the same person, and constrain it with issuer and email-domain allowlists. Unknown certificates are rejected unless you have deliberately enabled auto-provisioning.',
+        title: 'mTLS client certificates and managed onboarding',
+        body: 'Terminate mTLS at your reverse proxy and forward a verified identity to Happier. Configure certificate-to-account matching from SAN email or SAN UPN, set recovery policy, test impact before enabling, and link, rotate or revoke credentials across desktop, mobile, CLI and headless clients. Constrain access with issuer and email-domain allowlists; unknown certificates are rejected unless you deliberately enable auto-provisioning.',
     },
     {
         id: 'offboarding',
         title: 'Offboarding: membership re-checked on the interval you set',
         body: 'Membership is re-checked on an interval you set — daily by default, down to a minute — and the result is cached on the identity record. The interesting setting is what happens when your IdP is unreachable: permissive by default, or strict, where the server fails closed rather than letting a stale eligibility check stand in for a live one.',
+    },
+    {
+        id: 'devices',
+        title: 'Account devices, sign-in notices and clean revocation',
+        body: 'Inspect every signed-in device and when it last connected, receive new-sign-in notices in the Inbox and by push, and reveal the recovery key with a password or eligible phone unlock. Sign out a single device or sign out everywhere with a separate choice to revoke API tokens; removing a Machine or signing out a device also stops Sessions, Workflows and wakes it started on someone else’s computer.',
     },
 ];
 

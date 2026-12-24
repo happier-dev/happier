@@ -576,11 +576,11 @@ export default {
         ],
         [
           'Can I use my ChatGPT or Claude subscription inside another agent like OpenCode or Pi?',
-          'Yes, in 0.3, through a subscription gateway. It speaks each agent’s API for it, starts when a session needs it on that machine or one you choose, and never hands your sign-in tokens to the session.',
+          'Yes, through a subscription gateway. It speaks each agent’s API for it, starts when a session needs it on that machine or one you choose, and never hands your sign-in tokens to the session.',
         ],
         [
           'Can Claude Code and Codex use the same OpenRouter connection?',
-          'In 0.3, both agents can use compatible OpenRouter models with the same saved connection key. Pick your agent, then choose its OpenRouter model in the session picker.',
+          'Both agents can use compatible OpenRouter models with the same saved connection key. Pick your agent, then choose its OpenRouter model in the session picker.',
         ],
         [
           'What happens if a provider, local server, or team broker goes offline mid-session?',

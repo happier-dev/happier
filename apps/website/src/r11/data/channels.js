@@ -1381,7 +1381,7 @@ export default {
       items: [
         [
           'Which chat and email platforms are built in?',
-          'Slack, Discord, Telegram, Email (IMAP/SMTP and Microsoft 365 app-only), and GitHub issues and pull requests are bundled in 0.3. You can also add custom providers or email transports through public plugin contracts.',
+          'Slack, Discord, Telegram, Email (IMAP/SMTP and Microsoft 365 app-only), and GitHub issues and pull requests are built in. You can also add custom providers or email transports through public plugin contracts.',
         ],
         [
           'Can Happier send server or deployment alerts to Slack, Discord, or Telegram?',
@@ -1397,7 +1397,7 @@ export default {
         ],
         [
           'Can linked conversations use different Approval Profiles?',
-          'In 0.3 development builds, choose a Home Approval Profile for a linked Session or thread router. External / Restricted is the default. An explicit Session choice, including Your approval settings or Trust thread, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery. The Session transcript labels authenticated Channel messages <b>External input</b>. When External / Restricted holds a send for review, the approval card shows the profile.',
+          'Choose a Home Approval Profile for a linked Session or thread router. External / Restricted is the default. An explicit Session choice, including Your approval settings or Trust thread, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery. The Session transcript labels authenticated Channel messages <b>External input</b>. When External / Restricted holds a send for review, the approval card shows the profile.',
         ],
         [
           'Which commands can I send right inside a chat thread?',
