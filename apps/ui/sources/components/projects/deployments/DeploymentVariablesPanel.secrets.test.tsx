@@ -61,10 +61,12 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
     additionalBindings?: readonly EnvironmentSecretBindingV1[] }>, referenceEnvironments?: VariableReferenceEnvironments,
   reference?: Readonly<{ readEnvironment: DeploymentReadTransportV1['readEnvironment']; setBindings: EnvironmentBindingsCommit }>,
   admission?: Readonly<{ scope?: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['secretScope']>;
-    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string; sealedOn?: string }>) {
+    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string; sealedOn?: string; refuseSecrets?: boolean }>) {
   home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }),
     ...(admission?.teamMember ? { accountId: 'team-member', mode: 'e2ee' } : {}),
     handleRequest: async (path, init) => {
+      if (admission?.refuseSecrets && path.split('?')[0] === '/v1/account/saved-secrets/resources'
+        && init?.method && init.method !== 'GET') return Response.json({ error: 'forbidden' }, { status: 403 });
       if (admission?.teamMember && path.split('?')[0] === '/v1/account/saved-secrets/resources'
         && (!init?.method || init.method === 'GET')) return Response.json({ resources: [] });
       if (path === '/v1/account/saved-secrets/resources/activity') return Response.json({ historyEntryId: 'disclosure-entry' });
@@ -144,6 +146,18 @@ it('names the values the stored Compose file still needs and offers the first on
   // Both fields say what they are, also while they hold text or dots.
   expect(screen.getTextContent()).toContain(t('projects.deployments.columnName'));
   expect(screen.getTextContent()).toContain(t('projects.deployments.sourceValue'));
+});
+
+it('says a secret was not saved instead of blaming its valid name', async () => {
+  const { screen } = await mount(true, undefined, undefined, undefined, undefined, { emptyVariables: true, refuseSecrets: true,
+    composeDocument: 'services:\n  db:\n    image: postgres\n    environment:\n      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}\n' });
+  const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+  await act(async () => screen.findAllByType(AttentionBanner)
+    .find(node => node.props.testID === 'project-deployments.environment.variables.unset')!.props.action.onPress());
+  await act(async () => screen.changeTextByTestId('project-deployments.environment.variables.add.value', 'fixture'));
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.add.save');
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.bulkFailed')));
+  expect(screen.getTextContent()).not.toContain(t('projects.deployments.variableInvalid'));
 });
 
 it('says nothing about a Compose name the Environment already has', async () => {

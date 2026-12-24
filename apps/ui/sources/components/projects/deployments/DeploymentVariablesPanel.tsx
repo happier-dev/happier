@@ -771,7 +771,7 @@ export const DeploymentVariablesPanel = React.memo(
               if (adding === 'secret') {
                 const result = await saved.createAndBind({ name, value, phase: 'runtime' });
                 if (result.ok) setAdding(null);
-                return result.ok;
+                return result.ok ? true : result.error === 'invalid_binding' ? false : 'notSaved';
               }
               const result = editor.setVariable({
                 name,
@@ -971,7 +971,8 @@ function AddValueVariable(
     valueControl?: React.ReactNode;
     valueReady?: boolean;
     onCancel: () => void;
-    onAdd: (name: string, value: string) => boolean | void | Promise<boolean | void>;
+    /** False: the name can't be used. `notSaved`: the name is fine, its secret could not be saved. */
+    onAdd: (name: string, value: string) => boolean | 'notSaved' | void | Promise<boolean | 'notSaved' | void>;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -980,7 +981,7 @@ function AddValueVariable(
     ? props.bound.toUpperCase().replace(/[^A-Z0-9_]+/gu, '_').replace(/^_+|_+$/gu, '').replace(/^(?=\d)/u, '_')
     : props.suggestedName ?? '');
   const [value, setValue] = React.useState('');
-  const [failed, setFailed] = React.useState(false);
+  const [failed, setFailed] = React.useState<'name' | 'notSaved' | null>(null);
   const busy = props.reading || (props.status !== undefined && props.status !== 'idle');
   const trimmed = name.trim();
   const duplicate = props.taken.some((row) => row.name === trimmed);
@@ -994,7 +995,7 @@ function AddValueVariable(
       trigger={null}
       onCancel={props.onCancel}
       onSave={() => {
-        void Promise.resolve(props.onAdd(trimmed, value)).then((ok) => setFailed(ok === false));
+        void Promise.resolve(props.onAdd(trimmed, value)).then((ok) => setFailed(ok === false ? 'name' : ok === 'notSaved' ? ok : null));
       }}
       saving={props.reading}
       saveDisabled={trimmed.length === 0 || duplicate || busy || props.valueReady === false || (props.secret && !props.bound && value.length === 0)}
@@ -1010,7 +1011,7 @@ function AddValueVariable(
             value={name}
             editable={!busy}
             onChangeText={(next) => {
-              setFailed(false);
+              setFailed(null);
               setName(next.toUpperCase());
             }}
             monospace
@@ -1020,7 +1021,7 @@ function AddValueVariable(
             error={
               duplicate
                 ? t('projects.deployments.variableExists')
-                : failed
+                : failed === 'name'
                   ? t('projects.deployments.variableInvalid')
                   : null
             }
@@ -1040,6 +1041,7 @@ function AddValueVariable(
             accessibilityLabel={t('projects.deployments.sourceValue')}
             placeholder={props.secret ? '' : 'info'}
             secureTextEntry={props.secret}
+            error={failed === 'notSaved' && !busy ? t('projects.deployments.bulkFailed') : null}
           />
         </FieldItem>}
         {props.secret ? (
