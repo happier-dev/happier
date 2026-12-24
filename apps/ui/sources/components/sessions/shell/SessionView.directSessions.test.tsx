@@ -8421,7 +8421,9 @@ describe('SessionView (direct sessions)', () => {
         } },
       });
     }
-    const peer = createSessionFixture({ id: 'peer-session', serverId: canonicalDraftScope.serverId });
+    // Only a running Session takes files; a stopped one is started first.
+    const peer = createSessionFixture({ id: 'peer-session', serverId: canonicalDraftScope.serverId,
+      ...(withLegacy ? { active: true } : {}) });
     homes.answer(homeServerId, '/v2/sessions/peer-session', { body: createPlainSessionByIdResponseFixture(peer) });
     if (withPartial) {
       const second = createSessionFixture({ id: 'second-peer', serverId: canonicalDraftScope.serverId });
