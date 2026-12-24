@@ -880,7 +880,7 @@ describe('Artifact composed view reads', () => {
             }
         } finally { await confirmation?.unmount(); await screen.unmount(); }
     });
-    it('starts a completed person-only Review New round from the menu while its verdict remains editable', async () => {
+    it('leads a completed person-only Review with New round while its verdict remains editable', async () => {
         const reviewId = 'review-people-new-round';
         const runRequests = installSessionActionRpcBoundary(request => {
             throw new Error(`A person-only Review has no executable Run: ${request.method}`);
@@ -914,11 +914,10 @@ describe('Artifact composed view reads', () => {
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
         try {
             await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
-                .toBe('reviewWalkthrough.detail.submitReview'));
-            const repeat = screen.tree.root.findByProps({ testID: 'review-detail:more' }).props.actions
-                .find((action: { id: string }) => action.id === 'new-round');
-            expect(repeat).toBeDefined();
-            await act(async () => { await repeat.onSelect(); });
+                .toBe('reviewWalkthrough.detail.newRound'));
+            expect(screen.tree.root.findByProps({ testID: 'review-detail:more' }).props.actions
+                .map((action: { id: string }) => action.id)).toContain('submit');
+            await act(async () => { await screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress(); });
             await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
             const dialog = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             const props = dialog?.props as { previousRound: number; reviewers: readonly { id: string; continuity: string; required: boolean }[];
@@ -2000,7 +1999,7 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-finding-seen-link:seen-root-0:earlier-root')).not.toBeNull());
             // The canonical Expo boundary renders Link as an inert native node; its href is the navigation contract.
             expect(screen.findByTestId('review-finding-seen-link:seen-root-0:earlier-root')?.props.href)
-                .toBe(reviewViewRoute('authorized-earlier', { thread: 'earlier-root' }));
+                .toBe(reviewViewRoute('authorized-earlier', { thread: 'earlier-root', serverId: scope.serverId }));
             expect(screen.findAll(node => typeof node.type === 'string'
                 && String(node.props.testID).startsWith('review-finding-seen-link:seen-root-0:'))).toHaveLength(3);
             // The external recycler retains the complete result; off-screen matches are not truncated.
