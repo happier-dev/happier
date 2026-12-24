@@ -21,6 +21,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { executeExternalAction } from './executeExternalAction';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
@@ -37,9 +38,13 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 // This daemon fixture stops at managed admission. The Home HTTP scenario
 // exercises resource allocation and settlement with the signed member root.
 it.each([
-  { accountId: 'requester', role: 'manage', expectedCause: 'preset_not_found' },
-  { accountId: 'member', role: 'use', expectedCause: 'admission_unavailable' },
-] as const)('routes $role Session policy acquisition to the installed custodian before host launch', async ({ accountId, role, expectedCause }) => {
+  { accountId: 'requester', role: 'manage', start: 'folder', expectedCause: 'preset_not_found' },
+  { accountId: 'member', role: 'use', start: 'folder', expectedCause: 'admission_unavailable' },
+  // These starts run the Agent on this Machine itself, whatever sandbox its policy names.
+  { accountId: 'requester', role: 'manage', start: 'controller', expectedCause: 'machine_isolation_agent_on_machine_refused' },
+  { accountId: 'member', role: 'use', start: 'controller', expectedCause: 'machine_isolation_agent_on_machine_refused' },
+  { accountId: 'member', role: 'use', start: 'native resume', expectedCause: 'machine_isolation_agent_on_machine_refused' },
+] as const)('keeps a $start start with $role access inside the Session policy before host launch', async ({ accountId, role, start, expectedCause }) => {
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
   const homeId = 'srv_installed_session_isolation';
   const serverUrl = 'https://session-home.test';
@@ -58,10 +63,13 @@ it.each([
       if (!machine) throw new Error('Missing installed Machine');
       return machine.getMachineMetadataSnapshot();
     },
-    spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: 'session-home', spawnSession: async () => {
-      launches++;
-      throw new Error('Host process launch must not precede preset admission');
-    } }),
+    spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: 'session-home',
+      awaitAgentSessionOpen: async () => { throw new Error('No Agent may open'); },
+      stopSession: async () => { throw new Error('No Session may need a stop'); },
+      spawnSession: async () => {
+        launches++;
+        throw new Error('Host process launch must not precede preset admission');
+      } }),
   });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     requesterCredentials: credentials,
@@ -129,11 +137,15 @@ it.each([
   };
   vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invokeNative);
   vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeNative);
+  const workspace = { v: 2 as const, kind: 'managed' as const, serverId, workspaceId: 'accepted-folder', managedId: 'attached-workspace',
+    controller: { machineId: 'machine', installationId: h.f.installation.installationId }, rootPath: '/only-in-guest/work' };
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'installed-isolation',
     executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: h.cwd },
+    ...(start === 'controller' ? { sessionPlacement: { kind: 'in_place', workspace, agent: 'controller' } } : {}),
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
     configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
-      permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } });
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+      ...(start === 'native resume' ? { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-thread' } } : {}) } });
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'installed-isolation', target, input });
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-session-root', binding: {
@@ -167,6 +179,13 @@ it.each([
       sessionLookupAccounts.push(args[2]?.headers?.Authorization === `Bearer ${requesterCredentials.token}` ? accountId : 'unexpected');
       return { status: 200, data: { sessions: [] } };
     }
+    if (start === 'controller' && path === '/v1/account/project-rows/read') {
+      const key = { kind: 'workspace-ref' as const, serverId, id: workspace.workspaceId };
+      const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: nacl.randomBytes });
+      return { status: 200, data: { status: 'present', row: { key, revision: 1, content: cipher.seal({ key, value: {
+        v: 2, kind: 'managed', id: workspace.workspaceId, serverId, managedId: workspace.managedId,
+        controller: workspace.controller, rootPath: workspace.rootPath, createdAtMs: 1 } }) } } };
+    }
     if (path === '/v1/machines/presets/get') {
       const asCustodian = args[2]?.headers?.Authorization === `Bearer ${installedCredentials.token}`;
       selectedPresets.push({ input: args[1], asCustodian });
@@ -184,6 +203,12 @@ it.each([
     principal: { accountId, authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 0 } },
     currentMachineId: 'machine', currentAccountId: 'requester', currentInstallationId: h.f.installation.installationId,
     verifyExecutionAuthorization: async () => true, machineAdmission: admission, signal: h.signal });
+  if (start !== 'folder') {
+    expect(launches, JSON.stringify(result)).toBe(0);
+    expect(selectedPresets).toEqual([]);
+    expect(JSON.stringify(result)).toContain(expectedCause);
+    return;
+  }
   expect(new Set(selectedPresets.map(preset => JSON.stringify(preset))), JSON.stringify({ result, rpcMethods }))
     .toEqual(new Set([JSON.stringify({ input: { homeId, id: presetId }, asCustodian: true })]));
   expect(sessionLookupAccounts).toContain(accountId);

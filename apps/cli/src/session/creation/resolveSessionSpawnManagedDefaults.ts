@@ -40,9 +40,23 @@ export type SessionSpawnIsolationDecision = Readonly<{
   configuredSandbox?: MachineIsolationPolicyV1['configuredSandboxes'][string];
 }>;
 
-function isolationUnavailable(reason: string): never {
-  throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+function isolationUnavailable(reason: string, message = 'target_unavailable'): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: message,
     details: { reason }, effectAttempted: false });
+}
+
+/**
+ * Work that goes on from an earlier Session keeps its own configuration, and the people who manage this Machine may take it
+ * out of the sandbox. For anybody else the Machine's policy still decides, or naming earlier work would be the way around it.
+ */
+export function leavesMachineIsolationPolicy(
+  input: Parameters<typeof readSessionSpawnConfigurationSource>[0], context?: ActionExecutorContext,
+): boolean {
+  if (readSessionSpawnConfigurationSource(input) !== 'retained') return false;
+  const admission = context?.machineAdmission;
+  if (admission) return admission.role === 'manage' || admission.actorAccountId === admission.custodianAccountId;
+  const binding = context?.externalActionExecutionAuthorization?.binding;
+  return !binding || binding.admittedMachineRole === 'manage' || binding.accountId === binding.custodianAccountId;
 }
 
 export function resolveSessionSpawnIsolation(
@@ -52,11 +66,13 @@ export function resolveSessionSpawnIsolation(
   admittedWorkflowPlacement?: SessionPlacementSelectionV1,
 ): SessionSpawnIsolationDecision | null {
   const selectedPlacement = admittedWorkflowPlacement ?? input.sessionPlacement;
-  if (selectedPlacement?.kind === 'in_place') return null;
+  // Inside its Project's own computer the Agent is already apart from this Machine.
+  const agentStaysHere = selectedPlacement?.kind === 'in_place' && selectedPlacement.agent === 'controller';
+  if (selectedPlacement?.kind === 'in_place' && !agentStaysHere) return null;
   let policy: MachineIsolationPolicyV1 | null;
   try { policy = readMachineIsolationPolicyV1(openedMetadata ?? {}); }
   catch { return isolationUnavailable('machine_isolation_policy_unreadable'); }
-  if (readSessionSpawnConfigurationSource(input) === 'retained') return null;
+  if (leavesMachineIsolationPolicy(input, context)) return null;
   const selectedSandbox = selectedPlacement?.kind === 'machine' ? selectedPlacement.configuredSandbox : undefined;
   if (!policy) return selectedSandbox ? isolationUnavailable('machine_isolation_sandbox_unavailable') : null;
   const binding = context?.externalActionExecutionAuthorization?.binding;
@@ -92,6 +108,12 @@ export function resolveSessionSpawnIsolation(
   });
   if (selection.status === 'unavailable') return isolationUnavailable(selection.reason);
   const { choice, configuredSandbox } = selection;
+  // Neither an Agent that works on its Project from here nor a native Session kept on this Machine can move into a sandbox.
+  if (agentStaysHere || readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) !== undefined) {
+    return choice.kind === 'sandbox' ? isolationUnavailable('machine_isolation_agent_on_machine_refused', agentStaysHere
+      ? 'This computer runs Sessions in a sandbox. Run the Agent in the workspace instead.'
+      : 'This computer runs Sessions in a sandbox, and this one ran outside it. Start a new Session on it.') : null;
+  }
   if (selectedSandbox && configuredSandbox && (selectedSandbox.presetId !== configuredSandbox.presetId
     || buildQualifiedPluginContributionKey(selectedSandbox.provisioner) !== buildQualifiedPluginContributionKey(configuredSandbox.provisioner))) {
     return isolationUnavailable('machine_isolation_sandbox_unavailable');

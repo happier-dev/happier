@@ -2222,7 +2222,10 @@ workspace holder command and root. Agents advertise support through
 carries the declaration in its V2 Agent projection and uses the selected
 Agent's runtime hook to restrict tools to the Session workspace file Actions.
 A missing declaration or unavailable tool policy yields
-`controller_workspace_agent_unavailable` before guest acquisition. After a
+`controller_workspace_agent_unavailable` before guest acquisition. On a Machine
+whose policy runs Sessions in a sandbox such a start is refused with
+`machine_isolation_agent_on_machine_refused`, because this Agent would run
+outside it; the App doesn't offer the choice there. After a
 daemon restart the runner marker identifies the local holder and relay socket,
 and the accepted recipe supplies the address again.
 

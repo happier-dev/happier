@@ -1,3 +1,4 @@
+import { readMachineIsolationSnapshotFromMetadataV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import type {
     PluginAgentCapabilitiesV2} from '@happier-dev/protocol/plugins/contributions/v2';
 import type {
@@ -157,12 +158,16 @@ export type AgentControllerWorkspaceSupport = 'available' | 'unavailable' | 'unk
 
 /**
  * Reads the controller-workspace declaration from the controller Machine's projection. Callers pass `null` while it
- * is not ready; a ready projection that does not declare it for this Agent is `unavailable`.
+ * is not ready; a ready projection that does not declare it for this Agent is `unavailable`, and so is a Machine whose
+ * policy runs Sessions in a sandbox: an Agent on the controller would run outside it.
  */
 export function readAgentControllerWorkspaceSupport(params: Readonly<{
     projection: PluginProjectionV2 | null | undefined;
     agentId: string | null | undefined;
+    machineMetadata?: unknown;
 }>): AgentControllerWorkspaceSupport {
+    const policy = readMachineIsolationSnapshotFromMetadataV1({ metadata: params.machineMetadata ?? {}, metadataVersion: 0 });
+    if (policy.status === 'ready' && policy.policy.workKinds.sessions.kind === 'sandbox') return 'unavailable';
     if (!params.projection) return 'unknown';
     return supportsAgentControllerWorkspace(readCurrentProjectedAgentCapabilities(params)?.capabilities.sessions)
         ? 'available' : 'unavailable';

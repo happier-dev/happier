@@ -2767,6 +2767,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const controllerAgentSupport = readAgentControllerWorkspaceSupport({
         projection: agentCatalogMachineId === selectedMachineId ? currentProjectionInputs?.pluginProjectionV2 : null,
         agentId: agentPolicyType,
+        machineMetadata: selectedMachine?.metadata,
     });
     const projectFilesPlacement = useNewSessionProjectFilesPlacement({
         draftKey: approvalProfileDraftKey,

@@ -187,6 +187,24 @@ describe('Session spawn defaults at admission', () => {
     expect(resolved.resolveIsolation()).toBeNull();
   });
 
+  // Only the Machine's managers may take earlier work out of the sandbox its policy names.
+  it.each([['manage', true], ['use', false]] as const)('continues an earlier Session on a Machine someone may %s', async (role, direct) => {
+    const configured = { provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' }, presetId: 'development-preset' };
+    const choice = { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'fresh' } as const;
+    const machineAdmission = { actorAccountId: 'member', custodianAccountId: 'owner', machineId: 'machine',
+      installationId: 'installation', role, encryptionMode: 'plain' as const };
+    const input = { executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target,
+      sourceContext: { v: 1 as const, kind: 'session_replay' as const, sourceSessionId: 'earlier', forkPoint: { type: 'latest' as const } } };
+    const { resolveIsolation } = await resolveSessionSpawnManagedDefaults(input, {
+      agentId: 'codex', accountSettings: {}, organizationPolicy: { status: 'absent' },
+      openedMachineMetadata: { isolationPolicyV1: { configuredSandboxes: { development: configured },
+        workKinds: { sessions: choice, botsChannels: choice, automationsWorkflows: choice } } },
+      startContext: { machineAdmission },
+      readTeam: async () => team(), readHome: async () => ({ homeDefaults: null }),
+    });
+    expect(resolveIsolation()).toEqual(direct ? null : expect.objectContaining({ choice, configuredSandbox: configured }));
+  });
+
   it('uses explicit Session placement without switching to Workflow policy', async () => {
     const configured = { provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' }, presetId: 'development-preset' };
     const input = { executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target,

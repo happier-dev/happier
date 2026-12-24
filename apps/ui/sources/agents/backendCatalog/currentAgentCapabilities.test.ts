@@ -147,6 +147,19 @@ describe('readAgentControllerWorkspaceSupport', () => {
         // Callers pass no projection until it is ready: the choice stays as requested.
         expect(readAgentControllerWorkspaceSupport({ projection: null, agentId: 'claude' })).toBe('unknown');
     });
+
+    it('is unavailable on a Machine that runs Sessions in a sandbox', () => {
+        const read = (sessions: 'sandbox' | 'directly') => readAgentControllerWorkspaceSupport({
+            projection: projection as any, agentId: 'claude', machineMetadata: { isolationPolicyV1: {
+                configuredSandboxes: { box: { provisioner: { pluginId: 'example.sandbox', localId: 'box' }, presetId: 'preset' } },
+                workKinds: { sessions: sessions === 'sandbox'
+                    ? { kind: 'sandbox', configuredSandboxId: 'box', lifecycle: 'fresh' } : { kind: 'directly' },
+                botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+            } },
+        });
+        expect(read('sandbox')).toBe('unavailable');
+        expect(read('directly')).toBe('available');
+    });
 });
 
 describe('readAgentSessionUsageLimitRecoveryOperations', () => {

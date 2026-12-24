@@ -87,7 +87,7 @@ import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLo
 import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
-import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from './resolveSessionSpawnMultiProviderPool';
 import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
 import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
@@ -349,12 +349,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (!projectFilesSource || needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement, projectFiles, executionTarget })
         || context.sessionCreationDefaults?.managedPresetAcquisition || input.isolationOverride
         || transport?.machineId !== executionTarget.machineId) return openChildren();
-      const retained = readSessionSpawnConfigurationSource(input) === 'retained';
-      const snapshot = retained ? undefined : transport.readMachineMetadataSnapshot?.();
+      const { leavesMachineIsolationPolicy, resolveSessionSpawnIsolation } = await import('./resolveSessionSpawnManagedDefaults');
+      const withoutPolicy = leavesMachineIsolationPolicy(input, context);
+      const snapshot = withoutPolicy ? undefined : transport.readMachineMetadataSnapshot?.();
       // Only the receiving daemon's opened metadata can establish folder reuse.
-      if (!retained && snapshot?.status !== 'ready') return openChildren();
+      if (!withoutPolicy && snapshot?.status !== 'ready') return openChildren();
       const metadata = snapshot?.status === 'ready' ? snapshot.metadata : undefined;
-      const { resolveSessionSpawnIsolation } = await import('./resolveSessionSpawnManagedDefaults');
       const decision = captureSpawnIsolation(() => resolveSessionSpawnIsolation(input, metadata, context, birthPlacement));
       const placementReview = decision.ok && decision.value?.choice.kind !== 'sandbox' ? { children: [] } : openChildren();
       return { ...placementReview, prepareExecutionContext: async (execution): Promise<SpawnIsolationContext> => ({
@@ -449,7 +449,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const admission = admitSpawnPlacement(input);
       if (admission.type === 'error') return admission.result;
       const { placement: sessionPlacement, cloudSelection } = admission;
-      const [{ resolveSessionSpawnManagedDefaults }, { createAccountServerActionDeps },
+      const [{ leavesMachineIsolationPolicy, resolveSessionSpawnManagedDefaults }, { createAccountServerActionDeps },
         { requireSessionSpawnConnectedServicesPurposeCatalog },
         { readSessionCreationAgentTarget }] = await Promise.all([
         import('./resolveSessionSpawnManagedDefaults'), import('@/api/accountServerActionDeps'),
@@ -811,7 +811,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const defaultsCredentials = defaultsCustody?.credentials ?? params.credentials;
       const defaultsOperation = defaultsCustody?.operation;
       const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];
-      const needsMachineMetadata = !reviewedIsolation && !retainedDefaults;
+      const needsMachineMetadata = !reviewedIsolation && !leavesMachineIsolationPolicy(input, context);
       const readTargetMachine = async () => {
         const { ApiClient } = await import('@/api/api');
         const api = await ApiClient.create(defaultsCredentials);
