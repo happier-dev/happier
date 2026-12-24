@@ -418,6 +418,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             enrollmentRefused: ({ home }: { home: string }) => `このマシンは ${home} に参加できませんでした。接続を確認してください。`,
             joined: ({ name, home }: { name: string; home: string }) => `${name} が ${home} に参加しました。`,
             enrollmentUnavailable: "Home にこのマシンを登録できませんでした。Home が利用可能か確認してから、もう一度お試しください。",
+            registrationUnconfirmed: "新しいマシンに Happier をインストールしましたが、Home に接続できませんでした。",
             homeRequestFailed: "Home でこのリクエストを完了できませんでした。Home を確認してから、もう一度お試しください。",
             homeNotGuestReachable: "新しいマシンからこの Home に接続できません。新しいマシンから Home のアドレス、DNS、ネットワーク経路、ファイアウォールによるアクセス許可を確認して、もう一度お試しください。",
             homeAuthoredNetworkNotReachable: "設定されたネットワークでは、新しいマシンからこのHomeに接続できません。devcontainerまたはComposeの設定でホストネットワークを指定するか、そのネットワークから接続できるHomeのアドレスを使用して、もう一度お試しください。",

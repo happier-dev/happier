@@ -418,6 +418,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             enrollmentRefused: ({ home }: { home: string }) => `这台机器无法加入 ${home}。请检查它的连接。`,
             joined: ({ name, home }: { name: string; home: string }) => `${name} 已加入 ${home}。`,
             enrollmentUnavailable: "你的 Home 无法注册此机器。请检查 Home 是否可用，然后重试。",
+            registrationUnconfirmed: "Happier 已安装到新机器上，但未能连接到你的 Home。",
             homeRequestFailed: "你的 Home 无法完成此请求。请检查 Home，然后重试。",
             homeNotGuestReachable: "新机器无法连接到此 Home。请从新机器检查 Home 地址、DNS、网络路由和防火墙访问权限，然后重试。",
             homeAuthoredNetworkNotReachable: "新机器无法通过配置中的网络连接到此 Home。请在 devcontainer 或 Compose 配置中使用主机网络，或改用该网络可访问的 Home 地址，然后重试。",

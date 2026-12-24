@@ -419,6 +419,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             enrollmentRefused: ({ home }: { home: string }) => `Ta maszyna nie mogła dołączyć do ${home}. Sprawdź jej połączenie.`,
             joined: ({ name, home }: { name: string; home: string }) => `${name} dołączyła do ${home}.`,
             enrollmentUnavailable: "Twój Home nie mógł zarejestrować tej maszyny. Sprawdź, czy jest dostępny, i spróbuj ponownie.",
+            registrationUnconfirmed: "Happier został zainstalowany na nowej maszynie, ale nie połączył się z Twoim Home.",
             homeRequestFailed: "Twój Home nie mógł wykonać tego żądania. Sprawdź swój Home i spróbuj ponownie.",
             homeNotGuestReachable: "Nowa maszyna nie może połączyć się z tym Home. Sprawdź adres Home, DNS, trasy sieciowe i dostęp przez zaporę z nowej maszyny, a następnie spróbuj ponownie.",
             homeAuthoredNetworkNotReachable: "Nowa maszyna nie może połączyć się z tym Home przez sieć z Twojej konfiguracji. Ustaw sieć hosta w pliku devcontainer lub Compose albo użyj adresu Home dostępnego z tej sieci i spróbuj ponownie.",

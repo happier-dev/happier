@@ -418,6 +418,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             enrollmentRefused: ({ home }: { home: string }) => `Cette machine n’a pas pu rejoindre ${home}. Vérifie sa connexion.`,
             joined: ({ name, home }: { name: string; home: string }) => `${name} a rejoint ${home}.`,
             enrollmentUnavailable: "Ta Home n’a pas pu enregistrer cette machine. Vérifie qu’elle est disponible, puis réessaie.",
+            registrationUnconfirmed: "Happier a été installé sur la nouvelle machine, mais ne s’est pas connecté à ta Home.",
             homeRequestFailed: "Ta Home n’a pas pu terminer cette demande. Vérifie ta Home, puis réessaie.",
             homeNotGuestReachable: "La nouvelle machine ne peut pas atteindre cette Home. Vérifie l’adresse de Home, le DNS, les routes réseau et l’accès à travers le pare-feu depuis la nouvelle machine, puis réessaie.",
             homeAuthoredNetworkNotReachable: "La nouvelle machine ne peut pas joindre ce Home avec le réseau de votre configuration. Configurez le réseau de l’hôte dans le fichier devcontainer ou Compose, ou utilisez une adresse Home accessible depuis ce réseau, puis réessayez.",
