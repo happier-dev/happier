@@ -937,8 +937,13 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
 
     const toggleDirectoryPath = React.useCallback((path: string, callerContext?: ActionExecutorContext) => {
         setTreeRead(previous => ({ ...previous, callerContext }));
+        // A folder found by a search opens to everything in it: the search goes on as that folder's path.
+        if (searchQuery.trim() !== '' && nodes.some((node) => node.type === 'directory' && node.path === path && !node.isExpanded)) {
+            setSearchQuery(/[\\/]$/.test(path) ? path : `${path}/`);
+            return;
+        }
         void toggleDirectory(path, callerContext);
-    }, [toggleDirectory]);
+    }, [nodes, searchQuery, toggleDirectory]);
 
     const revealTreeIndex = React.useCallback((index: number) => {
         browserListRef.current?.scrollToIndex({ index, animated: false });

@@ -1266,6 +1266,29 @@ describe('MachinePathBrowserModal', () => {
         expect(screen.findByTestId(getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
     });
 
+    it('shows what is in a folder that was found by name and then opened', async () => {
+        const listing: Record<string, Array<{ name: string; path: string; type: 'directory' }>> = {
+            '/': [{ name: 'code', path: '/code', type: 'directory' }, { name: 'var', path: '/var', type: 'directory' }],
+            '/code': [{ name: 'shop', path: '/code/shop', type: 'directory' }],
+            '/code/shop': [{ name: 'src', path: '/code/shop/src', type: 'directory' }],
+        };
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => (
+            { ok: true as const, entries: listing[input.directoryPath] ?? [], truncated: false }));
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" onResolve={vi.fn()} onClose={vi.fn()} />);
+        const open = async (path: string) => {
+            const toggle = await waitForTestId(screen, getPathBrowserToggleTestId(path));
+            await act(async () => { invokeTestInstanceHandler(toggle, 'onPress', { stopPropagation: vi.fn(), nativeEvent: { stopPropagation: vi.fn() } }); });
+        };
+        await open('/');
+        await waitForTestId(screen, getPathBrowserRowTestId('/code'));
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'code'); });
+        await open('/code');
+        expect(await waitForTestId(screen, getPathBrowserRowTestId('/code/shop'))).toBeTruthy();
+        await open('/code/shop');
+        expect(await waitForTestId(screen, getPathBrowserRowTestId('/code/shop/src'))).toBeTruthy();
+    });
+
     it('goes to a typed or pasted absolute path, listing that folder by the typed name instead of searching for it', async () => {
         const listing: Record<string, Array<{ name: string; path: string; type: 'directory' }>> = {
             '/': [{ name: 'Users', path: '/Users', type: 'directory' }, { name: 'var', path: '/var', type: 'directory' }],
