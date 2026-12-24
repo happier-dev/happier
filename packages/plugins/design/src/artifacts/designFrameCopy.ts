@@ -28,7 +28,7 @@ export function copyDesignFrames(
     if (!selected.length) invalid('This design has no frames to insert.');
     const work = structuredClone(target);
     const parent = input.parentId == null ? null : work.nodes[input.parentId];
-    if (parent === undefined || parent?.kind === 'frame') invalid('The parent Design page is missing.');
+    if (parent === undefined) invalid('The parent Design page is missing.');
     const ids = new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
     const sourceBundles = new Map(selected.map(id => {
         const frame = Object.hasOwn(source.work.frames, id) ? source.work.frames[id] : undefined;
