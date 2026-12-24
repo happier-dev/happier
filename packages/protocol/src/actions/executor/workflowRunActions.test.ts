@@ -129,7 +129,7 @@ it('retains validation field paths when admission storage throws a schema error'
     context: { surface: 'cli', authority: 'present_user', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } },
   })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', details: { issues: [{ path: '/actionContract/inputSchema' }] } });
 });
-it.each([false, true])('retains the parent Workflow birth profile in the admitted child (replay: %s)', async (replay) => {
+it.each([false, true])('keeps what the parent Workflow asks for in the admitted child (replay: %s)', async (replay) => {
   const childRunId = replay ? '22222222-2222-4222-8222-222222222222' : runId;
   let acceptedEnvelope = '';
   const caller = { kind: 'workflowRun' as const, runId: 'parent-run', authorization: {
@@ -153,7 +153,7 @@ it.each([false, true])('retains the parent Workflow birth profile in the admitte
     agentStartContext: { caller: { kind: 'originless' as const, runId: caller.runId, runDepth: 0 },
       baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
       workDepthLimit: 4, callerPermissionCeiling: 'default' as const },
-    newSessionApprovalProfileId: 'builtin:external_restricted',
+    approvalProfileId: 'builtin:external_restricted',
   };
   const input = WorkflowRunStartRequestV1Schema.parse({ runId: childRunId,
     source: { kind: 'inline', definition, ...(replay ? { replay: { runId } } : {}) },
@@ -163,11 +163,9 @@ it.each([false, true])('retains the parent Workflow birth profile in the admitte
   const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
     binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId },
     envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
-  expect(opened).toMatchObject({ kind: 'available', content: { origin: {
-    newSessionApprovalProfileId: 'builtin:external_restricted',
-  } } });
-  if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
-  expect(opened.content.origin?.actionPolicy?.approvalProfileId).toBeUndefined();
+  expect(opened).toMatchObject({ kind: 'available', content: { origin: { actionPolicy: {
+    approvalProfileId: 'builtin:external_restricted',
+  } } } });
 });
 
 it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf through the current Action contract (%s)', async (bindingKind) => {
@@ -2524,13 +2522,18 @@ definition:
   });
 
   it.each([
-    { name: 'a limited token and a step that starts a Session', limited: true, step: true, own: true, accepted: false },
+    { name: 'a limited token and a step it sends that starts a Session', limited: true, step: true, own: true, accepted: false },
+    { name: 'a limited token and a Workflow its person saved', limited: true, step: true, own: true, accepted: true, saved: {} },
+    { name: 'a limited token and a saved Workflow that runs without a Session', limited: true, step: true, own: true, accepted: true, saved: {}, background: true },
+    { name: 'a limited token that fills in a field of a saved Workflow', limited: true, step: true, own: true, accepted: true, saved: { inputs: { topic: 'Mine' } } },
+    { name: 'a limited token that changes a role of a saved Workflow', limited: true, step: true, own: true, accepted: false,
+      saved: { roleOverrides: [{ roleId: 'writer', engine: { agentTargetKey: 'happier.agent.test/test', modelId: 'other' } }] } },
     { name: 'a limited token and a background step', limited: true, step: true, own: true, accepted: false, background: true },
     { name: 'a limited token and no Agent step', limited: true, step: false, own: true, accepted: true },
     { name: 'a limited token and steps that continue the Session it came from', limited: true, step: true, own: true, accepted: true, continues: true },
     { name: 'a full token and a step that starts a Session', limited: false, step: true, own: true, accepted: true },
     { name: 'a limited token on another person’s computer', limited: true, step: true, own: false, accepted: true },
-  ])('decides at the start for $name', async ({ limited, step, own, accepted, background, continues }) => {
+  ])('decides at the start for $name', async ({ limited, step, own, accepted, background, continues, saved }) => {
     const grant = limited ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start' as const] }, approve: false }
       : API_TOKEN_FULL_GRANT_V1;
     const token = { accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1' };
@@ -2546,12 +2549,16 @@ definition:
         admitted.push(operation.runId);
         return { kind: 'created', run: runSnapshot().run };
       } }),
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Work' },
+        definition: { ...definition, inputs: [{ name: 'topic', valueType: 'json', required: false }],
+          ...(saved && 'roleOverrides' in saved ? { defaults: { roleId: 'writer' }, roles: [{ roleId: 'writer', name: 'Writer', instructions: roleInstructionsFromTextV1('Write carefully'),
+            engine: { agentTargetKey: 'happier.agent.test/test', modelId: 'pinned' }, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' }] } : {}) } }) },
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
         machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
-    const outcome = await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
-      source: { kind: 'inline', definition: continues ? { ...definition, blocks: [
+    const outcome = await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId, ...saved,
+      source: saved ? { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } } : { kind: 'inline', definition: continues ? { ...definition, blocks: [
         { ...definition.blocks[0], id: 'ask', execution: { conversation: { kind: 'origin_session' } } },
         { ...definition.blocks[0], id: 'again', execution: { conversation: { kind: 'from_step', producer: { blockId: 'ask', scope: { kind: 'current' } } } } },
       ] } : step ? definition

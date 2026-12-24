@@ -283,6 +283,8 @@ type SendSessionMessageParams = Readonly<{
   serverIdentityId?: string | null;
   /** Existing host-admitted routing tuple; never message metadata or a wire option. */
   expectedSessionAddress?: ActionSessionAddressV1;
+  /** This computer's own sign-in, only for a limited API token's call it has proven. It wakes a stopped Session. */
+  provenSenderCredentials?: StoredCredentials;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   /**
@@ -1712,8 +1714,11 @@ export async function sendSessionMessage(
   const usesScopedSessionKey = params.exactSessionMaterial?.proof === 'stored_metadata';
   // No step is named here: the Session's key was opened above, and for an encrypted guest's Run only
   // a Session of that Run has a key that follows from the Run key.
-  const decryptedMetadata = usesScopedSessionKey || !accountEncryptionCurrentness ? null : await readSessionOwnerMetadata({
-    credentials: params.credentials,
+  // A stopped Session's own computer can open them for a limited token whose call it has proven.
+  const ownerCredentials = !usesScopedSessionKey ? params.credentials
+    : sessionTarget.rawSession.active !== true ? params.provenSenderCredentials : undefined;
+  const decryptedMetadata = !ownerCredentials || !accountEncryptionCurrentness ? null : await readSessionOwnerMetadata({
+    credentials: ownerCredentials,
     sessionId,
     rawSession: sessionTarget.rawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
@@ -1727,7 +1732,7 @@ export async function sendSessionMessage(
   // canonical enqueue-then-resume behavior below.
   if (sessionTarget.rawSession.active !== true) {
     // A scoped Session key cannot supply the private owner facts required to wake this Session.
-    if (usesScopedSessionKey) {
+    if (usesScopedSessionKey && !decryptedMetadata) {
       throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired());
     }
     if (isExternalSessionTakeoverRequiredV1(
@@ -1995,8 +2000,10 @@ export async function sendSessionMessage(
   const binding = params.callerInputAuthorization?.binding;
   const credentialAccountId = readAccountIdFromToken(params.credentials.token);
   // An own full API token has these keys only after its request opened under the Account root of this computer.
+  // A limited one never has them: this computer checked its person's statement and its signature, and signs for it.
   const sentByOwnAccount = binding && ('credentialId' in binding
-    ? isOriginalSessionInputExternalActionCustody(binding) && !binding.homeMcp && !isApiTokenGrantRestrictedV1(binding.grant)
+    ? isOriginalSessionInputExternalActionCustody(binding) && !binding.homeMcp
+      && (!isApiTokenGrantRestrictedV1(binding.grant) || params.provenSenderCredentials !== undefined)
     : params.executionAuthority === 'present_user' && readAuthenticatedActionRequesterAccountIdV1(binding) !== null);
   // A person in somebody else's Session: commits of this turn carry their name, which only its computer can open. Unreadable Settings say nothing.
   const gitIdentityKey = sessionRole === 'recipient' && explicitSessionSend && params.executionAuthority === 'present_user' && credentialAccountId
@@ -2034,7 +2041,7 @@ export async function sendSessionMessage(
         localId,
         sessionKey: sessionTarget.ctx?.encryptionKey ?? null,
         launch: projectSessionWakeLaunchFromMetadata(decryptedMetadata),
-      }), resolveAccountProofKeys(params.credentials))
+      }), resolveAccountProofKeys(params.provenSenderCredentials ?? params.credentials))
     : sealedGitIdentityV1 ? { ...record, meta: { ...record.meta, sealedGitIdentityV1 } } : record;
   // An answer carries another Session's text, so a stopped receiver is checked before anything is sealed to its key.
   if (params.unattendedStart && params.informationDelivery === 'returned_answer' && sessionTarget.rawSession.active !== true

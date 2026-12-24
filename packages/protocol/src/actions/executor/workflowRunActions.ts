@@ -2195,16 +2195,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
           errorCode: materialized.error.code, error: materialized.error.code, details: materialized.error });
       }
-      // On the person's own computer an Agent starts with that computer's sign-in, which would give a limited token's
-      // Agent more than the token may do. Say so now instead of in the failed Run.
-      if (callerBinding && !('authentication' in callerBinding) && callerBinding.accountId === callerBinding.custodianAccountId
-        && isApiTokenGrantRestrictedV1(callerBinding.grant)
-        && materialized.snapshot.materializedLeaves.some(workflowStepStartsAgentV1)) {
-        throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
-          errorCode: 'credential_scope_denied',
-          error: "A limited API token can't start an Agent on your own computer. Use a full-access token for this Workflow.",
-          details: { reason: 'run_agent_start_not_granted' satisfies ApiTokenGrantDenialReasonV1 } });
-      }
       // A step that would be refused refuses the start, before the steps ahead of it do half the work. An Action whose
       // answer depends on its input is asked only when that input is already known; the step itself asks it otherwise.
       for (const { kind, actionId, actionInput } of materialized.snapshot.materializedLeaves) {
@@ -2233,6 +2223,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
       const reviewedFiles = await Promise.all(repositoryFiles.values());
+      // On the person's own computer an Agent starts with that computer's sign-in. The steps of a Workflow they saved are
+      // theirs, and so are the fields they declared in it. Steps or role changes that a limited token brings along could
+      // make the Agent do more than the token may, so say so now instead of in the failed Run.
+      const startsPersonsOwnSteps = rawSource.kind !== 'inline' && !input.roleOverrides?.length
+        && reviewedFiles.every(file => file.consent === 'trusted');
+      if (callerBinding && !('authentication' in callerBinding) && callerBinding.accountId === callerBinding.custodianAccountId
+        && isApiTokenGrantRestrictedV1(callerBinding.grant) && (callerBinding.grant.oauth !== undefined || !startsPersonsOwnSteps)
+        && materialized.snapshot.materializedLeaves.some(workflowStepStartsAgentV1)) {
+        throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
+          errorCode: 'credential_scope_denied',
+          error: "A limited API token can start an Agent on your own computer only from a Workflow you saved, without steps or role changes of its own. Use a full-access token for this Workflow.",
+          details: { reason: 'run_agent_start_not_granted' satisfies ApiTokenGrantDenialReasonV1 } });
+      }
       // A file nobody approved is what the starter could have sent inline, and gets the same answer.
       for (const { consent, document } of reviewedFiles) {
         const refusal = consent === 'trusted' ? null

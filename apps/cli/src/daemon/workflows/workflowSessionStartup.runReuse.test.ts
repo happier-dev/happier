@@ -369,8 +369,15 @@ describe('a Run step started with an API token', () => {
     expect(await startStep({ home: valid, encrypted: true })).toMatchObject({ started: 0, asked: [], result: { code: 'credential_scope_denied' } });
   });
 
+  it('starts it for a limited token too, because the Run was accepted with these steps', async () => {
+    const step = await startStep({ home: valid, grant: limited });
+    expect(step).toMatchObject({ result: { sessionId: 'workflow-session-1' }, started: 1,
+      asked: ['/v1/actions/workflow.run.start/execution-authorization/verify'] });
+    expect(step.sent).not.toContain('signed-token-run-root');
+  });
+
   it.each([
-    { name: 'a limited token', options: { home: valid, grant: limited } },
+    { name: 'a remote assistant', options: { home: valid, grant: { ...limited, oauth: { resource: 'https://home.example/mcp', scope: 'mcp:tools' } } } },
     { name: 'another person’s computer', options: { home: valid, custodianAccountId: 'machine-owner' } },
   ])('never lends this computer’s sign-in to $name', async ({ options }) => {
     expect(await startStep(options)).toMatchObject({ started: 0, asked: [] });

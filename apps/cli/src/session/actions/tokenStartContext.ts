@@ -6,6 +6,7 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import { verifyExternalActionExecutionAuthorizationCurrent, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { hasAdmittedRequesterApiTokenContentCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { StoredCredentials } from '@/persistence';
 
 export type TokenStartHost = Readonly<{
@@ -17,6 +18,10 @@ export type TokenStartHost = Readonly<{
   signal?: AbortSignal;
   /** The caller rejoins what it already started: that finishes normally, so Home isn't asked again. */
   started?: boolean;
+  /** An Action asked for this background Run, so the token's rules were checked for exactly this call. */
+  directBackgroundRun?: boolean;
+  /** An Agent step of an accepted Workflow Run. Its start already decided whether a limited token may run the step. */
+  workflowStep?: boolean;
 }>;
 
 /** The start without the token: neither its signed request nor the copy the Run's caller identity holds. */
@@ -34,8 +39,11 @@ function withoutToken(context: ActionExecutorContext): ActionExecutorContext {
  * full rights stands for the person, so on that person's own computer the computer's own sign-in carries the start,
  * as it does for a start in their CLI. Home is asked once, right before each start, whether the token is still valid.
  * An encrypted Account is refused: this computer holds its keys, and a valid token doesn't prove that its owner asks.
+ * Only a token's own call for a background Run can bring that proof, sealed in the call.
  * A limited token keeps its signed request, because the computer's own sign-in would let the new Agent do more than
- * the token may.
+ * the token may. Its own call for a background Run is the exception: its rules were checked for that call, and its model
+ * and permission limits go to the Run. Rules that tie new Sessions to one Agent can't say that for a Run, so they stay out.
+ * The Agent steps of a saved Workflow are the person's own work, so they need no such limits.
  *
  * Throws when Home can't answer: nothing starts without the answer.
  */
@@ -49,10 +57,13 @@ export async function resolveTokenStartContext(
     // The computer may have been signed in as somebody else since the token's request was made.
     || binding.accountId !== readAccountIdFromToken(host.credentials.token)
     || binding.machineId !== host.machineId || !host.installation || binding.installationId !== host.installation.installationId
-    || isApiTokenGrantRestrictedV1(binding.grant)) return { ok: true, context };
+    || isApiTokenGrantRestrictedV1(binding.grant) && !(binding.grant.oauth === undefined
+      && (host.workflowStep || host.directBackgroundRun && binding.grant.create === null))) return { ok: true, context };
   if (host.started) return { ok: true, context: withoutToken(context) };
   const { signal, serverHttpBaseUrl, credentials } = host;
-  if (await readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
+  const proven = host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
+    && (readProvenLimitedApiToken(root) !== undefined || hasAdmittedRequesterApiTokenContentCustody(root));
+  if (!proven && await readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
     ...(signal ? { signal } : {}) }) !== 'plain') {
     return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
       error: "API tokens can't work on an encrypted Account yet. Use Happier while signed in.",

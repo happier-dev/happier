@@ -10,7 +10,7 @@ import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, signAccountContentKeyBindingV1, type ApiTokenGrantV1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, AutomationStoredWorkflowDefinitionRecipeV2Schema, WorkflowDefinitionV1Schema, createActionExecutor, signAccountContentKeyBindingV1, type ApiTokenGrantV1 } from '@happier-dev/protocol';
 import { connect as connectSdk } from '@happier-dev/sdk';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -18,7 +18,7 @@ import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/ac
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -54,7 +54,7 @@ import { sessionRoutes } from '../../../../server/sources/app/api/routes/session
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { executeApprovalProfileArtifactChangeV1, type ApprovalProfileArtifactChangeV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { materializeApiTokenApprovalProfileGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { evaluateApiTokenGrantV1, materializeApiTokenApprovalProfileGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { registerSavedSecretResourceRoutes } from '../../../../server/sources/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '../../../../server/sources/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
@@ -65,6 +65,7 @@ import { registerAccountProfileRoute } from '../../../../server/sources/app/api/
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { registerAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
+import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerRemoteMcpRoutes } from '../../../../server/sources/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '../../../../server/sources/app/api/routes/mcp/remoteMcpTestWire';
@@ -97,6 +98,8 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { registerSessionCreationTargetPreparationRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { getOrCreateSessionByTag } from '@/session/transport/http/sessionsHttp';
 import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
@@ -177,6 +180,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** The person's own `happier` command, already confirmed, with this computer's sign-in or an Account sign-in. */
   command: (actionId: string, input: object, signIn?: 'account') => Promise<ActionExecuteResult>;
   requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
+  /** The person saves an encrypted Workflow for this computer. */
+  saveWorkflow: () => Promise<string>;
   seedSavedSecret: () => Promise<{ resourceId: string; revision: number }>;
   pluginRuns: () => number;
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
@@ -194,7 +199,12 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** This computer signs in as itself and holds the Account's current key, as it does before it can start a Session. */
   readyToStart: () => Promise<void>;
   mountSessionRunner: (options?: { acceptInput: true }) => Promise<void>;
-  activateWaitingInput: (localId: string) => Promise<void>;
+  /** Records the background Runs this computer is asked to start. Only the process that runs them is replaced. */
+  recordBackgroundRuns: () => unknown[];
+  /** `expected` is what this computer answers when Home asks it to start the Session for this message. */
+  activateWaitingInput: (localId: string, expected?: object) => Promise<void>;
+  /** The Session's process ends. With `byPerson`, its person stopped it and expects it to stay stopped. */
+  endSession: (byPerson?: true) => Promise<void>;
   finishSessionInput: (localId: string) => Promise<void>;
   readSessionActive: () => Promise<boolean | undefined>;
   /** Calls Home's Action route with a bearer, as an API token caller does. */
@@ -279,11 +289,11 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     }) } });
     registerExternalActionRoutes(typed, { dispatch });
     for (const register of [sessionRoutes, sessionPendingRoutes, artifactsRoutes, registerAccountEncryptionRoutes, registerAccountProfileRoute,
-      registerAccountSettingsRoutes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes,
+      registerAccountSettingsRoutes, registerAutomationV3Routes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes,
       registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute, registerProjectAccountRowRoutes]) register(typed);
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
-    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
+    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true }, workflows: { enabled: true } },
       capabilities: { serverIdentity: { serverIdentityId } } });
     const fetchForSdk = globalThis.fetch;
     vi.stubGlobal('fetch', async () => Response.json(features));
@@ -291,6 +301,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       const happyHomeDir = join(reviewWorkspace, '.git', 'happier-test');
       env.patch({ HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_ACTIVE_SERVER_ID: serverIdentityId });
       reloadConfiguration();
+      await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
+      await writeFile(configuration.installationIdentityFile, JSON.stringify(installationRecord), { mode: 0o600 });
       await ensureLocalMachineId({ accountId: account.id, initialMachineId: machineId });
       gitRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir, controller: pluginRuntimeController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
@@ -319,6 +331,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     source: 'active' as const, durableRevision: 0, release: async () => {} };
     const approvalExecutionOriginCurrentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
       credentials: installed, serverId: serverIdentityId, serverApiUrl: address, machineId, isSessionCallerCurrent });
+    // The daemon's own producer: consent is checked against the content root it holds.
+    const resolveEncryption = async () => ({ ...projectInstalledAccountEncryption(installed)!, serverIdentityId,
+      resolveAuthenticatedOwnAccountId: async () => account.id });
     const createExecutor = createDaemonExternalActionExecution({
       params: { machineId, serverId: serverIdentityId, serverBaseUrl: address, credentials: installed,
         getApiMachineForSessions: () => machineClient, resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
@@ -346,7 +361,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
       isSessionCallerCurrent,
       externalActionApprovalExecutionOriginCurrentness: approvalExecutionOriginCurrentness,
-      externalActionIngressOwner: undefined,
+      // An approved Ask opens its token's request again with the same producer.
+      externalActionIngressOwner: { currentServerId: serverIdentityId, resolveEncryption,
+        executor: { execute: unmounted('ingressExecutor') }, resolveTarget: unmounted('ingressTarget') },
       externalActionContributedApprovalReplay: createDaemonExternalActionContributedApprovalReplay({ credentials: installed,
         isApprovalExecutionOriginCurrent: approvalExecutionOriginCurrentness, acquireRuntimeRegistryLease: async () => pluginLease,
         readInstallationIdentity: () => installationRecord }),
@@ -375,9 +392,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       externalActionMachineRequestPrivateKey: installation.secretKey,
       verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
         privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
-      // The daemon's own producer: consent is checked against the content root it holds.
-      resolveEncryption: async () => ({ ...projectInstalledAccountEncryption(installed)!, serverIdentityId,
-        resolveAuthenticatedOwnAccountId: async () => account.id }),
+      resolveEncryption,
       resolveTarget: async request => sessionInputMounted || reviewWorkspace
         ? resolveTarget(request)
         : { kind: 'machine', machineId },
@@ -502,8 +517,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         embedSessionRecipientBinding: sign(payload) };
       const { token: bearer } = await auth.createApiToken({ accountId: account.id, tokenId, grant, encryption: { access },
         label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Limited script') });
-      if (grant.targets?.sessions.includes(session.id)) {
-        // The person's app gives the token the key of the Session it named.
+      if (evaluateApiTokenGrantV1({ grant, actionId: 'session.transcript.get', target: { kind: 'session', sessionId: session.id } }).ok
+        && grant.targets?.sessions.includes(session.id)) {
+        // The person's app gives the token the key of the Session it may read.
         const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({ embedTokenId: tokenId, recipientPublicKey, serverIdentityId,
           accountId: account.id, sessionId: session.id, sessionDataKey: alter.sessionKey ?? sessionKey, randomBytes });
         const delivered = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}/data-key/envelopes`,
@@ -528,7 +544,20 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       await db.session.update({ where: { id: session.id }, data: { active: true } });
       return { type: 'success', sessionId: session.id };
     };
-    await run({ serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, command, executed, callHome, sdk, permittedSdk, started,
+    const saveWorkflow = async () => {
+      const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        blocks: [{ kind: 'step', id: 'work', document: { text: 'Look around', references: [], attachments: [] } }] });
+      const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1, triggerEvidence: null,
+        workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', randomBytes: tweetnacl.randomBytes,
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: { type: 'dataKey', machineKey: account.encryption.machineKey },
+          payload: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' }, inlineDefinition: definition } }) } });
+      const { id } = await db.automation.create({ data: { id: randomUUID(), accountId: account.id, name: 'Look around', enabled: true, targetType: null,
+        templateVersion: 1, templateCiphertext: JSON.stringify(recipe), assignments: { create: { machineId, enabled: true, priority: 0 } } } });
+      return id;
+    };
+    await run({ saveWorkflow, serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, command, executed, callHome, sdk, permittedSdk, started,
       registerComputerKey: async () => {
         const installationXWingPublicKey = Uint8Array.from(Buffer.from(await readInstallationXWingPublicKey(installationRecord), 'base64url'));
         await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey,
@@ -564,8 +593,29 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: Reflect.get(machineClient, 'rpcHandlerManager') as RpcHandlerManager });
         if (options?.acceptInput) Reflect.set(machineClient, 'socket', daemon);
       },
+      recordBackgroundRuns: () => {
+        const runs: unknown[] = [];
+        const handlers = Reflect.get(machineClient, 'rpcHandlerManager') as RpcHandlerManager;
+        registerCapabilitiesHandlers(handlers);
+        handlers.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          async (request: { instructions?: string }, context) => {
+            runs.push({ instructions: request.instructions, rules: context?.localActionContext?.callerInputConstraints });
+            return { runId: `run-${runs.length}`, callId: `call-${runs.length}`, sidechainId: `side-${runs.length}` };
+          });
+        return runs;
+      },
       readSessionActive: async () => (await db.session.findUnique({ where: { id: session.id }, select: { active: true } }))?.active,
-      activateWaitingInput: async localId => {
+      endSession: async byPerson => {
+        const stopped = createSessionOwnerMetadataV1({ metadata: { ...metadata, ...(byPerson ? {
+          sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 } } : {}) } });
+        if (!stopped.ok) throw new Error('Canonical owner metadata fixture refused');
+        await db.session.update({ where: { id: session.id }, data: { active: false,
+          ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'dataKey', machineKey: account.encryption.machineKey },
+            ownerMetadata: stopped.ownerMetadata, randomBytes: tweetnacl.randomBytes })) } });
+      },
+      activateWaitingInput: async (localId, expected = { status: 'activated' }) => {
         const row = await db.session.findUniqueOrThrow({ where: { id: session.id },
           select: { pendingActivationRequestId: true, pendingActivationStatus: true, pendingVersion: true } });
         expect(row).toMatchObject({ pendingActivationStatus: 'waiting', pendingActivationRequestId: localId });
@@ -574,7 +624,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
           spawnSessionForInternalResume: spawnSession,
         }));
-        expect(result).toEqual({ status: 'activated' });
+        expect(result, JSON.stringify(result)).toMatchObject(expected);
       },
       finishSessionInput: async localId => {
         // Model the runner taking the exact admitted input and publishing a terminal result.
@@ -724,6 +774,45 @@ it('sends encrypted SDK input and wakes the same Session after Stop', async () =
       if (sent.status !== 'accepted') throw new Error('SDK input was not accepted');
       await activateWaitingInput(sent.localId);
       await expect(readSessionActive()).resolves.toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+}, 90_000);
+
+// Before the cases that load the Claude plugin: they unload it at their end, and a wake needs the Session's Agent.
+it("wakes an idle Session for a limited token's message, and leaves one its person stopped", async () => {
+  await withRemoteAssistantHome(async ({ permittedSdk, sessionId, mountSessionRunner, endSession, activateWaitingInput, readSessionActive }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const client = await permittedSdk();
+    try {
+      const session = client.sessions.get(sessionId);
+      const send = async (message: string) => {
+        const sent = await session.send(message);
+        expect(sent, JSON.stringify(sent)).toMatchObject({ status: 'accepted' });
+        if (sent.status !== 'accepted') throw new Error('Input was not accepted');
+        return { sessionId_localId: { sessionId, localId: sent.localId } };
+      };
+      await endSession();
+      const first = await send('Wake up');
+      await activateWaitingInput(first.sessionId_localId.localId);
+      expect(await readSessionActive()).toBe(true);
+
+      // Home puts the earlier message in the place of a new one. That message was signed for its own id.
+      await endSession();
+      const second = await send('Wake up again');
+      const { content } = await db.sessionPendingMessage.findUniqueOrThrow({ where: first, select: { content: true } });
+      await db.sessionPendingMessage.update({ where: second, data: { content: content! } });
+      await activateWaitingInput(second.sessionId_localId.localId, { status: 'rejected' });
+      expect(await readSessionActive()).toBe(false);
+
+      await endSession(true);
+      const held = await session.send('Are you there?').then(value => JSON.stringify(value), error => String(error));
+      expect.soft(held).toContain('held_by_person');
+      expect.soft(held).not.toContain('credential_scope_denied');
+      expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true, pendingActivationStatus: true } }))
+        .not.toMatchObject({ pendingActivationStatus: 'waiting' });
+      expect(await readSessionActive()).toBe(false);
     } finally {
       await client.close();
     }
@@ -950,6 +1039,69 @@ it("lets a limited token start a Session on its person's computer and use that o
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true });
   }, { startsSessions: true });
+}, 90_000);
+
+it('lets a limited token start exactly the Workflow it names', async () => {
+  await withRemoteAssistantHome(async ({ accountId, permittedSdk, machineId, saveWorkflow, own }) => {
+    const [named, other] = [await saveWorkflow(), await saveWorkflow()];
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['workflow.trigger.run_now'], families: [] },
+      actionPolicy: { 'workflow.trigger.run_now': { approvalRequiredSurfaces: ['api'] } },
+      targets: { sessions: [], machines: [machineId] }, automationIds: [named] };
+    const runs = () => db.automationRun.findMany({ where: { accountId }, select: { id: true, automationId: true } });
+    const client = await permittedSdk({ grant });
+    const start = (automationId: string) => client.actions.execute('workflow.trigger.run_now', { automationId },
+      { target: { kind: 'machine', machineId } });
+    try {
+      const answer = await start(named) as unknown as { kind?: string; artifactId?: string };
+      // The token's rules ask before each start. The person's answer starts it.
+      expect(answer).toMatchObject({ kind: 'approval_request_created' });
+      expect(await runs()).toEqual([]);
+      const approved = await own('approval.request.decide', { artifactId: answer.artifactId, decision: 'approve' });
+      expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      const started = await runs();
+      expect(started).toEqual([{ id: expect.any(String), automationId: named }]);
+      await expect(start(other)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      const waiting = await start(named) as unknown as { artifactId?: string };
+      // Home's row now names a Workflow the person never chose. This computer keeps to what the person signed.
+      const { id: tokenId } = await db.accountApiToken.findFirstOrThrow({ where: { accountId }, orderBy: { createdAt: 'desc' }, select: { id: true } });
+      await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: { ...grant, automationIds: [named, other] } } });
+      await expect(start(other)).rejects.toThrow('Open the token in Happier and save it again');
+      // The person took the named Workflow away while a start waited. Their late yes starts nothing.
+      await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: { ...grant, automationIds: [other] } } });
+      expect(await own('approval.request.decide', { artifactId: waiting.artifactId, decision: 'approve' }))
+        .toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false } } });
+      expect(await runs()).toEqual(started);
+    } finally {
+      await client.close();
+    }
+  });
+}, 90_000);
+
+it('starts a background Run for a limited token within the rules its person signed', async () => {
+  await withRemoteAssistantHome(async ({ accountId, permittedSdk, machineId, recordBackgroundRuns }) => {
+    const runs = recordBackgroundRuns();
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['execution.run.start'], families: [] },
+      targets: { sessions: [], machines: [machineId] }, permissionModes: ['read-only'] };
+    const client = await permittedSdk({ grant });
+    const start = (permissionMode: 'read_only' | 'workspace_write') => client.actions.execute('execution.run.start', { sessionId: null, cwd: '/workspace',
+      intent: 'delegate', instructions: 'Look around', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode, retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } as never,
+    { target: { kind: 'machine', machineId } }).then(value => JSON.stringify(value), error => `${String(error)} ${JSON.stringify(error)}`);
+    try {
+      const started = await start('read_only');
+      const expected = [{ instructions: 'Look around', rules: { models: null, permissionModes: ['read-only'] } }];
+      expect(runs, started).toEqual(expected);
+      expect(started).toContain('run-1');
+      expect(await start('workspace_write')).toContain('permission_mode_not_granted');
+      // Home's row now allows what the person never signed.
+      const { id: tokenId } = await db.accountApiToken.findFirstOrThrow({ where: { accountId }, orderBy: { createdAt: 'desc' }, select: { id: true } });
+      await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: { ...grant, permissionModes: null } } });
+      expect(await start('workspace_write')).toContain('Open the token in Happier and save it again');
+      expect(runs).toEqual(expected);
+    } finally {
+      await client.close();
+    }
+  });
 }, 90_000);
 
 it("gives a limited token its approval profile's new rules only as its person has them", async () => {

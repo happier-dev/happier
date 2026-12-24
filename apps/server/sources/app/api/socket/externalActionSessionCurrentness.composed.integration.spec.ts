@@ -529,7 +529,8 @@ describe('original external Session Action currentness composition', () => {
                 receivingSocket!.data.verifiedMachineInstallationId = installationId;
                 refusalCorrelation = 'original';
             }
-            // A token limited to one Workflow works for a Plain Account; an encrypted Account refuses it (dab21473671).
+            // On an encrypted Account a token limited to one Workflow brings its person's statement. This one is only a bearer,
+            // which Home could present by itself, so nothing starts. The CLI's remoteMcpSessionContent test starts one with it.
             if (kind === 'account') {
                 const automationIds = [randomUUID(), randomUUID()];
                 const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'wait',

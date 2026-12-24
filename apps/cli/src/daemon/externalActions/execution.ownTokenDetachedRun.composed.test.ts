@@ -182,8 +182,17 @@ it('also starts it when the request ensures a Run and names none', async () => {
 }, 180_000);
 
 it.each([
-  { name: 'a limited token', account: 'owner', reason: 'run_agent_start_not_granted',
-    grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['execution.run.start' as const] }, approve: false } },
+  { name: 'a token made for Sessions with one Agent', account: 'owner', reason: 'run_agent_start_not_granted',
+    grant: { ...API_TOKEN_FULL_GRANT_V1, create: { machineId: 'machine', agentTargetKey: `agent:${pluginId}/agent`, directory: 'managed' as const,
+      placement: { folderId: null, tagIds: [] } } } },
+  { name: 'a token limited to other Actions', account: 'owner', reason: 'credential_scope_denied',
+    grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['execution.run.get' as const] } } },
+  { name: 'a token limited to another computer', account: 'owner', reason: 'credential_scope_denied',
+    grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['another-machine'] } } },
+  { name: 'a token limited to another model', account: 'owner', reason: 'model_not_granted',
+    grant: { ...API_TOKEN_FULL_GRANT_V1, models: [{ agentTargetKey: `agent:${pluginId}/agent`, providerConnectionId: null, modelId: 'other' }] } },
+  { name: 'a token limited to another permission mode', account: 'owner', reason: 'permission_mode_not_granted',
+    grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['plan' as const] } },
   { name: 'a full token of a guest who manages the computer', account: 'guest', reason: 'Not available on someone else’s computer yet.' },
 ])('starts nothing without a Session for $name', async ({ account, grant, reason }) => {
   const f = await fixture();
@@ -235,19 +244,32 @@ it('refuses to read or stop a background Run with a token revoked after the star
   expect((await readRetainedExecutionRunRecords()).map(({ state }) => state.status)).toEqual(['running']);
 }, 180_000);
 
-it('says why a limited token can\'t read, continue or stop a background Run', async () => {
+it('lets a limited token start, read, continue and stop background Runs within its rules', async () => {
   const f = await fixture();
-  const started = await f.start((await f.createToken('owner')).token, running);
+  const token = async (grant: Partial<ApiTokenGrantV1>) => (await f.createToken('owner', { ...API_TOKEN_FULL_GRANT_V1, ...grant })).token;
+  const limited = await token({ permissionModes: ['read-only'], targets: { sessions: [], machines: ['machine'] },
+    actions: { families: [], ids: ['start', 'get', 'list', 'send', 'stop'].map(name => `execution.run.${name}`) } });
+  const started = await f.start(limited, running);
   const runId = readExecution(started)?.result?.runId;
-  const limited = (await f.createToken('owner', { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'], approve: false })).token;
-  for (const [actionId, input] of [['get', { runId }], ['list', {}], ['wait', { runId }], ['ensure', { runId }],
-    ['send', { runId, message: 'Once more' }], ['stop', { runId }]] as const) {
-    const refused = await f.call(limited, `execution.run.${actionId}`, { sessionId: null, ...input });
-    expect(JSON.stringify(refused), actionId).toContain('credential_scope_denied');
-    expect(JSON.stringify(refused), actionId).toContain('Use a full-access token');
-    expect(JSON.stringify(refused), actionId).not.toContain('noRunCreated');
+  expect(runId, JSON.stringify(started)).toEqual(expect.any(String));
+  for (const [actionId, input] of [['get', { runId }], ['list', {}], ['send', { runId, message: 'Once more' }]] as const) {
+    const answer = await f.call(limited, `execution.run.${actionId}`, { sessionId: null, ...input });
+    expect(readExecution(answer), `${actionId} ${JSON.stringify(answer)}`).toMatchObject({ ok: true });
   }
+  // A token that may not start this Run may not continue it either.
+  const planner = await token({ permissionModes: ['plan'] });
+  expect(JSON.stringify(await f.call(planner, 'execution.run.send', { sessionId: null, runId, message: 'Go on' }))).toContain('permission_mode_not_granted');
+  // Rules that tie new Sessions to one Agent say nothing about a background Run.
+  const bound = await token({ create: { machineId: 'machine', agentTargetKey: `agent:${pluginId}/agent`, directory: 'managed',
+    placement: { folderId: null, tagIds: [] } } });
+  const refused = JSON.stringify(await f.call(bound, 'execution.run.stop', { sessionId: null, runId }));
+  expect(refused).toContain('Let the token create Sessions with any Agent');
+  expect(refused).not.toContain('noRunCreated');
   expect((await readRetainedExecutionRunRecords()).map(({ state }) => state.status)).toEqual(['running']);
+
+  expect(readExecution(await f.call(limited, 'execution.run.stop', { sessionId: null, runId }))).toMatchObject({ ok: true });
+  await expect.poll(async () => (await readRetainedExecutionRunRecords()).map(({ state }) => state.status), { timeout: 60_000 })
+    .toEqual(['cancelled']);
 }, 180_000);
 
 it('gives a full API token the same answer about another person\'s background Run as that person\'s own app', async () => {

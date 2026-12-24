@@ -4593,12 +4593,19 @@ plain Account on its own computer, the computer asks Home once right before the
 start and then uses its own sign-in. An encrypted Account
 (`encrypted_account_not_supported`) and a token that is no longer valid
 (`credential_not_current`) get `credential_scope_denied`. A limited token keeps
-its signed request; a direct background start with one is refused with
-`run_agent_start_not_granted`.
+its signed request, except for its own calls for background Runs: its rules were
+checked for that call, and its model and permission limits bind the Run it starts or
+continues. On an encrypted Account such a call must also be proven by the token.
+A token whose rules tie new Sessions to one Agent (`create`) and a remote assistant's
+connection are refused with `run_agent_start_not_granted`.
 
-A limited token can't start a Workflow Run whose step starts an Agent, in a Session
-or in the background, on the person's own computer. `workflow.run.start` returns `run_access_denied` with
-reason `run_agent_start_not_granted` before it creates the Run.
+On the person's own computer a limited token can start a saved, bundled or trusted
+repository Workflow whose step starts an Agent. The steps are the person's, so the
+computer's own sign-in carries them without the token's model and permission limits. If
+the caller sends the definition or role overrides itself, `workflow.run.start`
+returns `run_access_denied` with reason `run_agent_start_not_granted` before it creates
+the Run. `workflow.trigger.run_now` takes no steps from the caller and starts the saved
+Workflow as its owner.
 
 A named All period resolves to an end-only accounting request. Its calendar uses
 the first observed day of the selected population, while retaining every real

@@ -71,6 +71,9 @@ details; this list is the overview.
   person or their Agent sends into such a Session is still encrypted with it.
 - **A key that was handed out cannot be called back.** Removing a person stops
   new access. What they could already open may have been copied.
+- **A withdrawal takes effect through the Home.** When you revoke an API token or
+  narrow its rules, a Home that ignores this can keep passing on that token's calls
+  within the rules you signed before, until the token's end date if it has one.
 - **Items from before a key replacement keep their authorship.** They stay
   usable, so the older key still counts for them. It no longer signs in.
   Somebody who holds the older key and also controls the Home could present
@@ -165,10 +168,9 @@ details; this list is the overview.
 
   The App, the CLI and a full API token opened with the Account's key on this
   computer attach the proof, also to messages written offline. A 0.2 client,
-  a guest, an embed, a Follow, and a limited or keyless API token cannot. The
-  statement and proof of a limited token (see
-  [Limited API tokens on an encrypted Account](#limited-api-tokens-on-an-encrypted-account))
-  cover its call, not the start of a stopped Session. Where
+  a guest, an embed, a Follow, and a keyless API token cannot. For a limited token
+  (see [Limited API tokens on an encrypted Account](#limited-api-tokens-on-an-encrypted-account))
+  the computer that checked its call attaches the proof. Where
   the proof is needed, their message is held: the owner sees it waiting and can
   press Retry. Workflows and Automations start the Session themselves, so their
   messages are normally not held.
@@ -231,8 +233,15 @@ then checks, in one place:
   its input without that key; it then reaches no content, only Actions such as Stop
   that the statement allows.
 
-The call then runs without the Account's keys. Only creating a new Session uses the
-computer's own sign-in. A start that names a managing Session or a discussion is
+A token that names Workflows starts exactly those (`workflow.trigger.run_now`). The
+statement carries their ids, so a Workflow the Home adds to its own copy is refused.
+The computer then runs the Workflow as it runs any other of its owner's.
+
+The call then runs without the Account's keys. Only creating a new Session, proving a
+message so that it can wake a stopped Session, and a background Run without a Session
+use the computer's own sign-in. The token's model and permission limits apply to that
+Run too. A Session its person stopped stays stopped, and the caller is told so. A start
+that names a managing Session or a discussion is
 refused, because those bring in documents only the Account's keys open. A creation key
 belongs to the token that used it. Afterwards the computer seals the Session key for the token,
 so the token can use the Session it started. For a Session the person chose, the App
@@ -253,8 +262,8 @@ Not covered:
   for [key envelopes](#key-ownership).
 - After the person replaces the recovery key, every statement ends. Create new
   limited tokens.
-- Reviews, Workflow Runs, deploys, Embeds that start Sessions and child tokens keep
-  their earlier refusal. A stopped Session is not started by the token's message.
+- Reviews, Workflow Runs started with `workflow.run.start`, deploys, Embeds that start
+  Sessions and child tokens keep their earlier refusal.
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 

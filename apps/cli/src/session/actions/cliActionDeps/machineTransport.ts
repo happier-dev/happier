@@ -337,7 +337,7 @@ export function createCliMachineActionTransport(
     }
     // Opened requester custody is host-private. Sending it back through a
     // serialized self-RPC drops its private readers; spend it at this installed owner.
-    const [{ readRequesterAccountActionContext, readRequesterAccountActionTransportContext }, { callExactMachineRpc, callMachineRpc, MachineRpcTargetNotCurrentError }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/session/transport/rpc/machineRpc")]);
+    const [{ readRequesterAccountActionContext, readRequesterAccountActionTransportContext }, { readProvenLimitedApiToken }, { callExactMachineRpc, callMachineRpc, MachineRpcTargetNotCurrentError }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/daemon/sessionEncryption/requesterAccountActionProjection"), import("@/session/transport/rpc/machineRpc")]);
     const requester = readRequesterAccountActionContext(input.context?.externalActionExecutionAuthorization);
     const normalSyncRoot = input.context?.externalActionExecutionAuthorization;
     if (direct?.workspaceSyncPreflightTarget && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
@@ -356,12 +356,14 @@ export function createCliMachineActionTransport(
       });
     }
     // The exact approval already opened its Run's private requester; this
-    // passive descriptor read uses the same native transport as the Start.
+    // passive descriptor read uses the same native transport as the Start. So does a limited token's proven call: it
+    // gets no Account keys, and asking this computer through Home would need them.
     const admittedWorkflowPreflight = direct?.machineId === input.machineId
       && input.context && input.method === RPC_METHODS.CAPABILITIES_DESCRIBE
       && input.request !== null && typeof input.request === 'object'
       && 'capabilityId' in input.request && input.request.capabilityId === EXECUTION_RUN_CAPABILITY_ID
-      && direct.hasWorkflowApprovalRequester?.(input.context);
+      && (direct.hasWorkflowApprovalRequester?.(input.context)
+        || readProvenLimitedApiToken(input.context.externalActionExecutionAuthorization) !== undefined);
     const admittedLocalRequester = requester?.authorization.binding.machineId === input.machineId;
     const admittedLocalRequesterAction = admittedLocalRequester
       && requester?.authorization.binding.actionId === input.effectActionId;

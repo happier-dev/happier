@@ -116,7 +116,7 @@ async function actionContextFor(
   const approvalProfileId = observation ? observation.runtimeSelection.approvalProfileId : params.execution.approvalProfileId;
   const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId });
   const admittedContext = { ...await deps.buildActionContext({ ...params, workDepth: deps.workDepth }), actionCaller: workflowContext.actionCaller };
-  const carried = deps.startHost ? await resolveTokenStartContext(admittedContext, { ...deps.startHost,
+  const carried = deps.startHost ? await resolveTokenStartContext(admittedContext, { ...deps.startHost, workflowStep: true,
     started: Boolean(params.invocation.execution || params.observationOnly), ...(params.signal ? { signal: params.signal } : {}) }) : null;
   if (carried && !carried.ok) throw new WorkflowExecutionRunCompositionError(carried.errorCode, carried.error);
   const ownerContext = carried ? carried.context : admittedContext;

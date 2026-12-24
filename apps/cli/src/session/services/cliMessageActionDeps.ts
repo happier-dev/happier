@@ -778,7 +778,9 @@ export function createCliMessageActionDeps(
           } : undefined;
       // A caller's Session key can support Ask. Write-only encrypted Send keeps its existing content refusal,
       // unless the owner's own computer proved the token and compared the key.
-      const usesRequesterKey = reply === 'wait' || readProvenLimitedApiToken(context?.externalActionExecutionAuthorization);
+      const provenLimitedToken = readProvenLimitedApiToken(context?.externalActionExecutionAuthorization);
+      const provenSender = provenLimitedToken && params.installedCredentials ? { provenSenderCredentials: params.installedCredentials } : {};
+      const usesRequesterKey = reply === 'wait' || provenLimitedToken;
       const hostSessionMaterial = usesRequesterKey ? undefined : readHostExactSessionMaterial(params, sessionId);
       const exactSessionMaterial = usesRequesterKey
         ? readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId) : hostSessionMaterial;
@@ -806,6 +808,7 @@ export function createCliMessageActionDeps(
           serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
           ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
           ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+          ...provenSender,
           ...hostTargetMachine,
           message: admittedMessageText,
           ...(recipient ? { recipient } : {}),
@@ -893,6 +896,7 @@ export function createCliMessageActionDeps(
         serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+        ...provenSender,
         ...hostTargetMachine,
         message: admittedMessageText,
         ...(recipient ? { recipient } : {}),

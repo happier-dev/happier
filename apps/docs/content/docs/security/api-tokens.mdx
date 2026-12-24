@@ -92,7 +92,8 @@ those you started in the app. It doesn't see background Runs other people starte
 on that computer. On someone else's computer, a token can't use background Runs.
 Happier checks that the token is still valid right before each of these calls.
 Revoking the token stops later calls; work that has already started finishes.
-Encrypted accounts aren't supported yet: these calls return
+On an encrypted account, background Runs also work with a token that was created with
+encryption access, used through the Happier SDK. Other calls listed here return
 `credential_scope_denied` with reason `encrypted_account_not_supported`.
 
 A Session you start this way on your own computer can use the connected accounts
@@ -122,16 +123,21 @@ the comments of one Review at a time on your own computer. It can't apply findin
 settle them as a group: do that in the app, or with the CLI while signed in.
 With an encrypted account, a token can't start a Review on a computer yet.
 
-A limited token can start or continue a Run only in one of your Sessions, and only
-if the Run's model and permission mode are within the token's limits. A message to
-any other Run isn't delivered: it's blocked with `model_not_granted` or
-`permission_mode_not_granted`, and the Run goes on without it. Background Runs need
-a full-access token.
+A limited token can start or continue a Run in one of your Sessions, or in the
+background on your own computer, if its Actions and computers allow it and the Run's
+model and permission mode are within the token's limits. A message to any other Run
+isn't delivered: it's blocked with `model_not_granted` or
+`permission_mode_not_granted`, and the Run goes on without it. A token that may list,
+read or stop background Runs can do so with all of your background Runs on that
+computer. A token that can only create Sessions with one Agent can't use background
+Runs: that rule doesn't cover them.
 
-A limited token can't start a Workflow Run on your own computer if one of its steps
-starts an Agent. The start returns `run_access_denied` with reason
-`run_agent_start_not_granted`, and no Run is created. Use a full-access token
-for those Workflows.
+A limited token whose Actions allow it can start the Workflows you saved, also when a
+step starts an Agent. The steps are yours, so they aren't held to the token's model and
+permission limits. To allow only some Workflows, name them in the token. The
+token can fill in the fields you declared. If it sends steps or role changes of its own
+and a step starts an Agent, the start returns `run_access_denied` with reason
+`run_agent_start_not_granted`, and no Run is created. Use a full-access token for that.
 
 ### Limited tokens on an encrypted Account
 
@@ -152,7 +158,8 @@ approvals work as before.
   may do has changed", open the token in Happier and save it again. This also
   happens after you change the approval profile the token uses. The app signs what
   you chose, not what your Home reports.
-- A Session that is stopped isn't started again by the token's message.
+- The token's message wakes an idle Session. If you stopped the Session yourself, it stays
+  stopped and the caller is told so.
 - Limited tokens created before this version keep working as they did. To use one
   with an encrypted Account, create a new token.
 - Give the token an end date. Revoking a token takes effect at your Home; the end
@@ -161,7 +168,9 @@ approvals work as before.
 - Your Home could deliver one of the token's calls again, without a time limit.
 - An Agent in a Session the token started works with your own access on that computer.
 - The token can't start a Session under a managing Session or in a discussion.
-- Reviews, Workflow Runs and Embeds that start Sessions aren't included yet.
+- A token that names saved Workflows starts exactly those on your computer. It can't
+  run a Workflow whose steps it sends itself.
+- Reviews and Embeds that start Sessions aren't included yet.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself.

@@ -1545,6 +1545,7 @@ describe('workflow detached Execution Run step executor', () => {
 
   it.each([
     { name: 'a valid token', home: { status: 200, data: { ok: true } }, rejoin: false, outcome: { kind: 'completed' }, asked: 1, calls: 'own' },
+    { name: 'a valid limited token', home: { status: 200, data: { ok: true } }, rejoin: false, limited: true, outcome: { kind: 'completed' }, asked: 1, calls: 'own' },
     { name: 'a valid token of an encrypted Account', home: { status: 200, data: { ok: true } }, rejoin: false, mode: 'e2ee',
       outcome: { kind: 'failed', code: 'credential_scope_denied', message: "API tokens can't work on an encrypted Account yet. Use Happier while signed in." }, asked: 0, calls: 'none' },
     { name: 'a token revoked before the step', home: { status: 401, data: { error: 'invalid_token' } }, rejoin: false,
@@ -1553,7 +1554,8 @@ describe('workflow detached Execution Run step executor', () => {
       outcome: { kind: 'completed' }, asked: 0, calls: 'own' },
   ] as const)('decides who carries a background Run for $name', async ({ home, rejoin, outcome, asked, calls, ...account }) => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-run-root', binding: {
-      serverIdentityId: 'server-identity-1', accountId: 'person-1', principalId: 'person-1', credentialId: 'token-1', grant: API_TOKEN_FULL_GRANT_V1,
+      serverIdentityId: 'server-identity-1', accountId: 'person-1', principalId: 'person-1', credentialId: 'token-1',
+      grant: 'limited' in account ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start'] } } : API_TOKEN_FULL_GRANT_V1,
       custodianAccountId: 'person-1', machineId: 'machine-1', installationId: 'installation-1', actionId: 'workflow.run.start', requestId: 'run-request',
       requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, admittedMachineRole: 'manage' } });
     const verify = vi.spyOn(axios, 'post').mockResolvedValue(home);

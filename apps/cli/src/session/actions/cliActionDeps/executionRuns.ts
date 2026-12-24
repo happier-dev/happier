@@ -13,7 +13,7 @@ import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/action
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
-import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
@@ -279,7 +279,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     }
     // This Machine keeps the Run's conversation in the clear, so no key would refuse it.
     const { encryptionUnavailable } = params.credentials;
-    if (encryptionUnavailable) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
+    const directBackgroundRun = sessionId === null;
+    // A limited token's proven call gets no Account keys. This computer's own sign-in carries its Run.
+    const provenSignIn = directBackgroundRun && readProvenLimitedApiToken(opts?.externalActionExecutionAuthorization)
+      ? params.installedCredentials : undefined;
+    if (encryptionUnavailable && !provenSignIn) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
+    // A limited token's rules bind the Run also when the call goes on without the token.
+    const limitedGrant = opts?.externalActionCredential && isApiTokenGrantRestrictedV1(opts.externalActionCredential.grant)
+      ? opts.externalActionCredential.grant : undefined;
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated', describeExecutionRunTransportNextStep(target.errorCode));
     const direct = params.machineActionDirectTargetTransport;
@@ -290,7 +297,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const carried = await resolveTokenStartContext(opts.runtimeAccountContext, { machineId: target.machineId,
           installation: params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey ? {
             installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey } : undefined,
-          serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials: params.credentials, ...(opts.signal ? { signal: opts.signal } : {}) });
+          serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials: provenSignIn ?? params.credentials, directBackgroundRun,
+          ...(opts.signal ? { signal: opts.signal } : {}) });
         if (!carried.ok) {
           return { ok: false as const, code: carried.errorCode, message: carried.error,
             details: isStart ? withExecutionRunStartFailureDetails(carried.details, 'noRunCreated') : carried.details };
@@ -311,6 +319,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           projectActionFailureCauseV1(error, method), 'local_account_admission_unavailable');
       }
     }
+    // The token's rules didn't let this computer carry the call, so the refusal of the Account's keys stands.
+    if (encryptionUnavailable && opts?.externalActionExecutionAuthorization) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
     let result: unknown;
     try {
       if (requiresDirectExecutionRunTransport(opts) && direct?.machineId !== target.machineId) {
@@ -334,12 +344,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           const token = opts?.externalActionCredential;
           return token && token.accountId === readAccountIdFromToken(params.token) && isApiTokenGrantRestrictedV1(token.grant)
             ? failure('credential_scope_denied', 'noRunCreated',
-              isStart ? "A limited API token can't start an Agent on your own computer. Use a full-access token."
-                : "A limited API token can't use background Runs on your own computer. Use a full-access token.", undefined, 'run_agent_start_not_granted')
+              token.grant.create ? "This API token may only create Sessions with one Agent. That rule doesn't cover background Runs. "
+                + 'Let the token create Sessions with any Agent, or use a full-access token.'
+                : isStart ? "This limited API token can't start a background Run on your own computer. Use a full-access token."
+                : "This limited API token can't use background Runs on your own computer. Use a full-access token.", undefined, 'run_agent_start_not_granted')
             : failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'local_account_admission_unavailable');
         }
         const actionAutomationPort = host.readActionAutomationPort?.();
-        const grant = opts?.externalActionCredential?.grant;
+        const grant = opts?.externalActionCredential?.grant ?? limitedGrant;
         const callerInputConstraints = opts?.callerInputConstraints
           ?? (grant && { models: grant.models, permissionModes: grant.permissionModes });
         result = await direct.invoke(method, withoutInheritedProfile(request, opts), {

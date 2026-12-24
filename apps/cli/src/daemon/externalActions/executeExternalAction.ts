@@ -1580,7 +1580,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           externalActionExecutionAuthorization: admittedAuthorization!,
           ...(actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && decodedWorkflowPreparation
             ? { workflowPreparation: decodedWorkflowPreparation } : {}),
-          ...(executionAuthorization.data.invocationTransportKey || hasProtectedTokenContentAccess || hasProtectedLogsOperands || isSessionAgentReadinessRootActionIdV1(actionId.data) || actionId.data === 'projects.open'
+          ...(executionAuthorization.data.invocationTransportKey || hasProtectedTokenContentAccess || limitedToken || hasProtectedLogsOperands || isSessionAgentReadinessRootActionIdV1(actionId.data) || actionId.data === 'projects.open'
             || actionId.data === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
             || actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
             || actionId.data === 'machines.managed.acquire'
