@@ -37,7 +37,8 @@ import {
 import { subscribeVisibleWorkflowRunListInvalidation, type WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
 import { assertWorkflowRunWindowScope, refreshWorkflowRunWindowChanges } from './workflowRunWindowChanges';
-let resetWorkflowSectionsForTestsHook: (() => void) | null = null;
+// Hoisted and uninitialised: `useWorkflowSections` registers while this module may still be loading (an import cycle).
+var resetWorkflowSectionsForTestsHook: (() => void) | undefined;
 export function registerWorkflowSectionsResetForTests(reset: () => void): void {
     resetWorkflowSectionsForTestsHook = reset;
 }
