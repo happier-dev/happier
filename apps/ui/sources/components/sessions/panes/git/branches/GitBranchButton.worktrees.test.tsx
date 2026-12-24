@@ -11,6 +11,7 @@ import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../../sessionDetailsPanelTestHelpers';
+import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { installSessionPaneRuntimeTestHarness } from '../../sessionPaneRuntimeTestHarness';
 
 const push = vi.fn<(route: unknown) => void>();
@@ -222,7 +223,7 @@ describe('GitBranchButton worktrees', () => {
         expect(confirm).toHaveBeenCalledTimes(1);
     });
 
-    it('presents .worktreeinclude copied, skipped, and refused entries returned by worktree creation', async () => {
+    it('says without a dialog which .worktreeinclude entries were copied, skipped and refused', async () => {
         worktreeInclude = {
             copiedPaths: ['.env.local'],
             skippedPaths: ['.env.example'],
@@ -230,9 +231,11 @@ describe('GitBranchButton worktrees', () => {
         };
         const screen = await openMenu();
         await screen.pressByTestIdAsync('dropdown-option-worktree_create-current-branch');
-        await assertDraft({ selectedPath: '/repo/.dev/worktree/feature-auth', selectedMachineId: 'machine-1' });
-        expect(alert).toHaveBeenCalledTimes(1);
-        const summaryMessage = String(alert.mock.calls[0]?.[1] ?? '');
+        await waitForHomeGovernance(() => expect(readPresentationNotices()).toHaveLength(1));
+        expect(alert).not.toHaveBeenCalled();
+        const [notice] = readPresentationNotices();
+        expect(notice?.severity).toBe('warning');
+        const summaryMessage = notice?.message ?? '';
         expect(summaryMessage).toContain('.env.local');
         expect(summaryMessage).toContain('.env.example');
         expect(summaryMessage).toContain('../secret');

@@ -27,6 +27,7 @@ import {
     GIT_BRANCH_MENU_ITEM_IDS,
 } from '@/components/workspaces/scm/branches/buildWorkspaceScmBranchPopoverItems';
 import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { WorkspaceScmBranchPopover, type WorkspaceScmBranchPopoverProps } from '@/components/workspaces/scm/branches/WorkspaceScmBranchPopover';
 import {
@@ -331,7 +332,11 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         closeMenu();
         const includeSummary = formatWorktreeIncludeSummary(response.worktreeInclude);
         if (includeSummary) {
-            Modal.alert('.worktreeinclude', includeSummary);
+            publishPresentationNotice({
+                key: `worktree-include:${response.worktreePath}`,
+                severity: response.worktreeInclude?.refusedPaths.length ? 'warning' : 'info',
+                message: includeSummary,
+            });
         }
         openNewSessionForDirectory(resolveSessionPathWithinWorktree({
             selectedPath: machineTarget.basePath,
