@@ -38,6 +38,21 @@ function normalizedOccurrence(delivery: Readonly<{
     evidence: { eventRef: delivery.eventRef, sourceSelectorId } });
   return { cause, evidence, triggers: [{ triggerId, branch: 'release' }] };
 }
+function deploySnapshot(occurrence: Readonly<{ sha: string; requestKey: string }>) {
+  const environment = createDeploymentEnvironmentHeaderV1();
+  const targetLink = createDeploymentTargetLinkHeaderV1();
+  const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'deploy', actionId: 'deployments.deploy', input: {} }] };
+  const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', definition, authoredDefinition: definition,
+    metadata: null, workDepth: 0, frozenChildren: {}, source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a',
+    executionTarget: { kind: 'detached_run' }, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+    origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    materializedLeaves: [{ sourceKey: '$root', blockId: 'deploy', kind: 'action', actionId: 'deployments.deploy', selection: {},
+      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' },
+      actionInput: { serverId: environment.serverId, environmentId: environment.id, targetLinkId: targetLink.id,
+        sha: occurrence.sha, requestKey: occurrence.requestKey },
+      actionContract: freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'))) }] });
+  return { environment, targetLink, snapshot };
+}
 const push = { repository: { id: 77, full_name: 'acme/widgets' }, ref: 'refs/heads/release', before: 'a'.repeat(40), after: 'b'.repeat(40) };
 
 describe('normalized deployment trigger occurrence', () => {
@@ -74,6 +89,30 @@ describe('normalized deployment trigger occurrence', () => {
     expect(resolveDeploymentTriggerOccurrence(input)).toMatchObject({ kind: 'available', occurrence: {
       kind: 'merge', sha: 'c'.repeat(40), pullRequestNumber: 12, trigger: { branch: 'release' },
     } });
+  });
+  it('deploys a merged pull request only on the branch its trigger names', async () => {
+    const resolved = resolveDeploymentTriggerOccurrence(occurrence({ action: 'closed', repository: push.repository,
+      pull_request: { id: 99, number: 12, merged: true, merge_commit_sha: 'c'.repeat(40), merged_at: '2026-10-28T12:00:00Z',
+        user: { id: 99, login: 'octocat', type: 'User' }, head: { sha: 'a'.repeat(40), ref: 'preview', repo: push.repository },
+        base: { ref: 'release', repo: push.repository } } }, 'pull_request'));
+    if (resolved.kind !== 'available') throw new Error('Expected the merge occurrence');
+    const { environment, targetLink, snapshot } = deploySnapshot(resolved.occurrence);
+    const provider = { id: 'happier.scm.forge.github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' };
+    const admit = (baseBranch: string, state: 'merged' | 'closed' = 'merged') => admitDeploymentTriggerOccurrence({ occurrence: resolved.occurrence, snapshot,
+      machineId: 'machine-a', context: { surface: 'cli', authority: 'account_automation' }, executor: { execute: async actionId => {
+        // Home and GitHub are the boundaries; which branch a merge belongs to stays real.
+        if (actionId === 'deployments.environments.get') return { ok: true, result: { ok: true, environment, targetLinks: [targetLink] } };
+        if (actionId === 'projects.sources.read') return { ok: true, result: { ok: true, canManage: true, source: {
+          id: environment.projectSourceId, revision: 1, name: 'Widgets', owner: { kind: 'account', accountId: 'account-owner' }, audience: [], createdByAccountId: 'account-owner',
+          repository: { provider, repository: { nameWithOwner: 'acme/widgets' }, protocol: 'https' } } } };
+        if (actionId === 'scm.pullRequest.get') return { ok: true, result: { success: true, pullRequest: {
+          provider: { ...provider, nameWithOwner: 'acme/widgets' }, number: 12, title: 'Update', url: 'https://github.com/acme/widgets/pull/12',
+          state, baseBranch, headBranch: 'preview' } } };
+        throw new Error(`Unexpected Action ${actionId}`);
+      } } });
+    expect((await admit('release')).kind).toBe('deploy');
+    expect(await admit('develop')).toEqual({ kind: 'skipped' });
+    expect((await admit('release', 'closed')).kind).toBe('refused');
   });
   it('leaves ordinary Workflow triggers on the generic input path', () => {
     expect(resolveDeploymentTriggerOccurrence({ ...occurrence(push), triggers: undefined })).toEqual({ kind: 'unrelated' });
@@ -114,18 +153,7 @@ describe('GitLab deployment trigger occurrence', () => {
     const resolved = resolveDeploymentTriggerOccurrence({ ...input, triggers: [{ triggerId }] });
     expect(resolved.kind).toBe('available');
     if (resolved.kind !== 'available') return;
-    const environment = createDeploymentEnvironmentHeaderV1();
-    const targetLink = createDeploymentTargetLinkHeaderV1();
-    const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'deploy', actionId: 'deployments.deploy', input: {} }] };
-    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', definition, authoredDefinition: definition,
-      metadata: null, workDepth: 0, frozenChildren: {}, source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a',
-      executionTarget: { kind: 'detached_run' }, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
-      origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-      materializedLeaves: [{ sourceKey: '$root', blockId: 'deploy', kind: 'action', actionId: 'deployments.deploy', selection: {},
-        authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' },
-        actionInput: { serverId: environment.serverId, environmentId: environment.id, targetLinkId: targetLink.id,
-          sha: resolved.occurrence.sha, requestKey: resolved.occurrence.requestKey },
-        actionContract: freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'))) }] });
+    const { environment, targetLink, snapshot } = deploySnapshot(resolved.occurrence);
     for (const baseUrl of ['https://forge.example/gitlab', 'https://forge.example/other', 'https://other.example/gitlab']) {
       const result = await admitDeploymentTriggerOccurrence({ occurrence: resolved.occurrence, snapshot, machineId: 'machine-a',
         context: { surface: 'cli', authority: 'account_automation' }, executor: { execute: async actionId => {

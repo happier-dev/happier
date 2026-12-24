@@ -191,6 +191,39 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
         }
     });
 
+    it('fetches a commit named by its full hash when this checkout has never seen it', async () => {
+        const root = await makeTempDir('git-materialize-missing-commit-');
+        const repoRoot = join(root, 'source');
+        const remote = join(root, 'remote.git');
+        const targetPath = join(root, 'worktrees', 'merged');
+        try {
+            await mkdir(repoRoot);
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'initial']);
+            await runGit(root, ['clone', '--bare', repoRoot, remote]);
+            await runGit(repoRoot, ['remote', 'add', 'origin', pathToFileURL(remote).href]);
+            const known = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+            const tree = await runGit(repoRoot, ['rev-parse', 'HEAD^{tree}']);
+            await configureGitRepo(remote);
+            const merged = await runGit(remote, ['commit-tree', tree, '-p', known, '-m', 'merged elsewhere']);
+            await runGit(remote, ['update-ref', 'refs/heads/main', merged]);
+            const refsBefore = await runGit(repoRoot, ['for-each-ref']);
+
+            await expect(runWithRealGitScmRuntime(() => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot, targetPath: join(root, 'worktrees', 'nowhere'), displayName: 'nowhere', baseRef: 'e'.repeat(40), branchMode: 'new',
+            }))).rejects.toMatchObject({ code: 'ref_unavailable' });
+            expect(await runGit(repoRoot, ['for-each-ref'])).toBe(refsBefore);
+            await runWithRealGitScmRuntime(() => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot, targetPath, displayName: 'merged', baseRef: merged, branchMode: 'new',
+            }));
+            await expect(runGit(targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(merged);
+            await expect(runGit(repoRoot, ['rev-parse', 'HEAD'])).resolves.toBe(known);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('refuses a tag shadowing a remote-only branch before effects but admits the exact local branch', async () => {
         const root = await makeTempDir('git-materialize-tag-shadow-');
         const repoRoot = join(root, 'source');

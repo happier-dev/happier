@@ -1,5 +1,5 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubMergedPullRequestCommit, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
 import { ReportsBoardDigestInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -2462,9 +2462,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (knownPrEvent || checksEvent || prPayload !== undefined) {
           const pr = ScmHostingPullRequestLifecycleV1Schema.safeParse(prPayload);
           const checks = checksEvent && isWorkflowJsonObject(payload) ? readGithubPullRequestChecksHead(id, payload.checks) : null;
+          // A merge is accepted code in the repository's own branch, so it runs on that commit without a review.
+          const mergeCommitSha = readGithubMergedPullRequestCommit(cause.evidence.eventRef, prPayload);
           const repository = isWorkflowJsonObject(payload) ? payload.repository : undefined;
           const admissionFacts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(checksEvent ? {
             occurrenceKey: cause.occurrenceKey, headSha: checks?.headSha, number: checks?.pullRequestNumber,
+            repository: isWorkflowJsonObject(repository) ? repository.nameWithOwner : undefined,
+          } : mergeCommitSha ? {
+            occurrenceKey: cause.occurrenceKey, headSha: mergeCommitSha,
+            number: isWorkflowJsonObject(prPayload) ? prPayload.number : undefined,
             repository: isWorkflowJsonObject(repository) ? repository.nameWithOwner : undefined,
           } : pr.success ? {
             occurrenceKey: cause.occurrenceKey, headSha: pr.data.headSha, repository: pr.data.baseRepository.repository,
@@ -2519,8 +2525,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             approvedRunCrypto = encryption.runCrypto;
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
-            const park = checksEvent || !pr.success || pr.data.authorAssociation !== 'internal'
-              || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository);
+            const park = !mergeCommitSha && (checksEvent || !pr.success || pr.data.authorAssociation !== 'internal'
+              || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
             const census = !restricted && accountWitness.mode === 'e2ee'
               ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))
               : undefined;

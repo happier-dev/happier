@@ -843,6 +843,13 @@ steps. Steps that fetch the pull request themselves choose what to fetch.
 If the event has no recorded head commit, trigger the Workflow again from a
 pull request lifecycle event.
 
+**GitHub pull request merged** starts without that approval, also for a pull
+request from a fork: somebody with write access already accepted the code. Its
+checkout is prepared at the merge commit. A merge into any branch of the
+repository starts it; only deployment triggers can name one branch. A pull
+request that closes without being merged doesn't trigger this event. If this computer doesn't have the
+commit yet, Happier fetches it from the checkout's own Git remotes.
+
 Approve or stop the waiting Run before changing Account encryption mode. After
 approving, wait for the Run to start before retrying the encryption change.
 

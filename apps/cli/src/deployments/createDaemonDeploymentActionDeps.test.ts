@@ -6463,8 +6463,13 @@ describe('installed deployment storage and target composition', () => {
                         detachedRun: { actionExecutor: executor, buildActionContext: () => ({ ...nativeReviewContext, surface: 'cli', authority: 'account_automation' }) } },
                     onCommittedTransition: async () => {}, onReviewEntered: async () => {},
                 } satisfies Parameters<typeof createProductionWorkflowRunCoordinator>[0];
+                let admissionStorage: ReturnType<typeof createWorkflowRunStorageTestkit> | undefined;
                 const coordinate = createProductionWorkflowRunCoordinator({ ...coordinatorDeps,
                     storage: { observeChanges: () => ({ dispose: async () => {} }), execute: async operation => {
+                        // A pull request's admission is recorded before the snapshot.
+                        if (selection === 'trigger claim consent merge' && admissionStorage
+                            && (operation.operation === 'invocations.get' || operation.operation === 'invocations.record_admission'))
+                            return await admissionStorage.execute(operation);
                         expect(operation.operation).toBe('accepted-snapshot.resolve');
                         acceptedEnvelope = String(operation.acceptedEnvelope);
                         accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId },
@@ -6475,6 +6480,8 @@ describe('installed deployment storage and target composition', () => {
                 const createsBefore = posts.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts')).length;
                 const invoke = async (approvedOperation = operation, selectedTriggerId = triggerId): Promise<ReturnType<typeof openWorkflowAcceptedSnapshotStoredEnvelopeV1> | undefined> => {
                     accepted = undefined;
+                    admissionStorage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-a', accountId: 'owner',
+                        state: 'claimed', origin: { kind: 'automation', automationId, cause } });
                     await expect(coordinate({ runId, automationId, attempt: 0, expectedRevision: 0, causeWorkDepth: 0,
                     automationCause: cause, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
                     automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),

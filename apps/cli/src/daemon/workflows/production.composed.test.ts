@@ -135,6 +135,7 @@ import {
 } from './production';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, normalizeGithubAutomationEvent } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
 import { normalizeGithubRepositoryEventForAutomation } from '../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization';
+import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
 import { createDeferred } from '@/testkit/async/deferred';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
@@ -5927,6 +5928,10 @@ describe('production workflow coordinator', () => {
     { author: 'CONTRIBUTOR', association: 'external', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'checks', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'merged-fork', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: 'CONTRIBUTOR', association: 'merged-other-forge', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'opened-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'closed-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'legacy', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'missing-head', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
   ])('admits a PR Workflow before workspace preparation ($association, $mode)', async ({
@@ -5939,8 +5944,27 @@ describe('production workflow coordinator', () => {
     const fork = association === 'internal-fork';
     const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
       || association === 'unavailable-approved-head';
+    const mergeCommitSha = 'c'.repeat(40);
+    const merged = association === 'merged-fork' || association === 'merged-other-forge';
+    const delivered = merged || association === 'opened-fork' || association === 'closed-fork';
+    const pinned = advanced || merged;
     let remoteHead = headSha;
-    const event = association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
+    // Until it is merged, a pull request's merge commit is only GitHub's test merge of the contributor's head.
+    const delivery = delivered ? normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
+      rawBody: new TextEncoder().encode(JSON.stringify({
+        action: association === 'opened-fork' ? 'opened' : 'closed', repository: { id: 77, full_name: 'acme/widgets' }, pull_request: {
+          id: 456, number: 34, title: 'Update the project', merged, merge_commit_sha: mergeCommitSha, author_association: author,
+          created_at: '2026-08-10T12:05:06Z', closed_at: '2026-08-10T12:05:06Z', merged_at: merged ? '2026-08-10T12:05:06Z' : null,
+          user: { id: 101, login: 'contributor', type: 'User' },
+          head: { sha: headSha, ref: 'feature', repo: { id: 88, full_name: 'fork-owner/widgets' } },
+          base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
+        } })) }) : null;
+    if (association === 'closed-fork') expect(delivery?.automationEvent).toBeNull();
+    const deliveredEvent = merged ? delivery?.automationEvent
+      : delivery?.automationEvents.find(row => row.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    const event = deliveredEvent ? { payload: deliveredEvent.payload, eventRef: association === 'merged-other-forge'
+      ? { ...deliveredEvent.eventRef, pluginId: 'happier.scm.forge.gitlab' } : deliveredEvent.eventRef,
+    } : association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
       checks: { pullRequestNumber: 17, headSha, currentHeadSha: headSha, selection: 'all',
         state: 'passed', complete: true, passed: true },
     }) : normalizeGithubRepositoryEventForAutomation({
@@ -5955,7 +5979,7 @@ describe('production workflow coordinator', () => {
       : GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
     if (!event) throw new Error('Expected the forge occurrence');
     const pullRequest = 'pullRequest' in event.payload ? event.payload.pullRequest : undefined;
-    if (association !== 'legacy' && association !== 'missing-head' && association !== 'checks') expect(pullRequest).toMatchObject({
+    if (association !== 'legacy' && association !== 'missing-head' && association !== 'checks' && !delivered) expect(pullRequest).toMatchObject({
       authorAssociation: fork ? 'internal' : advanced ? 'external' : association, headSha,
       ...(fork ? { action: 'synchronize', headRepository: { repository: 'fork-owner/widgets' } } : {}),
     });
@@ -6006,7 +6030,7 @@ describe('production workflow coordinator', () => {
     // commit can be retained or disappear following a force push.
     const workspaceScm: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['workspaceScm']> = {
       inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available',
-      ...(advanced ? {
+      ...(pinned ? {
         inspectCommittedRevision: async directory => directory === '/repo' ? remoteHead : checkouts.at(-1) ?? null,
         realizeWorktree: async intent => {
           const revision = intent.baseRef === 'preview' ? remoteHead : intent.baseRef;
@@ -6028,7 +6052,7 @@ describe('production workflow coordinator', () => {
       workspaceScm,
       execution: { ...productionExecution({ enqueue, observe: async ({ sessionId, localId }) => ({ ok: true, sessionId,
         localId, result: { kind: 'final_text', text: 'Finished' } }) }), credentials,
-        ...(advanced ? { sessionStartup: async () => ({ sessionId: 'session-1' }), action: {
+        ...(pinned ? { sessionStartup: async () => ({ sessionId: 'session-1' }), action: {
           executor: createActionExecutor(createUnavailableActionTransportDeps()),
           buildContext: async execution => buildWorkflowActionContext(execution),
           observeRun: async () => { throw new Error('unexpected child Run'); },
@@ -6054,16 +6078,16 @@ describe('production workflow coordinator', () => {
       automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
       definitionEnvelope: seal('automation_template_payload', {
         workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
-          version: 1, inputs: advanced ? [{ name: 'expectedHeadSha', valueType: 'string', required: false }] : [], defaults: {
-            agentTarget: { kind: 'agent', identity: advanced
+          version: 1, inputs: pinned ? [{ name: 'expectedHeadSha', valueType: 'string', required: false }] : [], defaults: {
+            agentTarget: { kind: 'agent', identity: pinned
               ? { pluginId: 'happier.agent.codex', localId: 'codex' }
               : { pluginId: 'happier.agent.test', localId: 'test' } },
-            conversation: advanced ? { kind: 'fresh' } : { kind: 'existing_session', sessionId: 'session-1', machineId },
+            conversation: pinned ? { kind: 'fresh' } : { kind: 'existing_session', sessionId: 'session-1', machineId },
             ...(advanced && association !== 'advanced-default-checkout'
               ? { workspace: { kind: 'new_worktree', source: { kind: 'workflow' }, baseRef: 'preview' } } : {}),
           }, blocks: mode === 'e2ee' ? [{ kind: 'wait', id: 'authored-review',
             document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }]
-            : [advanced ? renderHeadStep : onlyStep],
+            : [pinned ? renderHeadStep : onlyStep],
         },
       }),
     };
@@ -6073,6 +6097,11 @@ describe('production workflow coordinator', () => {
     else expect.soft(storage.run().state).toBe(state);
     expect.soft(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(workspacePrepares);
     expect.soft(enqueue).toHaveBeenCalledTimes(stepStarts);
+    if (association === 'merged-fork') {
+      expect(checkouts).toEqual([mergeCommitSha]);
+      expect(enqueue.mock.calls[0]?.[0].text).toContain(mergeCommitSha);
+      expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toEqual([]);
+    }
     if (state !== 'waiting_for_review' || result.state !== 'waiting_for_review') return;
 
     expect(storage.acceptedEnvelope()).toBeNull();
@@ -6085,7 +6114,7 @@ describe('production workflow coordinator', () => {
     expect(rejoined.state).toBe('waiting_for_review');
     expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toHaveLength(1);
     expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
-    if (fork) return;
+    if (fork || delivered) return;
     await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
       invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
       accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });

@@ -4545,6 +4545,14 @@ is never replaced with a default branch. These checks precede native candidate
 preparation; ordinary current deployment authority and Action policy still apply
 at dispatch.
 
+The Run admission in `apps/cli/src/daemon/workflows/production.ts` holds pull
+request code from outside contributors for a person. GitHub's
+`automation/pull-request-merged-v1` event is recorded there as admitted on its
+merge commit instead, which pins the Run's checkout. The event carries no head
+commit; the lifecycle, opened and checks events and GitLab's merge event keep
+their existing rules. The Git checkout owner fetches a full commit hash the
+local repository lacks from its configured remotes before refusing it.
+
 The current normalized event supplies no forge deployment URL, so this join
 supports GitHub.com repository Sources only. An enterprise-hosted Source is
 refused rather than matched by repository name alone.

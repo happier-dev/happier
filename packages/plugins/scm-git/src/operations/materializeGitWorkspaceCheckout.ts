@@ -26,7 +26,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
-import { runVerifiedGitFetch } from './connectedAccountPush.js';
+import { runGitRemoteCommand, runVerifiedGitFetch } from './connectedAccountPush.js';
 import { trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import {
@@ -135,6 +135,25 @@ async function readGitOrNull(input: Parameters<typeof runGitOrThrow>[0]): Promis
         if (error && typeof error === 'object' && 'exitCode' in error && error.exitCode === 1) return null;
         throw error;
     }
+}
+
+async function hasGitCommit(repoRoot: string, ref: string): Promise<boolean> {
+    return await readGitOrNull({ cwd: repoRoot,
+        args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
+    }) !== null;
+}
+
+/** A commit named by its full hash is the same wherever it comes from, so any configured remote may supply it; no ref moves. */
+async function fetchMissingGitCommit(repoRoot: string, commitSha: string): Promise<boolean> {
+    const remotes = (await runGitOrThrow({ cwd: repoRoot, args: ['remote'] })).split(/\r?\n/u).filter(Boolean);
+    for (const remote of remotes) {
+        await runGitRemoteCommand({ remote, direction: 'fetch', command: {
+            bin: 'git', cwd: repoRoot, args: ['fetch', '--no-tags', '--no-write-fetch-head', '--', remote, commitSha],
+            timeoutMs: 30_000, env: buildScmNonInteractiveEnv(),
+        } });
+        if (await hasGitCommit(repoRoot, commitSha)) return true;
+    }
+    return false;
 }
 
 async function hasGitWorktreeBranch(repoRoot: string, branchName: string): Promise<boolean> {
@@ -772,9 +791,9 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     // failures after this read remain potentially effectful.
     const refAvailable = input.branchMode === 'existing'
         ? await hasGitWorktreeBranch(input.repoRoot, branchName)
-        : await readGitOrNull({ cwd: input.repoRoot,
-            args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `${normalizedBaseRef ?? 'HEAD'}^{commit}`],
-        }) !== null;
+        : await hasGitCommit(input.repoRoot, normalizedBaseRef ?? 'HEAD')
+            || (normalizedBaseRef !== null && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(normalizedBaseRef)
+                && await fetchMissingGitCommit(input.repoRoot, normalizedBaseRef));
     if (!refAvailable) throw Object.assign(new Error('The selected Git ref is unavailable'), { code: 'ref_unavailable' });
     if (!await isDirectoryEmpty(input.targetPath)) {
         return {
