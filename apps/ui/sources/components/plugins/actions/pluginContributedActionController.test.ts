@@ -944,8 +944,8 @@ describe('plugin contributed Action controller', () => {
             { repository: 'happier-dev/happier' },
         ));
         if (selected.kind !== 'form') throw new Error('expected selection form');
-        expect(selected.form.getInput()).toEqual({ repository: 'happier-dev/happier' });
-        selected.form.replaceInput({ repository: 'happier-dev/happier', credentialRef: account });
+        // The only account there is comes chosen; the draft kept it separate from the input.
+        expect(selected.form.getInput()).toEqual({ repository: 'happier-dev/happier', credentialRef: account });
         await expect(selected.form.submit()).resolves.toMatchObject({
             kind: 'settled',
             outcome: { ok: true },
@@ -3071,6 +3071,27 @@ describe('plugin contributed Action controller', () => {
         expect(opened.form.presentation.inputHints.fields[0]?.options).toEqual([
             { value: named, label: 'Deploy bot' }, { value: unnamed, label: 'acme-other' },
         ]);
+    });
+
+    it.each([
+        { name: 'the only one', accountIds: ['account-a'], chosen: 'account-a' },
+        { name: 'none of several', accountIds: ['account-a', 'account-b'], chosen: undefined },
+    ])('starts a required Connected Account field on $name', async ({ accountIds, chosen }) => {
+        const service = { pluginId: 'com.acme.accounts', localId: 'service' };
+        const controller = createPluginContributedActionController({
+            resolveCurrent: () => snapshot([action({ id: 'configure-account', surfaces: ['plugin'], inputHints: { fields: [
+                { path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true, required: true },
+            ] } })]),
+            dispatch: vi.fn(),
+            resolveConnectedAccountOptions: vi.fn().mockResolvedValue({ supported: true, result: { ok: true,
+                options: accountIds.map(accountId => ({ value: { service, accountId }, label: accountId })) } }),
+        });
+        const opened = await controller.selectExactBoundActionInput({
+            action: { pluginId: 'acme.channels', localId: 'configure-account' }, expectedOccurrenceId: 'contributor-generation-a',
+        });
+        if (opened.kind !== 'form') throw new Error('expected a form');
+        expect(opened.form.getInput().credentialRef).toEqual(chosen === undefined ? undefined : { service, accountId: chosen });
+        opened.form.retire();
     });
 
     it('uses one host-resolved Connected Account option result and submits its exact ref through canonical dispatch', async () => {

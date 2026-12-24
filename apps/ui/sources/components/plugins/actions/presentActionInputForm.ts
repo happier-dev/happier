@@ -35,6 +35,7 @@ export function presentActionInputForm(params: Readonly<{
     actionId?: string;
     anchor?: PopoverAnchor;
     onSubmitOptions?: (readOption: ReadSubmittedActionOption) => void;
+    onConnectAccount?: ActionInputFormModalProps['onConnectAccount'];
     /** The host's own name for this form, in place of the Action's title and description. */
     heading?: ActionInputFormHeading;
 }>): void {
@@ -72,6 +73,7 @@ export function presentActionInputForm(params: Readonly<{
             anchor: params.anchor,
             onRetire: retire,
             onSubmitOptions: params.onSubmitOptions,
+            onConnectAccount: params.onConnectAccount,
             heading: params.heading,
         },
         onRequestClose: cancel,

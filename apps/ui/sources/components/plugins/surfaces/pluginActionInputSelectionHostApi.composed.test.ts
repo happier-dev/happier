@@ -219,6 +219,38 @@ describe('plugin Action input selection Host API producer', () => {
         await expect(handler(request())).resolves.toMatchObject({ code: 'credential_scope_denied', diagnostics: ['credential_scope_denied'] });
     });
 
+    it.each([
+        { name: 'goes on with the setup once the missing account is connected', connected: true, presented: 2, outcome: 'submitted' },
+        { name: 'ends the setup when connecting is given up', connected: false, presented: 1, outcome: 'cancelled' },
+    ])('$name', async ({ connected, presented, outcome }) => {
+        const service = { pluginId: 'acme.setup', localId: 'mailbox' };
+        const account = { service, accountId: 'mailbox-1' };
+        const projected = projection();
+        const plugin = projected['acme.setup']!;
+        const inputHints = { fields: [...plugin.actions[0]!.inputHints!.fields,
+            { path: 'credentialRef', title: 'Account', widget: 'select' as const, connectedAccountOptions: true as const, required: true }] };
+        let accounts: readonly (typeof account)[] = [];
+        let forms = 0;
+        const handler = createPluginActionInputSelectionHostApiHandler({
+            pluginProjectionById: { ...projected, 'acme.setup': { ...plugin, actions: plugin.actions.map(action => ({ ...action, inputHints })) } },
+            targetedContributions: targetedContributions(),
+            host: { machineId: 'machine-a', serverId: 'server-a', targetPluginId: 'acme.caller', accountLifetime },
+            isCurrent: () => true,
+            resolveConnectedAccountOptions: async () => ({ supported: true, result: {
+                ok: true, service, options: accounts.map(value => ({ value, label: 'Mailbox' })) } }),
+            present: ({ form, onConnectAccount }) => {
+                forms += 1;
+                if (accounts.length > 0) { void form.submit(); return; }
+                form.cancel();
+                if (connected) accounts = [account];
+                onConnectAccount?.(Promise.resolve(connected ? { kind: 'connected', account } : { kind: 'dismissed' }));
+            },
+        });
+        await expect(handler(request())).resolves.toMatchObject({ kind: outcome,
+            ...(connected ? { input: { repository: 'happier-dev/happier' }, connectedAccount: { kind: 'selected', ref: account } } : {}) });
+        expect(forms).toBe(presented);
+    });
+
     it.each(['development', 'managed'] as const)('initializes the published Email setup and reopens an explicit false draft for a %s contributor', async (custodyKind) => {
         const selectedOperation: PluginUiTargetedContributionOperationV1 = {
             ...operation,
@@ -257,7 +289,8 @@ describe('plugin Action input selection Host API producer', () => {
             allowedDomains: ['test.local'], quotedHistory: 'stripKnown', stripSignatures: false, bodyFormat: 'markdown',
         };
         const present = vi.fn(({ form }: Parameters<NonNullable<Parameters<typeof createPluginActionInputSelectionHostApiHandler>[0]['present']>>[0]) => {
-            expect(form.getInput()).toEqual(present.mock.calls.length === 1 ? { stripSignatures: true } : draft);
+            expect(form.getInput()).toEqual(present.mock.calls.length === 1
+                ? { stripSignatures: true, credentialRef: account } : { ...draft, credentialRef: account });
             form.replaceInput({ ...draft, credentialRef: account });
             void form.submit();
         });

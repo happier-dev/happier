@@ -132,6 +132,8 @@ function projectResolvedConnectedAccountOptions(
     return {
         ...staticField,
         options,
+        // The only account there is needs no choosing; an optional one stays the person's to add.
+        ...(field.required === true && options.length === 1 ? { defaultValue: options[0]!.value } : {}),
         ...(options.length === 0 ? { resolvedEmptyConnectedAccountOptions: true as const } : {}),
     };
 }

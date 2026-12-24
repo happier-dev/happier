@@ -419,7 +419,7 @@ function isSameProviderContributionOperation(
 function currentProviderOperationsForRole(
   targetedContributions: SurfaceContext['targetedContributions'],
   targetPluginId: string,
-  role: 'setup' | 'setupRemediation' | 'notificationDestinationSetup',
+  role: 'setup' | 'setupRemediation' | 'webhookRegistration' | 'notificationDestinationSetup',
   providerPluginId?: string,
   selectedContribution?: ProviderTargetedOperation,
 ): readonly ProviderTargetedOperation[] {
@@ -1171,6 +1171,27 @@ function connectionPolicyOutcome(
   return `${overlap} ${replay}`;
 }
 
+/** Who can read a connected conversation, said the same way for the bot and for the chat it is linked to. */
+function ConversationPrivacyNote(props: Readonly<{
+  accountEncryptionMode: 'plain' | 'e2ee';
+  testID?: string;
+  t: Translate;
+}>): React.ReactElement {
+  return (
+    <Banner
+      testID={props.testID}
+      tone="secondary"
+      title={props.accountEncryptionMode === 'plain'
+        ? props.t('plugins.channels.surface.bindingCreatePrivacyPlain', 'Your Home stores these settings and messages so that it can read them.')
+        : props.t('plugins.channels.surface.bindingCreatePrivacyE2ee', 'Your messages and settings are stored encrypted. Your Home can read only what it needs to deliver them.')}
+      description={props.t(
+        'plugins.channels.surface.bindingCreatePrivacyTransit',
+        'The app you connect always sees this conversation. Messages that arrive at your Home’s webhook address also pass through your Home, which reads them to check that they are genuine.',
+      )}
+    />
+  );
+}
+
 function ConnectionPreparationReview(props: Readonly<{
   presentation: PreparedConnectionPresentation;
   accountEncryptionMode: 'plain' | 'e2ee';
@@ -1198,22 +1219,7 @@ function ConnectionPreparationReview(props: Readonly<{
           subtitle={connectionPolicyOutcome(props.presentation, props.t)}
         />
       </ItemGroup>
-      <Banner
-        tone="secondary"
-        title={props.accountEncryptionMode === 'plain'
-          ? props.t(
-            'plugins.channels.surface.bindingCreatePrivacyPlain',
-            'Storage and privacy: Channel configuration, binding policy, provider-derived identities, and externally bridged Session content use the documented server, database, and backup visibility of their canonical plain Account/Session owners.',
-          )
-          : props.t(
-            'plugins.channels.surface.bindingCreatePrivacyE2ee',
-            'Storage and privacy: in persisted Happier Account data, private fields remain inside canonical encrypted envelopes and only the bounded routing/index projection is server-readable.',
-          )}
-        description={props.t(
-          'plugins.channels.surface.bindingCreatePrivacyTransit',
-          'The connected provider always sees this conversation. Deliveries that arrive through a Happier-hosted webhook endpoint also pass through the Happier server, which reads and verifies the raw provider request before sealing it.',
-        )}
-      />
+      <ConversationPrivacyNote accountEncryptionMode={props.accountEncryptionMode} t={props.t} />
     </Stack>
   );
 }
@@ -7438,22 +7444,10 @@ function BindingCreateJourney(props: Readonly<{
                   )}
                 />
               )}
-              <Banner
+              <ConversationPrivacyNote
                 testID="channels-binding-create-privacy-disclosure"
-                tone="secondary"
-                title={surface.accountEncryptionMode === 'plain'
-                  ? props.t(
-                    'plugins.channels.surface.bindingCreatePrivacyPlain',
-                    'Storage and privacy: Channel configuration, binding policy, provider-derived identities, and externally bridged Session content use the documented server, database, and backup visibility of their canonical plain Account/Session owners.',
-                  )
-                  : props.t(
-                    'plugins.channels.surface.bindingCreatePrivacyE2ee',
-                    'Storage and privacy: in persisted Happier Account data, private fields remain inside canonical encrypted envelopes and only the bounded routing/index projection is server-readable.',
-                  )}
-                description={props.t(
-                  'plugins.channels.surface.bindingCreatePrivacyTransit',
-                  'The connected provider always sees this conversation. Deliveries that arrive through a Happier-hosted webhook endpoint also pass through the Happier server, which reads and verifies the raw provider request before sealing it.',
-                )}
+                accountEncryptionMode={surface.accountEncryptionMode}
+                t={props.t}
               />
               <Stack gap="medium" testID="channels-binding-create-summary">
                 <Metadata
@@ -13226,6 +13220,13 @@ function ProviderSetupPicker(props: Readonly<{
     [props.targetPluginId, remediationSetupOperation, surface.targetedContributions],
   );
   const remediationOperation = remediationOperations.length === 1 ? remediationOperations[0] : undefined;
+  /** This provider enters the webhook address on its own side by itself; the person has nothing to copy. */
+  const registersOwnWebhook = (operationKey: string): boolean => {
+    const setup = operations.find((candidate) => pluginUiTargetedContributionOperationKey(candidate) === operationKey);
+    return setup !== undefined && currentProviderOperationsForRole(
+      surface.targetedContributions, props.targetPluginId, 'webhookRegistration', undefined, setup,
+    ).length > 0;
+  };
   const supportsActionInputSelection = hostApi.version().methods.includes('selectActionInput');
   const prepareOutcomeUnknown = prepareAction.execution.status === 'outcomeUnknown';
   const createOutcomeUnknown = createAction.execution.status === 'outcomeUnknown';
@@ -13664,6 +13665,12 @@ function ProviderSetupPicker(props: Readonly<{
         setFeedback('endpointEnsureFailed');
         return true;
       }
+      // Without its one-time secret the provider can't be registered here either: then the steps are shown.
+      if ((result.oneTimeGeneratedSecret ?? endpointContinuation?.registrationSecret) !== undefined
+        && registersOwnWebhook(preparedConnection.operationKey)) {
+        setEndpointSetupRequired(undefined);
+        return false;
+      }
       const setupRequired = ConversationConnectionCreateResultV1Schema.safeParse({
         kind: 'webhookEndpointSetupRequired',
         webhookEndpointId: result.webhookEndpointId,
@@ -13911,6 +13918,16 @@ function ProviderSetupPicker(props: Readonly<{
     void selectProvider(operation, progress);
   }, [actionUnavailable, homeApps, operations, selectProvider]);
 
+  /** Leaves the review for the list of apps; what was filled in stays for the next try. */
+  const cancelReview = () => {
+    createAction.reset();
+    retireSelectedProviderSetup();
+    setPreparedConnection(undefined);
+    setEndpointContinuation(undefined);
+    setEndpointSetupRequired(undefined);
+    setFeedback(undefined);
+  };
+
   const [placePluginId, setPlacePluginId] = React.useState<string | null>(null);
   const connectChoice = async (choice: ProviderSetupChoice) => {
     if (choice.app === 'home') {
@@ -13984,7 +14001,8 @@ function ProviderSetupPicker(props: Readonly<{
 
   return (
     <Stack gap="small" testID="channels-provider-setup-picker">
-      <ItemGroup
+      {/* The review takes the list's place, so the next step is where the person is looking. */}
+      {preparedConnection !== undefined ? null : <ItemGroup
         title={props.t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
         description={connectedOperations.length === 0
           ? props.t(
@@ -14027,7 +14045,7 @@ function ProviderSetupPicker(props: Readonly<{
             )}
           />
         )}
-      </ItemGroup>
+      </ItemGroup>}
       {props.connectSheet === undefined ? null : (
         <ConnectAppSheet
           open={props.connectSheet.open}
@@ -14240,14 +14258,21 @@ function ProviderSetupPicker(props: Readonly<{
               />
             )}
           </ItemGroup>
-          <Button
-            testID="channels-provider-setup-create"
-            title={createAction.execution.status === 'pending'
-              ? props.t('plugins.channels.surface.providerCreating', 'Creating connection…')
-              : props.t('plugins.channels.surface.providerCreate', 'Create connection')}
-            busy={createAction.execution.status === 'pending'}
-            disabled={actionUnavailable}
-            onPress={createConnection}
+          <BindingCreateStepActions
+            disabled={createAction.execution.status === 'pending' || endpointEnsurePending}
+            onCancel={cancelReview}
+            primary={(
+              <Button
+                testID="channels-provider-setup-create"
+                title={createAction.execution.status === 'pending'
+                  ? props.t('plugins.channels.surface.providerCreating', 'Creating connection…')
+                  : props.t('plugins.channels.surface.providerCreate', 'Create connection')}
+                busy={createAction.execution.status === 'pending'}
+                disabled={actionUnavailable}
+                onPress={createConnection}
+              />
+            )}
+            t={props.t}
           />
         </Stack>
       ) : null}

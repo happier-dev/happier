@@ -11,7 +11,7 @@ import { readInputPath } from '@happier-dev/protocol/inputs';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
-import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { presentConnectSheet, type ConnectSheetAccountResult } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
@@ -128,6 +128,8 @@ export type ActionInputFormModalProps = Readonly<{
     pickerContext?: InputTypePickerHostContext;
     actionId?: string;
     anchor?: PopoverAnchor;
+    /** Told how connecting an account from this form ends, so the form's host can go on with it. */
+    onConnectAccount?: (connecting: Promise<ConnectSheetAccountResult>) => void;
     /** Releases the host's modal/currentness binding; idempotent by contract. */
     onRetire?: () => void;
     /** The host's own name for this form (Deploy on push or merge); its primary then continues the host's flow. */
@@ -286,7 +288,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const repairConnectedAccounts = React.useCallback(() => {
         // A fresh open after repair re-resolves the form's options on its admitted target.
         close();
-        void presentConnectSheet({
+        const connecting = presentConnectSheet({
             intent: 'link',
             // The host scoped the empty field to one service: connect that one, not the whole catalog.
             ...(missingAccountService ? { service: missingAccountService } : {}),
@@ -297,7 +299,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 },
             } : {}),
         });
-    }, [close, missingAccountService, props.pickerContext?.machineId, props.pickerContext?.serverId]);
+        props.onConnectAccount?.(connecting);
+    }, [close, missingAccountService, props.onConnectAccount, props.pickerContext?.machineId, props.pickerContext?.serverId]);
 
     const footer = React.useMemo(() => (
         <ModalCardFooterActions cancel={{ onPress: close, testID: 'plugin-contributed-action-form-cancel' }}>

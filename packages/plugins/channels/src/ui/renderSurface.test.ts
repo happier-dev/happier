@@ -560,6 +560,7 @@ const acceptedPossibleLossConnectionsResource = jsonResource({
 function createChannelsSurfaceContext(
   accountEncryptionMode?: 'plain' | 'e2ee',
   includeSetupRemediation = false,
+  registersOwnWebhook = false,
 ) {
   return createSurfaceContextFixture({
     mount: {
@@ -583,6 +584,8 @@ function createChannelsSurfaceContext(
             operations: [
               providerSetupOperationSnapshot(),
               ...(includeSetupRemediation ? [providerSetupRemediationOperationSnapshot()] : []),
+              ...(registersOwnWebhook ? [{ ...providerSetupOperationSnapshot(), role: 'webhookRegistration' as const,
+                action: { pluginId: providerContributor().pluginId, localId: 'webhook-register' } }] : []),
             ],
             surfaces: [],
           }],
@@ -2177,6 +2180,60 @@ describe('Channels mounted provider setup recovery', () => {
     }
   });
 
+  it('puts the review in place of the app list, and hands the person no webhook secret a provider registers itself', async () => {
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
+        return { kind: 'ready', supportedTransports: ['checkpointedPull', 'durablePush'], recommendedTransport: 'durablePush',
+          overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' } };
+      }
+      if (request.action === 'plugin.webhook.endpoint.ensure') {
+        return { webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', revision: 3, readiness: 'providerConfirmationRequired',
+          publicUrl: 'https://webhooks.example.test/wh_ep_AAECAwQFBgcICQoLDA0ODw', oneTimeGeneratedSecret: 'secret-shown-once' };
+      }
+      if ('endpointContinuation' in (request.input as object)) {
+        throw new PluginError({ code: 'telegram_bot_unavailable', message: 'The provider did not answer.' });
+      }
+      return { kind: 'endpointRequired', connectionId: 'connection-durable-1',
+        webhookContribution: { pluginId: 'com.example.conversation-provider', localId: 'webhook' },
+        targetMaterialization: { pluginId: 'com.example.conversation-provider', machineId: 'machine-1', materializationId: 'materialization-1' },
+        sourceInstanceId: 'channels.connection.connection-durable-1',
+        webhookEndpointSetup: { kind: 'accountEndpointV1', credential: 'serverGenerated' },
+        webhookEndpointIdempotencyKey: 'endpoint-attempt-0123456789abcdef' };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-own-webhook', mountNonce: 'fixture-own-webhook' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(undefined, false, true), adapter: createChannelsSemanticAdapter(),
+      handlers: { executeAction, readResource: bindingResourceReader(), selectActionInput: async () => ({
+        kind: 'submitted' as const, action: providerSetupOperation.action, input: {},
+        selection: { target: { pluginId: 'happier.channels', sourceCustody: { kind: 'development' as const, registeredRootId: 'channels-target-root-a' } },
+          point: providerSetupOperation.point, contributor: providerPortableContributor() },
+        connectedAccount: { kind: 'selected' as const, fieldPath: 'credentialRef', ref: {
+          service: { pluginId: 'com.example.conversation-provider', localId: 'provider-account' }, accountId: 'provider-account-a' } },
+        presentation: { connectedAccountLabel: 'Work account', machineDisplayName: 'Development Mac' },
+      }) },
+    });
+    const appList = () => [...document.querySelectorAll('[data-testid="channels-provider-setup-picker"] h2, [data-testid="channels-provider-setup-picker"] [role="heading"]')]
+      .find((heading) => heading.textContent === 'Connect an app') ?? null;
+    try {
+      expect(appList()).not.toBeNull();
+      await startProviderSetup(fixture);
+      const create = await fixture.getByRole('button', { name: 'Create connection' });
+      expect(appList()).toBeNull();
+      await fixture.press(create);
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-creation-failed"]')).not.toBeNull());
+      expect(document.body.textContent).not.toContain('secret-shown-once');
+      expect(document.querySelector('[data-testid="channels-provider-setup-webhook-required"]')).toBeNull();
+
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+      expect(appList()).not.toBeNull();
+      expect(document.querySelector('[data-testid="channels-provider-setup-connection-form"]')).toBeNull();
+      expect(document.querySelector('[data-testid="channels-provider-setup-creation-failed"]')).toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('shows the endpoint owner\'s typed refusal through the host failure presenter', async () => {
     const submittedProviderSetup = {
       kind: 'submitted' as const,
@@ -2442,7 +2499,7 @@ describe('Channels mounted provider setup recovery', () => {
       await startProviderSetup(fixture);
       await expect(fixture.getByRole('button', { name: 'Create connection' })).resolves.toBeDefined();
 
-      await fixture.press(await fixture.getByRole('button', { name: 'Add…' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Add a connection' }));
       const setup = document.querySelector<HTMLElement>('[data-testid="channels-connect-app-continue"]');
       const create = document.querySelector<HTMLElement>(
         '[data-testid="channels-provider-setup-create"]',
@@ -2825,13 +2882,13 @@ describe('Channels mounted binding creation', () => {
   it.each([
     {
       accountEncryptionMode: 'plain' as const,
-      expected: 'documented server, database, and backup visibility of their canonical plain Account/Session owners.',
-      unexpected: 'canonical encrypted envelopes',
+      expected: 'so that it can read them',
+      unexpected: 'stored encrypted',
     },
     {
       accountEncryptionMode: 'e2ee' as const,
-      expected: 'in persisted Happier Account data, private fields remain inside canonical encrypted envelopes and only the bounded routing/index projection is server-readable.',
-      unexpected: 'server, database, and backup visibility',
+      expected: 'stored encrypted. Your Home can read only what it needs',
+      unexpected: 'so that it can read them',
     },
   ])('states the $accountEncryptionMode Account storage boundary before confirmation', async ({
     accountEncryptionMode,
@@ -2871,7 +2928,6 @@ describe('Channels mounted binding creation', () => {
       const disclosure = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-privacy-disclosure"]');
       expect(disclosure, 'Expected the final binding confirmation to disclose the mounted Account storage boundary.')
         .not.toBeNull();
-      expect(disclosure?.textContent).toContain('Storage and privacy');
       expect(disclosure?.textContent).toContain(expected);
       expect(disclosure?.textContent).not.toContain(unexpected);
       // Neither Account mode may present Happier storage encryption as
@@ -2879,11 +2935,11 @@ describe('Channels mounted binding creation', () => {
       expect(
         disclosure?.textContent,
         'Expected the confirmation to disclose that the connected provider sees this conversation.',
-      ).toContain('The connected provider always sees this conversation');
+      ).toContain('The app you connect always sees this conversation');
       expect(
         disclosure?.textContent,
         'Expected the confirmation to disclose hosted-webhook server transit custody.',
-      ).toContain('pass through the Happier server, which reads and verifies the raw provider request before sealing it');
+      ).toContain('pass through your Home, which reads them');
     } finally {
       await fixture.dispose();
     }

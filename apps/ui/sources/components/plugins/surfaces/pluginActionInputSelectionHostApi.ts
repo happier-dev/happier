@@ -27,6 +27,7 @@ import {
 import type { SessionSelectionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import type { PopoverAnchor } from '@/components/ui/popover';
+import type { ConnectSheetAccountResult } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { presentNotificationDestinationSelection } from '@/components/plugins/actions/presentNotificationDestinationSelection';
@@ -432,49 +433,59 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         ? { resolveConnectedAccountOptions: input.resolveConnectedAccountOptions }
                         : {}),
                 });
-                const selected = await controller.selectActionInput(parsed.data);
-                if (selected.kind !== 'form' && selected.kind !== 'direct') {
-                    return selectionFailure(selected);
-                }
-                if (selected.kind === 'direct') {
-                    return readBoundedSelectionResult(selected.result);
-                }
+                const targeted = parsed.data;
+                const selectTargeted = async (): Promise<PluginUiJsonValueV1> => {
+                    const selected = await controller.selectActionInput(targeted);
+                    if (selected.kind !== 'form' && selected.kind !== 'direct') {
+                        return selectionFailure(selected);
+                    }
+                    if (selected.kind === 'direct') {
+                        return readBoundedSelectionResult(selected.result);
+                    }
 
-                present({ form: selected.form, anchor: input.anchor, ...(signal ? { signal } : {}), pickerContext: {
-                    serverId: input.host.serverId,
-                    machineId: input.host.machineId,
-                    ...(input.host.accountLifetime ? { accountLifetime: input.host.accountLifetime } : {}),
-                } });
-                const readSelectionResult = async (): Promise<PluginUiJsonValueV1> => {
-                    const result = await selected.result;
-                    if (result.kind === 'unavailable' || result.kind === 'stale') {
-                        return selectionFailure(result);
-                    }
-                    return readBoundedSelectionResult(result);
-                };
-                if (!signal) return await readSelectionResult();
-                let detachAbort: () => void = () => undefined;
-                const aborted = new Promise<PluginUiJsonValueV1>((resolve) => {
-                    const onAbort = () => {
-                        selected.form.retire();
-                        resolve(errorPayload(
-                            'unavailable',
-                            'select_action_input_aborted',
-                        ));
+                    let connecting: Promise<ConnectSheetAccountResult> | undefined;
+                    present({ form: selected.form, anchor: input.anchor, onConnectAccount: value => { connecting = value; },
+                        ...(signal ? { signal } : {}), pickerContext: {
+                        serverId: input.host.serverId,
+                        machineId: input.host.machineId,
+                        ...(input.host.accountLifetime ? { accountLifetime: input.host.accountLifetime } : {}),
+                    } });
+                    const readSelectionResult = async (): Promise<PluginUiJsonValueV1> => {
+                        const result = await selected.result;
+                        if (result.kind === 'unavailable' || result.kind === 'stale') {
+                            return selectionFailure(result);
+                        }
+                        // The form stepped aside to connect an account: the same setup goes on with it.
+                        if (result.kind === 'cancelled' && connecting && (await connecting).kind !== 'dismissed' && !signal?.aborted) {
+                            return await selectTargeted();
+                        }
+                        return readBoundedSelectionResult(result);
                     };
-                    if (signal.aborted) {
-                        onAbort();
-                    } else {
-                        signal.addEventListener('abort', onAbort, { once: true });
-                        detachAbort = () => signal.removeEventListener('abort', onAbort);
+                    if (!signal) return await readSelectionResult();
+                    let detachAbort: () => void = () => undefined;
+                    const aborted = new Promise<PluginUiJsonValueV1>((resolve) => {
+                        const onAbort = () => {
+                            selected.form.retire();
+                            resolve(errorPayload(
+                                'unavailable',
+                                'select_action_input_aborted',
+                            ));
+                        };
+                        if (signal.aborted) {
+                            onAbort();
+                        } else {
+                            signal.addEventListener('abort', onAbort, { once: true });
+                            detachAbort = () => signal.removeEventListener('abort', onAbort);
+                        }
+                    });
+                    try {
+                        return await Promise.race([readSelectionResult(), aborted]);
+                    } finally {
+                        detachAbort();
+                        selected.form.retire();
                     }
-                });
-                try {
-                    return await Promise.race([readSelectionResult(), aborted]);
-                } finally {
-                    detachAbort();
-                    selected.form.retire();
-                }
+                };
+                return await selectTargeted();
             })();
             const hostIsCurrent = input.isCurrent()
                 && input.host.isCurrent?.() !== false

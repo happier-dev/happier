@@ -651,7 +651,10 @@ function telegramSharedEndpointInputModes(
     : ['directMentionsOnly', 'addressedMessages'];
 }
 
-/** Static provider-authored guide shared by cold setup presentation and verified preparation. */
+/** The one step left once the bot exists and its token is stored. */
+const TELEGRAM_TOPICS_STEP = { title: { key: 'channels.telegram.guide.topics', fallback: 'Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics' } };
+
+/** Static provider-authored guide for the person who still has to make the bot. */
 export const TELEGRAM_SETUP_GUIDANCE: NonNullable<ConversationProviderSetupResultV1['setupGuidance']> = {
   externalUrl: 'https://t.me/BotFather',
   requiredPermissionsLabel: 'Create a bot with BotFather and store its token in a Telegram Bot Connected Account.',
@@ -661,7 +664,7 @@ export const TELEGRAM_SETUP_GUIDANCE: NonNullable<ConversationProviderSetupResul
       externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
       copyableValues: [{ label: { key: 'channels.telegram.guide.command', fallback: 'BotFather command' }, value: '/newbot' }] },
     { title: { key: 'channels.telegram.guide.token', fallback: 'Paste the bot token into a Telegram Bot Connected Account, then select it and test the connection' } },
-    { title: { key: 'channels.telegram.guide.topics', fallback: 'Only for workflow-started conversations: in a forum group, make the bot an administrator with Manage Topics' } },
+    TELEGRAM_TOPICS_STEP,
   ],
 };
 
@@ -735,7 +738,8 @@ export async function setupTelegramChannels(
     // The authenticated delivery truth travels with the connection instead of
     // being discarded into the opaque provider configuration.
     sharedEndpointInputModes: telegramSharedEndpointInputModes(identity),
-    setupGuidance: TELEGRAM_SETUP_GUIDANCE,
+    // Telegram just answered with this bot: the steps that made it are done.
+    setupGuidance: { ...TELEGRAM_SETUP_GUIDANCE, steps: [TELEGRAM_TOPICS_STEP] },
     pairingDeepLinkTemplate: `https://t.me/${identity.username}?start={{token}}`,
   });
 }

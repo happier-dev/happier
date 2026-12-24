@@ -409,11 +409,8 @@ describe('Telegram Channel plugin activation', () => {
         setupGuidance: {
           externalUrl: 'https://t.me/BotFather',
           requiredPermissionsLabel: expect.any(String),
+          // The bot answered, so the steps that made it are not repeated.
           steps: [
-            { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://t.me/BotFather' },
-            { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
-              copyableValues: [{ label: expect.objectContaining({ fallback: expect.any(String) }), value: '/newbot' }] },
-            { title: expect.objectContaining({ fallback: expect.any(String) }) },
             { title: expect.objectContaining({ fallback: expect.stringContaining('Manage Topics') }) },
           ],
         },
