@@ -2,7 +2,9 @@ import { vi } from 'vitest';
 
 /** jsdom has no physical scroll extent; the installed Legend runtime remains real. */
 export function installClampedWebScrollGeometry(physicalExtent = Number.POSITIVE_INFINITY): void {
-    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!.get!;
+    const installed = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!.get!;
+    // A test's own scrollHeight spy is reused by the spy below, so keep its implementation rather than the spy itself.
+    const scrollHeight = vi.isMockFunction(installed) ? installed.getMockImplementation() ?? installed : installed;
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
         return Math.min(physicalExtent, Reflect.apply(scrollHeight, this, []) as number);
     });

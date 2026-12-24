@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, flushHookEffects } from '@/dev/testkit';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 
 vi.mock('react-native', async () => {
@@ -25,6 +26,9 @@ const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async () => {}) }));
 vi.mock('expo-clipboard', () => clipboard);
 
 describe('commit Details actions', () => {
+    let restoreAuth: () => void;
+    beforeEach(() => { restoreAuth = installSignedOutAuthForTest(); });
+    afterEach(() => restoreAuth());
     it('copies the full commit identity from its read-only overflow', async () => {
         const { ScmCommitDetailsHeader } = await import('./ScmCommitDetailsHeader');
         const screen = await renderScreen(<OverlayPortalProvider>

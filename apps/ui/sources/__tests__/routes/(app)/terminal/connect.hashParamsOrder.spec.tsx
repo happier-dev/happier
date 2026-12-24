@@ -58,7 +58,8 @@ describe('TerminalConnectScreen hash parsing', () => {
 
         const textContent = screen.getTextContent();
         expect(textContent).toContain('terminal.invalidConnectionLink');
-        expect(textContent.split('terminal.incompleteLinkBody')).toHaveLength(2);
+        // Said once on the page; the polite announcer repeats it for screen readers.
+        expect(screen.findAllHostsByTestId('terminal-connect-surface-subtitle').map(node => node.props.children)).toEqual(['terminal.incompleteLinkBody']);
     });
 
     it('does not consent to an incomplete retained request', async () => {

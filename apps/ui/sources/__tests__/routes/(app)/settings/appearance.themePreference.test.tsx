@@ -121,7 +121,7 @@ afterEach(() => {
     shared.startViewTransition.mockClear();
     shared.startViewTransition.mockImplementation((update: () => void) => {
         update();
-        return { ready: Promise.resolve() };
+        return { ready: Promise.resolve(), finished: Promise.resolve(), updateCallbackDone: Promise.resolve() };
     });
     shared.documentElementAnimate.mockClear();
 });

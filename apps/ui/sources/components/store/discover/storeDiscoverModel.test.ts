@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { MarketplaceCatalogDiscoveryV1 } from '@happier-dev/protocol/marketplace';
 import { findStoreDiscoverCategory, findStoreDiscoverJob, listStoreDiscoverJobs, projectStoreDiscover } from './storeDiscoverModel';
 import { matchRegistryProjectSuggestions } from '@/registries/registryProjectSuggestions';
@@ -132,9 +134,13 @@ describe('projectStoreDiscover', () => {
         expect(page.sections.flatMap(section => section.items.map(item => item.id))).not.toContain('webapp');
     });
 
-    it('retains admitted Apps and all six authored jobs from the generated catalog in the existing editorial slots', () => {
-        const catalog = MarketplaceIndexSourceSnapshotV1Schema.parse(JSON.parse(readFileSync(
-            new URL('../../../../../website/public/catalog.json', import.meta.url), 'utf8')));
+    it('retains admitted Apps and all six authored jobs from the generated catalog in the existing editorial slots', async () => {
+        // The published file is a build output, so generate it here from its authored source.
+        const { generateMarketplaceCatalog } = await import('../../../../../website/scripts/generate-marketplace-catalog.mjs');
+        const publicDir = mkdtempSync(join(tmpdir(), 'store-catalog-'));
+        const catalog = await generateMarketplaceCatalog({ publicDir })
+            .then(path => MarketplaceIndexSourceSnapshotV1Schema.parse(JSON.parse(readFileSync(path, 'utf8'))))
+            .finally(() => rmSync(publicDir, { recursive: true, force: true }));
         const input = catalog.discovery!;
         const pages = [{ sourceId: catalog.source.id, discovery: input }];
         const apps = input.items.filter(item => item.reference.type === 'registryItem' && item.reference.kind === 'app');

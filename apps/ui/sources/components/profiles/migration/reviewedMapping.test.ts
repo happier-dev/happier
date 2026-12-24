@@ -199,7 +199,7 @@ describe('legacy profile reviewed migration mapping', () => {
             now: 1,
         }).manualModelIds).toEqual(['model-a', 'Model-A']);
         expect(() => buildLegacyProfileReviewedMapping({
-            draft: { ...draft, manualModelsText: 'model-a\nbad model' },
+            draft: { ...draft, manualModelsText: 'model-a\nbad\u0007model' },
             connectionId: 'pc_models',
             now: 1,
         })).toThrow('manual model');

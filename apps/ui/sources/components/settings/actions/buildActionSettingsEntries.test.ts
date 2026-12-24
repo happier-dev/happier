@@ -232,7 +232,7 @@ describe('buildActionSettingsEntries', () => {
         for (const [localId, uiReview] of [
             ['github/pull-request/merge', true],
             ['github/pull-request/close', false],
-            ['github/pull-request/mark-ready', true],
+            ['github/pull-request/mark-ready', false],
         ] as const) {
             const declaration = githubManifest.contributes.actions?.find((action) => action.id === localId);
             if (!declaration) throw new Error(`GitHub Action ${localId} is not declared`);
@@ -305,9 +305,8 @@ describe('buildActionSettingsEntries', () => {
         expect(createSession?.description).toBeTruthy();
         expect(createSession?.description).not.toContain('{kind:');
         for (const spec of listActionSpecs()) {
-            // A person decides here what to allow, so an Action without its own line keeps the spec's text.
-            const shown = resolveActionDescription(spec) ?? spec.inputHints?.description ?? spec.description;
-            if (shown && byId.has(spec.id)) expect(byId.get(spec.id)?.description).toBe(shown);
+            // Settings show the line written for people, in their language, and never the spec's text for agents.
+            if (byId.has(spec.id)) expect(byId.get(spec.id)?.description).toBe(resolveActionDescription(spec));
         }
     });
 

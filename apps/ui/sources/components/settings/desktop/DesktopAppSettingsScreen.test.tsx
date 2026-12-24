@@ -87,7 +87,7 @@ describe('DesktopAppSettingsScreen', () => {
         expect(screen.findRow('settings-desktop-overlay-dock')).toBeTruthy();
         expect(screen.findRow('settings-desktop-overlay-display')).toBeTruthy();
         expect(screen.findRow('settings-desktop-overlay-idle')).toBeTruthy();
-        expect(screen.findRow('settings-desktop-bot-conversation-presentation')).toBeTruthy();
+        expect(screen.findRow('settings-desktop-notch-conversation-presentation')).toBeTruthy();
         expect(screen.findRow('settings-desktop-overlay-compact-style')).toBeNull();
     });
 

@@ -227,8 +227,19 @@ describe('Prompt document editor personal organization', () => {
         await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
         const confirmation = holdNativeConfirmation();
         let saving: Promise<unknown> | undefined;
-        await act(async () => {
-            if (operation === 'duplicate' || operation === 'delete') {
+        if (operation === 'duplicate') {
+            // A copy first asks where it goes; choosing your own library runs the same create Action.
+            await act(async () => {
+                screen.findByType(PromptEditorHeader).props.menuActions.find((item: { id: string }) => item.id === 'copyTo').onSelect();
+            });
+            const shown = vi.mocked(Modal.show).mock.calls.map(([config]) => config)
+                .find(config => config.chrome?.testID === 'artifact-copy-destination')!;
+            const destination = await renderScreen(React.createElement(shown.component as React.ComponentType<Record<string, unknown>>,
+                { ...shown.props, onClose: () => undefined }));
+            await act(async () => { destination.pressByTestId('artifact-copy-destination:yours'); });
+            await act(async () => { destination.pressByTestId('artifact-copy-destination.copy'); });
+        } else await act(async () => {
+            if (operation === 'delete') {
                 saving = screen.findByType(PromptEditorHeader).props.menuActions.find((item: { id: string }) => item.id === operation).onSelect();
             } else {
                 screen.changeTextByTestId('promptDoc.title', 'Reviewed draft');

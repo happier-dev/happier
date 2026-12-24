@@ -459,17 +459,17 @@ describe('MCPToolView', () => {
         const recorded = { ...unarchive, _mcp: { serverId: 'happier', toolId: 'action_execute', display: {
             title: 'MCP: happier action execute', subtitle: 'actionId=session.unarchive input={"sessionId":"cmvfqvl9c00qomc8of6kuw4lz"}',
         } } };
+        // This Action's summary only repeats its title, so the row has no second line.
         for (const subtitle of [
             formatMCPToolSubtitle('mcp__happier__action_execute', unarchive),
             formatMCPToolSubtitle('mcp__happier__action_execute', recorded),
             formatMCPToolSubtitle('mcp__happier__session_unarchive', unarchive.input),
-            formatMCPToolSubtitle('mcp__happier__action_execute', {
-                actionId: 'workspace.sync.relationship.terminate', input: { relationshipId: 'relationship_1' },
-            }),
-        ]) {
-            expect(subtitle).not.toBe('');
-            expect(subtitle).not.toMatch(/actionId|input=|relationship_1|cmvfqvl9c00qomc8of6kuw4lz|[{}]/);
-        }
+        ]) expect(subtitle).toBe('');
+        const terminate = formatMCPToolSubtitle('mcp__happier__action_execute', {
+            actionId: 'workspace.sync.relationship.terminate', input: { relationshipId: 'relationship_1' },
+        });
+        expect(terminate).not.toBe('');
+        expect(terminate).not.toMatch(/actionId|input=|relationship_1|[{}]/);
         // Other MCP servers keep their key=value fallback.
         expect(formatMCPToolSubtitle('mcp__linear__create_issue', unarchive)).toContain('actionId=session.unarchive');
     });

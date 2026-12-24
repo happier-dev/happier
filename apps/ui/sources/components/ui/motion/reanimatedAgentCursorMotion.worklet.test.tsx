@@ -62,7 +62,7 @@ it('reports only a finished cursor fade after its callback crosses to the UI run
     if (!unpacker?.code) throw new Error('Could not compile the installed UI unpacker');
     // The installed SDK reconstructs a worklet, or rejects a plain JS callback as native does.
     const unpack = runInNewContext(
-        `${unpacker.code}\n__installUnpacker(); globalThis.__valueUnpacker;`,
+        `${unpacker.code}\nexports.installValueUnpacker(); globalThis.__valueUnpacker;`,
         { exports: {} },
     ) as (value: unknown, category: string) => (finished: boolean) => void;
     const completeOnUI = unpack(callbacks[0], 'RemoteFunction');

@@ -138,13 +138,6 @@ vi.mock('@/components/ui/code/model/diff/diffViewModel', () => ({
     ]),
 }));
 
-vi.mock('@/components/tools/renderers/core/_registry', async () => {
-    const actual = await vi.importActual<any>('@/components/tools/renderers/fileOps/DiffView');
-    return {
-        getToolViewComponent: () => actual.DiffView,
-    };
-});
-
 // Load the real owner after boundary setup so cold module evaluation is outside a test and its act lifetime.
 const { ToolView } = await import('./ToolView');
 

@@ -296,7 +296,10 @@ describe('PushNotificationTroubleshootingView', () => {
 
         const { PushNotificationTroubleshootingView } = await import('./PushNotificationTroubleshootingView');
         const screen = await renderSettingsView(<PushNotificationTroubleshootingView />);
-        await flushHookEffects({ cycles: 20 });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('settings-notifications-push-troubleshooting-device-t2-remove')).not.toBeNull();
+        });
 
         const staleRow = screen.findRow('settings-notifications-push-troubleshooting-device-t2');
         expect(staleRow?.props?.onPress).toBeUndefined();

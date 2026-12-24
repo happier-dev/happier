@@ -30,7 +30,7 @@ describe('native file panel reading continuity', () => {
         const screen = await renderScreen(<FileContentPanel {...props} displayMode="file"
             readingMemory={{ identity: 'a.txt', active: true, remember }} />);
         try {
-            await act(async () => screen.findByType('FlatList').props.onViewableItemsChanged({ viewableItems: [{ index: 2 }] }));
+            await act(async () => screen.findByType('LegendList').props.onViewableItemsChanged({ viewableItems: [{ index: 2 }] }));
             await screen.update(<FileContentPanel {...props} displayMode="diff" />);
             expect(remember).toHaveBeenCalledWith(3);
         } finally { await screen.unmount(); }
@@ -98,7 +98,7 @@ describe('native file panel reading continuity', () => {
                 return null;
             },
         });
-        expect(screen.findAllByType('FlatList')).toHaveLength(0);
+        expect(screen.findAllByType('LegendList')).toHaveLength(0);
         const scroll = screen.findHostByTestId('code-scroll');
         expect(scroll).not.toBeNull();
         expect(scroll!.props.horizontal).not.toBe(true);

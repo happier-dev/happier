@@ -79,6 +79,7 @@ describe('TeamMemberAddScreen search', () => {
         });
 
         const screen = await renderAddMember(serverId);
+        await waitForTestId(screen, 'team-member-add-search');
         await act(() => screen.changeTextByTestId('team-member-add-search', 'Grace'));
         await waitForTestId(screen, 'team-member-add-search-loading');
         releaseEmpty();

@@ -109,7 +109,7 @@ let restorePopover: (() => void) | undefined;
 async function applyRouteFixture() {
     if (hydratedServerId) await runtime.restoreRealm({ serverUrl: `https://run-details-${encodeURIComponent(hydratedServerId)}.example.test`, serverIdentityId: hydratedServerId, accountId: 'account-a' });
     const store = getStorage();
-    const machine = createMachineFixture({ id: 'machine-target', activeAt: Date.now() });
+    const machine = createMachineFixture({ id: 'machine-target', storageMode: 'plain', activeAt: Date.now() });
     store.setState({ sessions: hydrateReady ? { 'session-1': createSessionFixture({
         id: 'session-1', serverId: runtime.serverId, active: true, activeAt: Date.now(),
         metadata: { machineId: machine.id, path: '/repo', host: machine.metadata!.host, homeDir: machine.metadata!.homeDir },
@@ -296,17 +296,18 @@ describe('Session Run Details Screen', () => {
         expect(screen.findByType(SessionExecutionRunInfoCard).props.run?.runId).toBe('run_1');
     });
 
-    it('renders daemon process stats when machine execution runs list includes the run', async () => {
+    it('renders daemon process stats from the machine list once the details open', async () => {
         const screen = await renderRunDetailsScreen();
-        expect(machineExecutionRunsListSpy).toHaveBeenCalledTimes(1);
-        const machineIdArg = machineExecutionRunsListSpy.mock.calls[0]?.[0];
-        expect(typeof machineIdArg).toBe('string');
-        expect(machineIdArg.length).toBeGreaterThan(0);
+        expect(machineExecutionRunsListSpy).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('session-run-details-actions-menu');
+        await act(async () => reportPopoverContentLayout(screen.tree, { width: 340, height: 500 }));
         await vi.waitFor(() => {
-            const daemonProcessLine = screen.findByType(SessionExecutionRunInfoCard).props.daemonProcessLine;
-            expect(daemonProcessLine).toContain('pid 123');
-            expect(daemonProcessLine).toContain('cpu 12.5');
+            const text = JSON.stringify(screen.tree.toJSON());
+            expect(text).toContain('pid 123');
+            expect(text).toContain('cpu 12.5');
         });
+        expect(machineExecutionRunsListSpy).toHaveBeenCalledTimes(1);
+        expect(machineExecutionRunsListSpy.mock.calls[0]?.[0]).toBe('machine-target');
     });
 
     it('renders structured meta using the structured message registry when available', async () => {

@@ -16,6 +16,14 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
         createFrontDoorActionExecute: () => original.createFrontDoorActionExecute({ execute: controllerAction }),
     };
 });
+// The person chose no connected account, so Kilo's own sign-in pays. AgentCloudReadiness.test.tsx reads that choice for real.
+vi.mock('@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness', () => ({
+    readControllerConnectedAccountReadiness: async () => ({ kind: 'unselected' }),
+}));
+vi.mock('@/sync/ops/actions/actionAccountContext', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/actionAccountContext')>(),
+    captureLazyActionAccountContext: async () => ({ assertCurrent() {}, dispose() {} }),
+}));
 const { resolveAgentUiBehavior } = await import('../registryUiBehavior');
 const { AgentCloudReadiness } = await import('../AgentCloudReadiness');
 const { AgentCloudEnvironmentFields } = await import('@/components/sessions/new/placement/AgentCloudEnvironmentFields');

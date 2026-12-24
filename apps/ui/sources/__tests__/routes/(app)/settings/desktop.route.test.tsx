@@ -197,7 +197,7 @@ describe('/settings/desktop route', () => {
         await flushHookEffects({ cycles: 3, turns: 3 });
 
         expect(screen.findAllByTestId('app-crash-restart')).toHaveLength(0);
-        expect(screen.findByTestId('settings-desktop-bot-conversation-presentation')).toBeTruthy();
+        expect(screen.findByTestId('settings-desktop-notch-conversation-presentation')).toBeTruthy();
         expect(screen.findByTestId('settings-desktop-overlay-visibility-mode')).toBeTruthy();
     });
 });

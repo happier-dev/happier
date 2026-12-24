@@ -169,8 +169,9 @@ describe('work map neutral contract', () => {
         await screen.update(view(updated, 'run-1', nextOpen));
         expect(screen.findByTestId('map-node-worker')).toBe(worker);
         expect(screen.findByTestId('map-node-worker')?.props.accessibilityLabel).toBe(nextWorker.label);
-        expect(screen.findByTestId('map-node-worker')?.props.accessibilityState.selected).toBe(false);
-        expect(screen.findByTestId('map-node-run-1')?.props.accessibilityState.selected).toBe(true);
+        // The open node is the current item, which the web says with aria-current.
+        expect(screen.findHostByTestId('map-node-worker')?.props['aria-current']).toBeUndefined();
+        expect(screen.findHostByTestId('map-node-run-1')?.props['aria-current']).toBe(true);
         expect(itemIdsInside(screen, 'map-group-lead')).toEqual(['worker', 'run-1']);
         await screen.pressByTestIdAsync('map-node-worker');
         expect(nextOpen.mock.calls.at(-1)?.[0]).toBe(nextWorker);

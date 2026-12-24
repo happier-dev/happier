@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import type { VideoPlayer } from 'expo-video';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 
 const boundary = vi.hoisted(() => ({ players: [] as Array<{ pause: ReturnType<typeof vi.fn>; released: boolean; status: string; loop: boolean; muted: boolean; staysActiveInBackground: boolean }>, appState: null as null | { emit: (state: 'active' | 'background') => void } }));
@@ -221,9 +222,9 @@ describe('workspace file video', () => {
         const pending = harness.deferNextChunk();
         const screen = currentScreen = await renderScreen(file());
         await act(async () => { await pending.entered; });
-        const chunk = harness.requests.find((request) => request.url.endsWith('/chunks/0'));
         await screen.update(file('[12,123]', true, false));
-        expect(chunk?.signal?.aborted).toBe(true);
+        // The transfer runs over the Machine connection: stopping it tells the computer before the late chunk answers.
+        await vi.waitFor(() => expect(harness.rpcRequests.map(({ method }) => method)).toContain(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT));
         await act(async () => { pending.release(); });
         await vi.waitFor(async () => { await flushHookEffects(); expect(fileSystem.current!.files.size).toBe(0); });
         expect(screen.root.findAllByType('VideoView')).toHaveLength(0);

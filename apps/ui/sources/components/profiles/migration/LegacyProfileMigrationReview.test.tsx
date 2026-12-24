@@ -250,9 +250,9 @@ describe('LegacyProfileMigrationReview', () => {
         />);
 
         await pressRow(screen, 'settingsProviders.migration.preview');
-        expect(screen.findByType(ProviderErrorItems).props.error).toEqual(createProviderErrorV1('machine_offline', {
+        expect(screen.findByType(ProviderErrorItems).props.error).toEqual({ ...createProviderErrorV1('machine_offline', {
             machineId: 'machine-a', sourceProfileId: profile.id,
-        }));
+        }), failureCause: expect.objectContaining({ errorCode: 'machine_offline', phase: 'dispatch' }) });
         expect(screen.getTextContent()).toContain('settingsProviders.errors.actions.retry');
         await pressRecovery(screen);
         expect(preview).toHaveBeenCalledTimes(2);

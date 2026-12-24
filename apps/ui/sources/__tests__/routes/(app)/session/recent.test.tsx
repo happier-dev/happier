@@ -59,7 +59,7 @@ describe('legacy Recent Sessions route', () => {
         browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.test/session/recent' });
         account = await createSecretSettingsTestHarness({ settings: settingsParse({
             // The Account's saved layout is Projects; the deep link must not change it.
-            sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'project',
+            sessionListLayoutV1: 'projects',
         }), sharedEnabled: false });
         replace.mockClear();
         // App boot prepares browser draft storage before any route renders the New Session drafts.
@@ -97,9 +97,7 @@ describe('legacy Recent Sessions route', () => {
         });
 
         expect(observedLayoutChoices).toEqual(['recent_activity']);
-        expect(storage.getState().settings).toMatchObject({
-            sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'project',
-        });
+        expect(storage.getState().settings).toMatchObject({ sessionListLayoutV1: 'projects' });
         expect(account.settingsWrites).toHaveLength(0);
         expect(replace).not.toHaveBeenCalled();
     });

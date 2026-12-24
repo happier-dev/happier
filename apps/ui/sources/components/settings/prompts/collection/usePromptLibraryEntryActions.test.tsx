@@ -7,7 +7,6 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { installPromptLibrarySettingsCommonModuleMocks, promptLibrarySettingsRouterPushSpy } from '../promptLibrarySettingsTestHelpers';
 
@@ -108,7 +107,7 @@ describe('prompt entry action failure and cancellation', () => {
         expect(modalAlert).not.toHaveBeenCalled();
     });
 
-    it('retains the prompt while an explicit Ask-first delete awaits approval', async () => {
+    it('asks once in place for an Ask-first delete and retains the prompt until it is answered', async () => {
         const { fixture, catalog } = await createFailureFixture('DELETE');
         const { getStorage } = await import('@/sync/domains/state/storage');
         getStorage().setState(state => ({ settings: { ...state.settings,
@@ -117,17 +116,18 @@ describe('prompt entry action failure and cancellation', () => {
             } }),
         } }));
         const hook = await renderHook(() => usePromptLibraryEntryActions());
+        let answer!: (confirmed: boolean) => void;
+        modalConfirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
         let result: Promise<boolean> | undefined;
         await act(async () => { result = hook.getCurrent().remove('doc-1'); });
-        await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(2));
-        const approval = fixture.boundary.list().find(row => row.id !== 'doc-1')!;
-        expect(ApprovalRequestV2Schema.parse(JSON.parse(fixture.boundary.readPlainBody(approval.id)!)))
-            .toMatchObject({ actionId: 'artifact.delete', status: 'open' });
-        expect(modalConfirm).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        expect(fixture.boundary.list().map(row => row.id)).toEqual(['doc-1']);
         expect(fixture.boundary.read('doc-1')).not.toBeNull();
         expect(fixture.requests.some(request => request.method === 'DELETE')).toBe(false);
         expect(catalog.requests).toEqual([]);
+        await act(async () => { answer(false); expect(await result).toBe(false); });
+        expect(modalConfirm).toHaveBeenCalledOnce();
+        expect(fixture.boundary.read('doc-1')).not.toBeNull();
         await hook.unmount();
-        await result;
     });
 });

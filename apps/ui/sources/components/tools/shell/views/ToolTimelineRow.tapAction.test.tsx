@@ -477,6 +477,7 @@ describe('ToolTimelineRow (tap action)', () => {
         await flushHookEffects();
 
         expect(screen.findByTestId('tool-sidechain-loading')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('common.loading');
 
         await act(async () => {
             request.resolve('loaded');
@@ -484,7 +485,9 @@ describe('ToolTimelineRow (tap action)', () => {
         });
         await flushHookEffects();
 
-        expect(screen.findByTestId('tool-sidechain-loading')).toBeNull();
+        // The finished task's transcript came back empty: the line says so instead of still loading.
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        expect(screen.getTextContent()).toContain('session.subagents.details.empty');
     });
 
     it('surfaces an unavailable affordance (not a perpetual spinner) when expanded sidechain hydration fails terminally', async () => {
