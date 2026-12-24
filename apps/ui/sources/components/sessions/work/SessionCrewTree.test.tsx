@@ -6,7 +6,11 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
+import { ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { subscribeRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
 import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
@@ -60,4 +64,39 @@ it('calls only the Session that leads the crew its lead', async () => {
     };
     expect(await qualifier()).toBe(t('crews.lead'));
     expect(await qualifier('deckhand')).toBeUndefined();
+});
+
+it('says what a member started, and claims nobody has not started before its Run list answers', async () => {
+    const initial = storage.getState();
+    let answer: (runs: readonly ExecutionRunPublicState[]) => void = () => {};
+    const listed = new Promise<readonly ExecutionRunPublicState[]>(resolve => { answer = resolve; });
+    // The first reader of a Session's Run list supplies the one shared read.
+    const release = subscribeRunningExecutionRunRoster({ serverId: 'home', sessionId: 'deckhand-session' }, () => {}, () => listed);
+    storage.setState({ sessions: { 'deckhand-session': createSessionFixture({ id: 'deckhand-session', serverId: 'home' }) } });
+    const tree = projectSessionCrewTree({ rows: crewRows, rowIdByItemKey: new Map([['deckhand-session', 'deckhand']]),
+        groups: { needsYou: [], working: [session('deckhand-session')], recent: [], archived: [] } });
+    const screen = await renderScreen(<SessionCrewTree inner={tree.roots} title="Ship 3.0" sessionId="lead" serverId="home" presented
+        roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows: crewRows } })}
+        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+    const pending = () => screen.findAllByType(ExpandableItem).filter(item => item.props.testID === 'session-crew-pending');
+    const row = (id: string) => screen.findAllByType(Item).find(item => String(item.props.testID).startsWith(id));
+    try {
+        await act(async () => { screen.findAllByType(ExpandableItem).find(item => item.props.testID === 'session-crew-branch:deckhand-session')!.props.onExpandedChange(true); });
+        expect(pending()).toHaveLength(0);
+        await act(async () => {
+            answer([ExecutionRunPublicStateSchema.parse({
+                runId: 'run_scribe', callId: 'call', sidechainId: 'side', intent: 'delegate', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response',
+                launchOrigin: { kind: 'session', sessionId: 'deckhand-session', crewRowId: 'scribe' },
+            })]);
+            await listed;
+        });
+        expect(row('session-crew-activity:')?.props).toMatchObject({ title: 'Scribe', treeGuide: { continues: [false], last: true } });
+        expect(pending()).toHaveLength(0);
+    } finally {
+        await screen.unmount();
+        release();
+        storage.setState(initial, true);
+    }
 });

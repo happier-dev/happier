@@ -29,7 +29,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
     return createStorageModuleStub({ storage: { getState: () => ({ sessions: {}, settings: {} }) } });
 });
 
-import { readSessionRunningExecutionRuns, resolveRunningExecutionRunsFromListResult, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
+import { readSessionRunningExecutionRuns, resolveRunningExecutionRunsFromListResult, useSessionRunListAnswered, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
 import { notifyExecutionRunActivity, notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -69,6 +69,15 @@ describe('useSessionRunningExecutionRuns', () => {
         rpc.mockResolvedValue({ ok: false, error: errorCode, errorCode });
         expect(await readSessionRunningExecutionRuns({ serverId: 'server-a', sessionId: 's1' }))
             .toEqual(errorCode === 'server_error' ? null : []);
+    });
+
+    it('does not take a computer that could not be asked for an answer', async () => {
+        rpc.mockResolvedValueOnce({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' }).mockResolvedValueOnce({ runs: [] });
+        const hook = await renderHook(() => useSessionRunListAnswered({ serverId: 'server-a', sessionId: 's1', enabled: true }));
+        expect(hook.getCurrent()).toBe(false);
+        notifyExecutionRunActivityReconnect('server-a');
+        await flushHookEffects();
+        expect(hook.getCurrent()).toBe(true);
     });
 
     it('updates running and terminal rosters on activity without timer reads', async () => {

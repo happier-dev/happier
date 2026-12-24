@@ -68,6 +68,24 @@ describe('deriveExecutionRunSubagents status derivation', () => {
         expect(deriveStatus(messages, runId)).toBe('succeeded');
     });
 
+    it('knows a finished Run a Crew row started from the Run list when its transcript is not loaded', () => {
+        const listed = (runId: string, crewRowId?: string) => ({
+            runId, status: 'succeeded', intent: 'delegate', runClass: 'bounded', display: { title: 'Scribe' },
+            backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' as const }, startedAtMs: 1_000, finishedAtMs: 2_000,
+            launchOrigin: { kind: 'session' as const, sessionId: 'member', ...(crewRowId ? { crewRowId } : {}) },
+        });
+        const rows = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [listed('run_scribe', 'scribe'), listed('run_other')] });
+
+        // Other history stays the transcript's: the list adds only what a Crew's tree must state.
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ status: 'succeeded', isActive: false, display: { title: 'Scribe', providerLabel: 'claude' },
+            runRef: { runId: 'run_scribe', launchOrigin: { crewRowId: 'scribe' } }, timestamps: { finishedAtMs: 2_000 } });
+
+        // A page whose last call for the Run is still open does not keep it running.
+        const stale = [createRunToolMessage({ id: 'open', runId: 'run_scribe', state: 'error', result: 'Request interrupted by user' })];
+        expect(deriveExecutionRunSubagents({ messages: stale, activeExecutionRuns: [listed('run_scribe', 'scribe')] })[0]?.status).toBe('succeeded');
+    });
+
     it('projects additive launch-origin fields from retained transcript tool payloads', () => {
         const launchOrigin = {
             kind: 'discussion',

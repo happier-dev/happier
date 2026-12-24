@@ -147,7 +147,12 @@ describe('executionRunActivityBus', () => {
             push({ ...run });
             expect(readRunningExecutionRunRosterSnapshot(address)).toBe(active);
             push({ ...run, status: 'succeeded', finishedAtMs: 456 });
-            expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ hasRuns: true, runs: [] });
+            expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ hasRuns: true, runs: [], finishedCrewRuns: [] });
+            // What a Crew row started stays known after it finished.
+            const crewRun = { ...run, runId: 'run-crew', launchOrigin: { kind: 'session', sessionId: address.sessionId, crewRowId: 'scribe' } };
+            push(crewRun);
+            push({ ...crewRun, status: 'succeeded', finishedAtMs: 456 });
+            expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ runs: [], finishedCrewRuns: [{ runId: 'run-crew', status: 'succeeded' }] });
             expect(read).toHaveBeenCalledTimes(1);
             notifyExecutionRunActivityReconnect(address.serverId);
             await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));

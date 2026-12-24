@@ -1,4 +1,4 @@
-import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStatusSchema, isExecutionRunActive, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { isExecutionRunAddressableRecipient } from '@/sync/domains/executionRuns/isExecutionRunAddressableRecipient';
@@ -8,12 +8,34 @@ import type { SessionSubagent, SessionSubagentActiveExecutionRunState, SessionSu
 import {
     deriveTranscriptExecutionRunStateIndex,
     resolveTranscriptBackendLabel,
+    type TranscriptExecutionRunState,
 } from './deriveTranscriptExecutionRunStateIndex';
-import { isTerminalSubagentStatus } from './executionRunSubagentStatus';
+import { isTerminalSubagentStatus, mapExecutionRunStatusToSubagentStatus } from './executionRunSubagentStatus';
 import {
     extractExecutionRunIdsFromAgentText,
     looksLikeExecutionRunStartText,
 } from './executionRunTranscriptSignals';
+
+/** What the Run list says about one Run. The live fields are required; the rest only a full list answer carries. */
+type ListedExecutionRun = SessionSubagentActiveExecutionRunState
+    & Partial<Pick<ExecutionRunPublicState, 'launchOrigin' | 'display' | 'backendTarget' | 'startedAtMs' | 'finishedAtMs'>>;
+
+/** A Run whose calls are not in the loaded transcript is described by the list that names it. */
+function readListedExecutionRunState(run: ListedExecutionRun): TranscriptExecutionRunState {
+    const status = ExecutionRunStatusSchema.safeParse(run.status);
+    return {
+        runId: run.runId,
+        status: status.success ? mapExecutionRunStatusToSubagentStatus(status.data) : 'unknown',
+        displayLabel: run.display?.title,
+        intent: run.intent,
+        promoted: run.promoted,
+        runClass: run.runClass,
+        backendTarget: run.backendTarget?.kind === 'builtInAgent' || run.backendTarget?.kind === 'configuredAcpBackend' ? run.backendTarget : null,
+        launchOrigin: run.launchOrigin ?? null,
+        startedAtMs: run.startedAtMs,
+        finishedAtMs: run.finishedAtMs,
+    };
+}
 
 /**
  * Projects execution runs into the shared roster model.
@@ -24,7 +46,8 @@ import {
  */
 export function deriveExecutionRunSubagents(params: Readonly<{
     messages: readonly Message[];
-    activeExecutionRuns?: readonly SessionSubagentActiveExecutionRunState[];
+    /** Running Runs, and the finished ones a Crew row started: the list's other history stays the transcript's. */
+    activeExecutionRuns?: readonly ListedExecutionRun[];
 }>): readonly SessionSubagent[] {
     const { byRunId, explicitlyStoppedRunIds, orderedMessages } = deriveTranscriptExecutionRunStateIndex(params.messages);
 
@@ -38,25 +61,35 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         }
     }
 
-    const runningFromExternal = new Map<string, SessionSubagentActiveExecutionRunState>();
+    const runningFromExternal = new Map<string, ListedExecutionRun>();
+    const finishedCrewRuns = new Map<string, ListedExecutionRun>();
     for (const run of params.activeExecutionRuns ?? []) {
         if (!run || typeof run !== 'object') continue;
         const runId = typeof run.runId === 'string' ? run.runId.trim() : '';
         const status = typeof run.status === 'string' ? run.status.trim().toLowerCase() : '';
-        if (!runId || status !== 'running' || explicitlyStoppedRunIds.has(runId)) continue;
-        runningFromExternal.set(runId, run);
+        if (!runId) continue;
+        if (status !== 'running') {
+            if (run.launchOrigin?.kind === 'session' && run.launchOrigin.crewRowId) finishedCrewRuns.set(runId, run);
+        } else if (!explicitlyStoppedRunIds.has(runId)) runningFromExternal.set(runId, run);
     }
 
     const allRunIds = new Set<string>([
         ...byRunId.keys(),
         ...runningFromAgentText.values(),
         ...runningFromExternal.keys(),
+        ...finishedCrewRuns.keys(),
     ]);
 
     const roster: SessionSubagent[] = [];
     for (const runId of allRunIds) {
-        const transcriptState = byRunId.get(runId);
         const liveRun = runningFromExternal.get(runId);
+        const listedRun = liveRun ?? finishedCrewRuns.get(runId);
+        const recorded = byRunId.get(runId);
+        // The list outranks a call the transcript still shows open: it says how the Run ended.
+        const listed = listedRun ? readListedExecutionRunState(listedRun) : undefined;
+        const transcriptState = listed && recorded && !liveRun && !isTerminalSubagentStatus(recorded.status)
+            ? { ...recorded, status: listed.status, finishedAtMs: listed.finishedAtMs }
+            : recorded ?? listed;
         const intent = transcriptState?.intent ?? liveRun?.intent ?? null;
         if (intent === 'side_question' && !(transcriptState?.promoted || liveRun?.promoted)) continue;
         // Liveness authority, strongest first: an explicit stop, then the run registry (structured,

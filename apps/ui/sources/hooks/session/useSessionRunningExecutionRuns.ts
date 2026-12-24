@@ -11,9 +11,10 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isExecutionRunTargetUnavailable } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 import {
-    readRunningExecutionRunRoster,
+    readRunningExecutionRunRosterSnapshot,
     refreshRunningExecutionRunRoster,
     subscribeRunningExecutionRunRoster,
+    type RunningExecutionRunRosterSnapshot,
 } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
 export function resolveRunningExecutionRunsFromListResult(
@@ -24,18 +25,18 @@ export function resolveRunningExecutionRunsFromListResult(
 }
 
 /** Every demanded roster uses the same admitted list reader, including Inbox Follow sources and Run support. */
-async function readSessionExecutionRunList(address: SessionAddress): Promise<readonly ExecutionRunPublicState[] | null> {
+async function readSessionExecutionRunList(address: SessionAddress): Promise<readonly ExecutionRunPublicState[] | 'unreachable' | null> {
     const result = await sessionExecutionRunList(address.sessionId, {}, { serverId: address.serverId });
     // The list response is a loose object, so `ok === false` does not narrow `errorCode`.
     if (result.ok === false) {
-        return isExecutionRunTargetUnavailable(typeof result.errorCode === 'string' ? result.errorCode : null) ? [] : null;
+        return isExecutionRunTargetUnavailable(typeof result.errorCode === 'string' ? result.errorCode : null) ? 'unreachable' : null;
     }
     return 'runs' in result ? result.runs : [];
 }
 
 export async function readSessionRunningExecutionRuns(address: SessionAddress): Promise<readonly ExecutionRunPublicState[] | null> {
     const listed = await readSessionExecutionRunList(address);
-    return listed === null ? null : listed.filter((run) => run.status === 'running');
+    return listed === 'unreachable' ? [] : listed === null ? null : listed.filter((run) => run.status === 'running');
 }
 
 /**
@@ -58,12 +59,35 @@ export function subscribeSessionRunningExecutionRunRoster(address: SessionAddres
         () => receivesSessionLiveRunActivity(address));
 }
 
-export function useSessionRunningExecutionRuns(params: Readonly<{
+type SessionRunRosterParams = Readonly<{
     sessionId: string;
     serverId?: string | null;
     enabled: boolean;
     refreshKey?: unknown;
-}>): readonly ExecutionRunPublicState[] {
+}>;
+
+/** The Session's running Runs and nothing else: finished ones never re-render this reader. */
+export function useSessionRunningExecutionRuns(params: SessionRunRosterParams): readonly ExecutionRunPublicState[] {
+    return useSessionRunRoster(params, readRunningRuns);
+}
+
+/** The finished Runs a Crew row of this Session started, from the same shared list read. */
+export function useSessionFinishedCrewRuns(params: Omit<SessionRunRosterParams, 'refreshKey'>): readonly ExecutionRunPublicState[] {
+    return useSessionRunRoster(params, readFinishedCrewRuns);
+}
+
+/** Whether the Session's Run list has answered: until then, a Run nobody listed is unknown, not absent. */
+export function useSessionRunListAnswered(params: Omit<SessionRunRosterParams, 'refreshKey'>): boolean {
+    const answered = useSessionRunRoster(params, readListAnswered);
+    return params.enabled && answered;
+}
+
+const readRunningRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.runs;
+const readFinishedCrewRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.finishedCrewRuns;
+const readListAnswered = (snapshot: RunningExecutionRunRosterSnapshot) => !snapshot.loading && !snapshot.failed && !snapshot.unreachable;
+
+/** One value of the Session's shared Run roster. `select` returns a value the roster itself keeps stable. */
+function useSessionRunRoster<T>(params: SessionRunRosterParams, select: (snapshot: RunningExecutionRunRosterSnapshot) => T): T {
     // Legacy unqualified callers follow the existing active-Home owner. Never
     // share a roster by raw Session id, including while the Home is unavailable.
     const explicitServerId = params.serverId?.trim() || null;
@@ -81,8 +105,8 @@ export function useSessionRunningExecutionRuns(params: Readonly<{
         if (!address) return () => {};
         return subscribeSessionRunningExecutionRunRoster(address, listener);
     }, [address]);
-    const read = React.useCallback(() => readRunningExecutionRunRoster(address), [address]);
-    const runningRuns = React.useSyncExternalStore(subscribe, read, read);
+    const read = React.useCallback(() => select(readRunningExecutionRunRosterSnapshot(address)), [address, select]);
+    const selected = React.useSyncExternalStore(subscribe, read, read);
 
     const previousRefresh = React.useRef({ address, key: params.refreshKey });
     React.useEffect(() => {
@@ -93,5 +117,5 @@ export function useSessionRunningExecutionRuns(params: Readonly<{
         refreshRunningExecutionRunRoster(address);
     }, [address, params.refreshKey]);
 
-    return runningRuns;
+    return selected;
 }

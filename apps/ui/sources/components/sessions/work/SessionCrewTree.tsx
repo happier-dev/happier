@@ -18,6 +18,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
+import { useSessionRunListAnswered } from '@/hooks/session/useSessionRunningExecutionRuns';
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
@@ -90,7 +91,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     footer?: React.ReactNode;
 }>) {
     const started = props.inner.filter(branch => branch.starts.length > 0);
-    const pending = props.inner.filter(branch => branch.starts.length === 0);
+    const pending = useNotStarted(props.inner.filter(branch => branch.starts.length === 0), props);
     const [expanded, setExpanded] = React.useState(true);
     return (
         // Lab agentsPanel:a draws the Crew heading alone; Info says which Crew this is.
@@ -120,6 +121,15 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
             </WorkFlatSheet>
         </WorkSection>
     );
+}
+
+/**
+ * Who has not started. Sessions are known by their relation; whether a Subagent ran is known only from its
+ * Session's Run list, so until that answers nothing is claimed about it.
+ */
+function useNotStarted(rows: readonly SessionCrewTreeRow[], address: Readonly<{ sessionId: string; serverId: string; enabled?: boolean }>) {
+    const listAnswered = useSessionRunListAnswered({ sessionId: address.sessionId, serverId: address.serverId, enabled: address.enabled ?? true });
+    return listAnswered ? rows : rows.filter(({ row }) => row.as === 'session');
 }
 
 /** "Writer and Scout haven't started": one sentence at the tree's edge, opening to their rows. */
@@ -256,7 +266,8 @@ function CrewBranchActivity(props: Readonly<{
         const node = entry.crewRowId === undefined ? undefined : pendingById.get(entry.crewRowId);
         if (node?.row.as === 'subagent') started.add(node.row.rowId);
     }
-    const unstarted = pending.filter(node => !started.has(node.row.rowId));
+    const unstarted = useNotStarted(pending.filter(node => !started.has(node.row.rowId)),
+        { sessionId, serverId, enabled: session !== null && session.metadataProjection !== 'displayOnly' });
     const count = props.before + activity.entries.length + (unstarted.length > 0 ? 1 : 0);
     const rows = activity.entries.map((entry: AgentActivityEntry, index) => {
         const node = entry.crewRowId === undefined ? undefined : pendingById.get(entry.crewRowId);
