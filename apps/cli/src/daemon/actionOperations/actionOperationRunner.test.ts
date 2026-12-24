@@ -642,6 +642,27 @@ describe('action operation canonical execution observer', () => {
     expect(store.get(scope, 'declared-reentry-1')).toMatchObject({ state: 'succeeded' });
   });
 
+  it.each([
+    { reached: 'no computer', managedId: undefined, executions: 2 },
+    { reached: 'a computer', managedId: 'managed', executions: 1 },
+  ])('runs the same managed creation again only when it failed with $reached', async ({ managedId, executions }) => {
+    const store = createActionOperationStore();
+    let operationNumber = 0;
+    const spec = getActionSpec('machines.managed.acquire');
+    const runner = createActionOperationRunner({ store, generateOperationId: () => `creation-${operationNumber++}`,
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation!, operationReentry: spec.operationReentry }) });
+    let ran = 0;
+    const request = { actionId: spec.id, scope, requestId: 'same-start', input: {},
+      execute: async (operation: Parameters<Parameters<typeof runner.observe>[0]['execute']>[0]) => {
+        if (++ran > 1) return { ok: true as const, result: { managedId: 'managed' } };
+        if (managedId) operation.publishOwnerUpdate({ domainRef: { kind: 'managedMachine', id: managedId } });
+        return { ok: false as const, errorCode: 'home_unreachable', error: 'home_unreachable' };
+      } };
+    await expect(runner.observe(request)).resolves.toMatchObject({ ok: false, errorCode: 'home_unreachable' });
+    await expect(runner.observe(request)).resolves.toMatchObject({ ok: executions === 2 });
+    expect(ran).toBe(executions);
+  });
+
   it('starts a fresh managed bootstrap retry for the same explicit retry identity after an unconfirmed attempt', async () => {
     const store = createActionOperationStore();
     let operationNumber = 0;

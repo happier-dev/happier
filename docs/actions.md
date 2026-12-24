@@ -9446,7 +9446,10 @@ A Start that belongs to a new managed computer (`managedCreation`) also runs aga
 after a failure that left no Session, whether the result was definite or lost.
 Repeating a `machines.managed.acquire` that failed while starting that Session
 (`machines.managed.agentStart`) returns the same computer and asks it for the
-same Start again. Other acquisition failures replay. The App offers this Retry
+same Start again. An acquisition that failed before it reached a computer, for
+example because the Home was away, runs again for the same request: the Home
+admits one computer for it, however often it is asked. Other acquisition failures
+replay. The App offers this Retry
 only while it still holds the exact Start: after a reload the person starts a new
 Session on the computer instead.
 In this development source, a host creation rejoin reconciles its first input

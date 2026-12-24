@@ -23,7 +23,7 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     preset: ReturnType<typeof ManagedMachinePresetV1Schema.parse>;
     plainPreset: ReturnType<typeof ManagedMachinePresetV1Schema.parse>;
     saveWithCurrentCustody: () => Promise<ReturnType<typeof ManagedMachinePresetV1Schema.parse>>;
-    refuseCurrentness: (reason: 'unauthorized' | 'different-key') => void;
+    refuseCurrentness: (reason: 'unauthorized' | 'different-key' | 'home-away' | undefined) => void;
     holdCurrentness: () => Promise<void>;
     currentnessReads: () => number;
 }>) => Promise<void>) {
@@ -40,10 +40,11 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
         encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret }, credentialProvenance: 'stored_session' as const };
-    let refusal: 'unauthorized' | 'different-key' | undefined;
+    let refusal: 'unauthorized' | 'different-key' | 'home-away' | undefined;
     let currentnessReads = 0;
     app.get('/v1/account/encryption/currentness', async (_request, reply) => {
         currentnessReads++;
+        if (refusal === 'home-away') return reply.code(503).send({ error: 'unavailable' });
         if (refusal === 'unauthorized') return reply.code(401).send({ error: 'unauthorized' });
         return { mode, version: 1, settingsVersion: 1, signingKeyFingerprint: null,
             contentKeyFingerprint: mode === 'plain' ? null : refusal === 'different-key' ? `aemk1_${'A'.repeat(43)}` : fingerprint, updatedAt: 1 };
@@ -224,5 +225,14 @@ it.each(['unauthorized', 'different-key'] as const)('refuses Account custody bef
         let entered = false;
         await expect(hydrator.withE2eeAccountKey(async () => { entered = true; })).rejects.toMatchObject({ code: 'credential_unavailable' });
         expect(entered).toBe(false);
+    });
+});
+
+it.each(['plain', 'e2ee'] as const)('says that the Home is away instead of blaming the credential, and opens the preset once it is back (%s)', async mode => {
+    await withCustody(mode, async ({ hydrator, preset, refuseCurrentness }) => {
+        refuseCurrentness('home-away');
+        await expect(hydrator.withPresetDefinition(preset, async content => content.name)).rejects.toMatchObject({ code: 'home_unreachable' });
+        refuseCurrentness(undefined);
+        await expect(hydrator.withPresetDefinition(preset, async content => content.name)).resolves.toBe('Kept image');
     });
 });

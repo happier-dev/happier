@@ -39,6 +39,7 @@ import { MachineProvisionerResizeResultV1Schema,
 import { randomBytes } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -198,12 +199,15 @@ export function createManagedPresetHydrator(input: Readonly<{
         const readCurrentness = () => (purpose === 'open' ? readAccountEncryptionCurrentnessForRead : fetchAccountEncryptionCurrentness)({
             token: input.credentials.token, credentials: input.credentials, serverBaseUrl: input.serverUrl, signal,
         });
+        /** A Home that didn't answer says nothing about the credential. */
+        const refuseCurrentness = (error: unknown): never => {
+            signal?.throwIfAborted();
+            if (error instanceof ManagedMachineControllerError) throw error;
+            throw new ManagedMachineControllerError(isRetryableAccountEncryptionCurrentnessError(error) ? 'home_unreachable' : 'credential_unavailable');
+        };
         if (mode === 'plain') {
             if (owner?.kind === 'account' && owner.accountId === accountId) {
-                const currentness = await readCurrentness().catch(() => {
-                    signal?.throwIfAborted();
-                    throw new ManagedMachineControllerError('credential_unavailable');
-                });
+                const currentness = await readCurrentness().catch(refuseCurrentness);
                 if (currentness.mode !== mode) throw new ManagedMachineControllerError('account_mode_mismatch');
             }
             return await read({ accountId });
@@ -215,11 +219,7 @@ export function createManagedPresetHydrator(input: Readonly<{
                 currentness = await readCurrentness();
                 const storage = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: input.credentials, signal });
                 if (storage.mode !== 'e2ee') throw new ManagedMachineControllerError('credential_unavailable');
-            } catch (error) {
-                signal?.throwIfAborted();
-                if (error instanceof ManagedMachineControllerError) throw error;
-                throw new ManagedMachineControllerError('credential_unavailable');
-            }
+            } catch (error) { return refuseCurrentness(error); }
             return await withCliReadRecoveryHistory({ credentials: input.credentials, serverBaseUrl: input.serverUrl,
                 admittedCurrentness: currentness, signal }, async history => {
                 const openDataKey: NonNullable<VerifiedPresetAccount['openDataKey']> = async (dataEncryptionKey, requireAuthorship) => {
