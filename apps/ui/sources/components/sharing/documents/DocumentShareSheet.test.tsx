@@ -2339,6 +2339,23 @@ describe('DocumentShareSheet', () => {
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
     });
 
+    it('copies the link that lets people in, and offers no address nobody new can open once that link is no longer known here', async () => {
+        const open = () => renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" linkPath="/artifacts/wf-1" />);
+        const screen = await open();
+        await settle();
+        expect(screen.findByTestId('document-share-copy-link')).not.toBeNull();
+        const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
+        await act(async () => { await toggle.props.onValueChange(true); });
+        await settle();
+        expect(screen.findByTestId('document-share-copy-link')).not.toBeNull();
+        await screen.unmount();
+
+        const reopened = await open();
+        await settle();
+        expect(reopened.getTextContent()).toContain(t('shareSheet.documents.signedInLink.on'));
+        expect(reopened.findByTestId('document-share-copy-link')).toBeNull();
+    });
+
     it('offers both a guest link and a signed-in link for an ordinary document kind', async () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();

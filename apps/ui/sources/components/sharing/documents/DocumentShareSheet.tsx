@@ -152,6 +152,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         editable: controller.model.editable, ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading') : t(publicLink.publication ? 'common.on' : 'common.off');
+    // With the signed-in link on, its own row says who can open it; a count of the people above would deny it.
+    const linkOpensIt = signedInRow && signedInLink.publication !== null;
+    // That link's key is known only here and now. Later the row offers a new link, not an address only members can open.
+    const joinLinkUnknown = linkOpensIt && !signedInLink.shareUrl;
     const baseAdapter = createDocumentShareAdapter({
         artifactId: props.artifactId,
         kind: props.kind,
@@ -160,7 +164,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
         ...(linkedDocuments.offer ? { linkedDocuments: linkedDocuments.offer } : {}),
-        ...(props.linkPath ? { linkPath: props.linkPath } : {}),
+        ...(props.linkPath && !joinLinkUnknown ? { linkPath: props.linkPath } : {}),
         ...(props.onSendCopy ? { sendCopy: props.onSendCopy } : {}),
         loading: controller.loading,
         ...(controller.issue ? { issue: controller.issue } : {}),
@@ -173,8 +177,6 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const audienceFact = t('shareSheet.documents.audience', {
         people: (controller.model.owner ? 1 : 0) + controller.model.grants.length - teamGrants, teams: teamGrants });
     const settled = !controller.loading && !controller.issue;
-    // With the signed-in link on, its own row says who can open it; a count of the people above would deny it.
-    const linkOpensIt = signedInRow && signedInLink.publication !== null;
     const shownFolderSections = settled ? folderSections : NO_SECTIONS;
     const adapter = {
         ...baseAdapter,
