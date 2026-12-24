@@ -201,6 +201,7 @@ vi.mock("@/components/navigation/mobile/chrome/MobileBottomChromePortal", () => 
 
 vi.mock("@/hooks/inbox/useInboxSummary", () => ({
     InboxSummaryProvider: ({ children }: { children?: React.ReactNode }) => children ?? null,
+    useSharedInboxSummary: () => ({ count: 0, needsYouCount: 0 }),
 }));
 vi.mock("@/hooks/inbox/AccountNoticeInvestigationProvider", () => ({
     AccountNoticeInvestigationBoundary: ({ children }: { children?: React.ReactNode }) => children ?? null,
@@ -278,7 +279,9 @@ describe("W57-C Mobile Native Pass #3 cost contracts", () => {
     });
 
     it("1. SidebarNavigator isolates desktop chrome hooks on phone while keeping Stack mounted across phone->tablet transition", async () => {
-        const screen = await renderScreen(<SidebarNavigator />);
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={null}><ModalProvider><SidebarNavigator /></ModalProvider></InjectedAuthProvider>,
+        );
         expect(state.stackMounts).toBe(1);
         expect(state.stackUnmounts).toBe(0);
         // Phone mode (showSidebar=false) must NOT mount desktop chrome hooks!
@@ -393,7 +396,7 @@ describe("W57-C Mobile Native Pass #3 cost contracts", () => {
         const origDtf = Intl.DateTimeFormat;
         try {
             const formatSpy = vi.fn(() => "custom-dtf");
-            const FakeDtf = vi.fn(() => ({ format: formatSpy })) as unknown as typeof Intl.DateTimeFormat;
+            const FakeDtf = vi.fn(function () { return { format: formatSpy }; }) as unknown as typeof Intl.DateTimeFormat;
             (Intl as { DateTimeFormat: unknown }).DateTimeFormat = FakeDtf;
             expect(formatWithCachedDateTimeFormatter(nowMs, undefined, staticOpts)).toBe("custom-dtf");
             expect(FakeDtf).toHaveBeenCalledTimes(1);

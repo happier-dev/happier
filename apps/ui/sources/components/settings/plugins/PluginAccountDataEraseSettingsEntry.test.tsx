@@ -241,7 +241,8 @@ async function hydrateAccountRecoveryReaderAfterReset(
         }),
         getServerSnapshot: () => ({ serverId: ACCOUNT_SCOPE.serverId, generation: 1 }),
         captureRequestAuthority: async () => ({
-            request: async (path) => {
+            request: async (address) => {
+                const [path] = address.split('?');
                 if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
                     return jsonResponse({ availabilityCursor: 42, snapshots: [] });
                 }
@@ -362,7 +363,7 @@ describe('Account plugin data erase Settings entries', () => {
         // title's presentation (no bespoke two-line clamp), and the plugin name
         // stays the page's accessible header.
         expect(recoveryHeader?.findAll((node) => (node.type as unknown) === 'Text').find((node) => (
-            node.props.children === 'Installed plugin'
+            [node.props.children].flat(Infinity).join('') === 'Installed plugin'
         ))?.props).toMatchObject({
             accessibilityRole: 'header',
         });
@@ -414,6 +415,7 @@ describe('Account plugin data erase Settings entries', () => {
             title: 'Daemon projection',
             description: null,
             status: null,
+            diagnostics: [],
             editableSettingsGroups: [],
         };
         const readCurrentSettingsDeclaration = vi.fn(() => ({
@@ -452,6 +454,7 @@ describe('Account plugin data erase Settings entries', () => {
             title: 'Daemon projection',
             description: null,
             status: null,
+            diagnostics: [],
             editableSettingsGroups: [],
         };
         const readCurrentSettingsDeclaration = vi.fn(() => ({
@@ -481,7 +484,9 @@ describe('Account plugin data erase Settings entries', () => {
         expect(screen.findByTestId('settings.plugins.detail.example.installed-plugin.recoveryHeader')).toBeNull();
         expect(screen.findByTestId('settings.plugins.detail.example.installed-plugin.accountRecovery')).toBeNull();
         expect(screen.findAllByType('PluginMachineExecutionOriginSelectorView')).toHaveLength(1);
-        expect(screen.findByTestId('settings.plugins.detail.example.installed-plugin.invocationLogs.target')).not.toBeNull();
+        // No Machine is chosen, so the logs say so instead of naming a target.
+        expect(screen.findByTestId('settings.plugins.detail.example.installed-plugin.invocationLogs.targetStatus')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.detail.example.installed-plugin.invocationLogs.target')).toBeNull();
         expect(readCurrentSettingsDeclaration).not.toHaveBeenCalled();
         expect(genericSettingsProps).toHaveBeenCalledWith(expect.objectContaining({
             pluginId: 'example.installed-plugin',

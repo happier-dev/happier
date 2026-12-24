@@ -261,7 +261,7 @@ describe('MonitoringScreen read-storm reductions (PATTERN-HIT #3)', () => {
         };
         const checksSpy = vi.spyOn(operationalInventoryModule, 'useManagedConfiguredChecks');
 
-        const checkRowId = `services.checks.row.1.${healthCheckSummary('1').triggers[0]!.id}`;
+        const checkRowId = `services.checks.row.1.${healthCheckSummary('1').triggers[0]!.id}.readiness`;
         const screen = await renderScreen(
             <InboxArtifactSourceBoundary>
                 <AppPaneProvider>

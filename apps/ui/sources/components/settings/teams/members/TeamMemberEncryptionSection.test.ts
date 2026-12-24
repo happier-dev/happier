@@ -16,12 +16,13 @@ import {
     teamMembershipFixture,
     teamSummaryFixture,
 } from '@/dev/testkit';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -49,9 +50,16 @@ vi.mock('react-native', async () => {
 });
 
 
-/** Session `session-1`'s own layout-1 shared metadata, sealed with its key (fill 7) as the Home serves it. */
+const HOME_ID = 'srv_member_encryption';
+/** The member's current signed enrollment, the only key history may be sealed to. */
+const CURRENT_RECIPIENT = (await makeSignedAccountResourceRecipient({
+    homeId: HOME_ID, accountId: 'recipient-1', recoverySecret: new Uint8Array(32).fill(42),
+})).projection;
+/** Session `session-1`'s own layout-1 shared metadata, shared with the Team and sealed with its key (fill 7) as the Home serves it. */
 const SESSION_1_BOUND_METADATA = {
-    metadata: encodeBase64((await new AES256Encryption(new Uint8Array(32).fill(7)).encrypt([{ v: 1 }]))[0]!, 'base64'),
+    metadata: encodeBase64((await new AES256Encryption(new Uint8Array(32).fill(7)).encrypt([
+        { v: 1, teamShareStatementV1: { v: 1, teamIds: ['team-1'] } },
+    ]))[0]!, 'base64'),
     metadataLayoutVersion: 1,
 };
 
@@ -73,9 +81,9 @@ function primeCollaboration(serverId: string): void {
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
 }
 
-function createMountedContext(serverId: string, refresh: () => void) {
+function createMountedContext(serverId: string, refresh: () => void, membershipId = 'membership-1') {
     const membership = teamMembershipFixture({
-        id: 'membership-1',
+        id: membershipId,
         teamId: 'team-1',
         accountId: 'recipient-1',
     });
@@ -129,10 +137,12 @@ async function setupMountedMemberRequest(
         return await request(String(url), init);
     });
     // Publishing the Home can immediately probe readiness and authenticated features.
-    const profile = await upsertServerProfile({
-        serverUrl: `https://member-encryption-${crypto.randomUUID()}.example.test`,
-        name: 'Member encryption Home',
-    });
+    const serverUrl = `https://member-encryption-${crypto.randomUUID()}.example.test`;
+    await upsertServerProfile({ serverUrl, name: 'Member encryption Home' });
+    const saved = await setServerProfileIdentityForUrl(serverUrl, HOME_ID);
+    if (!saved) throw new Error('Expected a saved Home fixture');
+    // Every scope names a Home by the identity it declares, not by its saved address.
+    const profile = { ...saved, id: HOME_ID };
     const scope = { serverId: profile.id, accountId: 'manager-1' };
     storage.getState().activateProfileScope(scope);
     await storage.getState().activateSettingsScope(scope);
@@ -359,6 +369,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
                 return Response.json({ error: code }, { status });
             }
             return Response.json({ status: 'ready', recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
                 contentKey: { status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
                     contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
                     contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
@@ -408,6 +419,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             }
             return new Response(JSON.stringify({
                 status: 'ready', recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
                 contentKey: {
                     status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
                     contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
@@ -438,6 +450,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         let collectionGets = 0;
         const readyPage = () => new Response(JSON.stringify({
             status: 'ready', recipientAccountId: 'recipient-1',
+            currentRecipient: CURRENT_RECIPIENT,
             contentKey: {
                 status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
                 contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
@@ -460,7 +473,8 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             return collectionGets === 1 ? await firstRead.promise : await second.promise;
         });
         const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
-        const context = createMountedContext(setup.profile.id, vi.fn());
+        // A membership no other case has shown yet, so no last-known result exists.
+        const context = createMountedContext(setup.profile.id, vi.fn(), 'membership-first-visit');
         const first = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, { context }));
         // First visit: the check paints with the section's description already in place.
         await vi.waitFor(() => expect(collectionGets).toBe(1));
@@ -494,6 +508,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             });
             if (init?.method === 'PATCH') return Response.json({ appliedCount: 1 });
             return Response.json({ status: 'ready', recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
                 contentKey: { status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
                     contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
                     contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
@@ -543,6 +558,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             }));
             return new Response(JSON.stringify({
                 status: 'ready', recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
                 contentKey: { status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
                     contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
                     contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
@@ -621,6 +637,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             return new Response(JSON.stringify({
                 status: 'ready',
                 recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
                 contentKey: {
                     status: 'available',
                     accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
@@ -729,6 +746,7 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
             retry.resolve(new Response(JSON.stringify({
                 status: 'ready',
                 recipientAccountId: 'recipient-1',
+                currentRecipient: CURRENT_RECIPIENT,
                 contentKey: {
                     status: 'available',
                     accountSigningPublicKey: encodeHex(recipientSigning.publicKey),

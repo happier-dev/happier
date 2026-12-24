@@ -9,7 +9,7 @@ import { AccountDetailFactsSections, AccountDetailFactsSectionsView, AccountDeta
 import * as useAccountUsageResetActionModule from '../usage/useAccountUsageResetAction';
 import * as useQualifiedConnectedAccountQuotaModule from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import * as useConnectedAccountPinnedMetersModule from '../usage/useConnectedAccountPinnedMeters';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -293,7 +293,7 @@ describe('projectAccountDetailMachines', () => {
         const now = Date.now();
         const machines = [
             createMachineFixture({ id: 'unknown', activeAt: now }),
-            createMachineFixture({ id: 'offline', active: false, activeAt: 0 }),
+            createAnsweredMachineFixture({ id: 'offline', active: false, activeAt: 0 }),
             createMachineFixture({ id: 'online', activeAt: now }),
         ];
         // A retained display is cold until the activity owner receives a live presence answer.
@@ -313,9 +313,9 @@ describe('projectAccountDetailMachines', () => {
     });
     it('retains unavailable inventory while showing executable supply first', () => {
         const now = Date.now();
-        const failed = createMachineFixture({ id: 'failed', activeAt: now });
-        const replaced = createMachineFixture({ id: 'replaced', activeAt: now, replacedByMachineId: 'replacement' });
-        const ready = createMachineFixture({ id: 'ready', activeAt: now });
+        const failed = createAnsweredMachineFixture({ id: 'failed', activeAt: now });
+        const replaced = createAnsweredMachineFixture({ id: 'replaced', activeAt: now, replacedByMachineId: 'replacement' });
+        const ready = createAnsweredMachineFixture({ id: 'ready', activeAt: now });
         const scope = { serverId: 'home-a', accountId: 'detail-account' };
         recordMachineRequestFailed({ ...scope, machineId: failed.id });
         try {
@@ -326,9 +326,9 @@ describe('projectAccountDetailMachines', () => {
     it('tells same-named machines apart and lists the online ones first', () => {
         const now = 10_000_000;
         const rows = projectAccountDetailMachines([
-            createMachineFixture({ id: 'aaaa1111', active: false, activeAt: 0, metadata: { ...createMachineFixture().metadata!, host: 'devbox', displayName: undefined } }),
-            createMachineFixture({ id: 'bbbb2222', active: true, activeAt: now, metadata: { ...createMachineFixture().metadata!, host: 'devbox', displayName: undefined } }),
-            createMachineFixture({ id: 'cccc3333', active: true, activeAt: now, metadata: { ...createMachineFixture().metadata!, host: 'studio', displayName: undefined } }),
+            createAnsweredMachineFixture({ id: 'aaaa1111', active: false, activeAt: 0, metadata: { ...createMachineFixture().metadata!, host: 'devbox', displayName: undefined } }),
+            createAnsweredMachineFixture({ id: 'bbbb2222', active: true, activeAt: now, metadata: { ...createMachineFixture().metadata!, host: 'devbox', displayName: undefined } }),
+            createAnsweredMachineFixture({ id: 'cccc3333', active: true, activeAt: now, metadata: { ...createMachineFixture().metadata!, host: 'studio', displayName: undefined } }),
         ], now, { serverId: 'home-a', accountId: 'detail-account' });
         expect(rows.map((row) => row.id)).toEqual(['bbbb2222', 'cccc3333', 'aaaa1111']);
         const devboxNames = rows.filter((row) => row.id !== 'cccc3333').map((row) => row.name);

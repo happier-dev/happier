@@ -6,6 +6,7 @@ import type { MemoryDocumentSearchCoverageV1, MemorySearchResultHitV1 } from '@h
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit';
@@ -321,9 +322,9 @@ describe('MemorySearchPanel corpus coverage', () => {
         if (sourceReadOnly) expect(screen.findByTestId('project-context.memory.remember')).toBeNull();
         await screen.pressByTestIdAsync('project-context.memory.search');
         const input = 'project-context.memory.searchPanel.input';
-        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(input)?.props.editable).toBe(true)); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId(input)?.props.editable).toBe(true); });
         await act(async () => screen.findByTestId(input)!.props.onChangeText('fact'));
-        await act(async () => { await vi.waitFor(() => expect(machineRpc.mock.calls.some(([request]) =>
+        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
             request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(true)); });
         await flushHookEffects();
         expect(machineRpc.mock.calls.find(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)?.[0].payload)
@@ -353,9 +354,9 @@ describe('MemorySearchPanel corpus coverage', () => {
         </InjectedAuthProvider>);
         await screen.pressByTestIdAsync('project-context.memory.search');
         const panel = 'project-context.memory.searchPanel';
-        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`${panel}.input`)?.props.editable).toBe(true)); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId(`${panel}.input`)?.props.editable).toBe(true); });
         await act(async () => screen.findByTestId(`${panel}.input`)!.props.onChangeText('refunds'));
-        await vi.waitFor(async () => {
+        await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.findByTestId(`${panel}.empty`)).not.toBeNull();
         });
@@ -364,7 +365,7 @@ describe('MemorySearchPanel corpus coverage', () => {
         expect(screen.getTextContent()).not.toContain(elsewhere.summary);
         expect(searchScopes()).toEqual([{ type: 'project', projectRef }]);
         await screen.pressByTestIdAsync(`${panel}.empty-action`);
-        await vi.waitFor(async () => {
+        await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.getTextContent()).toContain(elsewhere.summary);
         });
@@ -379,7 +380,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider>,
         });
         await act(async () => hook.getCurrent().setQuery('fact'));
-        await act(async () => { await vi.waitFor(() => expect(machineRpc.mock.calls.some(([request]) =>
+        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
             request.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toBe(true)); });
         await flushHookEffects();
         expect(hook.getCurrent().results?.failure).toMatchObject({
@@ -391,7 +392,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             ? { ...status, projectSearchSupported: true, documentSearchSupported: true }
             : { v: 1, ok: true, hits: [document], project: { state: 'ready' }, documents: { state: 'ready' } });
         await act(async () => hook.getCurrent().retry());
-        await act(async () => { await vi.waitFor(() => expect(machineRpc.mock.calls.some(([request]) =>
+        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
             request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(true)); });
         await flushHookEffects();
         expect(hook.getCurrent().results?.failure).toBeNull();
@@ -404,11 +405,11 @@ describe('MemorySearchPanel corpus coverage', () => {
             <MemorySearchPanel testID="unsupported-project" serverId={serverId}
                 scope={{ type: 'project', projectRef: { serverId, projectKey: 'payments' } }} />
         </InjectedAuthProvider>);
-        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('unsupported-project.input')?.props.editable).toBe(true)); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('unsupported-project.input')?.props.editable).toBe(true); });
         await act(async () => screen.findByTestId('unsupported-project.input')!.props.onChangeText('fact'));
-        await act(async () => { await vi.waitFor(() => expect(machineRpc.mock.calls.some(([request]) =>
+        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
             request.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toBe(true)); });
-        await vi.waitFor(async () => {
+        await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.findByTestId('unsupported-project.projectUnsupported')).not.toBeNull();
         });
@@ -431,7 +432,7 @@ describe('MemorySearchPanel corpus coverage', () => {
                 expect(screen.findByTestId('failure.input')?.props.editable).toBe(true);
             });
             await act(async () => screen.findByTestId('failure.input')!.props.onChangeText('fact'));
-            await act(async () => { await vi.waitFor(() => expect(machineRpc.mock.calls.some(([request]) =>
+            await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
                 request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(true)); });
             await flushHookEffects();
             const machine = storage.getState().machines[administration.targets[0]!.machineId]!;
@@ -442,7 +443,7 @@ describe('MemorySearchPanel corpus coverage', () => {
         it('leads a search turned off after selection to the setting, never to a Retry that cannot repair it', async () => {
             const { screen, machineName } = await failedSearch(async () =>
                 ({ v: 1, ok: false, errorCode: 'memory_disabled', error: 'memory_disabled' }));
-            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('failure.unavailable')).not.toBeNull(); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('failure.unavailable')).not.toBeNull(); });
             expect(screen.getTextContent()).toContain(`memoryContext.memory.searchUnavailableOn:${machineName}`);
             expect(screen.findByTestId('failure.failed')).toBeNull();
             expect(screen.findByTestId('failure.failed-action')).toBeNull();
@@ -452,27 +453,27 @@ describe('MemorySearchPanel corpus coverage', () => {
         it('says the Machine has not built its memory index yet, and Retry asks again', async () => {
             const { screen, machineName } = await failedSearch(async () =>
                 ({ v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' }));
-            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('failure.indexMissing')).not.toBeNull(); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('failure.indexMissing')).not.toBeNull(); });
             expect(screen.getTextContent()).toContain(`memoryContext.memory.searchIndexMissingOn:${machineName}`);
             expect(screen.findByTestId('failure.failed')).toBeNull();
             const before = searchCalls();
             await screen.pressByTestIdAsync('failure.indexMissing-action');
-            await act(async () => { await vi.waitFor(() => expect(searchCalls()).toBeGreaterThan(before)); });
+            await act(async () => { await waitForHomeGovernance(() => expect(searchCalls()).toBeGreaterThan(before)); });
         });
         it('keeps a generic Retry, naming the Machine, for a failure with no known cause', async () => {
             const { screen, machineName } = await failedSearch(async () => { throw new Error('socket closed'); });
-            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('failure.failed')).not.toBeNull(); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('failure.failed')).not.toBeNull(); });
             expect(screen.getTextContent()).toContain(`memoryContext.memory.searchFailedOn:${machineName}`);
             expect(screen.findByTestId('failure.unavailable')).toBeNull();
             expect(screen.findByTestId('failure.indexMissing')).toBeNull();
             const before = searchCalls();
             await screen.pressByTestIdAsync('failure.failed-action');
-            await act(async () => { await vi.waitFor(() => expect(searchCalls()).toBeGreaterThan(before)); });
+            await act(async () => { await waitForHomeGovernance(() => expect(searchCalls()).toBeGreaterThan(before)); });
         });
         it('names the Machine whose remembered facts cannot be searched, with no result count beside it', async () => {
             const screen = await search({ state: 'unavailable' }, []);
             const machine = storage.getState().machines[administration.targets[0]!.machineId]!;
-            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('search.documentsCoverage')).not.toBeNull(); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('search.documentsCoverage')).not.toBeNull(); });
             expect(screen.getTextContent()).toContain(
                 `memoryContext.memory.documentSearchUnavailableOn:${machine.metadata?.displayName ?? machine.metadata?.host}`);
             expect(screen.getTextContent()).not.toContain('memoryContext.memory.resultCount');
@@ -520,7 +521,7 @@ describe('MemorySearchPanel corpus coverage', () => {
                 <MemorySearchPanel testID="exact" serverId={serverId} scope={scope} />
             </InjectedAuthProvider>);
             await typeFact(screen, 'exact');
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(screen.getTextContent()).toContain(key);
             });
@@ -547,7 +548,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             expect(screen.findByTestId('project-search.input')?.props.editable).toBe(true);
         });
         await act(async () => screen.findByTestId('project-search.input')!.props.onChangeText('fact'));
-        await act(async () => { await vi.waitFor(() => expect(machineRpc.mock.calls.some(([request]) =>
+        await act(async () => { await waitForHomeGovernance(() => expect(machineRpc.mock.calls.some(([request]) =>
             request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(true)); });
         await flushHookEffects();
         expect(screen.findByTestId('project-search.remembered.0')).not.toBeNull();
@@ -562,10 +563,12 @@ describe('MemorySearchPanel corpus coverage', () => {
         const lastSeenAt = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(lastSeenAt + 1);
         try {
-            await act(async () => storage.getState().applyMachines([{ ...selectedMachine, active: false, activeAt: lastSeenAt }],
-                false, { sourceServerId: serverId }));
-            await flushHookEffects();
-            expect(screen.findByTestId('project-search.unavailable')).not.toBeNull();
+            const offline = { ...selectedMachine, presenceProtocolVersion: 1 as const, active: false, activeAt: lastSeenAt };
+            await act(async () => {
+                storage.getState().applyMachines([offline], false, { sourceServerId: serverId });
+                publishMachineActivityForTest([offline]);
+            });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('project-search.unavailable')).not.toBeNull(); });
             // The Machine the person chose is the one named, never a generic "a machine".
             expect(screen.getTextContent()).toContain(
                 `memoryContext.memory.searchUnavailableOn:${selectedMachine.metadata?.displayName ?? selectedMachine.metadata?.host}`);
@@ -602,11 +605,13 @@ describe('MemorySearchPanel corpus coverage', () => {
         const lastSeenAt = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(lastSeenAt + 1);
         try {
-            await act(async () => storage.getState().applyMachines([{ ...selectedMachine, active: false, activeAt: lastSeenAt }],
-                false, { sourceServerId: serverId }));
-            await flushHookEffects();
+            const offline = { ...selectedMachine, presenceProtocolVersion: 1 as const, active: false, activeAt: lastSeenAt };
+            await act(async () => {
+                storage.getState().applyMachines([offline], false, { sourceServerId: serverId });
+                publishMachineActivityForTest([offline]);
+            });
             // Online, a Machine that cannot search says so and leads to the setting.
-            expect(screen.findByTestId('idle-search.unavailable')).not.toBeNull();
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('idle-search.unavailable')).not.toBeNull(); });
             await act(async () => storage.getState().setEndpointConnectivity({
                 status: 'offline', reason: null, attempt: 1, nextRetryAt: null,
                 lastConnectedAt: 1, lastDisconnectedAt: 2, lastErrorMessage: null,
@@ -633,7 +638,7 @@ describe('MemorySearchPanel corpus coverage', () => {
                 composing={false} onComposingChange={() => {}} emptyText="empty" />;
         }
         const screen = await renderScreen(<InjectedAuthProvider credentials={connection!.credentials}><Summary /></InjectedAuthProvider>);
-        await vi.waitFor(async () => { await flushHookEffects(); expect(screen.getTextContent()).toContain('5 facts'); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.getTextContent()).toContain('5 facts'); });
         expect(screen.getTextContent()).toContain('1 facts');
         expect(screen.getTextContent()).not.toContain('2 facts');
     });
@@ -655,7 +660,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             return { source, summary: useMemoryDocumentSummary({ source, serverId }) };
         }, { wrapper: ({ children }) => <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
         try {
-            await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().source.status).toBe('ready'); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(hook.getCurrent().source.status).toBe('ready'); });
             expect(hook.getCurrent().source.view?.facts[0]?.text).toBe('Keep the saved fact readable.');
             expect(hook.getCurrent().summary).toMatchObject({ state: 'unavailable', cause: {
                 reason: 'machine_unavailable', target: { serverId: administration.targets[0]!.serverIdentityId, machineId },
@@ -666,7 +671,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             }] } });
             homes.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' })] });
             await act(async () => storage.getState().applyMachines([{ ...machine, active: true, activeAt: Date.now() }], false, { sourceServerId: serverId }));
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent().summary).toEqual({ state: 'ready', indexedFactCount: 5, loadedFactCount: 1 });
             });
@@ -688,12 +693,12 @@ describe('MemorySearchPanel corpus coverage', () => {
             return { source, summary: useMemoryDocumentSummary({ source, serverId }) };
         }, { wrapper: ({ children }) => <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
         try {
-            await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().source.status).toBe('ready'); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(hook.getCurrent().source.status).toBe('ready'); });
             expect(hook.getCurrent().summary).toEqual({ state: 'unavailable', cause: { reason: 'machine_not_chosen' } });
             expect(machineRpc).not.toHaveBeenCalled();
             await act(async () => storage.setState(state => ({ settings: { ...state.settings,
                 ...machineAdministrationTargetPreferencesFixture({ 'memory.settings': administration.targets[0]! })} })));
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent().summary).toEqual({ state: 'ready', indexedFactCount: 2, loadedFactCount: 1 });
             });
@@ -716,15 +721,15 @@ describe('MemorySearchPanel corpus coverage', () => {
         }, { initialProps: { inUse: false }, wrapper: ({ children }) =>
             <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
         try {
-            await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().source.status).toBe('ready'); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(hook.getCurrent().source.status).toBe('ready'); });
             expect(hook.getCurrent().summary).toEqual({ state: 'unavailable', cause: { reason: 'not_in_use' } });
             expect(machineRpc).not.toHaveBeenCalled();
             // Switching it on brings back the ordinary path: no Machine chosen asks for one, a chosen Machine loads the counts.
             await hook.rerender({ inUse: true });
-            await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().summary).toEqual({ state: 'unavailable', cause: { reason: 'machine_not_chosen' } }); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(hook.getCurrent().summary).toEqual({ state: 'unavailable', cause: { reason: 'machine_not_chosen' } }); });
             await act(async () => storage.setState(state => ({ settings: { ...state.settings,
                 ...machineAdministrationTargetPreferencesFixture({ 'memory.settings': administration.targets[0]! })} })));
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent().summary).toEqual({ state: 'ready', indexedFactCount: 2, loadedFactCount: 1 });
             });
@@ -768,7 +773,7 @@ describe('MemorySearchPanel corpus coverage', () => {
                 ? { type: 'project', projectRef: { serverId, projectKey } } : scope, preparationBasis: basis });
         }, { initialProps: { basis: 'initial', projectKey: 'payments' }, wrapper: ({ children }) =>
             <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
-        await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent()).toEqual({ state: 'ready', loadedFactCount: 1, indexedFactCount: 5 }); });
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(hook.getCurrent()).toEqual({ state: 'ready', loadedFactCount: 1, indexedFactCount: 5 }); });
         expect(machineRpc.mock.calls.filter(([request]) => request.payload.scope.type === 'global')).toHaveLength(0);
         expect(machineRpc.mock.calls[0]![0].payload.scope).toEqual(scope);
         await hook.rerender();
@@ -796,7 +801,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             expect(machineRpc.mock.calls).toHaveLength(4);
             machineRpc.mockRejectedValue(createRpcCallError({ error: 'Project status unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
             await hook.rerender({ basis: 'unsupported', projectKey: 'billing' });
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent()).toMatchObject({ state: 'unavailable', cause: {
                     reason: 'status_failed', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
@@ -807,7 +812,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             // Predecessor status ignores scoped payloads and returns no document coverage.
             machineRpc.mockResolvedValue(status);
             await hook.rerender({ basis: 'older-daemon', projectKey: 'billing' });
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent()).toEqual({ state: 'unavailable' });
             });
@@ -836,7 +841,7 @@ describe('MemorySearchPanel corpus coverage', () => {
                     entry={{ id: 'memory', ref: { kind: 'doc', serverId, artifactId }, enabled: true, placement: 'system_append' }} />}
         </InjectedAuthProvider>);
         try {
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(screen.getTextContent()).toContain('5 facts');
             });
@@ -863,7 +868,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             return useMemoryDocumentSummary({ source, serverId });
         }, { wrapper: ({ children }) => <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider> });
         try {
-            await vi.waitFor(async () => {
+            await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(machineRpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toBe(true);
             });

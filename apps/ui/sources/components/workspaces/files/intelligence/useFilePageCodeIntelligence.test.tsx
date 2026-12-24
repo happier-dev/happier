@@ -29,6 +29,10 @@ import { applyWorkspaceFileTextEdits } from '@happier-dev/protocol/machines/work
 import type { CodeLinesViewProps } from '@/components/ui/code/view/CodeLinesView';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
+// Packaged grammars are App assets Node can't read; the tokenizer and the outline stay real.
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
+  (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock(),
+);
 const navigation = vi.hoisted(() => ({ push: vi.fn(), alert: vi.fn() }));
 
 installWorkspaceFileDetailsCommonModuleMocks({
@@ -45,6 +49,11 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock({ router: { push: navigation.push } }).module;
+});
+// The native recycler is the boundary; the Problems rows stay real.
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true });
 });
 // Only the remote Machine is scripted; the page controller, holder and Search source remain real.
 const machine = vi.hoisted(() => ({
@@ -689,7 +698,7 @@ describe('File-page intelligence composition', () => {
     );
     expect(machine.query).not.toHaveBeenCalled();
     // The project check lives in its own scope: Open files never offers it.
-    expect(screen.findAllByTestId('code-project-problems-check')).toHaveLength(
+    expect(screen.findAllByTestId('code-problems-check-project')).toHaveLength(
       0,
     );
     expect(
@@ -703,15 +712,15 @@ describe('File-page intelligence composition', () => {
     );
     expect(machine.query).not.toHaveBeenCalled();
     expect(
-      screen.findAllByTestId('code-project-problems-check').length,
+      screen.findAllByTestId('code-problems-check-project').length,
     ).toBeGreaterThan(0);
     await act(async () => {
-      screen.findAllByTestId('code-project-problems-check')[0]?.props.onPress();
+      screen.findAllByTestId('code-problems-check-project')[0]?.props.onPress();
     });
     await vi.waitFor(() => expect(machine.query).toHaveBeenCalledOnce());
     await act(async () => {
       screen
-        .findAllByTestId('code-project-problems-cancel')[0]
+        .findAllByTestId('code-problems-cancel-project')[0]
         ?.props.onPress();
     });
     expect(signal?.aborted).toBe(true);
@@ -762,7 +771,7 @@ describe('File-page intelligence composition', () => {
       });
       await act(async () => {
         screen
-          .findAllByTestId('code-project-problems-check')[0]
+          .findAllByTestId('code-problems-check-project')[0]
           ?.props.onPress();
       });
       await vi.waitFor(() =>
@@ -1342,8 +1351,9 @@ describe('File-page intelligence composition', () => {
             },
           ),
         ).toMatchObject({
-          ok: true,
-          result: { status: 'error', errorCode: 'unsaved_editor_changes' },
+          ok: false,
+          errorCode: 'unsaved_editor_changes',
+          details: { status: 'error', errorCode: 'unsaved_editor_changes' },
         });
       } finally {
         await screen.unmount();

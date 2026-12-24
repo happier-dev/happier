@@ -115,7 +115,8 @@ describe('ConnectedAccountConfigurationForm Saved Secrets', () => {
                 if (bootstrap) return bootstrap;
                 if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
                 if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
-                if (init?.method && init.method !== 'GET') {
+                // The sign-in renews itself; it carries nothing of the secret forms.
+                if (init?.method && init.method !== 'GET' && path !== '/v1/auth/refresh/bootstrap') {
                     writes.push(path);
                     return new Response('{}', { status: 405 });
                 }
@@ -170,6 +171,7 @@ describe('ConnectedAccountConfigurationForm Saved Secrets', () => {
             accountLifetime={accountLifetime} submitting={false} onSubmit={onSubmit}
         /></React.Profiler></ModalProvider>);
         const screen = await renderScreen(form(fields));
+        await screen.pressByTestIdAsync('connected-account-manual:mode:saved');
         await screen.pressByTestIdAsync('connected-account-manual:token:choose');
         await vi.waitFor(() => {
             expect(screen.findAllByTestId(`saved-secret-picker:saved:${privateRef}`)
@@ -195,6 +197,7 @@ describe('ConnectedAccountConfigurationForm Saved Secrets', () => {
         }).selectedSecrets).toEqual({ token: { ref: privateRef, resourceRevision: 1 } });
         expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
         await screen.pressByTestIdAsync('connected-account-manual:token:clear');
+        await screen.pressByTestIdAsync('connected-account-manual:mode:new');
         await act(async () => {
             screen.findHostByTestId('connected-account-manual:token')!.props.onChangeText('sk-entered');
         });
@@ -220,6 +223,7 @@ describe('ConnectedAccountConfigurationForm Saved Secrets', () => {
                     title={service} fields={mode.fields} accountLifetime={accountLifetime}
                     submitting={false} onSubmit={() => true}
                 /></ModalProvider>);
+                await screen.pressByTestIdAsync('connected-account-manual:mode:saved');
                 for (const field of mode.fields) {
                     const choices = screen.findAllByTestId(`connected-account-manual:${field.id}:choose`);
                     expect(choices.some(node => typeof node.props.onPress === 'function'),

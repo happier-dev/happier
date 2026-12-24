@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { WorkflowFinalOutputEditor } from './WorkflowFinalOutputEditor';
@@ -30,7 +31,8 @@ afterEach(standardCleanup);
 
 describe('workflow final output accessibility', () => {
     it('chooses and clears the final result through one labelled field, preserving the same producer path', async () => {
-        const draft = createWorkflowEditorDraft({ draftId: 'output', name: 'Review' });
+        // A new Workflow reports its first step; this person asked for nothing.
+        const draft = setWorkflowFinalOutput(createWorkflowEditorDraft({ draftId: 'output', name: 'Review' }), null);
         const onChange = vi.fn();
         const screen = await renderScreen(<WorkflowFinalOutputEditor draft={draft} onChange={onChange} testIDPrefix="output" />);
         const select = () => screen.root.findByType(DropdownMenu);
@@ -91,7 +93,7 @@ describe('workflow final output accessibility', () => {
     // token inside the field select, as the prompt and Message rows draw it; "Nothing" stays plain words.
     it('draws the chosen result as the reference token inside its field select, and Nothing as words', async () => {
         const { WorkflowValueReferenceToken } = await import('./WorkflowStepDataEditor');
-        const draft = createWorkflowEditorDraft({ draftId: 'token', name: 'Review' });
+        const draft = setWorkflowFinalOutput(createWorkflowEditorDraft({ draftId: 'token', name: 'Review' }), null);
         const blockId = draft.blocks[0]!.id;
         const finalOutput = { kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [] };
         const screen = await renderScreen(<WorkflowFinalOutputEditor draft={{ ...draft, finalOutput }} onChange={vi.fn()} testIDPrefix="output" />);

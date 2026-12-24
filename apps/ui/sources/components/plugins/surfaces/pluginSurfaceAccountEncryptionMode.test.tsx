@@ -4,6 +4,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 import { createDeferred, renderHook, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
     createHomeGovernanceHarness,
     createAccountTokenForTests,
@@ -32,6 +33,8 @@ const { usePluginSurfaceAccountEncryptionMode } = await import('./pluginSurfaceC
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 
 const modePath = '/v1/account/encryption';
+// A mounted Home's own read asks for the Account's whole currentness, not only its mode.
+const currentnessPath = `${modePath}/currentness`;
 let serverId: string;
 let previous = storage.getState();
 let previousApplied = getAppliedActiveServerSnapshot();
@@ -166,7 +169,8 @@ describe('usePluginSurfaceAccountEncryptionMode', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ status: 'ready', mode: 'plain' }));
             const modeReads = home.requestsFor(modePath).length;
             const currentnessReads = home.requestsFor(`${modePath}/currentness`).length;
-            expect(currentnessReads).toBeGreaterThan(0);
+            // The connection's own Account update may already carry the mode; what counts is that nothing re-reads it.
+            expect(modeReads + currentnessReads).toBeLessThanOrEqual(1);
             for (let index = 0; index < 20; index += 1) {
                 await hook.rerender();
             }
@@ -313,16 +317,16 @@ describe('usePluginSurfaceAccountEncryptionMode', () => {
 
     it('recovers a transient exact-Home mode failure through canonical readiness without another invalidation', async () => {
         const account = await currentAccount('account-a');
-        home.answer(serverId, modePath, { status: 503, body: {} });
+        home.answer(serverId, currentnessPath, { status: 503, body: {} });
         const hook = await renderHook(() => usePluginSurfaceAccountEncryptionMode({
             accountLifetime: account.lifetime,
         }));
         try {
-            await waitForHomeGovernance(() => expect(home.requestsFor(modePath).length).toBeGreaterThan(0));
+            await waitForHomeGovernance(() => expect(home.requestsFor(currentnessPath).length).toBeGreaterThan(0));
             await flushHookEffects();
             expect(hook.getCurrent()).toMatchObject({ status: 'unavailable', retrying: true,
-                reason: { code: 'account-encryption-mode-unavailable' } });
-            home.answer(serverId, modePath, { body: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) });
+                reason: { code: 'account-encryption-currentness-unavailable' } });
+            home.answer(serverId, currentnessPath, { body: createPlainAccountEncryptionCurrentnessFixture() });
             await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ status: 'ready', mode: 'plain' }));
         } finally { await hook.unmount(); }
     });
@@ -332,9 +336,9 @@ describe('usePluginSurfaceAccountEncryptionMode', () => {
         const answered = createDeferred<void>();
         let reads = 0;
         // The first read fails; the next one waits until the test answers, so only Retry can have sent it.
-        home.answer(serverId, modePath, { select: () => reads++ === 0
+        home.answer(serverId, currentnessPath, { select: () => reads++ === 0
             ? { status: 503, body: {} }
-            : { respondAfter: answered.promise, body: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) } });
+            : { respondAfter: answered.promise, body: createPlainAccountEncryptionCurrentnessFixture() } });
         const states: string[] = [];
         const hook = await renderHook(() => {
             const result = usePluginSurfaceAccountEncryptionMode({ accountLifetime: account.lifetime, });
@@ -363,19 +367,19 @@ describe('usePluginSurfaceAccountEncryptionMode', () => {
     it('reports a terminal refusal only after the pending mode request settles', async () => {
         const account = await currentAccount('account-a');
         const pending = createDeferred<void>();
-        home.answer(serverId, modePath, { respondAfter: pending.promise, status: 401, body: {} });
+        home.answer(serverId, currentnessPath, { respondAfter: pending.promise, status: 401, body: {} });
         const hook = await renderHook(() => usePluginSurfaceAccountEncryptionMode({
             accountLifetime: account.lifetime,
         }));
 
         expect(hook.getCurrent()).toEqual({ status: 'loading' });
-        await waitForHomeGovernance(() => expect(home.requestsFor(modePath)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(home.requestsFor(currentnessPath)).toHaveLength(1));
         await act(async () => pending.resolve());
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'unavailable' }));
-        const reads = home.requestsFor(modePath).length;
+        const reads = home.requestsFor(currentnessPath).length;
         for (let index = 0; index < 20; index += 1) await hook.rerender();
         expect(hook.getCurrent()).toMatchObject({ status: 'unavailable' });
-        expect(home.requestsFor(modePath)).toHaveLength(reads);
+        expect(home.requestsFor(currentnessPath)).toHaveLength(reads);
         await hook.unmount();
     });
 });

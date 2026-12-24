@@ -53,10 +53,8 @@ describe('Session Role value row (Work tab top row)', () => {
             route: request => {
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (request.path === '/v1/artifacts') return createArtifactListHttpResponse(request.url, []);
-                if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [{
-                    key: 'role-overrides', revision: 1,
-                    content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } },
-                }] });
+                if (request.path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) return Response.json({ status: 'present', revision: 1,
+                    content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } });
                 return undefined;
             },
         });
@@ -105,7 +103,7 @@ describe('Session Role value row (Work tab top row)', () => {
         } } });
         const screen = await renderScreen(<SessionRoleValueRow sessionId="lead" serverId={home!.serverId} testID="session-work-role" />);
 
-        expect(declared(screen, 'session-work-role', 'detail')!.props.detail).toBe('Orchestrator ·\u00A0sessionWork.role.handsOff');
+        expect(declared(screen, 'session-work-role', 'detail')!.props.detail).toBe('roles.builtInNames.orchestrator ·\u00A0sessionWork.role.handsOff');
 
         await act(async () => {
             declared(screen, 'session-work-role', 'onPress')!.props.onPress();
@@ -117,7 +115,7 @@ describe('Session Role value row (Work tab top row)', () => {
     it('drops hands-off when the session relaxed it, and says None without a role', async () => {
         setMetadata(sessionRoles('orchestrator', { orchestrator: { roleId: 'orchestrator', workspaceWrites: 'allow' } }));
         const relaxed = await renderScreen(<SessionRoleValueRow sessionId="lead" testID="session-work-role" />);
-        expect(declared(relaxed, 'session-work-role', 'detail')!.props.detail).toBe('Orchestrator');
+        expect(declared(relaxed, 'session-work-role', 'detail')!.props.detail).toBe('roles.builtInNames.orchestrator');
 
         await act(async () => { setMetadata(sessionRoles(null)); });
         const none = await renderScreen(<SessionRoleValueRow sessionId="lead" testID="session-work-role" />);
