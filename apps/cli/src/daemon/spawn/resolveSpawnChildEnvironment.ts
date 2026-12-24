@@ -1009,6 +1009,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         ...(nativeHome ? { nativeHome } : {}),
         authEnvironmentVariables: selectedAgentCredentialEnvironmentVariables,
         forLaunch: true,
+        ...(params.allowNativeAccountCredentials === false ? { guestStart: true } : {}),
         ...(params.pluginRuntimeRegistry ? { authSpec: await authCatalogEntry?.getCliAuthSpec?.() ?? null } : {}),
       });
     if (auth?.state === 'logged_out') {

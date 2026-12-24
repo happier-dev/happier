@@ -26,7 +26,7 @@ export function readAgentDisplayTitle(title: unknown, fallback: string): string 
 
 export type NativeAgentCliAuthStaticProbe = Readonly<{
     readPresentCredential(processEnv?: NodeJS.ProcessEnv): CliAuthStatusDraft | null;
-    missingCredentialStatus(): CliAuthStatusDraft;
+    missingCredentialStatus(guestStart?: true): CliAuthStatusDraft;
 }>;
 
 function recordHasCredentialToken(record: Record<string, unknown>, depth = 0): boolean {
@@ -66,9 +66,6 @@ export function createNativeAgentCliAuthStaticProbe(
     const credentialPaths = cli.auth.credentialPaths ?? [];
     if (environmentVariables.length === 0 && credentialPaths.length === 0) return null;
 
-    const missingCredentialStatus: CliAuthStatusDraft = cli.auth.missingCredentialState === 'unknown'
-        ? { state: 'unknown', reason: 'unsupported' }
-        : { state: 'logged_out', reason: 'missing_credentials' };
     return Object.freeze({
         readPresentCredential: (processEnv = sessionProcessEnvironment()): CliAuthStatusDraft | null => {
             if (hasEnvironmentCredential(environmentVariables, processEnv)) {
@@ -82,7 +79,11 @@ export function createNativeAgentCliAuthStaticProbe(
             }
             return null;
         },
-        missingCredentialStatus: () => missingCredentialStatus,
+        // Without a sign-in of its own to offer, only the computer's owner can be signed in where Happier can't look.
+        missingCredentialStatus: (guestStart) => cli.auth.missingCredentialState === 'unknown'
+            && !(guestStart && cli.auth.support === 'status_only')
+            ? { state: 'unknown', reason: 'unsupported' }
+            : { state: 'logged_out', reason: 'missing_credentials' },
     });
 }
 
@@ -105,9 +106,9 @@ export function createNativeAgentCliAuthSpec(
             ) }
             : staticProbe
             ? {
-                detectAuthStatus: async ({ processEnv, nativeExecution }): Promise<CliAuthStatusDraft> => (
+                detectAuthStatus: async ({ processEnv, nativeExecution, guestStart }): Promise<CliAuthStatusDraft> => (
                     nativeExecution ? { state: 'unknown', reason: 'unsupported' }
-                        : staticProbe.readPresentCredential(processEnv) ?? staticProbe.missingCredentialStatus()
+                        : staticProbe.readPresentCredential(processEnv) ?? staticProbe.missingCredentialStatus(guestStart)
                 ),
             }
             : {}),

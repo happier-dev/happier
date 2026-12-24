@@ -218,6 +218,13 @@ describe('native Agent CLI auth metadata', () => {
       state: 'unknown',
       reason: 'unsupported',
     });
+    // The sign-in Happier can't see is the owner's; a guest has one only where Happier offers it.
+    const guest = { resolvedPath: '/unused', guestStart: true } as const;
+    await expect(unknownSpec.detectAuthStatus?.(guest)).resolves.toMatchObject({ state: 'logged_out' });
+    const unknown = metadata({ environmentVariables: ['HAPPIER_AUTH_METADATA_UNKNOWN'], missingCredentialState: 'unknown' });
+    const offersSignIn = createNativeAgentCliAuthSpec({ ...unknown, auth: { ...unknown.auth,
+      support: 'login_terminal', loginLaunches: [{ kind: 'primary', args: ['login'] }] } });
+    await expect(offersSignIn.detectAuthStatus?.(guest)).resolves.toMatchObject({ state: 'unknown' });
 
     vi.stubEnv('HAPPIER_AUTH_METADATA_LOGGED_OUT', 'present');
     vi.stubEnv('HAPPIER_AUTH_METADATA_UNKNOWN', 'present');

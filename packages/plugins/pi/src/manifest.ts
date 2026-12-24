@@ -93,6 +93,7 @@ export const PI_PLUGIN = definePlugin({
           auth: {
             support: 'status_only',
             environmentVariables: [...PI_CREDENTIAL_ENV_KEYS],
+            missingCredentialState: 'unknown',
             loginLaunches: [],
           },
         },

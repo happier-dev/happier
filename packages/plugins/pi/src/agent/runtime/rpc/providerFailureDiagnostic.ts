@@ -12,6 +12,8 @@ const HAPPIER_BROKER_BRIDGE_RETRYABLE_STATUS_PATTERN =
   /\bhappier_broker_bridge_status_5\d\d\b/iu;
 const SAFE_PROVIDER_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 const SAFE_PROVIDER_IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$/u;
+/** Pi's own refusals of a prompt when nobody is signed in (observed: Pi 1.11.0 `core/auth-guidance.js`). */
+const PI_SIGNED_OUT_PATTERN = /^No (?:API key found for [^\r\n]+|model selected)\.(?:\r?\n|$)/u;
 const PI_RESPONSES_STATUS_PATTERN = new RegExp(
   String.raw`^\s*(?:OpenAI|${PI_PROVIDER_ID}) API error \(([1-5]\d{2})\):`, 'u',
 );
@@ -275,6 +277,15 @@ export function readPiPromptRejectionDiagnostic(
   value: unknown,
 ): PiProviderFailureDiagnostic {
   const raw = value instanceof Error ? value.message : typeof value === 'string' ? value : '';
+  if (PI_SIGNED_OUT_PATTERN.test(raw)) {
+    return Object.freeze({
+      classification: 'pi_provider_failure',
+      code: 'provider_endpoint_auth_required',
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+      sanitizedPreview: 'Pi is not signed in.',
+      piRetryable: false,
+    });
+  }
   const fields = readProviderFailureFields({ errorMessage: raw }, null);
   const parsed = fields.parsed;
   const parsedError = isRecord(parsed?.error) ? parsed.error : null;

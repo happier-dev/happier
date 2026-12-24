@@ -40,6 +40,8 @@ export type CliAuthSpec = Readonly<{
     cwd?: string;
     nativeExecution?: CliAuthNativeExecution;
     sessionSource?: 'cloud';
+    /** The start belongs to a guest of this computer, not to its owner. */
+    guestStart?: true;
     /** Host-owned containing probe budget; never exposed to Agent callbacks. */
     timeoutMs?: number;
   }>) => Promise<CliAuthStatusDraft>;

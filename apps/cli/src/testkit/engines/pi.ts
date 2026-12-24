@@ -27,6 +27,7 @@ export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-eng
   let calls = 0;
   let conversations = 0;
   let refusal: string | null = null;
+  let messageRefusal: string | null = null;
   let answerLost = false;
   const readLive = () => { if (!live) throw new Error('Pi has no running turn'); return live; };
   const say = async (text: string) => {
@@ -66,6 +67,11 @@ export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-eng
         steers.push(command.message!);
         queued.push(command.message!);
         return reply({ disposition: 'queued' });
+      }
+      if (command.type === 'prompt' && messageRefusal !== null) {
+        const error = messageRefusal;
+        messageRefusal = null;
+        return native.emit({ type: 'response', id: command.id!, command: command.type, success: false, error });
       }
       if (command.type === 'prompt') {
         const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed };
@@ -117,6 +123,7 @@ export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-eng
       },
       refuseStart(reason) { refusal = reason; },
       loseNextAnswer() { answerLost = true; },
+      refuseNextMessage(reason) { messageRefusal = reason; },
       hitUsageLimit: () => endTurn({ stopReason: 'error',
         errorMessage: '429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your usage limit."}}' }),
     } });
