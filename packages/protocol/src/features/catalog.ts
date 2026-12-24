@@ -397,8 +397,7 @@ const FEATURE_CATALOG_DEFINITION = {
   // Core local-services product gates are server-represented + default-allow (see
   // localServicesFeature.ts). The server can disable the product for its users; the daemon
   // stops scanning and the UI hides accordingly. Private `preview` (loopback-only, the user's
-  // own dev server) is also default-on (PRV-1, readFeatureEnv.ts); only `publicPreview` (real
-  // internet exposure) stays server-represented + fail-closed default-off below.
+  // own dev server) and `publicPreview` (the person's own press on Share) are default-on too; the operator can turn them off.
   localServices: {
     description: 'Local service inventory, preview, and exposure product surfaces.',
     defaultFailMode: 'fail_closed',

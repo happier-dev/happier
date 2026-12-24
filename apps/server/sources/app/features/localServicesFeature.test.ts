@@ -352,7 +352,7 @@ describe("local services server feature resolver", () => {
         expect(payload.capabilities.localServices.publicPreview.disabledReasons).toContain(reason);
     });
 
-    it("enables production self-hosted public exposure with the in-memory limiter when the canonical feature opt-in is enabled", () => {
+    it("enables production self-hosted public exposure with the in-memory limiter unless the operator turns it off", () => {
         const baseEnv = {
             ...grantSigningEnv(),
             NODE_ENV: "production",
@@ -373,7 +373,6 @@ describe("local services server feature resolver", () => {
 
         const enabledPayload = resolveServerFeaturePayload({
             ...baseEnv,
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
         expect(readServerEnabledBit(enabledPayload, "localServices.publicPreview")).toBe(true);
@@ -386,6 +385,7 @@ describe("local services server feature resolver", () => {
 
         const disabledPayload = resolveServerFeaturePayload({
             ...baseEnv,
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "0",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
         expect(readServerEnabledBit(disabledPayload, "localServices.publicPreview")).toBe(false);

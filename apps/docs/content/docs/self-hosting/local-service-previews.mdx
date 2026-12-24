@@ -59,11 +59,10 @@ existing master secret by default, including generic, Team/shared, dev, QA, prev
 self-hosted Homes. Explicit signing variables remain an operator override. This signer
 default is a development-source contract, not a stable or preview availability claim.
 
-<Callout type="warn">
-  **Public exposure is not a released availability claim.** Leave
-  `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` unset for the default private-only
-  deployment. Development builds use the actual server policy and the prerequisites below;
-  there is no separate “until review” activation switch.
+<Callout type="info">
+  In unreleased 0.3 builds, people on your Home can share a running preview with chosen people or by a secret link.
+  Nothing is shared until somebody presses Share. To keep previews private on your Home, set
+  `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED=0`.
 </Callout>
 
 ## Worktree destinations (0.3 development)
@@ -369,7 +368,7 @@ rather than in the logs. Each sentence maps to exactly one thing:
 | "The server relay for machine tunnels is turned off." | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` |
 | A port Happier did not detect reports a port refusal | Add its port to `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` |
 | "Local service previews are turned off on the server." | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` |
-| "Public previews are turned off on the server." | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` — expected, and correct |
+| "Public previews are turned off on the server." | The operator turned off `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` |
 
 An unavailable signer has no sentence of its own, because the relay does not advertise
 route grants when signing refuses. In 0.3 development, check for a missing master secret
@@ -400,16 +399,12 @@ Two more that look alike and are not:
   on that gate alone does not supply the transport.
 </Callout>
 
-## Public exposure, and why it is off
+## Sharing a preview
 
-Public exposure takes a private preview and gives it a URL on its own origin for a limited time:
-for specific signed-in people, or for anyone holding a secret link. It is gated behind
-`HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED`, which defaults to off.
-
-The default private-only deployment leaves it off. Enabling public exposure makes a port on
-someone's Machine reachable without sign-in; only use a development deployment whose
-operator intends that exposure. Current development admission is controlled by the real
-server policy, not a separate review-completion condition.
+A person can give a running preview its own address for a limited time: for specific signed-in people, or for anyone
+who holds a secret link. In unreleased 0.3 builds this is on by default, and each share starts with the person's own
+press. A secret link makes that one service reachable without sign-in until it ends.
+Set `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED=0` to turn sharing off for your whole Home.
 
 `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES` lists the modes people may choose,
 comma-separated, and the app, API and agents all receive the same list:
@@ -435,7 +430,7 @@ A tailnet share follows the same maximum.
 Revoking or expiry ends a people share at the viewer's next request. To change who can open
 it, revoke it and share again.
 
-That one switch is enough while the server relay is on, which is the default. The rest has defaults you can change:
+Sharing works without further settings while the server relay is on, which is the default. You can change these:
 
 - Both modes are allowed.
 - A link lasts at most 24 hours.

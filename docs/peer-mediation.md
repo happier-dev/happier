@@ -1090,7 +1090,7 @@ retain the restrictive list behavior with the same clients and daemons.
 
 `readLocalServicesFeatureEnv` (`apps/server/sources/app/features/catalog/readFeatureEnv.ts`):
 private `preview` defaults **on** (authenticated access to a Machine loopback service);
-`publicPreview` defaults **off** under the real Home policy setting. There is no separate
+`publicPreview` defaults **on**: each share is the person's own press, and the Home's operator or a Team can turn it off. There is no separate
 "until review" activation condition in the current 0.3 development contract (AMD-2026-09-30).
 Signing, isolated-origin DNS/TLS, audit and abuse-control prerequisites remain fail-closed.
 In 0.3 development source, creation reports unavailable prerequisites as HTTP 503 with
@@ -1441,7 +1441,7 @@ unmet prerequisites into reason codes, carried on
 | Code | Node | Emitted when |
 | --- | --- | --- |
 | `disabled_by_server_policy` | `preview` | `…LOCAL_SERVICES_PREVIEW__ENABLED` is false |
-| `disabled_by_server_policy` | `publicPreview` | `…LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` is false — the default, and short-circuits the rest |
+| `disabled_by_server_policy` | `publicPreview` | `…LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` is false; short-circuits the rest |
 | `pms_server_relay_disabled` | both | `…MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` is false |
 | `peer_mediation_grant_signing_unavailable` | both | route-grant signing does not resolve (§2.1), so the relay tunnel opener would throw on every request |
 | `mode_unconfigured` | `publicPreview` | the configured mode list names no mode this Home serves |

@@ -446,19 +446,19 @@ export default {
         },
         {
           title: 'Private previews, sharing when you choose',
-          claim: 'Your devices only, unless your admin allows links',
-          body: 'Private previews reach only your own devices through short-lived signed grants. Public links are off by default and need your server admin to turn them on, with an expiry, a separate domain, an audit log, and rate limits.',
+          claim: 'Your devices only, until you share one',
+          body: 'Private previews reach only your own devices through short-lived signed grants. To let somebody else in, share one running service with chosen people or by a secret link. Each share has its own address, an end you can choose and an audit log, and your server admin can turn sharing off.',
           specs: [
             ['Private preview', 'Reaches your own devices only, with no open ports'],
-            ['Public links', 'Off by default; server admin opts in'],
+            ['Sharing', 'Chosen people or a secret link, for as long as you say'],
             ['Password fill', 'Screenshots, recording and the agent’s view pause while it fills'],
             ['Shared sessions', 'Teammates can watch or steer; your saved logins stay yours'],
           ],
           pic: {
             ...SERVICES_SHARE,
-            alt: 'Opt-in local service sharing with Secret link, Signed-in access, and explicit lifetime controls.',
+            alt: 'Local service sharing with Secret link, Signed-in access, and explicit lifetime controls.',
           },
-          cap: 'Private previews by default; public sharing only when your server admin allows it.',
+          cap: 'Private until you press Share.',
         },
         {
           title: 'Scriptable from the command line and plugins',
@@ -490,7 +490,7 @@ export default {
         ],
         [
           'How can my phone open localhost:5173 on my laptop without ngrok or open ports?',
-          'Local Services routes loopback traffic through Happier\'s private, signed relay tunnel to your devices with zero port forwarding. Public preview links are off by default and require explicit operator setup.',
+          'Local Services routes loopback traffic through Happier\'s private, signed relay tunnel to your devices with zero port forwarding. To let somebody else in, share the running service with chosen people or by a secret link that ends on its own.',
         ],
         [
           'Can the agent see my passwords when it fills a login form or records the browser?',

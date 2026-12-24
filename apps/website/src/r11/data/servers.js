@@ -955,7 +955,7 @@ export default {
         { icon: 'bot', href: '/features/bots', title: 'Bots', text: 'Let a Bot watch your services and answer from Slack, Discord or Telegram.' },
         { icon: 'workflow', href: '/features/workflows', title: 'Workflows', text: 'Chain checks, deploys and agent steps into repeatable runs with your approvals.' },
         { icon: 'terminal', href: FEATURE('terminal'), title: 'Terminal', text: 'Open a shell on any server from any device, end-to-end encrypted.' },
-        { icon: 'browser', href: FEATURE('browser'), title: 'Browser previews', text: 'Open a server’s dev servers from your phone; sharing a secret link is off by default.' },
+        { icon: 'browser', href: FEATURE('browser'), title: 'Browser previews', text: 'Open a server’s dev servers from your phone; share one with somebody by a secret link when you want to.' },
       ],
     },
 

@@ -311,7 +311,7 @@ export const FEATURE_READER_DEFAULTS = {
         featureId: 'localServices.preview',
         description: 'Base domain that serves previews and public stored-content links on isolated origins. When unset, local-service and private Artifact previews are unavailable; public stored-content links require the separate Home opt-in to use its HTTPS address.',
     },
-    localServicesPublicPreviewEnabled: { ...OFF, ...HOME },
+    localServicesPublicPreviewEnabled: { ...ON, ...HOME },
     localServicesPublicPreviewAllowedModes: {
         type: 'list',
         default: ['people', 'secret_link'],

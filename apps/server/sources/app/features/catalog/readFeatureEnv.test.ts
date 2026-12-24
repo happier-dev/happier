@@ -431,17 +431,16 @@ describe('readMachineTunnelFeatureEnv', () => {
 });
 
 describe('readLocalServicesFeatureEnv', () => {
-  it('defaults private preview ON (loopback only) while public exposure stays disabled', async () => {
+  it('lets a person open and share their local services without a setting', async () => {
     const mod = await loadFeatureEnvModule();
     expect(mod.readLocalServicesFeatureEnv).toBeTypeOf('function');
 
     const res = mod.readLocalServicesFeatureEnv({});
 
-    // PRV-1: private preview reaches the user's own loopback dev server — no internet exposure —
-    // so it defaults ON. Public exposure (real internet reach) stays explicit/default-off.
+    // Each share is the person's own press; the operator can turn sharing off.
     expect(res.previewEnabled).toBe(true);
-    expect(res.publicPreviewEnabled).toBe(false);
-    expect(res.publicPolicy.enabled).toBe(false);
+    expect(res.publicPreviewEnabled).toBe(true);
+    expect(res.publicPolicy.enabled).toBe(true);
   });
 
   it('records and limits shares without further settings', async () => {
@@ -454,11 +453,12 @@ describe('readLocalServicesFeatureEnv', () => {
     expect(res.publicPolicy.rateLimitProfileIds).toEqual(['default']);
   });
 
-  it('allows an explicit env opt-out of the private-preview product', async () => {
+  it('lets the operator turn off previews and sharing', async () => {
     const mod = await loadFeatureEnvModule();
 
     const res = mod.readLocalServicesFeatureEnv({
       HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '0',
+      HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '0',
     });
 
     expect(res.previewEnabled).toBe(false);
