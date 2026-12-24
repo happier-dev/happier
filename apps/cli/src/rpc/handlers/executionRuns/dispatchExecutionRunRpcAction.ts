@@ -1305,10 +1305,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         if (run.intent !== 'side_question' || !askerAccountId || callerAccountId !== askerAccountId) {
           return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can stop this side question' };
         }
-        if (!(genericOwnerStop && run.status !== 'running') && !isSideQuestionAsker(askerAccountId,
-          caller && { ...caller, requesterWorkAttributionV1: attribution }, 'execution.run.stop')) {
-          return { ok: false, errorCode: 'present_user_required', error: 'A person must confirm stopping this side question' };
-        }
       }
       const stopped = await params.manager.stop(parsed.runId, run);
       if (!stopped.ok) {

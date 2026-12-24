@@ -14,7 +14,7 @@ import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 type SessionTranscriptObservationInput = ReturnType<typeof SessionTranscriptObservationInputSchema.parse>;
 
-it('lets only the authenticated person who asked stop a running side question', async () => {
+it.each(['ui', 'mcp'] as const)('lets the person who asked stop a running side question from %s, and no other member', async surface => {
   await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
     const bridge = fixture.bridge!;
     const native = createNativeSessionBoundary();
@@ -50,9 +50,9 @@ it('lets only the authenticated person who asked stop a running side question', 
       });
     };
     expect(await stop('other-member', 'ui')).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
-    expect(await stop(requester.accountId, 'mcp')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(await stop('other-member', 'mcp')).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
     expect(bridge.getPublic(run.runId)).toMatchObject({ status: 'running' });
-    expect(await stop(requester.accountId, 'ui')).toMatchObject({ ok: true });
+    expect(await stop(requester.accountId, surface)).toMatchObject({ ok: true });
     await bridge.waitForTerminal(run.runId);
     expect(bridge.getPublic(run.runId)).toMatchObject({ status: 'cancelled' });
     expect(await stop(requester.accountId, 'ui')).toMatchObject({ ok: true,
@@ -86,10 +86,10 @@ it.each(['running', 'succeeded'] as const)('reports the asker’s %s Side Questi
     const caller = buildActionExecutorContextForRpc({ defaultSessionId: sessionId, serverId: requester.serverId,
       rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
     const stopped = await executor.execute('execution.run.stop', input, caller);
-    expect(stopped, JSON.stringify(stopped)).toMatchObject(status === 'succeeded'
-      ? { ok: true, result: { ok: true, status, outcome: 'already_finished' } }
-      : { ok: false, errorCode: 'present_user_required' });
-    expect(bridge.getPublic(runId)?.status).toBe(status);
+    expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: status === 'succeeded'
+      ? { ok: true, status, outcome: 'already_finished' } : { ok: true } });
+    await bridge.waitForTerminal(runId);
+    expect(bridge.getPublic(runId)?.status).toBe(status === 'succeeded' ? status : 'cancelled');
   } });
 });
 

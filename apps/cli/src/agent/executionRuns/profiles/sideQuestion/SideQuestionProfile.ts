@@ -7,7 +7,7 @@ import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 export function isSideQuestionAsker(
   requesterAccountId: string | undefined,
   caller: (ActionExecutorContext & Readonly<{ requesterWorkAttributionV1?: { accountId: string } }>) | undefined,
-  actionId: 'execution.run.start' | 'execution.run.stop' | 'execution.run.action',
+  actionId: 'execution.run.start' | 'execution.run.action',
 ): boolean {
   return Boolean(caller && caller.surface !== 'voice' && requesterAccountId
     && caller.requesterWorkAttributionV1?.accountId === requesterAccountId
