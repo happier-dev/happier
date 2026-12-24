@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -22,7 +22,7 @@ it('imports a Can use handoff through the member, inside the member folder, and 
     const sourceExportStore = createSessionHandoffSourceExportStore({
       activeServerDir,
     });
-    for (const handoffId of ['outside', 'foreign-root', 'no-isolation', 'inside']) {
+    for (const handoffId of ['outside', 'foreign-root', 'no-isolation', 'inside', 'full-access']) {
       const agentBundle = await sourceExportStore.writeAgentBundleFile({
         handoffId,
         agentBundle: {
@@ -68,6 +68,7 @@ it('imports a Can use handoff through the member, inside the member folder, and 
         };
       },
     };
+    let fullAccess = false;
     const handler = createSessionHandoffPrepareTargetActionHandler({
       prepareJobStore,
       sourceExportStore,
@@ -76,7 +77,8 @@ it('imports a Can use handoff through the member, inside the member folder, and 
       runtimeConfig: { activeServerDir },
       importSessionBundle: hostImport,
       prepareMemberImport: async (context) => context?.machineAdmission
-        ? prepareMemberSessionHandoffImport(context, { platform: 'linux' }) : memberImport,
+        ? prepareMemberSessionHandoffImport(context, { platform: 'linux' })
+        : fullAccess ? { agentUid: memberImport.agentUid, import: memberImport.import } : memberImport,
     });
     const request = (handoffId: string, targetPath: string) => ({
       handoffId,
@@ -122,6 +124,18 @@ it('imports a Can use handoff through the member, inside the member folder, and 
         bundle: expect.objectContaining({ agentId: 'claude' }),
       }),
     ]);
+
+    // Full access: still the member's process, in the folder the person chose, which the computer creates as before.
+    const workspaceRootPath = join(activeServerDir, 'custodian');
+    await mkdir(workspaceRootPath);
+    fullAccess = true;
+    const chosen = join(workspaceRootPath, 'app');
+    await handler.handle({ ...request('full-access', chosen), workspaceRootPath, workspaceSessionRelativeCwd: 'app' }, context);
+    await Promise.all(activePrepareJobs.values());
+    expect((await prepareJobStore.read('prepare_full-access'))?.lastErrorMessage).toBeUndefined();
+    expect(hostImport).not.toHaveBeenCalled();
+    expect(memberImports[1]).toMatchObject({ targetPath: chosen });
+    expect((await stat(chosen)).isDirectory()).toBe(true);
   } finally {
     await Promise.all(activePrepareJobs.values());
     await rm(activeServerDir, { recursive: true, force: true });

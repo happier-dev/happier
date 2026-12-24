@@ -148,9 +148,10 @@ export async function resolvePrepareTargetBootstrap(
         error: 'Member execution setup is unavailable' } };
     }
     const { targetDirectory, targetPath, workspaceRootPath } = input.request;
-    if (memberImport && targetDirectory?.kind !== 'managed'
-      && (!isCanonicalAbsolutePathInsideRoot(memberImport.workspaceRoot, targetPath)
-        || (workspaceRootPath !== undefined && !isCanonicalAbsolutePathInsideRoot(memberImport.workspaceRoot, workspaceRootPath)))) {
+    const memberRoot = memberImport?.workspaceRoot;
+    if (memberRoot !== undefined && targetDirectory?.kind !== 'managed'
+      && (!isCanonicalAbsolutePathInsideRoot(memberRoot, targetPath)
+        || (workspaceRootPath !== undefined && !isCanonicalAbsolutePathInsideRoot(memberRoot, workspaceRootPath)))) {
       const refusal = privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
       return { kind: 'response', response: { ok: false, errorCode: refusal.code, error: refusal.message } };
     }
@@ -158,7 +159,7 @@ export async function resolvePrepareTargetBootstrap(
   let managedDirectoryPayloadPlacement: SessionHandoffPrepareTargetJobInput['managedDirectoryPayloadPlacement'];
   if (!existingActiveJob && input.request.targetDirectory?.kind === 'managed') {
     try {
-      managedDirectoryPayloadPlacement = memberImport
+      managedDirectoryPayloadPlacement = memberImport?.workspaceRoot !== undefined
         ? { root: memberImport.workspaceRoot, agentUid: memberImport.agentUid }
         : await input.prepareManagedDirectoryPlacement?.(input.request);
     } catch (error) {

@@ -112,6 +112,7 @@ afterEach(() => { boundary.reset(); onStagedBundleRead = undefined; vi.unstubAll
 
 function memberDaemon(backing: string, signal = new AbortController().signal, options?: Readonly<{
   accountId?: string;
+  role?: 'use' | 'manage';
   projectChildEnvironment?: boolean;
 }>) {
   const requester = { serverId: 'home', accountId: options?.accountId ?? 'member', machineId: 'machine', installationId: 'installation' };
@@ -142,7 +143,7 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
   const context: RpcHandlerContext = { signal, callerAuthority: 'account_automation',
     verifyMachineAdmissionCurrent: async () => true,
     machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: 'custodian', machineId: requester.machineId,
-      installationId: requester.installationId, role: 'use', encryptionMode: 'plain' } };
+      installationId: requester.installationId, role: options?.role ?? 'use', encryptionMode: 'plain' } };
   boundary.launch = async (input, output) => {
     const frame = await readAgentLaunchFrame(input);
     expect(frame).toMatchObject({ executable: memberCli, args: ['workspace-effect'], nativeIdentity: { username: identity.username, agentUid: 2401 } });
@@ -344,19 +345,20 @@ it.skipIf(process.platform !== 'linux').each(['success', 'failure', 'abort', 'fo
   },
 );
 
-it.skipIf(process.platform !== 'linux')('runs handoff import inside the member child with only Machine policy on the daemon', async () => {
+it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('runs handoff import inside the member child with only Machine policy on the daemon (%s)', async role => {
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
   onTestFinished(() => plugins.dispose());
   await withTempDir('handoff-native-import-', async root => {
-    const daemon = memberDaemon(root);
+    const daemon = memberDaemon(root, undefined, { role });
     const prepared = await prepareMemberSessionHandoffImport(daemon.context, daemon);
     const configDir = join(root, 'claude');
     // This worker runs in-process behind the native boundary fixture, so
     // isolate the plugin's native config writes in this test's temporary home.
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
     await mkdir(join(root, 'target'));
-    const targetPath = join(daemon.workspaceRoot, 'target');
+    // Full access reaches any folder on the computer; Can use stays inside the person's own.
+    const targetPath = join(role === 'manage' ? root : daemon.workspaceRoot, 'target');
     const transcript = '{"type":"assistant","text":"imported"}\n';
     const imported = await prepared!.import({
       bundle: { agentId: 'claude', remoteSessionId: 'native', transcriptBase64: Buffer.from(transcript).toString('base64') },

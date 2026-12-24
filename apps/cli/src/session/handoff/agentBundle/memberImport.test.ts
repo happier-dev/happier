@@ -53,22 +53,12 @@ function context(
   };
 }
 
-it('keeps host import for the custodian and Manage, and refuses guest import without separate users', async () => {
+it('keeps host import for the custodian, and refuses guest import without separate users', async () => {
   const separate = deps({ enabled: true, memberProvisioning: 'linuxUsersV1' });
   expect(
     await prepareMemberSessionHandoffImport(
       context({
         actorAccountId: 'host',
-        custodianAccountId: 'host',
-        role: 'manage',
-      }),
-      separate.deps,
-    ),
-  ).toBeUndefined();
-  expect(
-    await prepareMemberSessionHandoffImport(
-      context({
-        actorAccountId: 'member-a',
         custodianAccountId: 'host',
         role: 'manage',
       }),
@@ -108,4 +98,14 @@ it('imports a Can use handoff as the member and refuses any path outside the mem
       signal: new AbortController().signal,
     }),
   ).rejects.toMatchObject({ code: 'workspace_private_checkout_review_required' });
+});
+
+it('imports for a guest with full access as their own user, into any folder', async () => {
+  const guest = context({ actorAccountId: 'member-a', custodianAccountId: 'host', role: 'manage' });
+  const separate = deps({ enabled: true, memberProvisioning: 'linuxUsersV1' });
+  const prepared = await prepareMemberSessionHandoffImport(guest, separate.deps);
+  expect(prepared).toMatchObject({ agentUid: 1001 });
+  expect(prepared?.workspaceRoot).toBeUndefined();
+  // Without users of their own, their conversation goes into their own Agent home as before.
+  expect(await prepareMemberSessionHandoffImport(guest, deps({ enabled: false }).deps)).toBeUndefined();
 });

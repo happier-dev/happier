@@ -13,12 +13,14 @@ import { getPathRemainderWithinBase } from '../paths/sessionHandoffPathNormaliza
 import { ensureSessionHandoffWorkspaceCwd } from '../paths/sessionHandoffWorkspaceCwd';
 import type { SessionHandoffAgentBundle } from '../types';
 
-/** A Can use member's Session import, run whole by the member Workspace effect
+/** A member's Session import, run whole by the member Workspace effect
  * child (`workspace-effect`) with the member folder as its working directory.
  * Plugin descriptors come from their sole admission owner on the daemon. */
 export type MemberSessionImportEffect = Readonly<{
   kind: 'session_import';
   workspaceRoot: string;
+  /** With Manage the Session may work outside the member folder; the host already prepared the folder. */
+  anyFolder?: boolean;
   agentId: string;
   plugins: readonly AdmittedBackgroundServicePlugin[];
   generation: number;
@@ -45,13 +47,7 @@ function readCode(error: unknown): string {
     : 'target_import_failed';
 }
 
-/** Runs as the requester's member OS user, with the member's HOME: the cwd and the
- * Agent's own session import are the member's effects, never the host's. */
-async function importAsMember(
-  request: MemberSessionImportEffect,
-  signal: AbortSignal,
-  readBundleChunk: ReadMemberSessionImportBundleChunk | undefined,
-): Promise<HandoffImportResultV1> {
+async function prepareMemberWorkspaceCwd(request: MemberSessionImportEffect): Promise<void> {
   const refusal = () => privateProjectCheckoutRefusal('workspace_private_checkout_review_required');
   const sessionRelativeCwd = request.workspace?.sessionRelativeCwd
     ?? getPathRemainderWithinBase(request.targetDirectory, request.workspaceRoot);
@@ -68,6 +64,16 @@ async function importAsMember(
     if (readCode(error) === 'workspace_root_unsafe') throw refusal();
     throw error;
   }
+}
+
+/** Runs as the requester's member OS user, with the member's HOME: the cwd and the
+ * Agent's own session import are the member's effects, never the host's. */
+async function importAsMember(
+  request: MemberSessionImportEffect,
+  signal: AbortSignal,
+  readBundleChunk: ReadMemberSessionImportBundleChunk | undefined,
+): Promise<HandoffImportResultV1> {
+  if (!request.anyFolder) await prepareMemberWorkspaceCwd(request);
   signal.throwIfAborted();
   if (request.sessionRuntimeHome) {
     const memberHome = process.env.HOME;

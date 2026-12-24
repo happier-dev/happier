@@ -55,7 +55,7 @@ export type RunSessionHandoffPrepareTargetJobInput = Readonly<{
   managedDirectoryPayloadPlacement?: ManagedSessionDirectoryPayloadPlacement;
   /** Asked with the received bundle's Agent, before anything of it is placed here. */
   readImportRefusal?: (agentId: string) => Promise<Readonly<{ errorCode: string; error: string }> | null>;
-  /** Requester without Manage on a separate-users Machine: cwd and import run as the member. */
+  /** Guest on a separate-users Machine: the import runs as the member, and without Manage the cwd too. */
   memberImport?: MemberSessionHandoffImport;
   importSessionBundle: (
     bundle: SessionHandoffAgentBundle,
@@ -271,7 +271,7 @@ export async function runSessionHandoffPrepareTargetJob(
         if (!params.resolveExistingSessionState) throw Object.assign(new Error('Existing native session resolver is unavailable'), { code: 'existing_session_state_unsupported' });
         return params.resolveExistingSessionState(request, targetPath);
       })() : undefined;
-      if (workspace && !params.memberImport) {
+      if (workspace && params.memberImport?.workspaceRoot === undefined) {
         await ensureSessionHandoffWorkspaceCwd({
           workspaceRootPath: workspace.rootPath,
           sessionRelativeCwd: workspace.sessionRelativeCwd,

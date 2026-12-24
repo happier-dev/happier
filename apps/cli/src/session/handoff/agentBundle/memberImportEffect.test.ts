@@ -19,7 +19,7 @@ const AGENT_ID = 'member-handoff-agent';
 
 // The member Workspace effect child: its frame pipe, service bridge, plugin admission and
 // activation stay real. The OS identity switch belongs to the exec launch owner's suites.
-it.each(['imported', 'native refusal', 'outside member workspace'] as const)('settles the member Workspace effect child (%s)', async (outcome) => {
+it.each(['imported', 'native refusal', 'outside member workspace', 'any folder'] as const)('settles the member Workspace effect child (%s)', async (outcome) => {
   const directory = await mkdtemp(join(tmpdir(), 'handoff-member-effect-'));
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
     plugins: [
@@ -126,9 +126,11 @@ it.each(['imported', 'native refusal', 'outside member workspace'] as const)('se
     if (!agentId) throw new Error('Authored fixture has no Agent declaration');
     const custodianRoot = join(directory, 'custodian');
     const escaped = outcome === 'outside member workspace';
-    const targetDirectory = escaped ? join(workspaceRoot, 'linked') : join(workspaceRoot, 'packages', 'app');
+    const anyFolder = outcome === 'any folder';
+    const targetDirectory = escaped ? join(workspaceRoot, 'linked')
+      : anyFolder ? custodianRoot : join(workspaceRoot, 'packages', 'app');
+    if (escaped || anyFolder) await mkdir(custodianRoot);
     if (escaped) {
-      await mkdir(custodianRoot);
       await symlink(custodianRoot, targetDirectory, 'junction');
     }
     stdin.write(
@@ -147,7 +149,8 @@ it.each(['imported', 'native refusal', 'outside member workspace'] as const)('se
             transcriptBase64: 'e30K',
           },
           targetDirectory,
-          ...(!escaped ? { workspace: {
+          ...(anyFolder ? { anyFolder: true } : {}),
+          ...(!escaped && !anyFolder ? { workspace: {
             rootPath: workspaceRoot,
             sessionRelativeCwd: 'packages/app',
           } } : {}),

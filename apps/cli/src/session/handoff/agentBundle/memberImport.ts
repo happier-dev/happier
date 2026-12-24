@@ -32,8 +32,8 @@ export type MemberSessionHandoffImportDeps = MemberSessionHandoffRuntimeDeps & R
 }>;
 
 export type MemberSessionHandoffImport = Readonly<{
-  /** The member's own folder; the handoff directory must be inside it. */
-  workspaceRoot: string;
+  /** The member's own folder, which the handoff directory must be inside. Absent with Manage: any folder, as for a Session started there. */
+  workspaceRoot?: string;
   agentUid: number;
   import(
     input: Readonly<{
@@ -52,29 +52,34 @@ export type MemberSessionHandoffImport = Readonly<{
 /**
  * Session import and cwd creation on another person's separate-users Machine run as
  * the requester's member OS user with the member's HOME (owner ruling 2026-11-15).
- * The workspace capture policy selects guest placement. A guest needs a
- * separate member identity before the target can import or create a directory.
+ * A guest without Manage needs that member identity before the target can import
+ * or create a directory. With Manage they have it where the Machine gives people
+ * users of their own; elsewhere the Agent imports into their own home on the host.
  */
 export async function prepareMemberSessionHandoffImport(
   context: RpcHandlerContext | undefined,
   deps: MemberSessionHandoffRuntimeDeps = {},
 ): Promise<MemberSessionHandoffImport | undefined> {
   const admission = context?.machineAdmission;
-  if (!context || !admission || !requiresRequesterWorkspaceCapture(admission))
+  if (!context || !admission || admission.actorAccountId === admission.custodianAccountId)
     return undefined;
+  const anyFolder = !requiresRequesterWorkspaceCapture(admission);
   const member = await prepareSessionHandoffMemberRuntime(context, deps);
-  if (!member) throw memberHandoffUnavailable();
+  if (!member) {
+    if (anyFolder) return undefined;
+    throw memberHandoffUnavailable();
+  }
   const sessionId = context.requesterSessionBootstrap?.getBoundSessionId();
   const metadata = sessionId ? await deps.loadSessionMetadata?.(sessionId) : undefined;
   if (metadata === null) throw memberHandoffUnavailable();
   const materializationIdentity = readConnectedServiceMaterializationIdentityFromMetadata(metadata);
   const { workspaceRoot, agentUid } = member;
   return {
-    workspaceRoot,
+    ...(anyFolder ? {} : { workspaceRoot }),
     agentUid,
     import: async (input) => {
       const inside = (path: string) =>
-        isCanonicalAbsolutePathInsideRoot(workspaceRoot, path);
+        anyFolder || isCanonicalAbsolutePathInsideRoot(workspaceRoot, path);
       if (
         !inside(input.targetPath) ||
         (input.workspace && !inside(input.workspace.rootPath))
@@ -106,6 +111,7 @@ export async function prepareMemberSessionHandoffImport(
           const effect: MemberSessionImportEffect = {
             kind: 'session_import',
             workspaceRoot,
+            ...(anyFolder ? { anyFolder } : {}),
             agentId: input.bundle.agentId,
             plugins,
             generation,

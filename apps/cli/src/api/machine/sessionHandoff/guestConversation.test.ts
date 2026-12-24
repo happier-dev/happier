@@ -25,7 +25,7 @@ import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget'
 const SESSION = 'guest-session';
 const CONVERSATION = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
 const REFUSAL = { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/OpenCode.*own computer/u) };
-const FULL_ACCESS_REFUSAL = { ...REFUSAL, error: expect.stringMatching(/full access.*yet/u) };
+const SAME_USER_REFUSAL = { ...REFUSAL, error: expect.stringMatching(/same user.*yet/u) };
 const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ capabilities: {}, features: {
   sessions: { enabled: true, handoff: { enabled: true } },
   machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } } },
@@ -148,26 +148,25 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     const result = await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle: { agentId: 'opencode', format: 'v2' } },
       contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends }));
-    expect(result).toMatchObject(!refused ? { protocolVersion: 3 } : role === 'manage' ? FULL_ACCESS_REFUSAL : REFUSAL);
+    expect(result).toMatchObject(refused ? REFUSAL : { protocolVersion: 3 });
   });
 
   it.each([
     { actor: 'guest', role: 'use', placement: 'member', member: true, refused: true },
-    { actor: 'guest', role: 'manage', placement: 'member', member: false, refused: true },
+    { actor: 'guest', role: 'manage', placement: 'member', member: true, refused: true },
     { actor: 'guest', role: 'manage', placement: 'daemon', member: false, refused: false },
     { actor: 'owner', role: 'manage', placement: 'member', member: false, refused: false },
   ] as const)('to it: $actor ($role, $placement) refused before the import: $refused', async ({ actor, role, placement, member, refused }) => {
     const { imported, job } = await receive({ agentId: 'opencode', remoteSessionId: CONVERSATION, exportJsonBase64: 'e30K' }, contextOf(actor, role), placement, member);
     expect(imported).toHaveBeenCalledTimes(refused ? 0 : 1);
-    const refusal = role === 'manage' ? FULL_ACCESS_REFUSAL : REFUSAL;
     expect(job).toMatchObject(refused
-      ? { lastErrorCode: refusal.errorCode, lastErrorMessage: refusal.error } : { lastErrorMessage: 'imported' });
+      ? { lastErrorCode: REFUSAL.errorCode, lastErrorMessage: REFUSAL.error } : { lastErrorMessage: 'imported' });
   });
 
-  // Manage has no user of its own there: the import would write into the computer owner's own Claude folder.
+  // With one user for everybody, the import would write into the computer owner's own Claude folder.
   it.each([
     { actor: 'guest', role: 'use', placement: 'member', member: true, refused: false },
-    { actor: 'guest', role: 'manage', placement: 'member', member: false, refused: true },
+    { actor: 'guest', role: 'manage', placement: 'member', member: true, refused: false },
     { actor: 'guest', role: 'manage', placement: 'sharedAgent', member: false, refused: true },
     { actor: 'owner', role: 'manage', placement: 'member', member: false, refused: false },
   ] as const)("a Claude conversation of $actor ($role, $placement) stays out of the owner's folder, refused: $refused", async ({ actor, role, placement, member, refused }) => {
@@ -175,12 +174,12 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     expect(await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted' },
       contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends })))
-      .toMatchObject(refused ? FULL_ACCESS_REFUSAL : { protocolVersion: 3 });
+      .toMatchObject(refused ? SAME_USER_REFUSAL : { protocolVersion: 3 });
 
     const { imported, job } = await receive({ agentId: 'claude', remoteSessionId: CONVERSATION, transcriptBase64: 'e30K' }, contextOf(actor, role), placement, member);
     expect(imported).toHaveBeenCalledTimes(refused ? 0 : 1);
     expect(job).toMatchObject(refused
-      ? { lastErrorCode: FULL_ACCESS_REFUSAL.errorCode, lastErrorMessage: FULL_ACCESS_REFUSAL.error } : { lastErrorMessage: 'imported' });
+      ? { lastErrorCode: SAME_USER_REFUSAL.errorCode, lastErrorMessage: SAME_USER_REFUSAL.error } : { lastErrorMessage: 'imported' });
   });
 
   it.each(['use', 'manage'] as const)('a guest (%s) learns nothing about conversations that are already there', async role => {

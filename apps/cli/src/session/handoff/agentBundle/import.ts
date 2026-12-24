@@ -8,7 +8,6 @@ import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/s
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
-import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -147,12 +146,10 @@ export async function readSessionHandoffGuestRefusal(
 ): Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null> {
   if (!isSessionHandoffGuest(context)) return null;
   const placement = resolveMachineAgentExecutionPlacementV1({ policy: agentIsolation?.read() ?? { enabled: false }, platform: process.platform });
-  const admission = context?.machineAdmission;
-  // Where people have users of their own, the Agent starts as that user, but only a member import runs as one.
-  if (placement === 'sharedAgent' || placement === 'member' && operation === 'importBundle'
-    && !(admission && requiresRequesterWorkspaceCapture(admission))) {
+  // One separate user for everybody: a guest's conversation would lie in the same Agent home as the owner's.
+  if (placement === 'sharedAgent' || placement === 'member' && operation === 'importBundle' && !context?.machineAdmission) {
     return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
-      error: 'With full access to somebody else\'s computer, a Session can\'t be moved to it yet. Start a new one there instead.' };
+      error: 'Everybody\'s Sessions on that computer run as the same user, so a guest\'s can\'t be moved yet. Start a new one instead.' };
   }
   if (!agentId) return null;
   if (placement === 'daemon' && !await hasSessionHandoffGuestHome(agentId)) return SESSION_HANDOFF_GUEST_HOME_MISSING;
