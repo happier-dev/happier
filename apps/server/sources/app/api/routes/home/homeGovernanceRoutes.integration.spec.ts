@@ -767,8 +767,8 @@ describe("Home governance routes", () => {
                     expect.objectContaining({ id: "key_challenge" }),
                     expect.objectContaining({ id: "email_password" }),
                     // A method this deployment cannot run is listed with why (§3.4 bound 2), not hidden:
-                    // mTLS needs trusted proxy headers the deployment does not set.
-                    expect.objectContaining({ id: "mtls", unavailable: { requires: [] } }),
+                    // mTLS names the setting it needs first, so the page can lead there (cf677a1a0d6).
+                    expect.objectContaining({ id: "mtls", unavailable: { requires: ["HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS"] } }),
                 ]),
                 // The choices include keyless Accounts the Home could enable
                 // while the deployment leaves that key unset.
