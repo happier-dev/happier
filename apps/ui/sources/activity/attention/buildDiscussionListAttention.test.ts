@@ -16,6 +16,9 @@ describe('Discussion member Session attention', () => {
     it.each(['permission_required', 'user_action_required'] as const)('carries the member Session owner’s %s through the Discussion status and withdraws it when answered', reason => {
         const member = buildSessionListRenderableFromSession(createSessionFixture({
             id: 'member', serverId: scope.serverId, active: true, activeAt: NOW,
+            // The Home sends both request counts and the viewer's reason from the same row.
+            pendingPermissionRequestCount: reason === 'permission_required' ? 1 : 0,
+            pendingUserActionRequestCount: reason === 'user_action_required' ? 1 : 0,
             viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: [reason], primary: reason, presentation: 'full' } }),
         }));
         const input = { scope, artifactScope: scope, artifactsLoaded: true, approvalEntries: [],

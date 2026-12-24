@@ -1020,7 +1020,10 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         }
     });
 
-    it('queues busy input when fallback catalog state lacks exact transition authority', async () => {
+    it.each([
+        ['queues a choice that differs from', 'claude-sonnet-4-6', 'enqueue'],
+        ['steers with a choice that equals', 'claude-opus-4-7', 'steer_if_active'],
+    ] as const)('before the first answer, %s the published model', async (_label, publishedModelId, kind) => {
         const session = createSession({
             thinking: true,
             thinkingAt: 1_000,
@@ -1044,9 +1047,10 @@ describe('submitSessionUserMessage Pending action ownership', () => {
                     v: 1,
                     agentId: 'claude',
                     updatedAt: 20,
-                    currentModelId: 'claude-opus-4-7',
+                    currentModelId: publishedModelId,
                     availableModels: [
                         { id: 'claude-opus-4-7', name: 'Fallback Opus 4.7' },
+                        { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6' },
                     ],
                 },
             },
@@ -1060,7 +1064,7 @@ describe('submitSessionUserMessage Pending action ownership', () => {
 
         expect(enqueuePendingMessage).toHaveBeenCalledWith(
             's1', 'hello', undefined, expect.any(Object),
-            expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' } }),
+            expect.objectContaining({ requestedAction: { v: 1, kind } }),
         );
     });
 
