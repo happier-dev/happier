@@ -139,6 +139,17 @@ export type StartServerOptions = Readonly<{
     printHomeClaimCode?: true;
 }>;
 
+/**
+ * The large graphs an all-in-one Home imports while it starts, in the order it imports them.
+ * Loading them early only moves time out of the start; a graph missing here loads there.
+ */
+export async function loadAllInOneServerModules(): Promise<void> {
+    await import('@/app/presence/timeout');
+    await import('@/app/auth/auth');
+    await import('@/app/workers/serverRoleWork');
+    await import('@/app/api/api');
+}
+
 export async function startServer(flavor: ServerFlavor, options?: StartServerOptions): Promise<void> {
     // The environment the deployment gave this process, before startup composition writes resolved
     // defaults or applied Home settings into `process.env`: explicit values here are the lock (D-1).

@@ -634,9 +634,12 @@ export function startDevReloadCoordinator(
     }
     let staleGenerationLogged = false;
     let lastRevalidatedSignatures = nextSignatures;
+    // A process that reads the checkout itself has no captured output an edit could outdate: it
+    // loads the newest bytes, and an edit after that queues the next cycle through its own event.
+    const checkoutTargets = new Set();
     const revalidateGeneration = async (target) => {
       if (closed || isShuttingDown?.()) return false;
-      const currentSignatures = await sampleCurrentSignatures();
+      const currentSignatures = checkoutTargets.has(target) ? nextSignatures : await sampleCurrentSignatures();
       lastRevalidatedSignatures = currentSignatures;
       const targetDescriptors = normalizedDescriptors.filter((descriptor) => affectsTarget(descriptor, target));
       if (serializeGenerationSignatures(targetDescriptors, currentSignatures)
@@ -816,6 +819,7 @@ export function startDevReloadCoordinator(
         ? preparedServingDaemon : await prepareTarget(target, targetContext);
       if (!prepared || closed || isShuttingDown?.()) continue;
       const buildResult = prepared.result;
+      if (buildResult?.runsCheckout === true) checkoutTargets.add(target);
       if (buildResult?.requestFollowup === true) {
         requestedFollowupTargets.add(target);
       }

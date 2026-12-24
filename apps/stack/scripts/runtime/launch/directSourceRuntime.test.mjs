@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { assertDirectSourceServerParses, directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
@@ -127,28 +126,6 @@ test('stack daemon start in direct mode launches the checkout CLI instead of a s
   const context = await resolveStackRuntimeLaunchContext({ env, purpose: 'daemon-start', activeRuntimeState });
   assert.equal(context.cliLaunchSpec.entrypoint, join(fixture.root, 'apps/cli/src/index.ts'));
   assert.equal(context.sourceRuntimeLaunchUpdate.launch.entrypoint, join(fixture.root, 'apps/cli/src/index.ts'));
-});
-
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-
-test('a half-written Home edit is refused before the incumbent is replaced, without running the checkout', async t => {
-  const fixture = await createCheckout(t, 'hstack-direct-parse-');
-  // The first preparation starts the Home: there is no incumbent to keep.
-  await writeFile(fixture.path('packages/shared/src/old.mjs'), 'export const old = (\n');
-  await assertDirectSourceServerParses({ repoDir: fixture.root });
-  await settle();
-  // Parsing, not importing: a reload costs tens of ms instead of re-loading the Home's graph,
-  // so a file that parses is admitted even when it would fail at runtime.
-  const ran = fixture.path('ran');
-  await writeFile(fixture.path('apps/server/sources/app/route.ts'),
-    `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(ran)}, '1');\nexport const route: number = 1;\n`);
-  await writeFile(fixture.path('packages/shared/src/half.ts'), 'export const half = (\n');
-  await assert.rejects(assertDirectSourceServerParses({ repoDir: fixture.root }),
-    error => error.code === 'direct_source_parse_failed' && error.message.includes('keeping the running Home')
-      && error.message.includes('half.ts'));
-  await writeFile(fixture.path('packages/shared/src/half.ts'), 'export const half: number = 1;\n');
-  await assertDirectSourceServerParses({ repoDir: fixture.root });
-  assert.equal(existsSync(ran), false, 'the check never executes checkout code');
 });
 
 test('a direct Home start deploys committed SQLite migrations and refreshes the Prisma clients when they change', async t => {

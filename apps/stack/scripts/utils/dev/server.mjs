@@ -45,7 +45,7 @@ import { pickMetroPort, resolveStablePortStart } from '../expo/metro_ports.mjs';
 import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
-import { assertDirectSourceServerParses, directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
+import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
 import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
@@ -492,6 +492,16 @@ function createServerProvisioningCleanupIncompleteError(error, child) {
   return cleanupError;
 }
 
+/** Settles when the replacement has loaded its code (apps/server waitForActivation) or exited. */
+async function waitForServerCodeLoaded(child) {
+  await new Promise((resolve, reject) => {
+    child.once('message', resolve);
+    child.once('exit', (code, signal) => reject(Object.assign(new Error(
+      `[local] the replacement server stopped while loading its code (code=${code ?? 'null'}, signal=${signal ?? 'null'})`),
+    { code: 'ESERVERREPLACEMENTLOADFAILED' })));
+  });
+}
+
 async function killServerProcessGroupForPlannedReload({
   child,
   pid,
@@ -693,7 +703,6 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
     // migrations and refreshes the Prisma clients before the incumbent is replaced.
     const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'server',
       stackBaseDir: sourceRuntimeOptions.stackBaseDir, serverComponent: serverComponentName, dbProvider });
-    await assertDirectSourceServerParses({ repoDir: sourceRuntimeOptions.repoDir, signal: sourceRuntimeOptions.signal });
     if (resolveServerMigrationsEnabled(serverEnv)) {
       const databaseEnv = { ...serverEnv };
       applyServerLightEnvDefaults({ baseEnv: databaseEnv, serverEnv: databaseEnv, baseDir: sourceRuntimeOptions.stackBaseDir });
@@ -1419,6 +1428,7 @@ export function createDevServerReloadExecutor({
     reloadPlan,
     purpose = 'replacement',
     launchSource = 'source',
+    beforeActivation = null,
   }) => {
     const nextEnv = { ...serverEnv, ...envOverrides, PORT: String(port) };
     applySharedDatabaseSourceEnv({ env: nextEnv });
@@ -1435,6 +1445,7 @@ export function createDevServerReloadExecutor({
       applyRuntimeServerDatabaseEnv({ env: nextEnv, serverDir: capturedLaunch.serverDir });
     }
     if (!capturedLaunch) await assertSharedDatabaseMigrationsApplied({ serverDir, env: nextEnv });
+    if (beforeActivation) nextEnv.HAPPIER_SERVER_WAITS_FOR_ACTIVATION = '1';
     let next = null;
     const transition = {
       generation: reloadPlan?.generation,
@@ -1472,7 +1483,7 @@ export function createDevServerReloadExecutor({
             launchSpec: { ...capturedLaunch, ...(usePriorRuntime || reloadPlan?.migrationMode === 'skip'
               ? { migration: { mode: 'disabled' } } : {}) },
             env: nextEnv,
-            options: { onLine },
+            options: { onLine, ...(beforeActivation ? { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] } : {}) },
           })
         : await pmSpawnScriptImpl({
             label: 'server',
@@ -1483,6 +1494,12 @@ export function createDevServerReloadExecutor({
           });
       children.push(next);
       emitTransitionEvent('replacement_spawned', { ...transition, pid: next.pid });
+      if (beforeActivation) {
+        await waitForServerCodeLoaded(next);
+        emitTransitionEvent('replacement_loaded', { ...transition, pid: next.pid });
+        await beforeActivation();
+        next.send({ type: 'activate' });
+      }
       const readyUrl = localServerUrlForPort(port);
       startupDeadline.startReadiness();
       await waitForServerReadyImpl(readyUrl, {
@@ -1713,131 +1730,72 @@ export function createDevServerReloadExecutor({
     let maintenanceTarget = null;
     let attemptedReplacementTarget = null;
 
-    const currentPidWasAlive = hasCurrentServer && !hasChildExited(currentServerProc) && isPidAliveImpl(pid);
-    const precheckObservationScope = currentPidWasAlive
-      ? createListenerOwnershipObservationScope({
-          listListenPidsImpl,
-          listListenPidsWithStatusImpl,
-        })
-      : null;
-    const currentListenerPid = currentPidWasAlive
-      ? await resolveServerPortListenerPidInProcessGroup({
-          serverPort: oldBackendPort,
-          rootPid: pid,
-          listListenPidsImpl,
-          listListenPidsWithStatusImpl,
-          getProcessGroupIdImpl,
-          listenerObservationScope: precheckObservationScope,
-        })
-      : null;
-    const ownsCurrentListener = Number.isFinite(Number(currentListenerPid)) && Number(currentListenerPid) > 1;
-    if (
-      hasCurrentServer
-      && context.allowSupersededActivation !== true
-      && typeof context.revalidateGeneration === 'function'
-      && !await context.revalidateGeneration()
-    ) return false;
-    if (!ownsCurrentListener && currentPidWasAlive) {
-      const availability = await waitForTcpPortFreeImpl(oldBackendPort, {
-        host: '127.0.0.1',
-        timeoutMs: 5_000,
-        intervalMs: 100,
-      });
-      const currentPidStillAlive = !hasChildExited(currentServerProc) && isPidAliveImpl(pid);
-      if (!currentPidStillAlive && availability?.status !== 'free') {
-        assertTcpPortReleased(availability, {
-          port: oldBackendPort,
-          pid,
-          scope: 'server backend port',
-        });
-      }
-      if (currentPidStillAlive || availability?.status !== 'free') {
-        throw new Error(
-          `[local] watch restart refused: server backend port ${oldBackendPort} is not provably stack-owned.\n` +
-            `[local] Fix: run 'hstack stack stop ${stackName}' then re-run.`
-        );
-      }
-      oldServerStopped = true;
-    } else if (!ownsCurrentListener) {
-      oldServerStopped = true;
-    }
-
-    maintenanceTarget = normalizeDrainTarget(await proxyController.enterMaintenance?.({
-      retryAfterMs: Math.max(1, resolveDevProxyDrainMs(serverEnv)),
-      message: 'Server reload in progress',
-    }));
-    emitTransitionEvent('maintenance_entered', {
-      generation: reloadPlan.generation,
-      pid,
-      currentPort: oldBackendPort,
-      mode: reloadPlan.mode,
-      purpose: 'replacement',
-    });
-    try {
-      await publishLifecycle({ phase: 'maintenance', plan: reloadPlan });
-    } catch (error) {
-      if (hasCurrentServer) {
-        await flipProxyUpstreamAndDrainTargets({
-          targetPort: oldBackendPort,
-          drainTargets: [maintenanceTarget],
-          transition: {
-            generation: reloadPlan.generation,
-            pid,
-            mode: reloadPlan.mode,
-            purpose: 'maintenance_restore',
-          },
-        });
-      }
-      throw error;
-    }
-    if (
-      hasCurrentServer
-      && context.allowSupersededActivation !== true
-      && typeof context.revalidateGeneration === 'function'
-      && !await context.revalidateGeneration()
-    ) {
-      await flipProxyUpstreamAndDrainTargets({
-        targetPort: oldBackendPort,
-        drainTargets: [maintenanceTarget],
-        transition: {
-          generation: reloadPlan.generation,
-          pid,
-          mode: reloadPlan.mode,
-          purpose: 'maintenance_restore',
-        },
-      });
-      return false;
-    }
-    if (ownsCurrentListener) {
-      disarmActiveChildExit(currentServerProc);
-      const killResult = await killServerProcessGroupForPlannedReload({
-        child: currentServerProc,
-        pid,
-        terminationPid: Number(currentListenerPid),
-        stackName,
-        envPath,
-        serverEnv,
-        killProcessGroupOwnedByStackImpl,
-        onTerminationRequested: () => emitTransitionEvent('old_server_shutdown_requested', {
-          generation: reloadPlan.generation,
-          pid,
-          currentPort: oldBackendPort,
-          mode: reloadPlan.mode,
-          purpose: 'replacement',
-        }),
-      });
-      if (!killResult?.killed) {
-        const release = await waitForTcpPortFreeImpl(oldBackendPort, {
+    // From maintenance until the replacement serves, the Home is away.
+    const stopIncumbent = async () => {
+      const currentPidWasAlive = hasCurrentServer && !hasChildExited(currentServerProc) && isPidAliveImpl(pid);
+      const precheckObservationScope = currentPidWasAlive
+        ? createListenerOwnershipObservationScope({
+            listListenPidsImpl,
+            listListenPidsWithStatusImpl,
+          })
+        : null;
+      const currentListenerPid = currentPidWasAlive
+        ? await resolveServerPortListenerPidInProcessGroup({
+            serverPort: oldBackendPort,
+            rootPid: pid,
+            listListenPidsImpl,
+            listListenPidsWithStatusImpl,
+            getProcessGroupIdImpl,
+            listenerObservationScope: precheckObservationScope,
+          })
+        : null;
+      const ownsCurrentListener = Number.isFinite(Number(currentListenerPid)) && Number(currentListenerPid) > 1;
+      if (
+        hasCurrentServer
+        && context.allowSupersededActivation !== true
+        && typeof context.revalidateGeneration === 'function'
+        && !await context.revalidateGeneration()
+      ) return false;
+      if (!ownsCurrentListener && currentPidWasAlive) {
+        const availability = await waitForTcpPortFreeImpl(oldBackendPort, {
           host: '127.0.0.1',
           timeoutMs: 5_000,
           intervalMs: 100,
         });
-        const exitedConcurrently = (
-          hasChildExited(currentServerProc)
-          || !isPidAliveImpl(pid)
-        ) && release?.status === 'free';
-        if (!exitedConcurrently) {
-          observeActiveChildExit(currentServerProc);
+        const currentPidStillAlive = !hasChildExited(currentServerProc) && isPidAliveImpl(pid);
+        if (!currentPidStillAlive && availability?.status !== 'free') {
+          assertTcpPortReleased(availability, {
+            port: oldBackendPort,
+            pid,
+            scope: 'server backend port',
+          });
+        }
+        if (currentPidStillAlive || availability?.status !== 'free') {
+          throw new Error(
+            `[local] watch restart refused: server backend port ${oldBackendPort} is not provably stack-owned.\n` +
+              `[local] Fix: run 'hstack stack stop ${stackName}' then re-run.`
+          );
+        }
+        oldServerStopped = true;
+      } else if (!ownsCurrentListener) {
+        oldServerStopped = true;
+      }
+
+      maintenanceTarget = normalizeDrainTarget(await proxyController.enterMaintenance?.({
+        retryAfterMs: Math.max(1, resolveDevProxyDrainMs(serverEnv)),
+        message: 'Server reload in progress',
+      }));
+      emitTransitionEvent('maintenance_entered', {
+        generation: reloadPlan.generation,
+        pid,
+        currentPort: oldBackendPort,
+        mode: reloadPlan.mode,
+        purpose: 'replacement',
+      });
+      try {
+        await publishLifecycle({ phase: 'maintenance', plan: reloadPlan });
+      } catch (error) {
+        if (hasCurrentServer) {
           await flipProxyUpstreamAndDrainTargets({
             targetPort: oldBackendPort,
             drainTargets: [maintenanceTarget],
@@ -1848,41 +1806,116 @@ export function createDevServerReloadExecutor({
               purpose: 'maintenance_restore',
             },
           });
-          throw new Error(
-            `[local] watch restart refused: server pid ${pid} owns backend port ${oldBackendPort} but could not be stopped safely ` +
-              `(reason=${killResult?.reason ?? 'unknown'}).\n` +
-              `[local] Fix: run 'hstack stack stop ${stackName}' then re-run.`
-          );
         }
+        throw error;
       }
-      oldServerStopped = true;
-      removeChildFromChildren(children, currentServerProc);
-      emitTransitionEvent('old_server_exited', {
-        generation: reloadPlan.generation,
-        pid,
-        currentPort: oldBackendPort,
-        mode: reloadPlan.mode,
-        purpose: 'replacement',
-        disposition: 'exited',
-      });
-    } else {
-      emitTransitionEvent('old_server_exited', {
-        generation: reloadPlan.generation,
-        pid,
-        currentPort: oldBackendPort,
-        mode: reloadPlan.mode,
-        purpose: 'replacement',
-        disposition: 'already_exited',
-      });
-    }
-
-    try {
+      if (
+        hasCurrentServer
+        && context.allowSupersededActivation !== true
+        && typeof context.revalidateGeneration === 'function'
+        && !await context.revalidateGeneration()
+      ) {
+        await flipProxyUpstreamAndDrainTargets({
+          targetPort: oldBackendPort,
+          drainTargets: [maintenanceTarget],
+          transition: {
+            generation: reloadPlan.generation,
+            pid,
+            mode: reloadPlan.mode,
+            purpose: 'maintenance_restore',
+          },
+        });
+        return false;
+      }
+      if (ownsCurrentListener) {
+        disarmActiveChildExit(currentServerProc);
+        const killResult = await killServerProcessGroupForPlannedReload({
+          child: currentServerProc,
+          pid,
+          terminationPid: Number(currentListenerPid),
+          stackName,
+          envPath,
+          serverEnv,
+          killProcessGroupOwnedByStackImpl,
+          onTerminationRequested: () => emitTransitionEvent('old_server_shutdown_requested', {
+            generation: reloadPlan.generation,
+            pid,
+            currentPort: oldBackendPort,
+            mode: reloadPlan.mode,
+            purpose: 'replacement',
+          }),
+        });
+        if (!killResult?.killed) {
+          const release = await waitForTcpPortFreeImpl(oldBackendPort, {
+            host: '127.0.0.1',
+            timeoutMs: 5_000,
+            intervalMs: 100,
+          });
+          const exitedConcurrently = (
+            hasChildExited(currentServerProc)
+            || !isPidAliveImpl(pid)
+          ) && release?.status === 'free';
+          if (!exitedConcurrently) {
+            observeActiveChildExit(currentServerProc);
+            await flipProxyUpstreamAndDrainTargets({
+              targetPort: oldBackendPort,
+              drainTargets: [maintenanceTarget],
+              transition: {
+                generation: reloadPlan.generation,
+                pid,
+                mode: reloadPlan.mode,
+                purpose: 'maintenance_restore',
+              },
+            });
+            throw new Error(
+              `[local] watch restart refused: server pid ${pid} owns backend port ${oldBackendPort} but could not be stopped safely ` +
+                `(reason=${killResult?.reason ?? 'unknown'}).\n` +
+                `[local] Fix: run 'hstack stack stop ${stackName}' then re-run.`
+            );
+          }
+        }
+        oldServerStopped = true;
+        removeChildFromChildren(children, currentServerProc);
+        emitTransitionEvent('old_server_exited', {
+          generation: reloadPlan.generation,
+          pid,
+          currentPort: oldBackendPort,
+          mode: reloadPlan.mode,
+          purpose: 'replacement',
+          disposition: 'exited',
+        });
+      } else {
+        emitTransitionEvent('old_server_exited', {
+          generation: reloadPlan.generation,
+          pid,
+          currentPort: oldBackendPort,
+          mode: reloadPlan.mode,
+          purpose: 'replacement',
+          disposition: 'already_exited',
+        });
+      }
+      return true;
+    };
+    const awaitIncumbentRelease = async () => {
       await observePortAndDatabaseRelease({
         port: oldBackendPort,
         pid: hasCurrentServer ? pid : null,
         scope: hasCurrentServer ? 'server backend port' : 'unavailable server backend port',
         reloadPlan,
       });
+    };
+    // A Home that loads its code before it takes the database and port lets the incumbent serve
+    // meanwhile, and a replacement that cannot load never costs the incumbent.
+    const superseded = new Error('[local] watch: reload superseded before the replacement took over');
+    const activateAfterLoad = preparedSourceRuntimeLaunchSpec?.loadsBeforeActivation === true && hasCurrentServer
+      && !hasChildExited(currentServerProc) && (async () => {
+      if (!await stopIncumbent()) throw superseded;
+      await awaitIncumbentRelease();
+    });
+
+    if (!activateAfterLoad && !await stopIncumbent()) return false;
+    try {
+      if (!activateAfterLoad) await awaitIncumbentRelease();
       const replacementSearch = planDevServerBackendPortSearch({ env: serverEnv, publicPort: serverPort, previousPort: oldBackendPort });
       let nextBackendPort = hasCurrentServer
         ? await pickNextFreeTcpPortImpl(replacementSearch.startPort, { host: '127.0.0.1', reservedPorts: replacementSearch.reservedPorts })
@@ -1896,6 +1929,8 @@ export function createDevServerReloadExecutor({
             envOverrides: serverReloadMigrationEnv(reloadPlan),
             reloadPlan,
             purpose: 'replacement',
+            // A second attempt (port taken) comes after the incumbent is gone.
+            ...(activateAfterLoad && !oldServerStopped ? { beforeActivation: activateAfterLoad } : {}),
           });
           break;
         } catch (error) {
@@ -1961,6 +1996,7 @@ export function createDevServerReloadExecutor({
       logger.log(`[local] watch: server restarted behind proxy (pid=${replacement.child.pid}, backendPort=${nextBackendPort})`);
       return true;
     } catch (error) {
+      if (error === superseded) return false;
       if (error?.serverRestartFailure?.serviceRestored === true) throw error;
       let observedUpstream = null;
       if (replacement && !replacementTransportCommitted) {
@@ -2391,7 +2427,7 @@ export function createDevServerReloadExecutor({
       if (running && !hasChildExited(running) && !context.forced && !context.changedDescriptors?.includes('server:prisma')
         && !await directSourceEditsReach(priorRuntimeServerLaunchSpec, context.readChangedFiles)) {
         logger.log('[local] watch: the running server does not run the changed source; skipping restart.');
-        return { ok: true, skipped: true, reason: 'server-does-not-run-changed-source' };
+        return { ok: true, skipped: true, runsCheckout: true, reason: 'server-does-not-run-changed-source' };
       }
       const reloadPlan = createReloadPlanForContext(context);
       const transition = {
@@ -2424,6 +2460,7 @@ export function createDevServerReloadExecutor({
         }
         return {
           ok: true,
+          ...(preparedSourceRuntimeLaunchSpec?.loadedSource ? { runsCheckout: true } : {}),
           ...(!activeServer || hasChildExited(activeServer)
             ? { allowSupersededActivation: true }
             : {}),
@@ -2458,7 +2495,8 @@ export function createDevServerReloadExecutor({
               logger.error(`[local] server replaced; source selection publication failed (${error.code ?? error.name})`);
             });
             logger.log(`[local] server: source generation ${preparedSourceRuntimeLaunchSpec.identity} activated (pid=${serverProcRef.current.pid}) ${formatSourceCaptureIdentity(preparedSourceRuntimeLaunchSpec.sourceCapture)}`);
-            if (sourceRuntimeOptions) {
+            // Direct mode publishes no source generation, so there is none to clean up after.
+            if (sourceRuntimeOptions && !isDirectSourceRuntimeMode(serverEnv)) {
               const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
               await retainAfterSourcePublication(sourceRuntimeOptions);
             }

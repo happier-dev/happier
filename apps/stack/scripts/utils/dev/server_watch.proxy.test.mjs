@@ -2184,3 +2184,73 @@ test('a proxy replacement returns to the configured backend port instead of coun
     assert.deepEqual(flips, [5101]);
   });
 });
+
+/** A direct Home whose replacement loads its code before it takes the database and port. */
+function createLoadFirstHome(serverDir, { onSpawn, revalidateGeneration } = {}) {
+  const calls = [];
+  const incumbent = { pid: 101, exitCode: null };
+  const serverProcRef = { current: incumbent };
+  const executor = createDevServerReloadExecutor(executorOptions(serverDir, {
+    stackMode: false,
+    serverProcRef,
+    sourceRuntimeLaunchSpec: { identity: 'direct-1', command: 'node', args: ['main.light.ts'], env: {}, serverDir,
+      migration: { mode: 'disabled' }, loadsBeforeActivation: true },
+    proxyController: {
+      pid: process.pid,
+      async enterMaintenance() { calls.push('maintenance'); return { targetHost: '127.0.0.1', targetPort: 6101 }; },
+      async flipUpstream({ targetPort }) { calls.push(`flip ${targetPort}`); },
+      async drainConnections() {},
+    },
+  }), {
+    preflightDevServerRestartImpl: async () => ({}),
+    killProcessGroupOwnedByStackImpl: async pid => { calls.push(`stop ${pid}`); return { killed: true }; },
+    waitForTcpPortFreeImpl: async () => { calls.push('released'); return { status: 'free' }; },
+    pickNextFreeTcpPortImpl: async start => start,
+    spawnPriorRuntimeServerImpl: async ({ env, options }) => {
+      calls.push(`spawn ${env.PORT}`);
+      const child = Object.assign(new EventEmitter(), { pid: 202, exitCode: null, signalCode: null,
+        send: message => { calls.push(message.type); } });
+      assert.equal(env.HAPPIER_SERVER_WAITS_FOR_ACTIVATION, '1');
+      assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe', 'ipc']);
+      setImmediate(() => onSpawn(child, calls));
+      return child;
+    },
+    waitForServerReadyImpl: async () => { calls.push('ready'); },
+    listListenPidsImpl: async port => (Number(port) === 5101 ? [101] : [202]),
+    isPidAliveImpl: () => true,
+    getProcessGroupIdImpl: async pid => Number(pid),
+    logger: { log() {}, error() {} },
+  });
+  const context = { generation: 1, changedDescriptors: ['server:app'], ...(revalidateGeneration ? { revalidateGeneration } : {}) };
+  return { calls, executor, serverProcRef, incumbent, context };
+}
+
+test('the running Home keeps serving while its replacement loads', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const home = createLoadFirstHome(serverDir, {
+      onSpawn: (child, calls) => { calls.push('loaded'); child.emit('message', { type: 'loaded' }); } });
+    assert.deepEqual(await home.executor.restart(home.context), { restarted: true });
+    assert.deepEqual(home.calls, ['spawn 5102', 'loaded', 'maintenance', 'stop 101', 'released', 'activate', 'ready', 'flip 5102']);
+    assert.equal(home.serverProcRef.current.pid, 202);
+  });
+});
+
+test('a replacement that cannot load its code leaves the running Home in service', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const home = createLoadFirstHome(serverDir, {
+      onSpawn: child => { child.exitCode = 1; child.emit('exit', 1, null); } });
+    await assert.rejects(home.executor.restart(home.context), { code: 'ESERVERREPLACEMENTLOADFAILED' });
+    assert.deepEqual(home.calls, ['spawn 5102', 'stop 202'], 'only the failed replacement is cleaned up');
+    assert.equal(home.serverProcRef.current, home.incumbent);
+  });
+});
+
+test('a reload superseded while its replacement loads stops the replacement, not the running Home', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const home = createLoadFirstHome(serverDir, { revalidateGeneration: async () => false,
+      onSpawn: child => child.emit('message', { type: 'loaded' }) });
+    assert.deepEqual(await home.executor.restart(home.context), { restarted: false });
+    assert.equal(home.calls.includes('maintenance'), false);
+    assert.equal(home.serverProcRef.current, home.incumbent);
+  });
+});

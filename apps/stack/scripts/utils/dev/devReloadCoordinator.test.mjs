@@ -3131,3 +3131,27 @@ test('a superseded activation-capable build reaches its executor while exactly o
     'generation-current:2:true',
   ]);
 });
+
+test('a target that runs the checkout as it stands is replaced without another read of every watched input', async () => {
+  for (const [runsCheckout, expected] of [[true, 0], [false, 2]]) {
+    let reads = 0;
+    let atBuild = 0;
+    let done;
+    const finished = new Promise(resolve => { done = resolve; });
+    let trigger;
+    const coordinator = startDevReloadCoordinator({
+      descriptors: [{ id: 'server:app', target: 'server', paths: ['/repo/apps/server/sources'],
+        readSignatureAsync: async () => `read-${reads++ === 0 ? 'before' : 'after'}` }],
+      executors: [{ target: 'server',
+        async build() { atBuild = reads; return { ok: true, runsCheckout }; },
+        async restart(context) { assert.equal(await context.revalidateGeneration(), true); return { restarted: true }; },
+        async publishLifecycle() {} }],
+      indexSources: false,
+      logger: { log() {}, error(message) { assert.fail(message); } },
+    }, { watchDebouncedImpl: ({ onChange }) => { trigger = onChange; return { close() {} }; } });
+    trigger({ eventType: 'change', filename: 'index.ts', watchPath: '/repo/apps/server/sources' }).then(done);
+    await finished;
+    assert.equal(Math.min(reads - atBuild, 2), expected, `runsCheckout=${runsCheckout}`);
+    await coordinator.close();
+  }
+});

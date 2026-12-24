@@ -25,12 +25,13 @@ import { directSourceEditsReach, isDirectSourceRuntimeMode, resolveDirectSourceR
 
 const inFlightDevDaemonStarts = new Map();
 
-async function withDevDaemonLaunchRetention(sourceRuntimeOptions, launch) {
+async function withDevDaemonLaunchRetention({ sourceRuntimeOptions, env }, launch) {
   try {
     return await launch();
   } finally {
     const { stackBaseDir, repoDir } = sourceRuntimeOptions ?? {};
-    if (stackBaseDir) {
+    // Direct mode publishes no source generation, so there is none to clean up after.
+    if (stackBaseDir && !isDirectSourceRuntimeMode(env)) {
       const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
       await retainAfterSourcePublication({ stackBaseDir, repoDir });
     }
@@ -278,7 +279,7 @@ export async function startDevDaemon({
             ...(preparedSourceIdentity && { preparedSourceIdentity }),
             reuseSelected: !restart && (preserveExistingRunning ? 'recovery' : true),
           });
-          return await withDevDaemonLaunchRetention(sourceRuntimeOptions, async () => {
+          return await withDevDaemonLaunchRetention({ sourceRuntimeOptions, env }, async () => {
             const started = await startLocalDaemonWithAuthImpl({
               cliBin,
               cliHomeDir,
@@ -377,7 +378,7 @@ export function createHappyCliReloadExecutor({
       if (running && !forced && !await directSourceEditsReach(running.launch, readChangedFiles)
         && (await pingDaemonImpl({ cliHomeDir, serverUrl: internalServerUrl, internalServerUrl, env, stackName }))?.ok === true) {
         logger.log('[local] watch: the daemon does not run the changed source; skipping restart.');
-        return { ok: true, skipped: true, reason: 'daemon-does-not-run-changed-source' };
+        return { ok: true, skipped: true, runsCheckout: true, reason: 'daemon-does-not-run-changed-source' };
       }
       await workspacePreparation?.build();
       logger.log('[local] watch: happier-cli changed → preparing the daemon source generation...');
@@ -397,15 +398,15 @@ export function createHappyCliReloadExecutor({
         { ping, runtimeStatePath },
         { readStackRuntimeStateFileImpl, isPidAliveImpl },
       );
-      return canColdStart
-        ? { ok: true, allowSupersededActivation: true }
-        : { ok: true };
+      return { ok: true,
+        ...(successor.launch?.loadedSource ? { runsCheckout: true } : {}),
+        ...(canColdStart ? { allowSupersededActivation: true } : {}) };
     },
     async restart() {
       if (!startDaemon || isShuttingDown?.()) return { skipped: true, reason: 'daemon-disabled' };
       if (!successor) return { skipped: true, reason: 'no-prepared-source' };
 
-      return await withDevDaemonLaunchRetention(sourceRuntimeOptions, launchPreparedDaemon);
+      return await withDevDaemonLaunchRetention({ sourceRuntimeOptions, env }, launchPreparedDaemon);
     },
   };
 

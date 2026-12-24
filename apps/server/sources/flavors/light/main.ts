@@ -204,15 +204,22 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
         return;
     }
 
+    const waitsForActivation = process.env.HAPPIER_SERVER_WAITS_FOR_ACTIVATION === '1';
     // Probe the same lazy startup graph without opening a database, listener,
     // telemetry client or process handlers. Stack supplies an isolated env.
     if (!runtimeImportProbe) {
         // Instrument dependencies before runtime import; the post-overlay startup owner configures the client.
-        prepareServerSentryInstrumentation();
+        // Its module hook slows every later import (about 7 of 32 s from source), which a development
+        // Home pays on each reload; without it that Home still reports errors, only not traces.
+        if (!waitsForActivation) prepareServerSentryInstrumentation();
         registerProcessHandlers();
     }
 
-    const { startServer } = await import('@/startServer');
+    const { loadAllInOneServerModules, startServer } = await import('@/startServer');
     if (runtimeImportProbe) return;
+    if (waitsForActivation) {
+        delete process.env.HAPPIER_SERVER_WAITS_FOR_ACTIVATION;
+        await (await import('./activation')).waitForActivation(loadAllInOneServerModules);
+    }
     await startServer('light');
 }
