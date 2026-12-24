@@ -391,17 +391,20 @@ describe('composed CLI managed Action origination', () => {
         }
     });
 
-    it.each([['full', 'plain'], ['restricted', 'plain'], ['restricted', 'e2ee']] as const)('lets the owner\'s Machine verify and run another person\'s read of their own operation (%s share, %s person)', async (accessClass, mode) => {
+    it.each([['full', 'plain', ACTION_OPERATION_GET_ACTION_ID_V1], ['restricted', 'plain', ACTION_OPERATION_GET_ACTION_ID_V1],
+        ['restricted', 'e2ee', ACTION_OPERATION_GET_ACTION_ID_V1],
+        // A Team member who created through the owner's shared Preset holds no share on its controller.
+        ['no', 'plain', ACTION_OPERATION_CANCEL_ACTION_ID_V1], ['no', 'e2ee', ACTION_OPERATION_CANCEL_ACTION_ID_V1],
+    ] as const)('lets the owner\'s Machine verify and run another person\'s request on their own operation (%s share, %s person, %s)', async (accessClass, mode, actionId) => {
         const owner = await fixture(true);
         const requester = await fixture(true, mode);
         const { machineId, installationId } = owner.controller;
-        await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.account.id,
-            accessLevel: 'view', accessClass, createdByAccountId: owner.account.id } });
         const team = await db.team.create({ data: { name: 'Operation readers' } });
-        await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.account.id, role: 'member' } });
-        await db.machineGrant.create({ data: { principalKind: 'team', machineId, teamId: team.id,
+        if (accessClass !== 'no') await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: requester.account.id,
             accessLevel: 'view', accessClass, createdByAccountId: owner.account.id } });
-        const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.account.id, role: 'member' } });
+        if (accessClass !== 'no') await db.machineGrant.create({ data: { principalKind: 'team', machineId, teamId: team.id,
+            accessLevel: 'view', accessClass, createdByAccountId: owner.account.id } });
         const target = { kind: 'machine' as const, machineId };
         const binding = { actionId, target, requestId: crypto.randomUUID(), accountId: requester.account.id, serverIdentityId: homeId,
             authentication: { kind: 'account' as const, tokenEpoch: requester.account.tokenEpoch } };
@@ -420,7 +423,7 @@ describe('composed CLI managed Action origination', () => {
             expect(authorization.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: owner.account.id,
                 installationId, requesterOperationRead: true,
                 // The Machine matches these Teams with its owner's signed share.
-                admittedMachineTeamIds: [team.id] });
+                ...(accessClass === 'no' ? {} : { admittedMachineTeamIds: [team.id] }) });
             const verifyPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
             const verified = await instance.inject({ method: 'POST', url: verifyPath, payload: { v: 1 },
                 headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

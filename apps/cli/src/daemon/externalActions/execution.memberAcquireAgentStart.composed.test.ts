@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -69,6 +70,7 @@ import { ManagedAcceptedV1Schema, ManagedControllerReportV1Schema, ManagedContro
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { executeRequesterActionOperationV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { projectManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { createCliPayloadFixture } from '../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture';
 
@@ -180,6 +182,8 @@ type AcquireCase = Readonly<{
   guestEnrollment?: true;
   /** Exercise the requester daemon’s operation read and automatic pairing. */
   automaticSignIn?: true;
+  /** This Home publishes no connection for the sign-in, so the question stays open. */
+  unansweredSignIn?: true;
   guestPairingLifetimeMs?: number;
   /** The member's Session runs on a Machine another person holds custody of, as a Use guest. */
   sessionHost?: 'custodian machine';
@@ -337,7 +341,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       return Response.json(
         FeaturesResponseSchema.parse({
           features: {},
-          ...(acquire.automaticSignIn && url.pathname === '/v1/features/authenticated' ? { homeConnectionDescriptor: {
+          ...(acquire.automaticSignIn && !acquire.unansweredSignIn && url.pathname === '/v1/features/authenticated' ? { homeConnectionDescriptor: {
             v: 1, homeServerIdentityId: homeId, canonicalServerUrl: sessionHomeUrl, revision: 1,
             endpoints: [{ kind: 'https', url: sessionHomeUrl }],
           } } : {}),
@@ -583,23 +587,25 @@ async function runMemberAcquire(acquire: AcquireCase) {
     }
     if (path.endsWith('/execution-authorization/verify'))
       return { status: 200, data: { ok: true } };
-    // Home's requester operation read: it mints a read root for the member's own operation on the
-    // owner's controller and relays the sealed read to that Machine.
-    if (acquire.automaticSignIn && path === '/v1/actions/action.operations.get/execution-authorization') {
+    // Home's requester operation carrier: it mints a root for the member's read or Stop of their own
+    // operation on the owner's controller and relays the sealed request to that Machine.
+    const operationActionId = acquire.automaticSignIn
+      ? (['action.operations.get', 'action.operations.cancel'] as const).find(id => path.startsWith(`/v1/actions/${id}`)) : undefined;
+    if (operationActionId && path.endsWith('/execution-authorization')) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'member-operation-read',
         requesterOperationReadInstallationPublicKey: h.f.installation.publicKey.replace(/=+$/u, ''),
         binding: { accountId: 'requester', custodianAccountId: 'owner', serverIdentityId: homeId,
           authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId: request.machineId,
-          installationId: controller.installationId, requesterOperationRead: true, actionId: 'action.operations.get',
+          installationId: controller.installationId, requesterOperationRead: true, actionId: operationActionId,
           requestId: request.envelope.requestId, target: request.envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }) };
     }
-    if (acquire.automaticSignIn && path === '/v1/actions/action.operations.get') {
+    if (operationActionId) {
       const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
       if (!receiverManager || !body.executionAuthorization) return { status: 503, data: { error: 'unavailable' } };
       const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
-        actionId: 'action.operations.get', envelope: body.envelope, executionAuthorization: body.executionAuthorization,
+        actionId: operationActionId, envelope: body.envelope, executionAuthorization: body.executionAuthorization,
         principal: { accountId: 'requester', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 } },
         placement: { machineId: OWNER_MACHINE_ID, target: body.envelope.target } })));
       controllerReceived.push(dispatch);
@@ -1177,6 +1183,37 @@ it.each(['ask', 'allow'] as const)("a member's Agent acquire under %s signs its 
   expect(JSON.stringify(run.controllerReceived)).not.toContain(run.credentials.token);
   expect(run.homeRequests.filter(request => request.endsWith('POST /v1/auth/response'))).toEqual(['requester POST /v1/auth/response']);
   expect(run.approvals('owner')).toEqual([]);
+}, 180_000);
+
+it("a member stops their own creation on the owner's controller, and the controller's work ends", async () => {
+  // Without a published Home connection nothing answers the guest's sign-in question, so the work is still running.
+  const run = await runMemberAcquire({ controller: 'owner machine', namesController: false, memberPolicy: 'allow',
+    delegated: true, guestEnrollment: true, automaticSignIn: true, unansweredSignIn: true });
+  await vi.waitFor(() => expect(run.homeRelayResults).toHaveLength(1), { timeout: 60_000 });
+  const relayed = parseExternalActionDaemonDispatchResultV1(run.homeRelayResults[0]);
+  if (relayed?.kind !== 'response' || !relayed.prepared.response.execution.ok) {
+    throw new Error('The controller did not accept the member’s acquire');
+  }
+  const { operationId } = ManagedAcceptedV1Schema.parse(relayed.prepared.response.execution.result).operation!;
+  const operate = async (accountId: string, actionId: 'action.operations.get' | 'action.operations.cancel', requestId: string) =>
+    await executeRequesterActionOperationV1({ actionId, input: { serverId: homeId, machineId: OWNER_MACHINE_ID, operationId },
+      accountId, accountEncryptionMode: 'plain', serverIdentityId: homeId, tokenEpoch: 0, authenticationKind: 'terminal', requestId,
+      randomBytes: length => new Uint8Array(randomBytes(length)),
+      request: async (path, body) => {
+        const response = await axios.post(`${homeUrl}${path}`, body, { headers: { Authorization: `Bearer ${run.credentials.token}` } });
+        return { status: response.status, value: response.data };
+      } });
+  await vi.waitFor(async () => expect(await operate('requester', 'action.operations.get', `read-${Math.random()}`)).toMatchObject({
+    ok: true, result: { kind: 'found', operation: { state: 'running', domainRef: { bootstrapTask: { id: expect.any(String) } } } } }),
+  { timeout: 60_000 });
+  expect(await operate('requester', 'action.operations.cancel', 'member-stop')).toMatchObject({ ok: true,
+    result: { kind: 'requested' } });
+  await vi.waitFor(async () => {
+    const settled = await operate('requester', 'action.operations.get', `read-${Math.random()}`);
+    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { kind: 'found', operation: {
+      // The stopped installation, not a failure of its own, ended the work.
+      settledAt: expect.any(Number), error: { failureCause: { phase: 'machine.bootstrap', errorClass: 'AbortError' } } } } });
+  }, { timeout: 30_000 });
 }, 180_000);
 
 it("a member's approved Agent acquire on a delegated Team preset that Home no longer routes for the member keeps Home's typed refusal and reaches nothing", async () => {
