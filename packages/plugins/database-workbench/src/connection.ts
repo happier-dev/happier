@@ -135,8 +135,9 @@ export async function openDatabaseConnection(input: Readonly<{
             if (error instanceof MysqlOperationError) {
                 const failure = error.failure;
                 const cause = 'cause' in failure ? failure.cause : undefined;
-                throw new PluginError({ code: failure.code, message: error.message, ...(cause ? { failureCause: {
-                    phase: 'database.connection.open', errorClass: 'Error', errorCode: failure.code,
+                const code = failure.code === 'database_engine_error' ? 'database_connection_refused' : failure.code;
+                throw new PluginError({ code, message: error.message, ...(cause ? { failureCause: {
+                    phase: 'database.connection.open', errorClass: 'Error', errorCode: code,
                     httpStatus: null, nativeErrorCode: cause.code,
                 } } : {}) });
             }
@@ -145,7 +146,7 @@ export async function openDatabaseConnection(input: Readonly<{
         const { postgresqlFailureCause } = await import('@happier-dev/databases/postgresql');
         const cause = postgresqlFailureCause(error);
         if (cause.source !== 'engine') throw error;
-        const code = 'database_engine_error';
+        const code = 'database_connection_refused';
         throw new PluginError({ code, message: 'The database refused the connection.', failureCause: {
             phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
         } });

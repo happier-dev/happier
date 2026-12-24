@@ -212,7 +212,7 @@ describe('Action failure presentation', () => {
 
     it('presents a distinct recovery message for each code-only database setup refusal', () => {
         const codes = [
-            'read_role_invalid', 'target_mismatch', 'database_connection_unavailable',
+            'read_role_invalid', 'target_mismatch', 'database_connection_unavailable', 'database_connection_refused',
             'database_read_role_binding_failed', 'database_read_role_database_unavailable',
             'database_read_role_mandatory_roles', 'database_read_role_not_read_only',
             'database_read_role_plan_changed', 'database_read_role_setup_failed',
@@ -239,7 +239,7 @@ describe('Action failure presentation', () => {
 
     it.each([
         ['database_editing_off', 'plugins.database.access.editingOff'],
-        ['database_not_an_editor', 'plugins.database.access.notEditor'],
+        ['database_not_an_editor', 'plugins.database.access.viewOnly'],
     ] as const)('explains code-only Database Workbench refusal %s', (errorCode, reasonKey) => {
         expect(presentActionExecutionFailure({ ok: false, errorCode, error: errorCode })).toMatchObject({
             reason: t(reasonKey),

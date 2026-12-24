@@ -519,10 +519,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code) : null;
     if (managedRefusal) return managedRefusal;
     if (code === 'database_editing_off') return t('plugins.database.access.editingOff');
-    if (code === 'database_not_an_editor') return t('plugins.database.access.notEditor');
+    if (code === 'database_not_an_editor') return t('plugins.database.access.viewOnly');
     switch (code) {
         case 'read_role_invalid':
         case 'target_mismatch':
+        case 'database_connection_refused':
         case 'database_connection_unavailable':
         case 'database_read_role_binding_failed':
         case 'database_read_role_database_unavailable':

@@ -170,7 +170,7 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
         await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS false']);
         try {
             await expect(openDatabaseConnection(input)).rejects.toMatchObject({
-                code: 'database_engine_error',
+                code: 'database_connection_refused',
                 data: { failureCause: { nativeErrorCode: '55000' } },
             });
         } finally {

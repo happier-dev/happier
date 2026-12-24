@@ -4746,9 +4746,14 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('explains why Write is unavailable to a Console viewer outside the Environment editors', async () => {
-    const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
-      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+  it.each([
+    ['outside the Environment editors', { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' },
+    'Write, Only this Environment’s database editors can make changes.'],
+    // A connection shared for viewing belongs to no Environment.
+    ['of a connection shared with their Team', { kind: 'connection', ownerAccountId: 'teammate', connectionId: 'shop' },
+      'Write, You can view this database, but you can’t change it.'],
+  ] as const)('explains why Write is unavailable to a Console viewer %s', async (_who, target, reason) => {
     const connected: DatabaseDescriptorV1 = { ...descriptor, target,
       access: { canRead: true, canWrite: false, reason: 'database_not_an_editor' } };
     const fixture = await createPluginUiTestkit({
@@ -4762,7 +4767,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      expect(await fixture.getByRole('radio', { name: 'Write, Only this Environment’s database editors can make changes.' })).toBeTruthy();
+      expect(await fixture.getByRole('radio', { name: reason })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 

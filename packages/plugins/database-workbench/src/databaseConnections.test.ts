@@ -15,6 +15,7 @@ import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
+import { openDatabaseConnection } from './connection.js';
 import { databaseConnections, listDatabaseConnectionDescriptors, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
@@ -75,6 +76,27 @@ it('projects the connection engine with its existing value-free login reference'
         })).resolves.toEqual({ engine: 'postgresql', sharedSecretRef: savedSecretRef, teamIds: ['analytics'] });
     } finally {
         await kit.dispose();
+    }
+});
+
+it('says that the database refused the connection when the saved login no longer works', async () => {
+    const refusal = Buffer.from('SFATAL\0VFATAL\0C28P01\0Mlogin refused\0\0');
+    const header = Buffer.alloc(5);
+    header.write('E');
+    header.writeUInt32BE(refusal.length + 4, 1);
+    const server = createServer(socket => {
+        socket.on('error', () => {});
+        socket.once('data', () => socket.end(Buffer.concat([header, refusal])));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+        await expect(openDatabaseConnection({ access: 'read',
+            connectionString: `postgresql://writer:old@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=disable` }))
+            .rejects.toMatchObject({ code: 'database_connection_refused',
+                data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: '28P01' } } });
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
     }
 });
 
