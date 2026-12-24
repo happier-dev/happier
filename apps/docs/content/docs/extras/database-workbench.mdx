@@ -220,7 +220,11 @@ approval policy. A deployed database also needs a working write login for edits.
 ## Investigate queries
 
 In **Insights**, use **Statements** and **Activity** where the selected target
-and login expose them. **Findings** surfaces observations from that database.
+and login expose them. **Findings** lists
+only what is worth changing, each with its reason and a next step: repeated
+statements that take 100 ms or more on average, tables vacuum is behind on, large
+tables most scans read whole, indexes no read has used, and connections waiting for
+another one.
 Use **Ask for investigation** to open an editable Session draft with the
 selected finding and its available baseline. For a statement, the brief keeps
 the numbers you were viewing alongside the latest available detail. The draft

@@ -92,10 +92,15 @@ const findingObject = z.discriminatedUnion('kind', [
     z.extend(z.pick(DatabaseStatsIndexV1Schema, { relation: true, name: true }), { kind: z.literal('index') }),
 ]);
 
+/** What is wrong or worth changing in one row of database statistics. */
+const findingReason = z.enum(['slow', 'dead_rows', 'full_scans', 'unused_index', 'blocked']);
+
 /** Source-local detail, read on demand through the database Action owner. */
 export const DatabaseFindingV1Schema = z.strictObject({
     ...observation, target: DatabaseTargetV1Schema,
     object: z.optional(findingObject),
+    /** Absent when the selected row has nothing to change. */
+    reason: z.optional(findingReason),
     normalizedShape: z.optional(z.string()), omittedTextReason: z.optional(z.string()),
     activity: z.optional(z.pick(DatabaseStatsActivityV1Schema, {
         waitClass: true, waitEvent: true, transactionStartedAt: true, queryStartedAt: true, blockingKeys: true,
@@ -186,10 +191,11 @@ export const DatabaseInsightBriefBuildInputV1Schema = z.union([
 ]);
 export type DatabaseInsightBriefBuildInputV1 = z.infer<typeof DatabaseInsightBriefBuildInputV1Schema>;
 
-/** Lists contain safe rankings only; statement shapes are fetched on selection. */
+/** Only rows with something wrong or worth changing; statement shapes are fetched on selection. */
 export const DatabaseFindingListEntryV1Schema = z.strictObject({
     recordKey, summary: DatabaseFindingSummaryV1Schema,
     object: z.optional(findingObject),
+    reason: findingReason,
     dismissalKey: z.optional(dismissalKey),
 });
 const productionFinding = z.strictObject({ source: DatabaseCaptureEnvironmentSourceV1Schema,

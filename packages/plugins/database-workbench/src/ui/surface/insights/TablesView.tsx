@@ -20,6 +20,7 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { useDatabaseRelations, useDatabaseInsights, useDatabaseTableStats } from '../../hooks.js';
+import { isDatabaseIndexUnused } from '../../../insights/presentation.js';
 import { CataloguePagination } from '../CataloguePagination.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
 import { approxRowsLabel } from '../sizes.js';
@@ -240,7 +241,7 @@ function TablesCollection(
 function UnusedIndexes(props: Readonly<{ rows: readonly IndexRow[] }>) {
   const translate = usePluginTranslation();
   const unused = props.rows.filter(
-    (row) => row.scans === '0' && !row.primary && !row.constraint,
+    isDatabaseIndexUnused,
   );
   if (unused.length === 0) return null;
   return (

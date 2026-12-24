@@ -228,4 +228,48 @@ describe('selected native finding identity', () => {
         } finally { await kit.dispose(); await native.dispose(); }
     });
 
+    it.each([
+        ['statements', [
+            { key: 'slow', database: 'shop', calls: '10', totalTimeMs: 2000, rows: '1', nativeTimeUnit: 'milliseconds' },
+            { key: 'fast', database: 'shop', calls: '100000', totalTimeMs: 5000, rows: '1', nativeTimeUnit: 'milliseconds' },
+            { key: 'once', database: 'shop', calls: '1', totalTimeMs: 9000, rows: '1', nativeTimeUnit: 'milliseconds' },
+        ], ['slow']],
+        ['tables', [
+            { relation: { schema: 'public', name: 'vacuumed' }, liveRows: '1000', deadRows: '250' },
+            { relation: { schema: 'public', name: 'behind' }, liveRows: '1000', deadRows: '251' },
+            { relation: { schema: 'public', name: 'small' }, sequentialScans: '90', indexScans: '1', size: { bytes: '8192', measurement: 'table_bytes_estimate' } },
+            { relation: { schema: 'public', name: 'scanned' }, sequentialScans: '90', indexScans: '1', size: { bytes: '8388608', measurement: 'table_bytes_estimate' } },
+            { relation: { schema: 'public', name: 'indexed' }, sequentialScans: '1', indexScans: '90', size: { bytes: '8388608', measurement: 'table_bytes_estimate' } },
+        ], ['dead_rows', 'full_scans']],
+        ['indexes', [
+            { relation: { schema: 'public', name: 'orders' }, name: 'orders_pkey', columns: ['id'], unique: true, primary: true, constraint: true, scans: '0' },
+            { relation: { schema: 'public', name: 'orders' }, name: 'orders_note', columns: ['note'], unique: false, primary: false, constraint: false, scans: '0' },
+            { relation: { schema: 'public', name: 'orders' }, name: 'orders_day', columns: ['day'], unique: false, primary: false, constraint: false, scans: '4' },
+            { relation: { schema: 'public', name: 'orders' }, name: 'orders_unknown', columns: ['x'], unique: false, primary: false, constraint: false },
+        ], ['unused_index']],
+        ['activity', [{ key: 'waiting', blockingKeys: ['holder'] }, { key: 'holder', blockingKeys: [] }], ['blocked']],
+    ] as const)('lists only the %s with something wrong or worth changing', async (group, data, reasons) => {
+        const native = await createNativeFindingFixture();
+        const admit = async () => ({ access: { canRead: true, canWrite: true } });
+        const runtime = createDatabaseRuntime({ admit, async resolve() {
+            const { descriptor, connection } = await native.resolve();
+            return { descriptor, connection: { ...connection, execute: async () => ({ ok: true, operation: 'stats.read', observation: {
+                v: 1, status: 'available', group, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'shop' },
+                intervalBasis: { bindingKey: 'b', databaseIdentity: 'd', selectionKey: 's' },
+                coverage: { status: 'complete' }, completeness: { complete: true }, data,
+            } }) as never } };
+        } });
+        const producers = createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { logger } });
+        const page = { rows: 20, offset: 0 };
+        const selection = group === 'statements' ? { page, order: 'totalTime' } : group === 'activity' ? { page } : { schema: 'public', page };
+        try {
+            const list = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(
+                databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1),
+                { target, request: { kind: 'stats.read', group, selection } }, invocation));
+            if (!list.ok) throw new Error(`Finding read failed: ${list.code}`);
+            expect(list.findings.map(({ reason }) => reason)).toEqual(reasons);
+        } finally { await kit.dispose(); await native.dispose(); }
+    });
 });

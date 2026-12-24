@@ -54,7 +54,7 @@ async function answer({ action }: PluginUiTestkitExecuteActionInput) {
         observation: { v: 1, sourceRef: { pluginId: 'happier.database', localId: action },
             sourceScope: { machineId: workspace.machineId, serverId: workspace.serverId }, evidenceIdentity: 'observation-a', kind: 'statements',
             observedWindow: { fromMs: 1_797_000_000_000, toMs: 1_797_000_000_000 }, coverage: { status: 'complete' }, summary: { records: 24 } },
-        findings: names('finding', 24).map((recordKey, index) => ({ recordKey, summary: { records: 1, calls: String(1001 + index), totalTimeMs: 225 } })) });
+        findings: names('finding', 24).map((recordKey, index) => ({ recordKey, reason: 'slow', summary: { records: 1, calls: String(1001 + index), totalTimeMs: 225 } })) });
     throw new PluginError({ code: 'database_target_unavailable' });
 }
 

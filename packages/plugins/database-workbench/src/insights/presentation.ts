@@ -1,4 +1,4 @@
-import type { DatabaseStatsReadV1, DatabaseStatsStatementV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseFindingV1, DatabaseStatsObservationV1, DatabaseStatsReadV1, DatabaseStatsStatementV1 } from '@happier-dev/plugin-sdk/database';
 
 type StatementRead = Extract<DatabaseStatsReadV1, { group: 'statements' }>;
 
@@ -32,4 +32,32 @@ export function projectDatabaseStatementMetrics(statement: DatabaseStatsStatemen
 
 export function databaseStatementSummary({ calls, totalTimeMs, rows }: DatabaseStatsStatementV1) {
     return { records: 1, calls, totalTimeMs, rows };
+}
+
+export type DatabaseFindingReason = NonNullable<DatabaseFindingV1['reason']>;
+type StatsRow<Group> = Extract<DatabaseStatsObservationV1, { status: 'available'; group: Group }>['data'];
+
+/** No read has used it since statistics started, and it enforces nothing. */
+export function isDatabaseIndexUnused(index: StatsRow<'indexes'>[number]): boolean {
+    return index.scans === '0' && !index.primary && !index.constraint;
+}
+
+/** Above this a person waiting for one call notices it. */
+const NOTICEABLE_MS = 100;
+/** PostgreSQL's own size from which it counts a full scan as big (min_parallel_table_scan_size, 8 MB). */
+const BIG_SCAN_BYTES = 8n * 1024n * 1024n;
+
+/** A repeated statement: one slow call, such as a person's own query, is not worth changing. */
+export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number]): DatabaseFindingReason | undefined {
+    const count = BigInt(calls);
+    return count > 1n && (databaseMeanTimeMs(count, totalTimeMs) ?? 0) >= NOTICEABLE_MS ? 'slow' : undefined;
+}
+
+export function readTableFindingReason(table: StatsRow<'tables'>[number]): DatabaseFindingReason | undefined {
+    const { deadRows, liveRows, sequentialScans, indexScans, size } = table;
+    // PostgreSQL vacuums a table by itself past 50 rows plus a fifth of it; more than that means vacuum is behind.
+    if (deadRows !== undefined && liveRows !== undefined && BigInt(deadRows) > 50n + BigInt(liveRows) / 5n) return 'dead_rows';
+    if (size !== undefined && BigInt(size.bytes) >= BIG_SCAN_BYTES && sequentialScans !== undefined && indexScans !== undefined
+        && BigInt(sequentialScans) > BigInt(indexScans)) return 'full_scans';
+    return undefined;
 }

@@ -57,8 +57,8 @@ it('previews the selected native managed database finding through the Workbench 
     const basis = { bindingKey: 'managed-link', databaseIdentity: 'billing', selectionKey: 'fixture' };
     const query: PostgresqlQuery = async statement => {
         // The native provider boundary returns real PostgreSQL stats aliases.
-        const names = ['key', 'schema_name', 'relation_name', 'live_rows', 'size_bytes'];
-        const rows = [['1', 'public', 'invoices', '10', '4096'], ['2', 'public', 'receipts', '6', '2048']];
+        const names = ['key', 'schema_name', 'relation_name', 'live_rows', 'size_bytes', 'dead_rows'];
+        const rows = [['1', 'public', 'invoices', '10', '4096', '90'], ['2', 'public', 'receipts', '6', '2048', '90']];
         const selected = statement.values.length === 2 ? rows.filter(row => row[2] === statement.values[1]) : rows;
         return { fields: names.map(name => ({ name, dataTypeID: 25 })), rows: selected, command: 'SELECT', rowCount: selected.length };
     };

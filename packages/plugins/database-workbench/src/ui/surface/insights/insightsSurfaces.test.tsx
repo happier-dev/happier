@@ -1042,8 +1042,8 @@ describe('Database Insights surfaces', () => {
     const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
     const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
     // The page has read these statements, so it names a finding by its text; a details tab reads nothing for the name.
-    const slow = entry === 'workbench' ? displayDatabaseStatementShape(SLOW) : '18,420 calls';
-    const lines = entry === 'workbench' ? displayDatabaseStatementShape(LINES) : '2,100,000 calls';
+    const slow = `${entry === 'workbench' ? displayDatabaseStatementShape(SLOW) : '18,420 calls'}, Takes 41.2 ms on average`;
+    const lines = `${entry === 'workbench' ? displayDatabaseStatementShape(LINES) : '2,100,000 calls'}, Takes 0.21 ms on average`;
     const dismissalKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     let installedVersion = '1.10';
     let demandVersion = installedVersion;
@@ -1053,8 +1053,8 @@ describe('Database Insights surfaces', () => {
       return resources.watchResource();
     });
     const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
-      { recordKey: 'q-slow', summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: 758904 } },
-      { recordKey: 'q-lines', dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
+      { recordKey: 'q-slow', reason: 'slow', summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: demandVersion === '1.10' ? 758904 : 761904 } },
+      { recordKey: 'q-lines', reason: 'slow', dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
     ] }));
     const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
     const openAutomationEvent = vi.fn(async (_request: unknown) => {});
@@ -1207,7 +1207,7 @@ describe('Database Insights surfaces', () => {
       installedVersion = '1.11';
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
       await settle();
-      expect(document.body.textContent).toContain('18,421');
+      expect(document.body.textContent).toContain('Takes 41.4 ms on average');
       expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 1);
       expect(list).toHaveBeenCalledTimes(5);
       expect(detail).toHaveBeenCalledTimes(1);
@@ -1231,7 +1231,7 @@ describe('Database Insights surfaces', () => {
     };
     const read = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport(
       DatabaseFindingReadResultV1Schema.parse({ ok: true, finding: {
-        ...observation, target: descriptor.target, object: table, summary: { records: 1, size: { bytes: '8000' },
+        ...observation, target: descriptor.target, object: table, reason: 'full_scans', summary: { records: 1, size: { bytes: '8000' },
           maintenance: { liveRows: '30', deadRows: '10', sequentialScans: '3', indexScans: '1' } },
         verification: { read: { kind: 'stats.read', group: 'tables', selection: { relation: table.relation } }, basis },
       } }),
@@ -1249,8 +1249,8 @@ describe('Database Insights surfaces', () => {
         const { request } = DatabaseFindingsListInputV1Schema.parse(call.input);
         if (request.group !== 'tables') return { ok: false };
         return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: [
-          { recordKey: 'invoice-lines', object: table, summary: { records: 1, size: { bytes: '4000' } } },
-          { recordKey: 'qa-invoice', object: unmeasured, summary: { records: 1 } },
+          { recordKey: 'invoice-lines', object: table, reason: 'full_scans', summary: { records: 1, size: { bytes: '4000' } } },
+          { recordKey: 'qa-invoice', object: unmeasured, reason: 'dead_rows', summary: { records: 1 } },
         ] }));
       } },
     });
@@ -1260,10 +1260,11 @@ describe('Database Insights surfaces', () => {
       await settle();
       await page.press(await page.getByRole('radio', { name: 'Tables' }));
       await settle();
-      expect(await page.getByRole('button', { name: 'qa_invoice, This database reports no figures for it' })).toBeTruthy();
-      expect(document.body.textContent).toContain('4\u00A0KB');
+      expect(await page.getByRole('button', { name: 'qa_invoice, Vacuum is behind on its dead rows' })).toBeTruthy();
+      // A phone's row says what is wrong; its figures are in the detail.
+      if (width === 1440) expect(document.body.textContent).toContain('4\u00A0KB');
       expect(read).not.toHaveBeenCalled();
-      await page.press((await page.getAllByRole('button')).find(button => button.name?.startsWith('invoice_lines, 4'))!);
+      await page.press((await page.getAllByRole('button')).find(button => button.name?.startsWith('invoice_lines, Most scans'))!);
       await settle();
       expect(read.mock.lastCall?.[0].input).toMatchObject({ recordKey: 'invoice-lines', request: { selection: { relation: table.relation } } });
       expect(document.body.textContent).toContain('8\u00A0KB');

@@ -352,6 +352,7 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
         let listActionCalls = 0;
         const rawFindings = Array.from({ length: findingCount }, (_, i) => ({
             recordKey: `stmt-${i}`,
+            reason: 'slow',
             dismissalKey: `${String(i).padStart(4, '0')}${'A'.repeat(39)}`,
             summary: { records: 1, calls: String(i + 10), totalTimeMs: 50, rows: '10' },
         }));

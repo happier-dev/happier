@@ -21,12 +21,14 @@ import type { DatabaseActionProducers } from '../actions.js';
 import type { DatabaseOperationAdmission, ExecuteResolvedDatabaseOperation } from '../runtime.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { buildDatabaseFindingBriefV1 } from './brief.js';
-import { databaseStatementSummary, selectDatabaseStatement } from './presentation.js';
+import { databaseStatementSummary, isDatabaseIndexUnused, readStatementFindingReason, readTableFindingReason,
+    selectDatabaseStatement } from './presentation.js';
 
 type AvailableStats = Exclude<Extract<DatabaseStatsObservationV1, { status: 'available' }>, { group: 'indexAdvice' }>;
 type Summary = DatabaseFindingObservationV1['summary'];
 type FindingRow = Readonly<{ recordKey: string; summary: Summary;
     object?: DatabaseFindingV1['object'];
+    reason: DatabaseFindingV1['reason'];
     normalizedShape?: string; omittedTextReason?: string; activity?: DatabaseFindingV1['activity'] }>;
 type StatsResult = Extract<DatabaseOperationResultV1, { operation: 'stats.read' }> | Extract<DatabaseOperationResultV1, { ok: false }>;
 
@@ -80,11 +82,13 @@ function rowsFor(stats: AvailableStats): FindingRow[] {
     switch (stats.group) {
         case 'statements': return stats.data.map(row => ({ recordKey: row.key,
             summary: databaseStatementSummary(row),
+            reason: readStatementFindingReason(row),
             ...(row.shape === undefined ? {} : { normalizedShape: row.shape }),
             ...(row.omittedTextReason === undefined ? {} : { omittedTextReason: row.omittedTextReason }),
         }));
         case 'tables': return stats.data.map(row => ({ recordKey: key(createCanonicalJsonSigningInput(row.relation)),
             object: { kind: 'table', relation: row.relation },
+            reason: readTableFindingReason(row),
             summary: { records: 1,
                 ...(row.size === undefined ? {} : { size: { bytes: row.size.bytes } }),
                 maintenance: {
@@ -103,6 +107,7 @@ function rowsFor(stats: AvailableStats): FindingRow[] {
         case 'indexes': return stats.data.map(row => ({
             recordKey: key(createCanonicalJsonSigningInput({ relation: row.relation, name: row.name })),
             object: { kind: 'index', relation: row.relation, name: row.name },
+            reason: isDatabaseIndexUnused(row) ? 'unused_index' : undefined,
             summary: { records: 1, index: {
                 ...(row.scans === undefined ? {} : { scans: row.scans }),
                 ...(row.tuplesRead === undefined ? {} : { tuplesRead: row.tuplesRead }),
@@ -112,6 +117,7 @@ function rowsFor(stats: AvailableStats): FindingRow[] {
         }));
         case 'activity': return stats.data.map(row => ({ recordKey: row.key,
             summary: { records: 1, blocking: { blockers: row.blockingKeys.length } },
+            reason: row.blockingKeys.length > 0 ? 'blocked' : undefined,
             ...(row.shape === undefined ? {} : { normalizedShape: row.shape }),
             ...(row.omittedTextReason === undefined ? {} : { omittedTextReason: row.omittedTextReason }),
             activity: {
@@ -123,7 +129,7 @@ function rowsFor(stats: AvailableStats): FindingRow[] {
             },
         }));
         case 'size': return [{ recordKey: key(createCanonicalJsonSigningInput(stats.scope)),
-            summary: { records: 1, size: { bytes: stats.data.bytes } } }];
+            summary: { records: 1, size: { bytes: stats.data.bytes } }, reason: undefined }];
     }
 }
 
@@ -220,8 +226,8 @@ export function createDatabaseInsightProducers(options: Readonly<{
         if (!result.ok) return result;
         const row = result.rows.find(candidate => candidate.recordKey === input.recordKey);
         if (!row) return { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };
-        const { recordKey: _recordKey, ...detail } = row;
-        return { ok: true, finding: { ...result.observation, ...detail, target: input.target,
+        const { recordKey: _recordKey, reason, ...detail } = row;
+        return { ok: true, finding: { ...result.observation, ...detail, ...(reason ? { reason } : {}), target: input.target,
             verification: { read: request, basis: result.stats.intervalBasis } } };
     };
     function readInsightSource(input: Extract<InsightSourceReadInput, { role: 'detail' }>, context: PluginInvocationContext):
@@ -251,14 +257,15 @@ export function createDatabaseInsightProducers(options: Readonly<{
             const result = await read(input, context);
             if (!result.ok) return result;
             const accountId = context.requesterAccount?.accountId;
-            const entry = ({ recordKey, summary, object }: FindingRow) => ({
-                recordKey, summary, ...(object === undefined ? {} : { object }),
+            const rows = result.rows.flatMap(({ reason, ...row }) => reason ? [{ ...row, reason }] : []);
+            const entry = ({ recordKey, summary, object, reason }: (typeof rows)[number]) => ({
+                recordKey, summary, reason, ...(object === undefined ? {} : { object }),
             });
-            if (!accountId || result.rows.length === 0) {
-                return { ok: true, observation: result.observation, findings: result.rows.map(entry) };
+            if (!accountId || rows.length === 0) {
+                return { ok: true, observation: result.observation, findings: rows.map(entry) };
             }
             const targetKey = workbenchTargetKey(input.target);
-            const projected = result.rows.map(row => {
+            const projected = rows.map(row => {
                 // Observation events have distinct identities even when the visible evidence is equal.
                 const dismissalKey = computeCanonicalDomainSeparatedDigest('happier.database.finding-content.v1', [
                     result.stats.intervalBasis.bindingKey, result.stats.group, createCanonicalJsonSigningInput(row),

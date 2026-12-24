@@ -1,4 +1,4 @@
-import { Collection, displayDatabaseStatementShape, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui/components';
+import { Collection, displayDatabaseStatementShape, useHappierCollection, type CollectionAnatomy, type CollectionField } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
 import {
   DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
@@ -17,9 +17,9 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { Action, CodeBlock, ContentInset, ErrorState, Icon, IconButton, LoadingState, Metric, Row, ScrollArea, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, CodeBlock, ContentInset, ErrorState, Icon, IconButton, LoadingState, Metric, Row, ScrollArea, Select, Stack, Text, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
 import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
-import { databaseMeanTimeMs } from '../../../insights/presentation.js';
+import { databaseMeanTimeMs, type DatabaseFindingReason } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { useDatabaseInsights, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
 import { databaseFailureDetails } from '../../operationError.js';
@@ -118,6 +118,29 @@ function SchemaFindings({ group, schema, ...view }: FindingsView & Readonly<{
   return <FindingsGroup {...view} request={request} />;
 }
 
+/** Why a finding is listed, in one short sentence, and what to do about it. */
+function describeReason(reason: DatabaseFindingReason, summary: Finding['summary'], t: PluginTranslate) {
+  switch (reason) {
+    case 'slow': {
+      const time = formatDuration(databaseMeanTimeMs(BigInt(summary.calls ?? '0'), summary.totalTimeMs ?? 0)) ?? '';
+      return { why: t('plugins.database.insights.reasonSlow', 'Takes {time} on average', { time }),
+        next: t('plugins.database.insights.nextSlow', 'Ask an agent to find what slows it down, such as a missing index.') };
+    }
+    case 'dead_rows':
+      return { why: t('plugins.database.insights.reasonDeadRows', 'Vacuum is behind on its dead rows'),
+        next: t('plugins.database.insights.nextDeadRows', 'Run VACUUM on it, then check why automatic vacuum doesn’t keep up.') };
+    case 'full_scans':
+      return { why: t('plugins.database.insights.reasonFullScans', 'Most scans read the whole table'),
+        next: t('plugins.database.insights.nextFullScans', 'An index on the columns it is filtered by may help.') };
+    case 'unused_index':
+      return { why: t('plugins.database.insights.reasonUnusedIndex', 'No read has used it since statistics started'),
+        next: t('plugins.database.insights.nextUnusedIndex', 'It still costs every write. Check replicas and rare jobs before removing it.') };
+    case 'blocked':
+      return { why: t('plugins.database.insights.reasonBlocked', 'Waits for another session'),
+        next: t('plugins.database.insights.nextBlocked', 'Open Activity to see the session that holds the lock.') };
+  }
+}
+
 type Finding = Extract<DatabaseFindingsListResultV1, { ok: true }>['findings'][number];
 const findingKey = (finding: Finding) => finding.recordKey;
 const NO_FINDINGS: readonly Finding[] = [];
@@ -177,28 +200,26 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
     const title = (finding: Finding) => name(finding)
       ?? (finding.summary.blocking ? t('plugins.database.insights.findingBlockers', '{count} blockers', { count: String(finding.summary.blocking.blockers) })
         : callsLine(finding) ?? t('plugins.database.insights.sourceRecords', '{count} records', { count: String(finding.summary.records) }));
-    // A finding named by its calls doesn't say them again.
-    const facts = (finding: Finding) => [name(finding) === undefined ? null : callsLine(finding), time(finding)].filter(Boolean).join(' · ') || null;
-    const byline = (finding: Finding) => finding.object?.kind === 'table'
-      ? describeTableFigures(tableFigures(finding), t).byline
-        ?? t('plugins.database.insights.findingNoFigures', 'This database reports no figures for it')
-      : facts(finding);
+    const why = (finding: Finding) => describeReason(finding.reason, finding.summary, t).why;
     return {
       glyph: () => null,
       loadingGlyph: false,
       title,
       titleIdentifier: finding => name(finding) !== undefined,
-      byline,
-      accessibilityLabel: finding => finding.object?.kind === 'table' ? `${title(finding)}, ${byline(finding)}` : title(finding),
+      byline: why,
+      accessibilityLabel: finding => `${title(finding)}, ${why(finding)}`,
       columnTitles: { title: request.group === 'statements' ? t('plugins.database.insights.statement', 'Statement')
         : request.group === 'tables' ? t('plugins.database.insights.table', 'Table')
           : t('plugins.database.insights.findings', 'Findings') },
-      fields: request.group === 'tables' ? tableFigureFields(tableFigures, t) : request.group !== 'statements' ? [] : [
+      fields: [
+        { key: 'reason', title: t('plugins.database.insights.reason', 'What’s wrong'), minWidth: 220, priority: 5,
+          render: finding => <Text variant="body" value={why(finding)} /> },
+        ...request.group === 'tables' ? tableFigureFields(tableFigures, t) : request.group !== 'statements' ? [] : [
         { key: 'calls', title: t('plugins.database.insights.calls', 'Calls'), minWidth: 92, priority: 1, align: 'end',
           render: finding => <Text variant="body" value={calls(finding) ?? '—'} /> },
         { key: 'total', title: t('plugins.database.insights.totalTime', 'Total time'), minWidth: 110, priority: 2, align: 'end',
           render: finding => <Text variant="body" numberOfLines={1} value={time(finding) ?? '—'} /> },
-      ],
+      ] satisfies CollectionField<Finding>[]],
     };
   }, [request.group, shapes, t]);
   const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs} refresh={refresh} />;
@@ -218,7 +239,7 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
       detailOpenIntent="explicit"
       collapsedGroups={EMPTY_SET}
       loading={listed === null}
-      empty={<ContentInset><Text tone="secondary" value={t('plugins.database.insights.sourceEmpty', 'No findings')} /></ContentInset>}
+      empty={<ContentInset><Text tone="secondary" value={t('plugins.database.insights.nothingFound', 'Nothing found')} /></ContentInset>}
       minListWidth={420}
       minDetailWidth={340}
       preferredListRatio={0.62}
@@ -282,6 +303,8 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
   if (!parsed?.success) return <Failure retry={refresh} />;
   if (!parsed.data.ok) return <Failure details={databaseFailureDetails(parsed.data)} retry={refresh} />;
   const { finding } = parsed.data;
+  // A finding still open after its cause is gone says only what the figures are now.
+  const reason = finding.reason ? describeReason(finding.reason, finding.summary, t) : null;
   const table = finding.object?.kind === 'table' ? describeTableFigures(tableFigures(finding), t) : null;
   const { calls, totalTimeMs } = finding.summary;
   const mean = calls === undefined || totalTimeMs === undefined ? null : formatDuration(databaseMeanTimeMs(BigInt(calls), totalTimeMs));
@@ -314,6 +337,10 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
       <Stack gap="large">
         {!shape && finding.omittedTextReason ? <Text tone="secondary" value={finding.omittedTextReason} /> : null}
         {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
+        {reason ? <Stack gap="xsmall">
+          <Text variant="title" value={reason.why} />
+          <Text tone="secondary" value={reason.next} />
+        </Stack> : null}
         {table === null ? null : table.byline === null
           ? <Text tone="secondary" value={t('plugins.database.insights.findingNoFigures', 'This database reports no figures for it')} />
           : <Stack gap="medium">
@@ -322,13 +349,10 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
               {table.rows ? <Metric size="stat" showLabel label={t('plugins.database.insights.rows', 'Rows')} value={table.rows} /> : null}
               {table.dead ? <Metric size="stat" showLabel label={t('plugins.database.insights.deadRows', 'Dead rows')} value={table.dead} /> : null}
             </Row>
-            {/* What the figures mean, never a verdict (P4 §9): the page lists every table, biggest first. */}
             <Stack gap="xsmall">
               {table.scans ? <Text tone="secondary" value={table.scans} /> : null}
               {table.dead ? <Text tone="secondary"
                 value={t('plugins.database.insights.findingDeadRows', 'Dead rows are space a vacuum hasn’t reclaimed yet')} /> : null}
-              {table.size ? <Text tone="secondary"
-                value={t('plugins.database.insights.findingTablesOrder', 'Happier lists a schema’s tables by size, biggest first')} /> : null}
             </Stack>
           </Stack>}
         {calls !== undefined || total ? <Row gap="large" wrap>

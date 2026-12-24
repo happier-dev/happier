@@ -270,16 +270,14 @@ it('P4-F6-known-good-stats', async () => {
       if (!listResult.ok) throw new Error(`F6 Agent findings list refused (${listResult.errorCode})`);
       const findings = DatabaseFindingsListResultV1Schema.parse(listResult.result);
       if (!findings.ok) throw new Error(`F6 Agent findings list unavailable (${findings.code})`);
-      const selected = findings.findings.find(row => row.recordKey === workload.key);
-      if (!selected) throw new Error('F6 Agent findings list lost the native workload');
-      const detailInput = { ...findingsInput, recordKey: selected.recordKey };
+      const detailInput = { ...findingsInput, recordKey: workload.key };
       const detailResult = await agent.execute(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, detailInput);
       if (!detailResult.ok) throw new Error(`F6 Agent finding detail refused (${detailResult.errorCode})`);
       const detail = DatabaseFindingReadResultV1Schema.parse(detailResult.result);
       if (!detail.ok) throw new Error(`F6 Agent finding detail unavailable (${detail.code})`);
       expect(detail.finding.normalizedShape).toContain('dbw_f6_selected');
       const baseline = DatabaseFindingBaselineV1Schema.parse({ ...findings.observation,
-        summary: selected.summary, basis: detail.finding.verification.basis });
+        summary: detail.finding.summary, basis: detail.finding.verification.basis });
       const briefInput = { ...detailInput, baseline };
       expect(await agent.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, briefInput))
         .toMatchObject({ ok: true, result: { ok: true, brief: { evidence: { items: expect.arrayContaining([
