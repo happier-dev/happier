@@ -98,20 +98,22 @@ describe('Muse managed source to native configurations', () => {
           runtimeCredentialTransport: transport, compatibilityFingerprint: admission.compatibilityFingerprint },
         credential: { kind: 'apiKey', transport, value: 'fake-downstream-bearer' },
       });
-      expect(materialized).toMatchObject({ kind: 'configFile' });
-      if (agent.id !== 'opencode') expect(materialized).toMatchObject({ nativeHome: true });
-      if (materialized.kind !== 'configFile') throw new Error('Native config missing');
-      expect(materialized.files[0]!.utf8).not.toContain('fake-downstream-bearer');
+      // OpenCode takes its config from its environment, the others from a file in their home.
+      expect(materialized).toMatchObject(agent.id === 'opencode' ? { kind: 'spawnEnv' } : { kind: 'configFile', nativeHome: true });
+      const config = materialized.kind === 'configFile' ? materialized.files[0]!.utf8
+        : materialized.env.find(entry => entry.name === 'OPENCODE_CONFIG_CONTENT')?.value;
+      if (!config) throw new Error('Native config missing');
+      expect(config).not.toContain('fake-downstream-bearer');
       expect(materialized.env.some(entry => entry.value === 'fake-downstream-bearer')).toBe(true);
       if (agent.id === 'pi') {
-        expect(JSON.parse(materialized.files[0]!.utf8).providers['happier-provider']).toMatchObject({ api: endpoint.protocol, baseUrl: normalizedUrl, models: [{ id: model.id }] });
+        expect(JSON.parse(config).providers['happier-provider']).toMatchObject({ api: endpoint.protocol, baseUrl: normalizedUrl, models: [{ id: model.id }] });
       } else if (agent.id === 'ohmypi') {
         const registerProvider = vi.fn();
-        const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(materialized.files[0]!.utf8).toString('base64')}`);
+        const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(config).toString('base64')}`);
         extension.default({ registerProvider });
         expect(registerProvider).toHaveBeenCalledWith('happier-provider', expect.objectContaining({ api: endpoint.protocol, baseUrl: normalizedUrl, models: [expect.objectContaining({ id: model.id })] }));
       } else {
-        const native = JSON.parse(materialized.files[0]!.utf8);
+        const native = JSON.parse(config);
         const [providerId, ...modelId] = native.model.split('/');
         expect(modelId.join('/')).toBe(model.id);
         expect(native.provider[providerId]).toMatchObject({

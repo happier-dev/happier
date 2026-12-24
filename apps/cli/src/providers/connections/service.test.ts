@@ -151,7 +151,7 @@ function localContribution(): ResolvedProviderContribution {
  * A contribution whose catalog probe declares a catalog format by id. The
  * format may be one the host bundles, or one only this plugin implements.
  */
-function catalogFormatContribution(parser: string): ResolvedProviderContribution {
+function catalogFormatContribution(parser: string, manualModelPolicy: 'allowed' | 'catalog-only'): ResolvedProviderContribution {
   const value = contribution();
   return {
     ...value,
@@ -159,7 +159,7 @@ function catalogFormatContribution(parser: string): ResolvedProviderContribution
       ...value.definition,
       catalog: {
         source: 'probe',
-        manualModelPolicy: 'allowed',
+        manualModelPolicy,
         probes: [{ endpointTemplateId: 'responses', path: '/v1/models', parser }],
       },
     }),
@@ -3766,11 +3766,11 @@ describe('provider connection service', () => {
     expect(readRetainedProviderSettingsFixture(revoked.getRaw()).settings.connections).toEqual([]);
   });
 
-  it('duplicates as custom only when every declared catalog format is bundled', async () => {
+  it('duplicates as custom without a catalog format only its plugin can read', async () => {
     const h = harness();
     // The plugin implements this format itself; a custom template has no plugin
     // behind it, so copying the id would persist a probe nothing can ever run.
-    h.providersByContributionKey.set(contributionKey, catalogFormatContribution('acme-catalog-v3'));
+    h.providersByContributionKey.set(contributionKey, catalogFormatContribution('acme-catalog-v3', 'catalog-only'));
     await h.service.create({
       action: 'createContribution', machineId: 'machine-a', connectionId: 'pc_gateway',
       contributionKey, displayName: 'Gateway', savedSecretId: null, enable: false,
@@ -3782,11 +3782,24 @@ describe('provider connection service', () => {
     })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_connection_invalid' } });
     expect(h.getRaw()).toEqual(before);
 
-    h.providersByContributionKey.set(contributionKey, catalogFormatContribution('openai-models'));
+    const catalogOf = (id: string) => {
+      const source = readRetainedProviderSettingsFixture(h.getRaw()).settings.connections.find(row => row.id === id)?.source;
+      return source?.kind === 'custom' ? source.template.catalog : null;
+    };
+    // Where models may be typed in, the copy goes on with typed models only.
+    h.providersByContributionKey.set(contributionKey, catalogFormatContribution('acme-catalog-v3', 'allowed'));
+    await expect(h.service.duplicate({
+      action: 'duplicate', machineId: 'machine-a', connectionId: 'pc_gateway',
+      newConnectionId: 'pc_manual_copy', displayName: 'Manual copy', mode: 'asCustom',
+    })).resolves.toMatchObject({ status: 'success', connectionId: 'pc_manual_copy' });
+    expect(catalogOf('pc_manual_copy')).toEqual({ source: 'manual', manualModelPolicy: 'allowed' });
+
+    h.providersByContributionKey.set(contributionKey, catalogFormatContribution('openai-models', 'catalog-only'));
     await expect(h.service.duplicate({
       action: 'duplicate', machineId: 'machine-a', connectionId: 'pc_gateway',
       newConnectionId: 'pc_copy', displayName: 'Copy', mode: 'asCustom',
     })).resolves.toMatchObject({ status: 'success', connectionId: 'pc_copy' });
+    expect(catalogOf('pc_copy')).toMatchObject({ source: 'probe', probes: [{ parser: 'openai-models' }] });
   });
 
   it('submits prepared material and its binding as one typed mutation without writing Account material', async () => {
