@@ -257,6 +257,27 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     return { saved, frames, localChangesKept, droppedSlots: [...droppedSlots].sort(), detail };
 }
 
+/** A placed part that would lie exactly over a layer beside it is moved right and down until both can be seen. */
+function placeBesideLayers(frame: DesignLayerTreeV1, parentId: string | null | undefined, part: DesignLayerTreeV1) {
+    const px = (value: string | undefined) => /^-?\d+(\.\d+)?px$/.test(value ?? '') ? Number.parseFloat(value!) : undefined;
+    const spot = (tree: DesignLayerTreeV1, id: string) => {
+        const layer = tree.nodes[id];
+        const left = layer?.kind === 'element' ? px(layer.styles.left) : undefined;
+        const top = layer?.kind === 'element' ? px(layer.styles.top) : undefined;
+        return left === undefined || top === undefined ? undefined : { left, top };
+    };
+    const parent = parentId ? frame.nodes[parentId] : undefined;
+    const taken = (parent?.kind === 'element' ? parent.children : frame.roots).flatMap(id => spot(frame, id) ?? []);
+    for (const id of part.roots) {
+        const at = spot(part, id);
+        const layer = part.nodes[id];
+        if (!at || layer?.kind !== 'element') continue;
+        while (taken.some(other => other.left === at.left && other.top === at.top)) { at.left += 24; at.top += 24; }
+        layer.styles.left = `${at.left}px`;
+        layer.styles.top = `${at.top}px`;
+    }
+}
+
 export const designBlockActions = {
     [ids.list]: defineDesignAccountAction(ids.list, { key: 'plugins.design.actions.system.blocks.list', fallback: 'List reusable Design blocks' }, z.strictObject({
         ref,
@@ -326,6 +347,7 @@ export const designBlockActions = {
         const { basis, system } = await openBlockInsertion(context, input);
         const block = readBlock(system, input.blockId);
         const { layerTree, parameters } = placeDesignBlock(block, input.systemRef.artifactId, () => globalThis.crypto.randomUUID());
+        placeBesideLayers(workFrame(basis.work, input.frameId).layerTree, input.parentId, layerTree);
         const operations: DesignLayerEditV1[] = [
             { op: 'insert_layers', parentId: input.parentId ?? null, index: input.index, layerTree },
             ...(parameters.length > 0 ? [{ op: 'set_parameters' as const, parameters: [...(basis.work.parameters ?? []), ...parameters] }] : []),

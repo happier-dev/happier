@@ -199,6 +199,19 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     expect(readWork('target')).toEqual(inserted);
 });
 
+it('places a part beside the layer it was saved from, not exactly over it', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    const source = makeWork('<button style="position:absolute;left:40px;top:60px">Try it</button>');
+    seed('source', source);
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'button', title: 'Button',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
+    for (let times = 0; times < 2; times++) await invoke(ids.insert, { ref: ref('source'),
+        expectedRevision: rows.get('source')!.revision, frameId: 'frame', systemRef: ref('system'), blockId: 'button' });
+    const { roots, nodes } = readWork('source').frames.frame!.layerTree;
+    expect(roots.map(id => { const layer = nodes[id]!; return layer.kind === 'element' && [layer.styles.left, layer.styles.top]; }))
+        .toEqual([['40px', '60px'], ['64px', '84px'], ['88px', '108px']]);
+});
+
 it('forks a readable System and saves the selected Work layer in the private copy', async () => {
     const { rows, seed, invoke } = setup();
     const library = {
