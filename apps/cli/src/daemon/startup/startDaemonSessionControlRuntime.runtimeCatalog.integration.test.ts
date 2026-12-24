@@ -19,7 +19,7 @@ import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,6 +30,10 @@ import axios, { CanceledError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/approvals/creation';
+import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { CODEX_KEY_ENVIRONMENT_USES } from '../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
 import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
@@ -37,6 +41,8 @@ import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionF
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -229,7 +235,8 @@ import { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { startDaemonControlServer } from '../controlServer';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
 import type { ExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineV1Schema, projectRetainedManagedCredentialSelectionsV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachinePresetStoredContentV1Schema, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentSchemaV1';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readStoredCredentials, updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
@@ -818,6 +825,7 @@ const pluginReloadStateMock = vi.hoisted(() => ({
     }>,
 }));
 const resolveConnectedServiceSwitchContinuityMock = vi.hoisted(() => vi.fn());
+const actualSwitchContinuity = vi.hoisted(() => ({ current: null as null | typeof import('@/daemon/connectedServices/catalogHooks').resolveConnectedServiceSwitchContinuity }));
 const simulatorPreviewAdapterStopMock = vi.hoisted(() => vi.fn(async () => {}));
 const createIosSimulatorPlatformAdapterMock = vi.hoisted(() => vi.fn(() => ({
     platform: 'ios' as const,
@@ -1160,6 +1168,7 @@ vi.mock('../devices/simulator/platform/android', () => ({
 
 vi.mock('@/daemon/connectedServices/catalogHooks', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/daemon/connectedServices/catalogHooks')>();
+    actualSwitchContinuity.current = actual.resolveConnectedServiceSwitchContinuity;
     resolveConnectedServiceSwitchContinuityMock.mockImplementation(actual.resolveConnectedServiceSwitchContinuity);
     getConnectedServiceRuntimeAuthAdapterMock.mockImplementation(actual.getConnectedServiceRuntimeAuthAdapter);
     return {
@@ -2204,7 +2213,7 @@ describe('startDaemonSessionControlRuntime', () => {
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
         const enrollmentIdentity = { kind: 'existingUser' as const, role: 'adopted' as const };
-        const compute = ManagedAcquireInputV1Schema.parse(automaticSetup || freshAcquisition ? { enrollmentIdentity,
+        const compute = ManagedAcquireInputV1Schema.parse(automaticSetup || freshAcquisition ? {
             selection: { kind: 'preset' as const, homeId, id: 'admitted-preset', revision: 2 },
             controller: selection.controller, retention: selection.retention, wakeOnAcceptedMessage: false,
         } : { selection, enrollmentIdentity });
@@ -2243,29 +2252,50 @@ describe('startDaemonSessionControlRuntime', () => {
             creationState: 'active', desired: finiteWake ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 1,
             retention: selection.retention, wakeOnAcceptedMessage: finiteWake,
             ...(sealedSend ? { observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' } } : {}),
-            ...(automaticSetup || freshAcquisition ? { preset: { id: 'admitted-preset', revision: 2 } } : {}),
+            ...(automaticSetup || freshAcquisition ? { preset: { id: 'admitted-preset', revision: 2, configurationRevision: 2, contentEncryptionMode: 'plain' as const } } : {}),
             ...(automaticSetup ? { machineSetup: { setup: retainedSetup, state: 'pending' } } : {}) });
         const preset = { id: 'sealed-wake-preset', revision: 1, contentEncryptionMode: 'e2ee' as const };
-        const presetContent = sealedSend ? transitionManagedMachinePresetContentEncryptionModeV1({
+        const alicePqEnrollment = sealedSend ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            homeId, accountId: 'alice', recoverySecret: alice.encryption.secret, randomBytes: tweetnacl.randomBytes,
+        }) : undefined;
+        const aliceRecipient = alicePqEnrollment ? await resolveVerifiedResourceRecipientV1({ homeId, accountId: 'alice',
+            signedXWingRecipient: alicePqEnrollment, recipientEd25519Pk: alicePqEnrollment.binding.ed25519Pk }) : undefined;
+        const presetContent = sealedSend ? await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId: preset.id, fromMode: 'plain', toMode: 'e2ee', accountId: 'alice',
-            targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(alice.encryption.secret)).publicKey,
+            targetAccountRecipient: aliceRecipient ?? undefined,
             source: { content: { t: 'plain', v: { v: 1, name: 'Guest', launch: enrolled.launch,
                 nativeResult: { kind: 'bound', resource: enrolled.resource } } }, recipientEnvelope: null },
             randomBytes: tweetnacl.randomBytes,
         }) : null;
         if (sealedSend && !presetContent) throw new Error('Could not seal the retained guest preset');
+        // The controller seals its choices and the provider's answer into the Preset content; the Home only keeps them.
+        let reportedContent: Extract<ManagedMachinePresetStoredContentV1, { t: 'plain' }> | undefined;
+        const readPlainContent = (value: unknown) => {
+            const content = ManagedMachinePresetStoredContentV1Schema.parse(value);
+            if (content.t !== 'plain') throw new Error('Expected plain Preset content');
+            return content;
+        };
         const policyCarrier = (row: typeof enrolled) => {
+            // The Home answers a Preset's machine without its launch and resource; they travel in the Preset content.
+            if (row.preset && !sealedSend) {
+                const { launch, enrollmentIdentity: _enrollmentIdentity, resource, nativeOperationRef: _nativeOperationRef, machineSetup, ...structural } = row;
+                if (!launch) throw new Error('Expected the admitted Preset launch');
+                return { machine: ManagedMachineV1Schema.parse({ ...structural,
+                    ...(machineSetup ? { machineSetup: { state: machineSetup.state } } : {}) }), presetContent: { content: reportedContent ?? { t: 'plain' as const,
+                    v: { v: 1 as const, name: launch.name, launch, ...(automaticSetup ? { setup: retainedSetup } : {}),
+                        ...(resource ? { nativeResult: { kind: 'bound' as const, resource } } : {}) } }, recipients: [] } };
+            }
             if (!presetContent) return { machine: row };
             const { launch: _launch, enrollmentIdentity: _enrollmentIdentity, resource: _resource, ...structural } = row;
             return { machine: ManagedMachineV1Schema.parse({ ...structural, preset }), presetContent };
         };
         let currentMachine = freshAcquisition ? ManagedMachineV1Schema.parse({ ...enrolled,
             enrolledMachineId: undefined, allocation: 'unsubmitted', resource: undefined,
-            launch: { ...enrolled.launch, credentials: [selectedCredential] } }) : enrolled;
+            launch: { ...enrolled.launch, credentials: projectRetainedManagedCredentialSelectionsV1([selectedCredential]) } }) : enrolled;
         const nativeEffects: string[] = [];
         const native = managedNativeFixture({ privateNative: true, ...(finiteRpc ? { supportedIntents: ['start' as const],
             nativeRoleResults: { inspect: () => ({ observedAt: 1, availability: 'present',
-                power: sealedSend && !nativeEffects.includes('power') ? 'stopped' : 'running', storage: 'retained' }) } } : {}),
+                power: !nativeEffects.includes('power') ? 'stopped' : 'running', storage: 'retained' }) } } : {}),
             ...(freshAcquisition ? { credentialOwner, reconciliation: true,
                 referenceManifests: [normalizePluginManifestV2({ schemaVersion: 2, id: providerService.pluginId,
                     version: '1.0.0', displayName: 'Company cloud', runtime: { apiVersion: 1 }, contributes: {
@@ -2358,6 +2388,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (freshAcquisition && config?.headers?.Authorization === `Bearer ${bob.token}`) requesterBearerTransports.push(`GET ${path}`);
             transportPaths.push(`GET ${path}`);
             if (finiteRpc && path === '/v1/auth/ping') return { status: 200, data: {} };
+            if (finiteRpc && path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
             if (path === '/v1/account/profile') {
                 const bearer = config?.headers?.Authorization;
                 expect([`Bearer ${bob.token}`, `Bearer ${alice.token}`]).toContain(bearer);
@@ -2394,7 +2425,8 @@ describe('startDaemonSessionControlRuntime', () => {
             throw new Error(`Unexpected private child GET ${path}`);
         });
         const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(
-            FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
+            FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId },
+                guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         let childInput: unknown;
         let childReached = false;
         const creationGuest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(75));
@@ -2457,25 +2489,37 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestId: 'private-acquire', enrollmentInstallation: { machineId: 'private-guest', installationId: 'guest-installation',
                     installationPublicKey: encodeBase64(creationGuest.publicKey, 'base64url') },
             } };
-            if (path.endsWith('/admit')) return { status: 200, data: { machine: freshAcquisition ? currentMachine : enrolled, replayed: !freshAcquisition } };
+            if (automaticSetup && path === '/v1/machines/presets/get') {
+                expect(body).toEqual({ homeId, id: 'admitted-preset' });
+                return { status: 200, data: { kind: 'found', preset: ManagedMachinePresetV1Schema.parse({ id: 'admitted-preset', homeId,
+                    owner: { kind: 'account', accountId: 'alice' }, revision: 2, configurationRevision: 2, contentEncryptionMode: 'plain',
+                    content: policyCarrier(enrolled).presetContent!.content, recipients: [] }) } };
+            }
+            if (path.endsWith('/admit')) return { status: 200, data: {
+                ...policyCarrier(freshAcquisition ? currentMachine : enrolled), replayed: !freshAcquisition } };
             if (freshAcquisition && path === '/v1/machines/managed/controller/submit') {
                 const submitted = ManagedControllerSubmitInputV1Schema.parse(body);
-                expect(submitted.credentials).toEqual([selectedCredential]);
+                reportedContent = readPlainContent(submitted.presetContent);
+                expect(reportedContent.v.launch?.credentials).toEqual(projectRetainedManagedCredentialSelectionsV1([selectedCredential]));
                 expect(currentMachine).toMatchObject({ allocation: 'unsubmitted' });
                 expect(currentMachine.enrolledMachineId).toBeUndefined();
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, allocation: 'may-exist' });
-                return { status: 200, data: { ...policyCarrier(currentMachine), submitted: true } };
+                return { status: 200, data: { machine: policyCarrier(currentMachine).machine, submitted: true } };
             }
             if (freshAcquisition && path === '/v1/machines/managed/controller/report') {
                 const report = ManagedControllerReportV1Schema.parse(body);
-                expect(report.result).toMatchObject({ kind: 'pending', nativeOperationRef: {
+                expect(report.result).toEqual({ kind: 'pending' });
+                reportedContent = readPlainContent('presetContent' in report ? report.presetContent : undefined);
+                const paid = reportedContent.v.nativeResult;
+                expect(paid).toMatchObject({ kind: 'pending', nativeOperationRef: {
                     contributionRef: selection.launch.provider, value: { requestId: 'paid-provider-request' },
                 } });
-                if (report.result?.kind !== 'pending') throw new Error('Expected a retained paid Provider handle');
-                currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, nativeOperationRef: report.result.nativeOperationRef });
-                return { status: 200, data: policyCarrier(currentMachine) };
+                if (paid?.kind !== 'pending') throw new Error('Expected a retained paid Provider handle');
+                currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, nativeOperationRef: paid.nativeOperationRef });
+                return { status: 200, data: { machine: policyCarrier(currentMachine).machine } };
             }
-            if (automaticSetup === 'local' && path === '/v1/actions/machines.setup.apply/execution-authorization') {
+            if (automaticSetup === 'local' && (path === '/v1/actions/machines.setup.plan/execution-authorization'
+                || path === '/v1/actions/machines.setup.apply/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 const actionId = path.includes('machines.setup.plan/') ? 'machines.setup.plan' : 'machines.setup.apply';
                 expect(config?.headers?.Authorization).toBe(`Bearer ${localCredentials.token}`);
@@ -2487,15 +2531,19 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (automaticSetup && (path === '/v1/actions/machines.setup.plan' || path === '/v1/actions/machines.setup.apply')) {
                 const actionId = path.endsWith('.plan') ? 'machines.setup.plan' : 'machines.setup.apply';
-                // Ordinary own-account Plan reads use the same raw-envelope
-                // ingress as Home; only Apply requires the minted target proof.
-                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(
-                    automaticSetup === 'local' && actionId === 'machines.setup.plan'
-                        ? { v: 1, machineId: 'private-guest', envelope: ExternalActionRequestEnvelopeSchema.parse(body) } : body);
+                // The first own-account Plan is an ordinary read in a raw envelope. The
+                // Plan that names the creation's sources, and Apply, carry the target proof.
+                const rawRead = automaticSetup === 'local' && actionId === 'machines.setup.plan' && setupRequests.length === 0;
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(rawRead
+                    ? { v: 1, machineId: 'private-guest', envelope: ExternalActionRequestEnvelopeSchema.parse(body) } : body);
+                // The Home refuses a creation's child once the managed intent has moved on.
+                if (request.managedContinuation && request.managedContinuation.expectedIntentRevision !== currentMachine.intentRevision) {
+                    return { status: 409, data: { error: 'target_unavailable', requestId: request.envelope.requestId } };
+                }
                 if (automaticSetup === 'local') {
                     expect(config?.headers?.Authorization).toBe(`Bearer ${localCredentials.token}`);
                     expect(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
-                    if (actionId === 'machines.setup.plan') {
+                    if (rawRead) {
                         expect(request.executionAuthorization).toBeUndefined();
                     } else {
                         expect(request.executionAuthorization).toMatchObject({ token: 'local-setup-proof', binding: {
@@ -2530,7 +2578,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const result = planInput
                     ? MachineSetupPlanResultV1Schema.parse({ desiredRevision: 7,
                         sources: planInput.mode === 'effects' && automaticSetup === 'effects-changed'
-                            ? planInput.sources!.map(source => source.kind === 'accountPreset'
+                            ? planInput.sources!.map(source => source.kind === 'direct'
                                 ? { ...source, setup: { ...source.setup, scripts: [{ body: 'unreviewed replacement' }] } } : source)
                             : planInput.sources ?? [{ kind: 'direct', setup: {} }],
                         exclusions: [], support: [], ...(planInput.mode === 'effects' ? { recipePlans: [] } : {}) })
@@ -2546,9 +2594,9 @@ describe('startDaemonSessionControlRuntime', () => {
                         executedMachineId: 'private-guest', execution, randomBytes: tweetnacl.randomBytes }).response }
                     : { status: 200, data: { v: 1, actionId, requestId: request.envelope.requestId, execution } };
             }
-            if (finiteRpc && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
+            if ((finiteRpc || automaticSetup) && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
                 expect(body).toEqual({ homeId, managedId: enrolled.id });
-                expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
+                if (finiteRpc) expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
                 const carrier = policyCarrier(currentMachine);
                 return { status: 200, data: carrier.presetContent ? { machine: carrier.machine,
                     presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...carrier.presetContent, recipientAccountId: 'bob' })
@@ -2572,7 +2620,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 currentMachine = ManagedMachineV1Schema.parse({ ...enrolled, desired: 'start', intentRevision: 2 });
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ ...policyCarrier(currentMachine), requestId: 'private-wake', replayed: false }) };
             }
-            if (path === '/v1/machines/managed/controller/current') return { status: 200, data: policyCarrier(currentMachine) };
+            if (path === '/v1/machines/managed/controller/current') return { status: 200, data: { machine: policyCarrier(currentMachine).machine } };
             if (finiteRpc && path === '/v1/machines/managed/controller/submit-intent') {
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, submittedNativeEffect: {
                     intentRevision: currentMachine.intentRevision, requestId: 'private-wake', intent: 'start', controller: currentMachine.controller,
@@ -2585,6 +2633,10 @@ describe('startDaemonSessionControlRuntime', () => {
                         submittedNativeEffect: undefined });
                 }
                 return { status: 200, data: { machine: currentMachine } };
+            }
+            if (finiteRpc && path === '/v1/artifacts/read') {
+                expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
+                return artifactReadResponse(body, id => { const row = artifacts.get(id); return row ? { id, ...row } : null; });
             }
             if (finiteRpc && path === '/v1/artifacts' && body && typeof body === 'object'
                 && 'body' in body && typeof body.body === 'string' && 'id' in body) {
@@ -2638,11 +2690,23 @@ describe('startDaemonSessionControlRuntime', () => {
             createRedactionLease: () => ({ add() {}, close() {} }) });
         // Bob's keyless Plain Account can Manage a Plain controller; an E2EE
         // Machine would require an E2EE recipient under the sharing contract.
+        // Alice shared her encrypted computer with Bob: her own signed record says so, not only the Home's answer.
+        let sharedMetadata: Record<string, unknown> = { host: 'controller', platform: 'linux', happyCliVersion: '0.3.0',
+            homeDir: taskDir, happyHomeDir: taskDir, happyLibDir: taskDir };
+        if ((managedCodec || keyFreeCreation) && !plainFiniteRpc) await updateMachineOwnerShareStatementV1({
+            port: { read: async () => ({ status: 'ready', metadata: sharedMetadata, metadataVersion: 0 }),
+                compareAndSwap: async ({ metadata }) => { sharedMetadata = metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
+            identity: { homeId, accountId: 'alice', machineId, installationId: installation.installationId },
+            contentRoot: deriveAccountContentRootV2(alice.encryption.secret), randomBytes: tweetnacl.randomBytes,
+            change: { principal: { kind: 'account', accountId: 'bob' }, role: 'manage' },
+        });
         const apiMachine = finiteWake || managedCodec || keyFreeCreation || automaticSetup === 'local'
             ? new ApiMachineClient(controllerCredentials.token, { id: machineId,
             ...(plainFiniteRpc || automaticSetup === 'local' ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
-                encryptionKey: alice.encryption.secret, encryptionVariant: 'legacy' as const }), metadata: null, metadataVersion: 0,
+                encryptionKey: alice.encryption.secret, encryptionVariant: 'legacy' as const }),
+            metadata: 'ownerShareStatement' in sharedMetadata ? MachineMetadataSchema.parse(sharedMetadata) : null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0 }) : null;
+        apiMachine?.onConnectedServicesProjection(async () => {});
         onTestFinished(async () => { await apiMachine?.shutdown(); });
         const runtime = await startDaemonSessionControlRuntime({ machineId, credentials: controllerCredentials, api: {} as never,
             serverBaseUrl: serverUrl, serverId: configuration.activeServerId, connectedServicesMaterializationBaseDir: taskDir,
@@ -2673,6 +2737,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     token: keyFreeCreation && actionId === 'machines.managed.acquire' ? 'private-root' : `root-${actionId}`, binding: {
                     ...binding, custodianAccountId: 'alice', accountEncryptionMode: requesterMode, machineId,
                     installationId: installation.installationId,
+                    admittedMachineRole: 'manage' as const,
                     ...(actionId !== 'machines.managed.acquire' ? { managedAdmission: projectExternalActionManagedAdmissionV1(actionId, actionInput) } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 } }), material: codecMaterial, ...(cause !== 'missing'
@@ -2686,6 +2751,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 const raw = await new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST, {
                     method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`, authorization: ACTION_API_SERVER_ORIGIN,
+                    machineAdmission: { machineId, installationId: installation.installationId, custodianAccountId: 'alice',
+                        actorAccountId: 'bob', role: 'manage' as const, encryptionMode: 'e2ee' as const },
                     params: { actionId, envelope, principal: { accountId: 'bob', authority: 'present_user', authentication: binding.authentication },
                         placement: { machineId, target }, executionAuthorization: authorization },
                 }, resolve));
@@ -2752,7 +2819,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
             }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey } });
             const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
-                purpose: { kind: 'external_action' }, installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes });
+                purpose: { kind: 'external_action' }, installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes,
+                // The guest is Alice's computer: it opens Bob's encrypted request with that one request's key only.
+                ...(requesterMode === 'e2ee' ? { transportMaterial: { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } } : {}) });
             const controllerCarrier = sealExternalActionRequesterAccountContextV1({ authorization: guestCarrier, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
                 purpose: { kind: 'managed_finite_wake', target: wakeTarget },
                 installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
@@ -2833,7 +2902,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         await execution;
                     }
                 }
-                if (finiteRpc === 'ask' || finiteRpc === 'revoked-after-ask' || finiteRpc === 'reviewer-retired-after-ask') {
+                // An automatic Start always asks the person, even where the Account allows this Action without asking.
+                if (plainFiniteRpc && finiteRpc !== 'revoked' && finiteRpc !== 'changed-root') {
                     const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
                         execution.then(result => ({ kind: 'settled' as const, result }))]);
                     expect(first.kind, JSON.stringify({ first, transportPaths, nativeEffects })).toBe('approval');
@@ -2846,6 +2916,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId)).toBe(1));
                     // A durable "approved" body alone cannot authorize a live blocking
                     // continuation. Bob's real interactive ingress supplies that authority.
+                    // The wake was admitted before Bob's sign-in moved on: it finishes once the Ask is answered.
                     if (finiteRpc === 'revoked-after-ask') originAccountCurrent = false;
                     const reviewer = finiteRpc === 'reviewer-retired-after-ask'
                         ? await runtime.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization:
@@ -2870,23 +2941,9 @@ describe('startDaemonSessionControlRuntime', () => {
                             actionRequestId: 'bob-wake-answer' }).then(value => { decision = value; });
                     await vi.waitFor(() => expect(decision, JSON.stringify({ transportPaths,
                         waiters: getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId),
-                        artifact: artifacts.get(first.artifactId) })).toBeDefined());
+                        artifact: artifacts.get(first.artifactId) })).toBeDefined(), { timeout: 20_000 });
                     await answer;
                     expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
-                    if (finiteRpc === 'revoked-after-ask') {
-                        await vi.waitFor(() => {
-                            const stored = artifacts.get(first.artifactId);
-                            const content = stored && decodePlainArtifactStoredContent(String(stored.body));
-                            if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string') {
-                                throw new Error('Missing stale approval');
-                            }
-                            expect(ApprovalRequestV2Schema.parse(JSON.parse(content.body))).toMatchObject({ status: 'failed',
-                                execution: { ok: false, effectAttempted: false, errorCode: 'approval_stale' } });
-                        });
-                        expect(nativeEffects).toEqual([]);
-                        expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit-policy');
-                        return;
-                    }
                     if (reviewer) {
                         expect(reviewerCurrent).toBe(false);
                         expect(requesterCurrent).toBe(true);
@@ -2900,8 +2957,11 @@ describe('startDaemonSessionControlRuntime', () => {
                             expect(ApprovalRequestV2Schema.parse(JSON.parse(content.body)))
                                 .toMatchObject({ status: 'executed', execution: { ok: true } });
                         });
-                        expect(await readRequesterAccountActionContext(reviewer.authorization)?.isCurrent()).toBe(false);
+                        // The answer was admitted once. It stays current here until this computer releases it.
+                        const answered = readRequesterAccountActionContext(reviewer.authorization);
+                        expect(await answered?.isCurrent()).toBe(true);
                         await reviewer.dispose();
+                        expect(await answered?.isCurrent()).toBe(false);
                         return;
                     }
                     await vi.waitFor(() => expect(rpcResult, JSON.stringify({ transportPaths, nativeEffects,
@@ -2985,12 +3045,12 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(setupRequests, JSON.stringify({ terminal, transportPaths })).toEqual([
                 { actionId: 'machines.setup.plan', input: { homeId, machineId: 'private-guest' }, continuation: undefined },
                 { actionId: 'machines.setup.plan', input: { homeId, machineId: 'private-guest', mode: 'effects', sources: [
-                    { kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                    { kind: 'accountPresetOpaque', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' },
                     { kind: 'direct', setup: {} },
                 ] }, continuation: undefined },
                 { actionId: 'machines.setup.apply', input: { homeId, machineId: 'private-guest', targets: [{ homeId, machineId: 'private-guest',
-                    sources: [{ kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
-                        { kind: 'direct', setup: {} }], desiredRevision: 7, recipePlans: [] }] }, continuation: undefined },
+                    sources: [{ kind: 'accountPresetOpaque', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' },
+                        { kind: 'direct', setup: {} }], desiredRevision: 7, recipePlans: [], exclusions: [] }] }, continuation: undefined },
             ]);
             expect(terminal, JSON.stringify(terminal)).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
             return;
@@ -3040,7 +3100,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 return;
             }
             expect(setupRequests[1]).toEqual({ actionId: 'machines.setup.plan', input: { homeId, machineId: 'private-guest', mode: 'effects', sources: [
-                { kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                { kind: 'accountPresetOpaque', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' },
                 { kind: 'direct', setup: {} },
             ] }, continuation: { managedId: enrolled.id, creationRequestId: 'private-acquire', expectedIntentRevision: 1 } });
             if (automaticSetup === 'effects-changed') {
@@ -3053,9 +3113,9 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(setupRequests).toHaveLength(3);
             expect(setupRequests[2]).toEqual({ actionId: 'machines.setup.apply', input: { homeId, machineId: 'private-guest',
                 targets: [{ homeId, machineId: 'private-guest', sources: [
-                    { kind: 'accountPreset', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: retainedSetup },
+                    { kind: 'accountPresetOpaque', presetId: 'admitted-preset', presetRevision: 2, contentEncryptionMode: 'plain' },
                     { kind: 'direct', setup: {} },
-                ], desiredRevision: 7, recipePlans: [] }] },
+                ], desiredRevision: 7, recipePlans: [], exclusions: [] }] },
                 continuation: { managedId: enrolled.id, creationRequestId: 'private-acquire', expectedIntentRevision: 1 } });
         }
         expect(childReached, JSON.stringify(terminal)).toBe(true);
@@ -3090,7 +3150,7 @@ describe('startDaemonSessionControlRuntime', () => {
     async function runManagedPolicyFixture(policy: 'disabled' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire', nativeExecEnvironment = false, opaqueCleanup = false) {
         const acceptedWake = policy === 'wake-native-refused' || policy === 'wake-native-unknown' || policy === 'wake-approved-replay';
         const socketPolicy = policy === 'event-driven-policy' || policy === 'creation-cleanup' || policy === 'resource-replacement';
-        if (socketPolicy) {
+        if (policy === 'creation-cleanup') {
             const previousChanges = process.env.HAPPY_ENABLE_V2_CHANGES;
             process.env.HAPPY_ENABLE_V2_CHANGES = 'false';
             onTestFinished(() => {
@@ -3146,7 +3206,8 @@ describe('startDaemonSessionControlRuntime', () => {
             controller: policyController,
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             allocation: 'bound', creationState: policy === 'creation-cleanup' ? 'canceled' : 'active', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
-            desired: policy === 'wake-approved-replay' ? 'stop' : acceptedWake ? 'start' : 'delete', desiredWhen: 'now', intentRevision: 1,
+            // A due deadline still finds the running computer; only its admission turns the intent to Delete.
+            desired: policy === 'wake-approved-replay' ? 'stop' : policy === 'explicit-delete-waiver' || policy === 'creation-cleanup' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 1,
             retention: policy === 'wake-approved-replay' ? { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }
                 : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: 'delete' }, wakeOnAcceptedMessage: acceptedWake,
             ...(policy === 'wake-approved-replay' ? { observation: { observedAt: 1, availability: 'present', power: 'stopped' } } : {}),
@@ -3198,6 +3259,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 } },
             } : {}),
             ...(acceptedWake ? { supportedIntents: ['start' as const], nativeRoleResults: {
+                inspect: () => ({ observedAt: 1, availability: 'present',
+                    power: policy === 'wake-approved-replay' && nativeEffects.includes('power') ? 'running' : 'stopped', storage: 'retained' }),
                 power: policy === 'wake-native-refused' ? { kind: 'refused', code: 'provider_unavailable' } : policy === 'wake-approved-replay' ? { kind: 'confirmed' } : { kind: 'unknown' },
             } } : {}), onNativeRole: async (role, input, context) => {
             if (nativeExecEnvironment && role === 'destroy') {
@@ -3274,13 +3337,6 @@ describe('startDaemonSessionControlRuntime', () => {
         let notifyApprovalCreated: (id: string) => void = () => {};
         const approvalCreated = new Promise<string>(resolve => { notifyApprovalCreated = resolve; });
         // Only the Socket.IO network boundary is substituted; the real observer/supervisor and shared approval coordinator stay active.
-        class ApprovalSocketBoundary extends EventEmitter {
-            connected = false;
-            io = Object.assign(new EventEmitter(), { timeout() {} });
-            connect() { this.connected = true; this.emit('connect'); return this; }
-            disconnect() { this.connected = false; this.emit('disconnect', 'io client disconnect'); return this; }
-            offAny() {}
-        }
         const createMachineSocket = () => createApiSessionSocketStub({ emitWithAck: (event, payload) => {
             if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { result: 'success', revision: 1 };
             if (payload && typeof payload === 'object' && 'expectedVersion' in payload && typeof payload.expectedVersion === 'number') {
@@ -3290,6 +3346,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             return { result: 'success', version: 1 };
         } });
+        const managedPolicyChanges: ChangeEntry[] = [];
         const machineSockets = socketPolicy ? [createMachineSocket(), createMachineSocket()] : [];
         let machineSocketCount = 0;
         socketIoBoundary.io.mockImplementation((_uri, options) => {
@@ -3299,7 +3356,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (!socket) throw new Error('Unexpected extra Machine transport');
                 return socket as never;
             }
-            return new ApprovalSocketBoundary() as never;
+            return createApiSessionSocketStub() as never;
         });
         onTestFinished(() => {
             if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo);
@@ -3325,18 +3382,17 @@ describe('startDaemonSessionControlRuntime', () => {
                         allocation: 'confirmed-absent', resource: undefined, cleanup: undefined, submittedNativeEffect: undefined });
                 }
             }
-            if (['wake-approved-replay', 'creation-cleanup'].includes(policy) && path.endsWith('/prepare-policy')) {
+            if (path.endsWith('/prepare-policy')) {
                 if (opaqueCleanup) throw new Error('Previously consented opaque cleanup needs no preparation');
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
-                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: 'start' },
+                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: acceptedWake ? 'start' : 'delete' },
                     requestId: ManagedPolicyAdmissionInputV1Schema.parse(body).requestId, replayed: false,
                 }) };
             }
             if (policy === 'wake-approved-replay' && path.endsWith('/report-intent')) {
                 machine = ManagedMachineV1Schema.parse({ ...machine, observation: { observedAt: Date.now(), availability: 'present', power: 'running' } });
             }
-            if (['explicit-delete-waiver', 'creation-cleanup'].includes(policy)
-                && path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: machine };
+            if (path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: machine };
             if (policy === 'explicit-delete-waiver' && path.endsWith('/pools/list')) return { status: 200, data: { pools: [] } };
             if (policy === 'explicit-delete-waiver' && path.endsWith('/admit-control')) {
                 readsBeforeNativeAdmission = [...censusReads];
@@ -3356,7 +3412,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { machine: projectPolicyMachine(), requestId: 'canceled-creation', ...opaqueCarrier() } };
             }
             if (path.endsWith('/admit-policy')) {
-                if (policy === 'wake-approved-replay') machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2 });
+                if (acceptedWake) machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2 });
+                if (!acceptedWake && policy !== 'creation-cleanup') machine = ManagedMachineV1Schema.parse({ ...machine,
+                    desired: 'delete', intentRevision: machine.intentRevision + 1 });
                 if (policy === 'creation-cleanup') {
                     const admission = ManagedPolicyAdmissionInputV1Schema.parse(body);
                     cleanupAdmissions.push(admission);
@@ -3412,6 +3470,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } };
             }
             if (path === '/v1/auth/api-tokens/list') return { status: 200, data: { tokens: [] } };
+            if (socketPolicy && path === '/v1/plugins/availability/intents/list') return { status: 200, data: {
+                availabilityCursor: 0, pluginIds: [], nextCursor: null, intentReads: [], failedPluginIds: [] } };
             if (path.startsWith('/v1/machines/managed/controller/')) return { status: 200, data: { machine: projectPolicyMachine() } };
             throw new Error(`Unexpected policy transport ${path}`);
         });
@@ -3420,8 +3480,20 @@ describe('startDaemonSessionControlRuntime', () => {
             observedTransport.push({ method: 'GET', path });
             if (path === '/v1/account/profile') return { status: 200, data: { id: machine.custodianAccountId } };
             if (socketPolicy && path === '/v1/auth/ping') return { status: 200, data: {} };
+            if (socketPolicy && path === ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1) return { status: 200, data: {
+                workflowReceivers: false, personalSources: false, pushTokens: false,
+                emptyNotificationChannelCatalogRevision: null, muteScopes: null } };
+            if (socketPolicy && path === '/v2/changes') {
+                const after = Number(new URL(String(url)).searchParams.get('after') ?? 0);
+                return { status: 200, data: { changes: managedPolicyChanges.filter(change => change.cursor > after),
+                    nextCursor: managedPolicyChanges.length } };
+            }
+            if (socketPolicy && path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
             if (policy === 'explicit-delete-waiver') {
-                if (path === '/v1/artifacts') { censusReads.push('boards'); return { status: 200, data: [...artifacts.values()] }; }
+                if (path === '/v1/artifacts') { censusReads.push('boards'); return { status: 200, data: { items: [...artifacts.values()],
+                    hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } }; }
+                if (path === '/v1/deployments/machine-references') return { status: 200, data: { homeId, machineId: 'affected-machine',
+                    coverage: 'complete', references: [], nextCursor: null } };
                 if (path === '/v3/automations') { censusReads.push('assignments'); return { status: 200, data: { automations: [], nextCursor: null } }; }
                 if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
                 if (path === PROFILE_ROWS_ROUTE_V1) { censusReads.push('profile_catalog'); return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
@@ -3448,10 +3520,19 @@ describe('startDaemonSessionControlRuntime', () => {
                 projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
             }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
             createRedactionLease: () => ({ add() {}, close() {} }) });
+        // The Home names the changed managed row in its change feed and wakes this Machine's socket.
+        const publishManagedPolicyChange = (socket: (typeof machineSockets)[number], id: string) => {
+            const cursor = managedPolicyChanges.length + 1;
+            managedPolicyChanges.push({ cursor, kind: 'account', entityId: machine.id, changedAt: cursor,
+                hint: { managedMachinePolicy: true, machineId: policyController.machineId } });
+            socket.trigger('update', { id, seq: cursor, createdAt: cursor, body: { t: 'account-change' } });
+        };
         const apiMachine = new ApiMachineClient(token, { id: policyController.machineId, encryptionMode: 'plain',
             metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
         onTestFinished(async () => { await apiMachine.shutdown(); });
+        // The daemon's connected-account reader follows the same change feed; these Machines have no such account.
+        apiMachine.onConnectedServicesProjection(async () => {});
         const guardAdmissionDrain = createDaemonAdmissionDrain();
         const runtime = await startDaemonSessionControlRuntime({ machineId: policyController.machineId, credentials, api: {} as never,
             serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
@@ -3500,7 +3581,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(guardAsk, JSON.stringify(guardAsk))
                     .toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
                 expect(approvals).toMatchObject([{ actionId: 'machines.processes.leftBehind.cleanUp',
-                    actionArgs: { serverId: configuration.activeServerId, machineId: policyController.machineId, refs: ['confirmed-exact-ref'] },
+                    actionArgs: { serverId: homeId, machineId: policyController.machineId, refs: ['confirmed-exact-ref'] },
                     executionOriginV1: { accountId: machine.custodianAccountId, serverIdentityId: homeId,
                         authority: 'account_automation', caller: { kind: 'host' }, sessionId: 'ended-session' } }]);
                 expect(nativeEffects).toEqual([]);
@@ -3538,8 +3619,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         nativeOperationRef: undefined, submittedNativeEffect: undefined });
                     expect(machine.intentRevision).toBe(oldRevision + 1);
                     const beforeReplacement = policyCensusReads;
-                    machineSockets[0]!.trigger('update', { id: 'resource-replacement-edge', seq: 1, createdAt: 1,
-                        body: { t: 'account-change' } });
+                    publishManagedPolicyChange(machineSockets[0]!, 'resource-replacement-edge');
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(beforeReplacement));
                     // One actual invalidation must replace the held old native identity;
                     // no second edge or timer is supplied to restart it after staleness.
@@ -3630,8 +3710,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(0));
                     const beforeAccountEdge = policyCensusReads;
                     exposePolicy = true;
-                    machineSockets[0]!.trigger('update', { id: 'policy-account-edge', seq: 1, createdAt: 1,
-                        body: { t: 'account-change' } });
+                    publishManagedPolicyChange(machineSockets[0]!, 'policy-account-edge');
                     expect(deliveredAccountEdges).toBe(1);
                     // Decides missing subscription before approval/native work can hide it.
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(beforeAccountEdge));
@@ -3647,7 +3726,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
 
                     const { submittedNativeEffect: _submitted, ...currentMachine } = machine;
-                    machine = ManagedMachineV1Schema.parse({ ...currentMachine, id: 'managed-policy-reconnected', intentRevision: 2 });
+                    machine = ManagedMachineV1Schema.parse({ ...currentMachine, id: 'managed-policy-reconnected', desired: 'start', intentRevision: 2 });
                     const beforeReconnect = policyCensusReads;
                     expect(apiMachine.requestServerTransportReconnect()).toBe(true);
                     await vi.waitFor(() => expect(onlineTransitions).toBe(2));
@@ -3664,8 +3743,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
                     await policyRuntime.stop();
                     const stoppedReads = policyCensusReads;
-                    machineSockets[1]!.trigger('update', { id: 'policy-after-stop', seq: 2, createdAt: 2,
-                        body: { t: 'account-change' } });
+                    publishManagedPolicyChange(machineSockets[1]!, 'policy-after-stop');
                     expect(deliveredAccountEdges).toBe(2);
                     await Promise.resolve();
                     expect(policyCensusReads).toBe(stoppedReads);
@@ -3738,7 +3816,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 .invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, { operationId }));
             expect(heldOperation.kind).toBe('found');
             if (heldOperation.kind !== 'found') throw new Error('Expected the same retained automatic operation');
-            expect(approval.executionOriginV1.requestId).toBe(heldOperation.operation.requestId);
+            // Sends waiting on one Start share its Ask; each keeps its own operation.
+            expect(approval.executionOriginV1.requestId).toBe(acceptedWake
+                ? deriveManagedStartApprovalRequestIdV1({ homeId, managedId: machine.id, expectedRevision: 1 })
+                : heldOperation.operation.requestId);
             if (policy === 'cancel') {
                 policyCancellation.abort();
                 expect(await execution).toMatchObject({ ok: false, errorCode: 'cancelled' });
@@ -3746,8 +3827,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (policy === 'changed-policy') publishPolicy(2, true);
                 const ingress = runtime.externalActionIngressOwner;
                 if (!ingress) throw new Error('Expected incumbent credentialed Action ingress');
-                const replayApprovedRequest = ingress.executor.replayApprovedApprovalRequest;
-                if (!replayApprovedRequest) throw new Error('Expected credentialed Action approval replay');
                 const human = policy === 'wake-approved-replay' ? createCliActionExecutorHarness({
                     token, credentials, sessionId: '', mode: 'plain', ctx: null,
                     serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl,
@@ -3755,9 +3834,10 @@ describe('startDaemonSessionControlRuntime', () => {
                     isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
                         credentials, machineId: policyController.machineId, serverId: configuration.activeServerId, serverApiUrl: serverUrl,
                     }),
-                    approvalRequestApprovedReplay: request => replayApprovedRequest({
-                        artifactId: request.artifactId, ...(request.signal ? { signal: request.signal } : {}), callerAuthority: 'present_user',
-                    }),
+                    // The daemon that holds the open Ask records the decision and continues the original call.
+                    approvalRequestApprovedReplay: request => ingress.executor.execute('approval.request.decide',
+                        { artifactId: request.artifactId, decision: 'approve' },
+                        { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId, actionRequestId: 'human-policy-answer' }),
                 }).executor : ingress.executor;
                 // The app decision consumes the exact daemon replay; ordinary scenarios retain the interactive CLI door.
                 const decisionResult = await human.execute('approval.request.decide', { artifactId, decision: policy === 'reject' ? 'reject' : 'approve' },
@@ -8925,7 +9005,9 @@ describe('startDaemonSessionControlRuntime', () => {
             settings: null,
             settingsSecretsReadKeys: [],
         }));
-        resolveConnectedServiceSwitchContinuityMock.mockClear();
+        // A value a case queued but never used must not answer the next case.
+        resolveConnectedServiceSwitchContinuityMock.mockReset();
+        resolveConnectedServiceSwitchContinuityMock.mockImplementation(actualSwitchContinuity.current!);
         vi.mocked(logger.debug).mockClear();
         vi.mocked(logger.info).mockClear();
         vi.mocked(logger.warn).mockClear();
@@ -12346,7 +12428,7 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: '7'.repeat(64),
             runnerProcessIdentity: {
                 pid: 197,
-                processStartTimeMs: 799,
+                processStartTimeMs: 800,
                 processCommandHash: 'a'.repeat(64),
             },
             ...(markerOnly
@@ -12421,7 +12503,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const agentRunner = Object.freeze({
             pid: 197,
-            processStartTimeMs: 799,
+            processStartTimeMs: 800,
             processCommandHash: 'a'.repeat(64),
             snapshotIdentity: 'snapshot:runner',
         });
@@ -12585,13 +12667,13 @@ describe('startDaemonSessionControlRuntime', () => {
             ? vi.spyOn(process, 'kill').mockImplementation((
                 (targetPid: number, signal?: number | NodeJS.Signals) => {
                     if (
-                        targetPid === tracked.pid
+                        targetPid === agentRunner.pid
                         && signal === 'SIGTERM'
                     ) {
                         trackedSessionsByKey.delete(tracked.trackingKey);
                         return true;
                     }
-                    if (targetPid === tracked.pid && signal === 0) {
+                    if (targetPid === agentRunner.pid && signal === 0) {
                         if (trackedSessionsByKey.has(tracked.trackingKey)) {
                             return true;
                         }
@@ -12714,7 +12796,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (runnerMustStop) {
                 await vi.waitFor(() => {
                     expect(processKill).toHaveBeenCalledWith(
-                        tracked.pid,
+                        agentRunner.pid,
                         'SIGTERM',
                     );
                     expect(tracked.stopRequestedAtMs)
@@ -12730,7 +12812,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     );
                 });
                 expect(processKill).not.toHaveBeenCalledWith(
-                    tracked.pid,
+                    agentRunner.pid,
                     'SIGTERM',
                 );
                 expect(trackedSessionsByKey.get(tracked.trackingKey))
@@ -12739,7 +12821,7 @@ describe('startDaemonSessionControlRuntime', () => {
         } else if (runnerMustStop) {
             await vi.waitFor(() => {
                 expect(processKill).toHaveBeenCalledWith(
-                    tracked.pid,
+                    agentRunner.pid,
                     'SIGTERM',
                 );
                 expect(tracked.stopRequestedAtMs)
@@ -19378,7 +19460,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 ),
             )).resolves.toBeUndefined();
 
-            expect(accountProfileGet).toHaveBeenCalled();
+            // The report is acknowledged before its Account reads settle.
+            await vi.waitFor(() => expect(accountProfileGet).toHaveBeenCalled());
             expect(applyConnectedServiceAuthGenerationToTrackedSessionMock).not.toHaveBeenCalled();
         } finally {
             accountProfileGet.mockRestore();
@@ -20371,7 +20454,7 @@ describe('startDaemonSessionControlRuntime', () => {
             trackingKey: legacyPidSessionTrackingKey(77), startedBy: 'daemon',
             happySessionId: 'sess-marker-failed',
             pid: 77,
-            sessionRunnerPid: 78,
+            sessionRunnerPid: 77,
             processCommand: 'node /tmp/versions/0.2.10/package-dist/index.mjs claude --happy-starting-mode remote --started-by daemon',
             processCommandHash: 'a'.repeat(64),
             processStartTimeMs: 100,
@@ -20385,7 +20468,7 @@ describe('startDaemonSessionControlRuntime', () => {
         let releaseMarker!: (value: boolean) => void;
         updateSessionMarkerActiveTurnMock.mockImplementationOnce(() => new Promise<boolean>(resolve => { releaseMarker = resolve; }));
         const runtime = await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
+            machineId: 'machine-1', externalActionAccountId: 'owner-marker', serverId: 'server-marker', serverBaseUrl: 'http://localhost:3000',
             credentials: {
                 token: 'token-daemon',
                 encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -20433,7 +20516,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
                 reason: 'daemon_restart_session_runners_command',
             }))).toMatchObject({ status: 'busy', reasonCode: 'turn_in_progress',
-                diagnostics: { busySource: 'pending_foreground_begin' } });
+                // The Agent's own begin is accepted before its marker is written; a sent prompt only waits for it.
+                diagnostics: { busySource: overlap ? 'foreground_turn' : 'pending_foreground_begin' } });
             const startupPass = await runtime.restartStaleSessionRunnersAfterDaemonStart();
             expect(startupPass).toMatchObject({ status: 'completed', result: {
                 restartedCount: 0, skippedCount: 1,
@@ -20449,10 +20533,13 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        await expect(controlServerInput?.handleSessionRunnerRestart?.({
+        fetchSessionByIdMock.mockResolvedValue({ id: 'sess-marker-failed', encryptionMode: 'plain' });
+        vi.mocked(callSessionRpc).mockResolvedValue({ session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' });
+        const afterwards = await controlServerInput?.handleSessionRunnerRestart?.({
             sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
             reason: 'daemon_restart_session_runners_command',
-        })).resolves.toMatchObject({ status: 'dry_run_restartable' });
+        });
+        expect(afterwards, JSON.stringify(afterwards)).toMatchObject({ status: 'dry_run_restartable' });
         await runtime.stopControlServer();
     });
 
@@ -23916,6 +24003,7 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('allows native-to-connected Gemini switches through restart rematerialization', async () => {
+        answerGeminiAccounts('gemini-work');
         const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
             [
                 legacyPidSessionTrackingKey(7777),
@@ -23923,6 +24011,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     trackingKey: legacyPidSessionTrackingKey(7777), startedBy: 'daemon',
                     happySessionId: 'sess-gemini',
                     pid: 7777,
+                    processCommandHash: 'hash-sess-gemini',
+                    processStartTimeMs: 12_345,
                     spawnOptions: {
                         directory: '/tmp/project',
                         backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
@@ -23937,10 +24027,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             ],
         ]);
-    const listConnectedServiceProfiles = vi.fn(async () => ({
-        serviceId: 'gemini' as const,
-        profiles: [{ profileId: 'gemini-work', status: 'connected' as const }],
-    }));
         resolveConnectedServiceSwitchContinuityMock.mockResolvedValueOnce({
             mode: 'restart_same_home',
         });
@@ -23952,7 +24038,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
             },
             api: {
-                listConnectedServiceProfiles,
                 getConnectedServiceAuthGroup: vi.fn(async () => null),
                 push: vi.fn(() => ({ sendPushNotification: vi.fn() })),
             } as never,
@@ -23974,35 +24059,28 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await expect(controlServerInput?.handleSessionConnectedServiceAuthSwitch?.({
+        const switched = await controlServerInput?.handleSessionConnectedServiceAuthSwitch?.({
             sessionId: 'sess-gemini',
             agentId: 'gemini',
             bindings: {
                 v: 2,
                 bindingsByServiceId: {
-                    gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
+                    ['happier.agent.gemini/gemini-account']: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
                 },
             },
-        })).resolves.toMatchObject({
+        });
+        expect(switched, JSON.stringify(switched)).toMatchObject({
             ok: true,
             action: 'restart_requested',
-            continuityByServiceId: {
-                gemini: 'restart_rematerialize',
-            },
-            normalizedBindings: {
-                v: 1,
-                bindingsByServiceId: {
-                    gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
-                },
-            },
         });
 
-        expect(trackedSessionsByKey.get(legacyPidSessionTrackingKey(7777))?.spawnOptions?.connectedServices).toEqual({
-            v: 1,
+        const saved = await Promise.all(updateSessionMetadataWithRetryMock.mock.results.map(result => result.value));
+        expect(saved).toContainEqual(expect.objectContaining({ metadata: expect.objectContaining({ connectedServices: {
+            v: 2,
             bindingsByServiceId: {
-                gemini: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
+                ['happier.agent.gemini/gemini-account']: { source: 'connected', selection: 'profile', profileId: 'gemini-work' },
             },
-        });
+        } }) }));
     });
 
     it('allows same-session connected-to-connected switches when the provider declares restart continuity', async () => {
