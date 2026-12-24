@@ -1705,7 +1705,14 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a terminal their Agent opens', actionId: 'machines.terminal.open', agent: true, acceptedWork: false },
         { command: 'a Run their Agent starts', actionId: 'execution.run.start', agent: true, acceptedWork: false },
         { command: 'a terminal another person opens', actionId: 'machines.terminal.open', by: 'another person', acceptedWork: false },
-    ] as const)('starts the person\'s own computer for $command only when they pressed it themselves', async ({ actionId, acceptedWork, ...given }) => {
+        { command: 'a terminal their full token opens', actionId: 'machines.terminal.open', token: 'full', acceptedWork: true },
+        { command: 'a Run their full token starts', actionId: 'execution.run.start', token: 'full', acceptedWork: true },
+        { command: 'a Workflow their full token runs', actionId: 'workflow.run.start', token: 'full', acceptedWork: true },
+        { command: 'a full token with waking off', actionId: 'workflow.run.start', token: 'full', wakeOnAcceptedMessage: false, acceptedWork: false },
+        { command: 'another command of their full token', actionId: 'projects.script.run', token: 'full', acceptedWork: false },
+        { command: 'a terminal their limited token opens', actionId: 'machines.terminal.open', token: 'limited', acceptedWork: false },
+        { command: 'a terminal another person opens with a full token', actionId: 'machines.terminal.open', by: 'another person', token: 'full', acceptedWork: false },
+    ] as const)('starts the person\'s own computer for $command only when it is their own wish', async ({ actionId, acceptedWork, ...given }) => {
         const test = await setup();
         await publishWakeDeclaration(test);
         await db.managedMachine.update({ where: { id: test.row.id }, data: {
@@ -1724,8 +1731,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const presser = 'by' in given ? await db.account.create({ data: { encryptionMode: 'plain' } }) : test.account;
         if ('by' in given) for (const machine of [test.controller, test.guest]) await inTx(tx => setMachineAccessGrantInTx(tx, {
             actorAccountId: test.account.id, machineId: machine.id, principal: { kind: 'account', accountId: presser.id }, level: 'admin' }));
+        const grant = 'token' in given && given.token === 'limited'
+            ? { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [test.guest.id] } } : API_TOKEN_FULL_GRANT_V1;
+        const credential = 'token' in given ? { principalId: presser.id, grant, credentialId: (await auth.createApiToken({ accountId: presser.id,
+            tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(presser.id, 'Nightly script'), grant })).tokenId }
+            : { authentication: { kind: 'account' as const, tokenEpoch: presser.tokenEpoch } };
         const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: presser.id,
-            authentication: { kind: 'account', tokenEpoch: presser.tokenEpoch }, serverIdentityId: homeId,
+            ...credential, serverIdentityId: homeId,
             machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
             ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
             target: { kind: 'machine', machineId: test.guest.id }, ...agent },

@@ -15,6 +15,7 @@ import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthoriz
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'socket.io';
@@ -926,8 +927,8 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         finiteActionId = binding.actionId;
         startsByItself = isManagedWakeMessageActionId(binding.actionId)
             ? !('embedConfig' in principal && isEmbedVisitorToken(principal))
-            : principal.authority === 'present_user' && binding.accountId === row.custodianAccountId
-                && isManagedWakeOwnPressActionId(binding.actionId);
+            : (principal.authority === 'present_user' || 'grant' in principal && !isApiTokenGrantRestrictedV1(principal.grant))
+                && binding.accountId === row.custodianAccountId && isManagedWakeOwnPressActionId(binding.actionId);
     } else {
         // A finite Action needs its existing verified authority, never a request-body id.
         throw new ManagedMachineError('admission_unavailable');

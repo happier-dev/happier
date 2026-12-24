@@ -10901,9 +10901,10 @@ A message from an Embed's visitor (`sentByEmbedVisitor`, see [Embed](embed.md))
 isn't accepted work.
 
 A terminal or a Run (`isManagedWakeOwnPressActionId`) starts the person's own
-computer the same way, but only when that person presses it themselves. An
-Agent, an API token or another person that asks for one doesn't. Programs
-a person runs on their computer with their own sign-in count as that person.
+computer the same way when that person presses it themselves, or a script does
+with their own full API token: creating that token was their yes. A limited
+token, an Agent or another person that asks for one doesn't. Programs a person
+runs on their computer with their own sign-in count as that person.
 
 Without `acceptedWork`, the person's saved Allow for that Action on the CLI
 surface answers it when the owner caused the work (`causedByCustodian`), for
