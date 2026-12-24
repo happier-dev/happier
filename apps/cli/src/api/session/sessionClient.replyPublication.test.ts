@@ -7,6 +7,7 @@ import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Sch
   type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { createApiSessionSocketStub, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createPlainPublishedMachineFixture } from '@/testkit/apiMachineTransport';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
@@ -45,6 +46,8 @@ describe('Session reply publication through the real Action and publisher', () =
         id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'discussion-machine', path: '/repo' }),
         dataEncryptionKey: null, agentState: null,
       }) } }
+      : url.endsWith('/v1/machines/discussion-machine') ? { status: 200, data: {
+        machine: createPlainPublishedMachineFixture({ id: 'discussion-machine', active: true, activeAt: Date.now() }) } }
       : { status: 404, data: {} });
     const mutations: unknown[] = [];
     const publications: unknown[] = [];

@@ -28,6 +28,7 @@ import {
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 // Only the network transports are replaced; the Session client, its change sync and the catalog owners stay real.
@@ -101,7 +102,7 @@ describe('Session client retained Account catalogs', () => {
             status: 200,
             data: {
               nextCursor: 9,
-              changes: 'reason' in testCase ? [] : unrelated ? [{ cursor: 10, kind: 'account', entityId: 'unrelated', changedAt: 3 }] : [
+              changes: unrelated ? [{ cursor: 10, kind: 'account', entityId: 'unrelated', changedAt: 3 }] : [
                 {
                   cursor: 9,
                   kind: testCase.field === 'approvalProfileCatalog' ? 'artifact' : 'account',
@@ -123,7 +124,7 @@ describe('Session client retained Account catalogs', () => {
               updatedAt: 1,
             },
           };
-        if (url.pathname === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false, coverage: 'complete' } };
+        if (url.pathname === '/v1/artifacts') return { status: 200, data: artifactKindListResponse([]) };
         if (url.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } } };
         if (url.pathname.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 3 } };
         if (url.pathname === testCase.path) return { status: 200, data: { status: 'deleted', revision: 2 } };

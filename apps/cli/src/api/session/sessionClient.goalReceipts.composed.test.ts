@@ -196,7 +196,9 @@ describe('Session Goal terminal transport receipts', () => {
       const result = await observedReceipt;
       expect(result).toEqual({ value: phase === 'initialization'
         ? { ok: false, errorCode: 'unsupported_session_runtime_method', error: `unsupported_session_runtime_method:${SESSION_RPC_METHODS.SESSION_GOAL_GET}` }
-        : { error: phase === 'native-control' ? 'RPC target transport disconnected' : 'fixture terminal failure' } });
+        : phase === 'native-control' ? { error: 'RPC target transport disconnected',
+          failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: null, httpStatus: null } }
+          : { error: 'fixture terminal failure' } });
       if (!('value' in result)) throw result.error;
       expect(readGoalOperationResult(result.value)).toMatchObject({ ok: false });
       // Socket retirement must not wait on an unrelated in-process observation.

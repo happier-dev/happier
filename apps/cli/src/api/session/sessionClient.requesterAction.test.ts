@@ -60,7 +60,7 @@ describe('installed Session requester Action ingress', () => {
         } });
         const request = { text: 'protected input', localId: 'private-default', meta: {} };
         const seal = (payload = request) => sealExternalActionRequesterAccountContextV1({ authorization,
-            credentials: { token: 'requester-token', encryption: null },
+            credentials: { token: 'requester-token' },
             invocation: { caller: { kind: 'plugin', pluginId: 'happier.agent.codex', contributionLocalId: 'automation' },
                 surface: 'plugin', authority: 'account_automation', callerInputConstraints: { models: null, permissionModes: ['default'] } },
             purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, params: payload },

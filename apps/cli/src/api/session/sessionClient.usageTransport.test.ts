@@ -21,9 +21,11 @@ vi.mock('@/features/serverFeaturesClient', () => ({
     fetchServerFeaturesSnapshot: (params: unknown) => fetchServerFeaturesSnapshotMock(params),
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+    ...await importOriginal<typeof import('@/persistence')>(),
     readCredentials: () => readStoredCredentialsMock(),
     readStoredCredentials: () => readStoredCredentialsMock(),
+    readStoredCredentialsForServerId: () => readStoredCredentialsMock(),
 }));
 
 vi.mock('./sockets', () => ({
@@ -189,12 +191,16 @@ describe('ApiSessionClient usage transport', () => {
 
     it('delivers through v2 HTTP ingest, refreshing credentials once, while the Session socket is disconnected', async () => {
         vi.resetModules();
-        readStoredCredentialsMock.mockResolvedValue({ token: 'fresh-token' });
+        // Only a renewal of the same Account sign-in may replace the token.
+        const signInToken = (generation: number) => `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'sign-in', generation })).toString('base64url')}.fixture`;
+        const staleToken = signInToken(1);
+        const freshToken = signInToken(2);
+        readStoredCredentialsMock.mockResolvedValue({ token: freshToken, encryption: { type: 'legacy', secret: new Uint8Array(32) } });
         const axios = (await import('axios')).default as any;
         const postSpy = vi.spyOn(axios, 'post')
             .mockRejectedValueOnce(Object.assign(new Error('unauthorized'), { response: { status: 401 } }))
             .mockResolvedValueOnce({ data: { success: true, eventId: 'evt-2', createdAt: 2 } });
-        const client = await createClient('stale-token', { connected: false });
+        const client = await createClient(staleToken, { connected: false });
 
         await expect(client.publishUsageObservation({ observation: usageObservation('opencode', 18) }))
             .resolves.toEqual({ status: 'sent', transport: 'http' });
@@ -202,10 +208,10 @@ describe('ApiSessionClient usage transport', () => {
         expect(usageEmits()).toHaveLength(0);
         expect(postSpy.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/v2/usage-events', '/v2/usage-events']);
         expect(postSpy.mock.calls[0]?.[2]).toEqual(expect.objectContaining({
-            headers: expect.objectContaining({ Authorization: 'Bearer stale-token' }),
+            headers: expect.objectContaining({ Authorization: `Bearer ${staleToken}` }),
         }));
         expect(postSpy.mock.calls[1]?.[2]).toEqual(expect.objectContaining({
-            headers: expect.objectContaining({ Authorization: 'Bearer fresh-token' }),
+            headers: expect.objectContaining({ Authorization: `Bearer ${freshToken}` }),
         }));
         await client.close();
     });

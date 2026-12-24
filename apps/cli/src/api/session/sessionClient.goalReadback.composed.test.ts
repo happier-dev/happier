@@ -215,10 +215,11 @@ describe('native Goal canonical Session readback', () => {
           operation: method === SESSION_RPC_METHODS.SESSION_GOAL_SET ? 'set' : 'clear', request,
           callLiveSessionRpc: () => session.rpcHandlerManager.invokeLocal(method, request ?? {}),
         }).then(result => { receiptSettled = true; return result; });
-        await vi.waitFor(() => expect(exec.processes.length).toBe(ordinal));
-        const process = exec.processes[ordinal - 1]!;
-        await vi.waitFor(() => expect(process.written.some(row => typeof row === 'object' && row !== null && Reflect.get(row, 'type') === 'user')).toBe(true));
-        const row = process.written.find(row => typeof row === 'object' && row !== null && Reflect.get(row, 'type') === 'user');
+        // The SDK process stays open between turns, so later commands may arrive in the same one.
+        const userRows = () => exec.processes.flatMap(process => process.written
+          .filter(row => typeof row === 'object' && row !== null && Reflect.get(row, 'type') === 'user').map(row => ({ process, row })));
+        await vi.waitFor(() => expect(userRows()).toHaveLength(ordinal));
+        const { process, row } = userRows()[ordinal - 1]!;
         if (!row || typeof row !== 'object' || typeof Reflect.get(row, 'uuid') !== 'string') throw new Error('SDK command UUID missing');
         await process.emit({ type: 'system', subtype: 'init', session_id: nativeSessionId, slash_commands: ['goal'] });
         const hook = hooks.service.startServer.mock.calls[0]?.[0];
@@ -296,7 +297,7 @@ describe('native Goal canonical Session readback', () => {
           const envelopes = output.trim().split('\n').map(line => JSON.parse(line));
           expect(envelopes).toEqual(['actions_invoke', 'session_goal_set'].map(kind => ({
             v: 1, ok: false, kind, error: { code: 'session_goal_control_work_state_unavailable',
-              message: 'session_goal_control_work_state_unavailable',
+              message: 'session_goal_control_work_state_unavailable', requestId: expect.any(String),
               goalControlFailure: { phase: 'host_publication_rejected' } },
           })));
           expect(process.exitCode).toBe(1);
