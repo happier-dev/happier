@@ -206,6 +206,7 @@ it.each([
   { scenario: 'renews consent only after reconfirming an Action whose child block identity changed', revision: 2, childRevision: 2,
     reads: ['root', 'child'], hasChild: true, addsNativeAction: false, changesChildActionIdentity: true },
 ])('$scenario', async ({ revision, childRevision, reads, hasChild, addsNativeAction, changesChildActionIdentity }) => {
+  const rootRef = '33333333-3333-4333-8333-333333333333';
   const childRef = '22222222-2222-4222-8222-222222222222';
   const child = WorkflowDefinitionV1Schema.parse({ version: 1,
     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -215,8 +216,8 @@ it.each([
     ] });
   const root = hasChild ? WorkflowDefinitionV1Schema.parse({ version: 1,
     blocks: [{ kind: 'workflow', id: 'child', workflowRef: childRef }] }) : child;
-  const revisions = new Map([["root", 1], [childRef, 1]]);
-  const definitions = new Map([["root", root], [childRef, child]]);
+  const revisions = new Map([[rootRef, 1], [childRef, 1]]);
+  const definitions = new Map([[rootRef, root], [childRef, child]]);
   const workflowReads: string[] = [];
   const headerReads: (readonly string[])[] = [];
   const workflowHeaderTransport = {
@@ -236,7 +237,7 @@ it.each([
     randomBytes: length => new Uint8Array(length).fill(1), newId: kind => `${kind}-1`,
     resolveWorkflow: async ref => {
       workflowReads.push(ref);
-      return { definition: definitions.get(ref)!, revision: { headerVersion: 1, bodyVersion: revisions.get(ref)! } };
+      return { definition: definitions.get(ref)!, revision: { headerVersion: 1, bodyVersion: revisions.get(ref)! }, owner: { kind: 'account' as const, accountId: 'actor' } };
     },
     openContext: async row => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain' ? row.executionRecipe.workflow.v : null,
     sealContext: async ({ templateVersion, context }) => ({ v: 2, templateVersion,
@@ -284,11 +285,11 @@ it.each([
   const matching = { actionIds: ['notifications.notify_me'], phase: 'before' as const, subject };
   const consentTrigger = { kind: 'action' as const, enabled: true,
     consentFor: { automationId: 'source', triggerId: 'source-trigger' }, consentedWorkflowRevision: 1 };
-  const saved = await actions.saveActorConsent({ workflow: 'root', workflowRevision: 1, matching, project, consentTrigger,
+  const saved = await actions.saveActorConsent({ workflow: rootRef, workflowRevision: 1, matching, project, consentTrigger,
     decisionInput: { artifactId: 'approval', decision: 'approve', triggerConsent: { automationId: 'source', triggerId: 'source-trigger', decision: 'allow' } } }, caller);
   workflowReads.length = 0;
   materializationCalls = 0;
-  revisions.set('root', revision);
+  revisions.set(rootRef, revision);
   revisions.set(childRef, childRevision);
   if (childRevision !== 1) {
     definitions.set(childRef, WorkflowDefinitionV1Schema.parse({ ...child,
@@ -297,18 +298,18 @@ it.each([
     }));
   }
   if (addsNativeAction) {
-    definitions.set('root', WorkflowDefinitionV1Schema.parse({ ...root, blocks: [...root.blocks, {
+    definitions.set(rootRef, WorkflowDefinitionV1Schema.parse({ ...root, blocks: [...root.blocks, {
       kind: 'action', id: 'write-marker', actionId: 'machines.command.run',
       input: { command: { kind: 'literal', value: 'printf edited' } },
     }] }));
   } else if (revision !== saved.workflowRevision) {
-    definitions.set('root', WorkflowDefinitionV1Schema.parse({ ...root,
+    definitions.set(rootRef, WorkflowDefinitionV1Schema.parse({ ...root,
       blocks: root.blocks.map(block => ({ ...block, name: 'Renamed review' })),
     }));
   }
-  const source = { ...consentTrigger.consentFor, triggerRevision: 1, workflowId: 'root', workflowRevision: revision,
+  const source = { ...consentTrigger.consentFor, triggerRevision: 1, workflowId: rootRef, workflowRevision: revision,
     ownerAccountId: 'author', reachesOthers: true, actionIds: matching.actionIds, phase: matching.phase,
-    mode: 'wait' as const, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, 'root') };
+    mode: 'wait' as const, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, rootRef) };
   const port = createActionAutomationPortV1({ accountId: 'actor', seed: async () => ({ v: 1, rows: [source, {
     automationId: saved.automationId, triggerId: saved.triggerId, triggerRevision: saved.triggerRevision,
     workflowId: source.workflowId, workflowRevision: saved.workflowRevision, ownerAccountId: 'actor',
@@ -325,7 +326,7 @@ it.each([
     ...(changedStep ? { decision: 'pending', review: { reason: 'steps', changedSteps: [changedStep] } }
       : { decision: 'allow' }),
   })]);
-  expect(workflowReads).toEqual(reads.map(ref => ref === 'child' ? childRef : ref));
+  expect(workflowReads).toEqual(reads.map(ref => ref === 'child' ? childRef : rootRef));
   expect(headerReads).toEqual(hasChild && revision === saved.workflowRevision ? [[childRef]] : []);
   const needsCompare = revision !== saved.workflowRevision || childRevision !== 1;
   expect(materializationCalls).toBe(needsCompare ? 1 : 0);
