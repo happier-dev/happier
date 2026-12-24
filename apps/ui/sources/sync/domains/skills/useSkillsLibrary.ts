@@ -415,6 +415,10 @@ export function useSkillsLibrary(
           && completed.sourceRevisions.every(revision => published.has(revision));
       if (unchanged) {
         completedRead.current = { observationKey, sourceRevisions, pluginRevision };
+        // The next library to open compares its sources with this observation, so it must name the
+        // inventory just proven unchanged, not the one known when the read started.
+        if (selectedIds === undefined) setLastKnownSnapshot(scopeKey, { ...state.snapshot,
+          observation: { lifetime: accountLifetime, sourceKey, unreadableSourceCount } });
         return;
       }
     }

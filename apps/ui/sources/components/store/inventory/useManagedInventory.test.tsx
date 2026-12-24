@@ -5,6 +5,7 @@ import { createInstalledPluginCapabilityFixture } from '@/dev/testkit/fixtures/p
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { StoreInstalledInput } from '../catalog/storeKinds';
 import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
@@ -204,16 +205,22 @@ it('mounts Updates with its supported families, preserving native rows without u
 });
 
 it('keeps Plugins loading, not failed, until the Account availability projection arrives', async () => {
-    await account.restore({ serverIdentityId: 'srv_inventory_plugins_arrival', machines: [] });
+    const home = await account.restore({ serverIdentityId: 'srv_inventory_plugins_arrival', machines: [] });
     const scope = storage.getState().settingsScope!;
+    // A presented inventory reads the Account's availability itself; the Home has not answered yet.
+    const answered = createDeferred<void>();
+    account.home.answer(home.serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], {
+        respondAfter: answered.promise,
+        body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 1, snapshots: [] }),
+    });
     await act(async () => { clearPluginAccountAvailabilityProjection(); });
     const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true }), { wrapper: Boundary });
     try {
         await flushHookEffects();
         expect(hook.getCurrent().families.plugin.coverage).toBe('loading');
-        await act(async () => { replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } }); });
-        await vi.waitFor(() => expect(hook.getCurrent().families.plugin.coverage).not.toBe('loading'));
-    } finally { await hook.unmount(); }
+        await act(async () => { answered.resolve(); });
+        await vi.waitFor(() => expect(hook.getCurrent().families.plugin.coverage).toBe('available'));
+    } finally { answered.resolve(); await hook.unmount(); }
 });
 
 it('publishes the opened Machine inventory attention to tab chrome without acquisition while unopened or hidden', async () => {
