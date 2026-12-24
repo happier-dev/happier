@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { timeApprovalPhase } from '@/daemon/externalActions/webLatencyTrace';
 import axios from '@/api/client/credentialAxios';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DiscussionAgentPublisherRequestV1Schema as PublisherRequestV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionDetailsResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherInputV1, type DiscussionAgentPublisherPublicationInputV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -183,7 +184,8 @@ async function verifyTerminalDiscussionReturn(params: Readonly<{
         const projected = await projectSessionMessageReplyOutcome({ credentials, serverId: params.serverId,
           sessionId: request.sessionId, localId: marker.requestLocalId, outcome: progress.outcome,
           ...(signal ? { signal } : {}) });
-        if (!projected) return false;
+        // `declined` left above, so a missing projection is an answer that could not be read.
+        if (!projected) return 'unavailable';
         expectedContent = { v: 1, parts: [{ t: 'text', text: projected.message }] };
       } else {
         const content = projectWorkflowDiscussionResultContentV1({ ...workflow,
@@ -194,13 +196,14 @@ async function verifyTerminalDiscussionReturn(params: Readonly<{
     } else {
       const projected = await projectSessionMessageReplyOutcome({ credentials, serverId: params.serverId,
         sessionId: request.sessionId, localId: marker.requestLocalId, outcome: progress.outcome, ...(signal ? { signal } : {}) });
-      if (!projected) return false;
+      // Failing to read the answer proves no refusal; only a declined outcome does.
+      if (!projected) return progress.outcome.kind === 'declined' ? false : 'unavailable';
       expectedContent = { v: 1, parts: [{ t: 'text', text: projected.message }] };
     }
     const bound = bindDiscussionActionHttpRequestV1('discussion.get', { discussionId: request.discussionId });
     const response = await axios.get(params.serverUrl.replace(/\/+$/, '') + bound.path,
       { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` }, validateStatus: () => true, signal });
-    if (response.status !== 200) return false;
+    if (response.status !== 200) throw createHttpStatusError(response.status, 'Discussion could not be read');
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
     if (summary.id !== request.discussionId || !summary.keyReadiness) return false;
     const key = await openCliDiscussionKey(credentials, summary);

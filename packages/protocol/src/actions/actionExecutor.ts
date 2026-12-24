@@ -2102,7 +2102,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             || (delivery.status !== 'accepted' && delivery.status !== 'alreadyAccepted' && delivery.status !== 'held')) return;
           // The receipt request can finish while the admitted Machine operation is still running.
           void continueManagedAgentAcquireApproval({
-            input: request.actionArgs, result: request.execution.result, deps,
+            homeId: request.settledReceiptV1?.managedAgentStartHomeId, result: request.execution.result, deps,
             context: { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
               runtimeAccountId: origin.accountId, serverId: context.serverId ?? origin.serverId ?? undefined,
               serverIdentityId: context.serverIdentityId ?? origin.serverIdentityId ?? undefined,
@@ -2112,27 +2112,32 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         });
       }
     }
-    if (request.v !== 2 || request.actionId !== 'discussion.reply' || request.status !== 'failed'
+    if (request.v !== 2 || request.actionId !== 'discussion.reply'
+      || (request.status !== 'failed' && request.status !== 'outcome_unknown')
       || request.decision?.kind !== 'approve' || request.execution?.ok !== false) return null;
     const origin = request.executionOriginV1;
     const returned = origin.discussionReplyReturn;
     // Non-Session Workflow results retain their invocation-owned settlement.
-    if (!returned || 'kind' in returned) return null;
-    const failure = classifySessionMessageReplyPublicationFailureV1(request.execution.errorCode, 'action_admission');
-    if (!failure) return null;
+    if (!returned || 'kind' in returned || (returned.workflow && request.status === 'outcome_unknown')) return null;
+    const classified = classifySessionMessageReplyPublicationFailureV1(
+      request.status === 'outcome_unknown' ? 'outcome_unknown' : request.execution.errorCode, 'action_admission');
+    if (!classified) return null;
+    // A finished approval never posts again. Only a Workflow return keeps its own recovery.
+    const failure = returned.workflow ? classified : { ...classified, retryable: false };
     if (resolveHostStampedAuthority(context) !== 'present_user') {
       return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
     }
     const sessionId = origin.sessionId ?? (origin.caller.kind === 'session' ? origin.caller.sessionId : undefined);
-    const reply = DiscussionReplyInputV1Schema.safeParse(request.actionArgs);
-    if (!sessionId || !reply.success || reply.data.replyTarget.kind !== 'message') {
+    // Settling dropped the approved input; its receipt keeps the answer's address.
+    const { discussionId, discussionReply } = request.settledReceiptV1 ?? {};
+    if (!sessionId || !discussionId || !discussionReply) {
       return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
     }
     if (!deps.sessionMessageReply) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.reply' };
     const response = await deps.sessionMessageReply({ context, sessionId, requestLocalId: returned.requestLocalId,
       serverId: origin.serverIdentityId ?? origin.serverId, ...(context.signal ? { signal: context.signal } : {}),
-      reviewDecision: { kind: 'discussion_publication', discussionId: reply.data.discussionId,
-        messageId: reply.data.replyTarget.messageId, ...(returned.acceptedTurnId ? { acceptedTurnId: returned.acceptedTurnId } : {}),
+      reviewDecision: { kind: 'discussion_publication', discussionId,
+        messageId: discussionReply.messageId, ...(returned.acceptedTurnId ? { acceptedTurnId: returned.acceptedTurnId } : {}),
         approvalArtifactId: artifactId, publication: { kind: 'failed', failure } } });
     const transportFailure = readActionFailureEnvelope(response);
     if (transportFailure) return transportFailure;

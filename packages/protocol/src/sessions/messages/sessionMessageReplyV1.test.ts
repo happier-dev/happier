@@ -5,13 +5,13 @@ import { SessionMessageReplyOperationV1Schema, SessionMessageReplyOutcomeV1Schem
 it.each([
   { code: 'action_disabled', retryable: false }, { code: 'discussions_unavailable', retryable: true },
   { code: 'discussion_answer_policy_denied', retryable: false },
-])('admits only the owning retryability of publication $code', ({ code, retryable }) => {
+])('lets only a transient code promise another publication, and any code be final ($code)', ({ code, retryable }) => {
   const mutation = { kind: 'discussion_publication', discussionId: 'discussion', messageId: 'question', acceptedTurnId: 'turn',
     publication: { kind: 'failed', failure: { code, phase: 'action_admission', retryable } } };
   expect(SessionMessageReplyAccountMutationV1Schema.safeParse(mutation).success).toBe(true);
   expect(SessionMessageReplyAccountMutationV1Schema.safeParse({ ...mutation, approvalArtifactId: 'approval' }).success).toBe(true);
   expect(SessionMessageReplyAccountMutationV1Schema.safeParse({ ...mutation, publication: { ...mutation.publication,
-    failure: { ...mutation.publication.failure, retryable: !retryable } } }).success).toBe(false);
+    failure: { ...mutation.publication.failure, retryable: !retryable } } }).success).toBe(retryable);
 });
 
 it('binds an ordinary confirmation refusal to its exact private approval', () => {

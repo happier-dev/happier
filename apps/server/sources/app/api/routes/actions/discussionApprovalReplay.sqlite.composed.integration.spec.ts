@@ -721,16 +721,17 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         execution: { ok: false, errorCode: 'discussions_unavailable' } } });
                     expect(settledDraft).toMatchObject({ status: 'failed',
                         execution: { errorCode: 'discussions_unavailable' } });
-                    expect(retainedOriginal).toMatchObject({ replyProgress: { disposition: 'return_pending',
+                    expect(retainedOriginal).toMatchObject({ replyProgress: { disposition: 'released',
                         acceptedTurnId: turnId, outcome: { kind: 'terminal_no_result' },
                         returnPublication: { kind: 'failed', failure: {
-                            code: 'discussions_unavailable', phase: 'action_admission', retryable: true,
+                            code: 'discussions_unavailable', phase: 'action_admission', retryable: false,
                         } } } });
                     expect(originalRead.statusCode).toBe(200);
-                    // Temporary unavailability is recoverable original custody,
-                    // not a permanent refusal or a fabricated public answer.
+                    // The finished approval never posts again, so its question names the failed answer.
                     expect(DiscussionMessagesResponseV1Schema.parse(originalRead.json()).messages[0])
-                        .toMatchObject({ id: addressing.messageId, seq: addressing.throughSeq });
+                        .toMatchObject({ id: addressing.messageId, seq: addressing.throughSeq,
+                            participantDeliveryV1: [{ participantSessionId: session.id, disposition: 'failed', failure: {
+                                code: 'discussions_unavailable', phase: 'action_admission', retryable: false } }] });
                     const custodyRead = await app.inject({ method: 'GET',
                         url: `/v2/sessions/${session.id}/messages/by-local-id/${encodeURIComponent(inputId)}/reply`,
                         headers: { authorization: `Bearer ${credentials.token}` } });

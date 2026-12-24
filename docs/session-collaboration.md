@@ -2022,9 +2022,17 @@ the native answer. Deliberate draft review retains its distinct typed decline ou
 If approved publication fails, replay records the typed failure on that same original
 through `discussion_publication`, bound to the exact approval Artifact. Withdrawing
 speaking policy before Post therefore exposes `discussion_answer_policy_denied` on the
-original question without posting the draft. Retryable failures release the approval
-hold into ordinary pending return recovery; repeating the decision can finish a lost
-settlement acknowledgement without repeating publication or the resource change.
+original question without posting the draft. A finished approval never posts again, so
+its failure is recorded as final (`retryable: false`) even when its cause was temporary:
+the question names the failed answer and its reason instead of waiting. An unknown
+outcome is recorded the same way as `outcome_unknown` and is shown as possibly posted;
+an append that did commit has already marked the original returned and wins. The answer
+stays in the participant's Session. A failed read of that answer is
+`discussions_unavailable`, never a denial. Workflow returns keep their own recovery.
+Repeating the decision can finish a lost settlement acknowledgement without repeating
+publication or the resource change.
+The settlement reads the question's address from the approval's `settledReceiptV1`,
+because settling an approval drops its input.
 Workflow publication-state changes use the existing original-reply hint with its captured
 `workflowRunId`, addressed to the original Machine. Equal writes emit no new hint. The
 existing Workflow recovery callback carries that exact Run through the recovery reader

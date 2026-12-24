@@ -20,8 +20,8 @@ export const SessionMessageReplyPublicationFailureV1Schema = lazyZodSchema(() =>
     'workflow_authorization_revoked'])]),
   phase: z.enum(['action_admission', 'workflow_publication', 'publisher_request', 'session_transport', 'session_publisher', 'machine_publisher']),
   retryable: z.boolean(),
-}).check(z.refine(value => value.retryable === isRetryableSessionMessageReplyPublicationCodeV1(value.code),
-  'Publication retryability belongs to its failure code')));
+}).check(z.refine(value => !value.retryable || isRetryableSessionMessageReplyPublicationCodeV1(value.code),
+  'Only a transient failure code can promise another publication attempt')));
 export type SessionMessageReplyPublicationFailureV1 = z.infer<typeof SessionMessageReplyPublicationFailureV1Schema>;
 
 /** One classification shared by the publisher and every original/Workflow recovery consumer. */

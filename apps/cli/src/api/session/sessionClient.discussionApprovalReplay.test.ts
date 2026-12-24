@@ -15,7 +15,7 @@ import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqual
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyAccountMutationV1Schema,
   type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture, createPlainSessionFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -94,6 +94,8 @@ it.each([
   { mode: 'plain', scope: 'inactive private Post' }, { mode: 'e2ee', scope: 'inactive private Post' },
   { mode: 'plain', scope: 'inactive host private Post' },
   { mode: 'plain', scope: 'inactive host answer private Post' },
+  { mode: 'plain', scope: 'inactive host unreadable answer private Post' },
+  { mode: 'plain', scope: 'inactive host withdrawn Discussion private Post' },
   { mode: 'plain', scope: 'unsigned native startup private Post' },
   { mode: 'plain', scope: 'browser ordinary Approve' },
   { mode: 'plain', scope: 'CLI ordinary Approve' },
@@ -102,7 +104,9 @@ it.each([
 ] as const)('Discussion $scope ($mode)', async ({ mode, scope }) => {
   const ordinaryDecision = scope.includes('ordinary');
   const deny = scope.endsWith('Deny');
-  const hostAnswerPost = scope === 'inactive host answer private Post';
+  const unreadableAnswer = scope === 'inactive host unreadable answer private Post';
+  const withdrawnDiscussion = scope === 'inactive host withdrawn Discussion private Post';
+  const hostAnswerPost = scope === 'inactive host answer private Post' || unreadableAnswer || withdrawnDiscussion;
   const hostPost = scope === 'inactive host private Post' || hostAnswerPost;
   const startupPost = hostPost || scope === 'unsigned native startup private Post' || ordinaryDecision;
   const inactivePost = scope === 'inactive private Post' || startupPost;
@@ -114,7 +118,8 @@ it.each([
   const opinionSourceSessionId = sessionId;
   const serverId = 'discussion-approval-home';
   const machineId = 'participant-machine';
-  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
+  const currentAccount = { accountId: 'owner', serverId, serverIdentityId: 'srv_fixture_home' };
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', ...(scope.startsWith('CLI') ? { session: 'cli-sign-in' } : {}) })).toString('base64url')}.fixture`;
   const credentials: StoredCredentials = { token, ...(ordinaryDecision ? { credentialProvenance: 'stored_session' as const } : {}), encryption: mode === 'plain' ? null
     : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
   const draftAccountSettings = accountSettingsParse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
@@ -124,6 +129,7 @@ it.each([
     ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(computeContentPublicKeyFingerprint(
       libsodiumPublicKeyFromSecretKey(await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])),
     )) : null;
+  const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, 'srv_fixture_home');
   const crypto = key.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
     : { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
   const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'An approved participant answer' }] };
@@ -142,6 +148,8 @@ it.each([
   let createdFirstMessage: ReturnType<typeof DiscussionMessageV1Schema.parse> | null = null;
   let humanWrites = 0;
   let accountCurrent = true;
+  let answerReadable = true;
+  let discussionReadable = true;
   let terminalReturned = false;
   let explicitReturned = false;
   let corruptNextAck = false;
@@ -166,30 +174,33 @@ it.each([
         content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
     if (mode === 'plain' && path === '/v2/account/settings/history') return reply({ snapshots: [] });
     if (path === '/v1/account/encryption') return reply({ mode, updatedAt: 1 });
-    if (path === '/v1/account/encryption/currentness') return reply({ mode, version: 1, updatedAt: 1,
+    if (path === '/v1/account/encryption/currentness') return reply({ ...sealCurrentness, version: 1, updatedAt: 1,
       signingKeyFingerprint: mode === 'e2ee' ? 'a'.repeat(64) : null, contentKeyFingerprint });
     if (path === '/v1/account/profile') return reply({ id: accountCurrent ? 'owner' : 'revoked-owner' });
     if (ordinaryDecision && path === `/v1/machines/${machineId}`) return reply({
-      machine: createAvailableSessionSpawnMachineSnapshot(machineId),
+      machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), kind: 'persistent', active: true, managedMachineRef: null,
+        access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } },
     });
     if (hostAnswerPost && path === `/v2/sessions/${sessionId}/messages/by-local-id/native-draft-input`) return reply({ message: {
       id: 'native-input-message', seq: 1, localId: 'native-draft-input', createdAt: 1, updatedAt: 1,
       content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'user', content: { type: 'text', text: 'The original question' } } }),
     } });
+    if (!answerReadable && path === `/v1/sessions/${sessionId}/messages`) return reply({ error: 'internal' }, 503);
+    // Like the Home, a read that names one message answers with that message only.
     if (hostAnswerPost && path === `/v1/sessions/${sessionId}/messages`) return reply({ messages: [
       { id: completedOutcome.result.messageId, seq: 2, localId: 'native-final', createdAt: 2,
         content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'agent', content: { type: 'text', text: content.parts[0]!.text } } }) },
       { id: 'later-final-message', seq: 3, localId: 'later-final', createdAt: 3,
         content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'agent', content: { type: 'text', text: 'A later answer must not replace the reviewed result' } } }) },
-    ], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+    ].filter(row => [null, row.id].includes(new URL(request.url ?? '', 'http://home').searchParams.get('messageId'))),
+    hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
     if (path === `/v1/sessions/${opinionSourceSessionId}/messages`) return reply({ messages: [
       { id: 'source-answer', seq: 1, localId: 'source-answer', messageRole: 'agent', createdAt: 1,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Actual source answer' } } } },
     ], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
     if (path === `/v2/sessions/${opinionSourceSessionId}`) return reply({ session:
-      createSessionRecordFixture({ id: opinionSourceSessionId, share: null, encryptionMode: 'plain',
-        ...(inactivePost ? { active: false,
-          metadata: JSON.stringify({ machineId, path: '/repo' }) } : {}) }) });
+      { ...createSessionNotificationContextFixture(opinionSourceSessionId), encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId, path: '/repo' }) } });
     if (request.method === 'POST' && path.includes('/messages/by-local-id/') && path.endsWith('/reply')) {
       let raw = ''; for await (const chunk of request) raw += chunk.toString();
       const operation = SessionMessageReplyAccountMutationV1Schema.parse(JSON.parse(raw));
@@ -223,7 +234,8 @@ it.each([
         discussion: { discussionId: summary.id, messageId: 'question-1', participantSessionId: sessionId, throughSeq: 1 },
         outcome: scope === 'completed then late Stop' || hostAnswerPost ? completedOutcome : { kind: 'failed' } } });
     if (path.startsWith('/v2/sessions/')) return reply({ session: createSessionRecordFixture({ id: sessionId, share: null }) });
-    if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return reply({ discussion: summary });
+    if (path === '/v1/discussions/discussion-1' && request.method === 'GET') return discussionReadable
+      ? reply({ discussion: summary }) : reply({ error: 'discussion_read_denied' }, 403);
     if (path === '/v1/discussions/created-discussion' && request.method === 'GET') return reply({ discussion: createdDiscussion });
     if (path === '/v1/discussions/created-discussion/messages' && request.method === 'GET') return reply({
       messages: createdFirstMessage ? [createdFirstMessage] : [], hasMoreOlder: false, messageSeq: 1 });
@@ -239,6 +251,9 @@ it.each([
     if (path === '/v1/discussions/discussion-1/data-key/recipients') return reply({ discussionId: summary.id,
       ownerAccountId: 'owner', encryptionMode: mode, access: 'owner', dataEncryptionKey: key.dataEncryptionKey,
       callerDataEncryptionKey: key.dataEncryptionKey, recipients: [] });
+    if (path === '/v1/discussions/created-discussion/data-key/recipients' && createdDiscussion) return reply({ discussionId: createdDiscussion.id,
+      ownerAccountId: 'owner', encryptionMode: mode, access: 'owner', dataEncryptionKey: createdDiscussion.dataEncryptionKey,
+      callerDataEncryptionKey: createdDiscussion.dataEncryptionKey, recipients: [] });
     if (path.startsWith('/v1/artifacts')) {
       if (inactivePost && request.headers.authorization !== `Bearer ${token}`)
         return reply({ error: 'artifact_access_denied' }, 403);
@@ -260,7 +275,8 @@ it.each([
       // This is an HTTP boundary fixture; canonical stores produce these bytes.
       const body = JSON.parse(bytes) as Record<string, unknown>;
       if (path === '/v1/artifacts' && typeof body.id === 'string') {
-        const { idScope: _idScope, ...stored } = body;
+        // The Home answers without the fields that only the request carries.
+        const { idScope: _idScope, expectedOwnerContentPublicKeyFingerprint: _expectedOwner, ...stored } = body;
         artifacts.set(body.id, { ...stored, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode, publicAudience: 'none',
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return reply(artifacts.get(body.id));
@@ -368,6 +384,11 @@ it.each([
       const auth = options && typeof options === 'object' && 'auth' in options ? options.auth : null;
       const clientType = auth && typeof auth === 'object' && 'clientType' in auth ? auth.clientType : null;
       if (clientType === 'machine-scoped') return machineSocket;
+      // Reading the finished answer listens to its Session; nothing may be posted or called there.
+      if (clientType === 'session-scoped') return createApiSessionSocketStub({ emitWithAck: async (_event, payload) => {
+        absentSessionCalls.push(payload);
+        return missingSession;
+      } });
       if (clientType !== 'user-scoped') throw new Error('Unexpected inactive publication Socket scope');
       return createApiSessionSocketStub({
       emit: (event, args) => {
@@ -574,17 +595,32 @@ it.each([
           expect(captured.requesterConfirmation).toBeUndefined();
           expect(resolveApprovalExecutor(captured)).toMatchObject({ kind: 'daemon' });
         }
-        expect(await store.approvalsUpdate({ artifactId, serverId, request: { ...captured, status: 'approved',
-          updatedAtMs: captured.updatedAtMs + 1, decision: { kind: 'approve',
-            decidedAtMs: captured.updatedAtMs + 1, authority: 'present_user' } } })).toMatchObject({ ok: true });
+        const decision = { kind: 'approve' as const, decidedAtMs: captured.updatedAtMs + 1, authority: 'present_user' as const };
+        const approved = await store.approvalsUpdate({ artifactId, serverId, request: { ...captured, status: 'approved',
+          updatedAtMs: captured.updatedAtMs + 1, decision,
+          // A new request waits for the person's consent, and approving it records that.
+          ...(captured.automaticChecks ? { automaticChecks: { ...captured.automaticChecks, phase: 'passed' as const, humanDecision: decision } } : {}) } });
+        expect(approved, JSON.stringify({ approved, httpCalls: httpCalls.slice(-8) })).toMatchObject({ ok: true });
         const replay = () => {
           if (!startupPost)
-            return executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
+            return executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user', currentAccount });
           const ingress = startupFixture?.runtime.externalActionIngressOwner;
           if (!ingress?.executor.replayApprovedApprovalRequest) throw new Error('Missing startup-composed approval executor');
-          return ingress.executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
+          return ingress.executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user', currentAccount });
         };
+        answerReadable = !unreadableAnswer;
+        discussionReadable = !withdrawnDiscussion;
         const result = await replay();
+        if (unreadableAnswer || withdrawnDiscussion) {
+          // A read that failed is not a refusal; withdrawn access keeps the Home's own refusal. Nothing was posted either way.
+          const errorCode = unreadableAnswer ? 'discussions_unavailable' : 'discussion_read_denied';
+          expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed',
+            execution: { ok: false, errorCode } } });
+          expect(machinePublications).toEqual([]);
+          expect([...originalSettlements.values()]).toMatchObject([{ disposition: 'released', returnPublication: { kind: 'failed',
+            failure: { code: errorCode, phase: 'action_admission', retryable: false } } }]);
+          return;
+        }
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed' } });
         expect(refused).toEqual(Array.from({ length: startupPost ? 0 : mode === 'plain' ? 3 : 2 },
           () => ({ v: 1, ok: false, error: 'discussion_post_denied' })));
@@ -708,7 +744,7 @@ it.each([
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'agent', sessionId }, actionId: 'discussion.post', actionArgs,
       executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
-        serverId, ...(scope === 'publication identity' ? { serverIdentityId: 'srv_fixture_home' } : {}),
+        serverId, serverIdentityId: 'srv_fixture_home',
         accountId: 'owner', machineId, sessionId, actionId: 'discussion.post', requestId: 'approved-tool',
         sessionInputSource: { sourceSessionId: sessionId, sourceInputId: 'original', sourceTurnId: 'retired-turn', via: 'action' } },
       summary: 'Publish approved answer', approval: { flow: 'deferred', result: 'required' } });
@@ -772,14 +808,14 @@ it.each([
           acceptedTurnId: 'retired-turn', discussion: { discussionId: summary.id, messageId: 'question-1',
             throughSeq: 1, participantSessionId: sessionId }, message: 'A later final answer cannot replace the explicit draft',
           outcome: { kind: 'failed' as const } };
-        await explicit.execute('discussion.reply', { discussionId: summary.id, localId: 'explicit-tool-local',
+        const explicitReply = await explicit.execute('discussion.reply', { discussionId: summary.id, localId: 'explicit-tool-local',
           replyTarget: { kind: 'message', messageId: 'question-1' }, content,
         }, { serverId, serverIdentityId: 'srv_fixture_home', surface: 'agent', authority: 'account_automation',
           defaultSessionId: sessionId, defaultSessionMachineId: machineId, actionRequestId: 'explicit-tool',
           actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
           sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'retired-turn', sourceInputId: 'pending-original',
             via: 'action', discussionAddressing: original.discussion } });
-        expect(artifacts.size).toBe(1);
+        expect(artifacts.size, JSON.stringify({ explicitReply, httpCalls })).toBe(1);
         const captured = structuredClone([...artifacts.entries()]);
         await createDiscussionReplyReturnPublisher({ credentials, machineId, serverId, serverHttpBaseUrl: serverUrl,
           signal: lifetime.signal, isCurrent: async () => true, actionsSettingsProvider: policy })(original);
@@ -1010,7 +1046,8 @@ it.each([
       }
       phase = 'approved post';
       const artifactId = await approve();
-      expect(await fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' }))
+      const replayed = await fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user', currentAccount });
+      expect(replayed, JSON.stringify({ replayed, httpCalls: httpCalls.slice(-8) }))
         .toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(reviewedActorStamps).toEqual([{ artifactId, decidingAccountId: 'owner' }]);
       expect(publicationPolicyReadDeltas).toEqual([0]);
@@ -1018,7 +1055,7 @@ it.each([
       expect(publications).toHaveLength(1);
       expect(publications[0]?.sourceSession).toEqual(request.executionOriginV1.sessionInputSource);
       expect(openSessionStoredContent({ ...crypto, content: DiscussionAgentPostRequestV1Schema.parse(publications[0]).request.content })).toEqual(content);
-      expect(await fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' }))
+      expect(await fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user', currentAccount }))
         .toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(publications).toHaveLength(1);
       phase = 'private draft publication';
@@ -1032,19 +1069,19 @@ it.each([
         status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: 'forged-reviewer' } } }))
         .toMatchObject({ ok: true });
       publicationAuthority = 'present_user';
-      expect(await fresh().replayApprovedApprovalRequest({ artifactId: createdDraft.artifactId, callerAuthority: 'present_user' }))
+      expect(await fresh().replayApprovedApprovalRequest({ artifactId: createdDraft.artifactId, callerAuthority: 'present_user', currentAccount }))
         .toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(publications.at(-1)).toMatchObject({ draftReview: { artifactId: createdDraft.artifactId, decidingAccountId: 'owner' } });
       expect(DiscussionAgentPostRequestV1Schema.safeParse(publications.at(-1)).success).toBe(false);
       expect(draftAutomationResults).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ ok: false, error: 'discussion_post_denied' })));
       const afterDraft = publications.length;
-      expect(await fresh().replayApprovedApprovalRequest({ artifactId: createdDraft.artifactId, callerAuthority: 'present_user' }))
+      expect(await fresh().replayApprovedApprovalRequest({ artifactId: createdDraft.artifactId, callerAuthority: 'present_user', currentAccount }))
         .toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(publications).toHaveLength(afterDraft);
       participantPolicy = 'when_addressed';
       publicationAuthority = 'account_automation';
       const revoked = await approve(); accountCurrent = false;
-      const revokedReplay = await fresh().replayApprovedApprovalRequest({ artifactId: revoked, callerAuthority: 'present_user' });
+      const revokedReplay = await fresh().replayApprovedApprovalRequest({ artifactId: revoked, callerAuthority: 'present_user', currentAccount });
       expect(revokedReplay, JSON.stringify({ ok: revokedReplay.ok, ...(!revokedReplay.ok ? { errorCode: revokedReplay.errorCode } : {}) }))
         .toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
       expect(await store.approvalsGet({ artifactId: revoked, serverId })).toMatchObject({ status: 'approved' });
@@ -1054,7 +1091,7 @@ it.each([
       secondKeyResults.length = 0;
       phase = 'approved atomic create';
       const createArtifactId = await approve('create');
-      expect(await fresh().replayApprovedApprovalRequest({ artifactId: createArtifactId, callerAuthority: 'present_user' }))
+      expect(await fresh().replayApprovedApprovalRequest({ artifactId: createArtifactId, callerAuthority: 'present_user', currentAccount }))
         .toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(nonhumanCreateResults).toEqual([expect.objectContaining({ ok: false, error: 'discussion_post_denied' })]);
       expect(secondKeyResults).toEqual([expect.objectContaining({ ok: false, error: 'discussion_post_denied' }),
@@ -1141,7 +1178,7 @@ it.each([
         secondKeyResults.length = 0;
         const prior = publications.length;
         const docApproval = await approve(operation);
-        const replay = await fresh().replayApprovedApprovalRequest({ artifactId: docApproval, callerAuthority: 'present_user' });
+        const replay = await fresh().replayApprovedApprovalRequest({ artifactId: docApproval, callerAuthority: 'present_user', currentAccount });
         expect(replay, JSON.stringify(replay))
           .toMatchObject({ ok: true, result: { status: 'executed' } });
         expect(publications).toHaveLength(prior + 1);
@@ -1178,8 +1215,8 @@ it.each([
       phase = 'approved unknown acknowledgement';
       const unknownArtifactId = await approve();
       corruptNextAck = true;
-      expect(await fresh().replayApprovedApprovalRequest({ artifactId: unknownArtifactId, callerAuthority: 'present_user' }))
-        .toMatchObject({ ok: true, result: { status: 'outcome_unknown', execution: { ok: false, errorCode: 'outcome_unknown', effectAttempted: true } } });
+      expect(await fresh().replayApprovedApprovalRequest({ artifactId: unknownArtifactId, callerAuthority: 'present_user', currentAccount }))
+        .toMatchObject({ ok: true, result: { status: 'outcome_unknown', execution: { ok: false, errorCode: 'outcome_unknown' } } });
       let lastHostApprovalArtifactId: string | undefined;
       const replayHostReturn = async (text: string, requestLocalId = 'terminal-original') => {
         const returnLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId: requestLocalId, acceptedTurnId: 'retired-turn' });
@@ -1200,7 +1237,7 @@ it.each([
         lastHostApprovalArtifactId = artifactId;
         expect(await store.approvalsUpdate({ artifactId, serverId, request: { ...proposal, status: 'approved', updatedAtMs: 2,
           decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' } } })).toMatchObject({ ok: true });
-        return fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
+        return fresh().replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user', currentAccount });
       };
       phase = 'approved host return';
       const beforeHost = publications.length;
@@ -1209,11 +1246,12 @@ it.each([
       expect(lastPublicationReplay).toBe(lastHostApprovalArtifactId);
       expect(publications.at(-1)).toMatchObject({ sessionId, replyReturn: terminal.replyReturn, terminalReturn: true });
       const refusedHostReturn = await replayHostReturn('Invented success instead of failed original', 'forged-terminal-original');
-      expect(refusedHostReturn, JSON.stringify(refusedHostReturn)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+      expect(refusedHostReturn, JSON.stringify(refusedHostReturn)).toMatchObject({ ok: true, result: { status: 'failed',
+        execution: { errorCode: 'discussion_post_denied' } } });
       // The admitted replay reached the publisher RPC, which refused the
       // missing original. Its failed receipt is retained without publication.
       expect(await store.approvalsGet({ artifactId: lastHostApprovalArtifactId!, serverId }))
-        .toMatchObject({ status: 'failed', execution: { errorCode: 'discussion_post_denied', effectAttempted: true } });
+        .toMatchObject({ status: 'failed', execution: { errorCode: 'discussion_post_denied' } });
       expect(publications).toHaveLength(beforeHost + 1);
       expect(humanWrites).toBe(0);
     });

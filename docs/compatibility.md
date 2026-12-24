@@ -7375,7 +7375,9 @@ migration, dual writer or adapter for an older development binary.
 Approved Discussion replay uses that same mutation with `approvalArtifactId` for any
 typed publication failure, including `discussion_answer_policy_denied`. Reject/Cancel
 still require the exact Artifact; pending approval metadata cannot carry that decision
-operand. This extends the existing closed development contract and requires matching
+operand. A failure recorded by a finished approval carries `retryable: false` for any code;
+only transient codes may carry `retryable: true`. This extends the existing closed
+development contract and requires matching
 0.3 readers and writers, without changing released approval history or native outcomes.
 The same development-only storage route accepts an optional closed `runId` selector
 on `recovery.list`. Exact return/approval recovery requires the matching reader;

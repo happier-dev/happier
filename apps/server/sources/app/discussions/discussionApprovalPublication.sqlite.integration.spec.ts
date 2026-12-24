@@ -155,30 +155,20 @@ describe('Approved Discussion publication settlement (SQLite)', () => {
                 expect(await post()).toMatchObject({ ok: true, result: { status: 'failed' } });
             }
             const failure = { code: scenario === 'transient' ? 'discussions_unavailable' : 'discussion_answer_policy_denied',
-                phase: 'action_admission', retryable: scenario === 'transient' };
+                phase: 'action_admission', retryable: false };
             expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: requestLocalId } } })).replyProgress)
-                .toMatchObject({ outcome, disposition: scenario === 'transient' ? 'return_pending' : 'released',
+                .toMatchObject({ outcome, disposition: 'released',
                     returnPublication: { kind: 'failed', failure } });
             const read = await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId, messageId: discussion.messageId });
             if (!read.ok) throw new Error(read.error);
             const original = DiscussionMessagesResponseV1Schema.parse(read.value).messages[0]!;
-            expect(original.participantDeliveryV1).toEqual(scenario === 'transient' ? undefined
-                : [{ participantSessionId: session.id, disposition: 'failed', failure }]);
-            expect((await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq - before.seq)
-                .toBe(scenario === 'transient' ? 0 : 1);
+            expect(original.participantDeliveryV1).toEqual([{ participantSessionId: session.id, disposition: 'failed', failure }]);
+            expect((await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq - before.seq).toBe(1);
             expect(publicPosts).toBe(0);
             expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
             expect(await post()).toMatchObject({ ok: true, result: { status: 'failed' } });
             expect(await executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' }))
                 .toMatchObject({ ok: true, result: { status: 'failed' } });
-            expect((await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq - before.seq)
-                .toBe(scenario === 'transient' ? 0 : 1);
-            if (scenario === 'transient') {
-                transportUnavailable = false;
-                expect(await executor.execute('discussion.reply', input, context)).toMatchObject({ ok: true,
-                    result: { kind: 'approval_request_created' } });
-                expect(await post()).toMatchObject({ ok: true, result: { status: 'executed' } });
-                expect(publicPosts).toBe(1);
-            }
+            expect((await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq - before.seq).toBe(1);
         });
 });

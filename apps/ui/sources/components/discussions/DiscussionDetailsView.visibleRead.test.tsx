@@ -103,6 +103,7 @@ vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', (
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DiscussionDetailsView } = await import('@/components/discussions/DiscussionDetailsView');
+const { t } = await import('@/text');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 const address = { serverId: 'server-a' };
@@ -313,6 +314,27 @@ describe('DiscussionDetailsView visible read', () => {
         expect(screen.findHostByTestId(`session-discussion-participant-held-${failed.id}-${participantSessionId}`)).toBeNull();
         expect(screen.findHostByTestId('session-discussion-message-content-message-2')).not.toBeNull();
         expect(sourceSessionReads).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['discussions_unavailable', 'session.collaboration.discussion.unavailable'],
+        ['outcome_unknown', 'session.collaboration.discussion.deliveryUnknown'],
+    ] as const)('names why an approved answer did not arrive with %s', async (code, reasonKey) => {
+        const participantSessionId = 'cmv3failedparticipant';
+        const failed = { ...message(1, true), participantDeliveryV1: [{ participantSessionId, disposition: 'failed' as const,
+            failure: { code, phase: 'action_admission' as const, retryable: false },
+        }] };
+        installNetwork(() => [failed]);
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await vi.waitFor(() => expect(viewableHumanMessages()).toHaveLength(1));
+
+        const text = JSON.stringify(screen.findHostByTestId(`session-discussion-participant-failed-${failed.id}-${participantSessionId}`)?.children);
+        expect(text).toContain(t(reasonKey));
+        // An unknown outcome may have been posted, so it is never called a failure.
+        const failedCopy = t('session.collaboration.discussion.participantReturnFailed', {
+            participant: t('session.collaboration.discussion.heldParticipant') });
+        if (code === 'outcome_unknown') expect(text).not.toContain(failedCopy);
+        else expect(text).toContain(failedCopy);
     });
 
     it('declares and observes presence for its captured Discussion without a source Session', async () => {

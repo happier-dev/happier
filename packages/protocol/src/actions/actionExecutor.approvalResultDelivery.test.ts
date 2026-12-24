@@ -4,6 +4,7 @@ import {
   ApprovalRequestV2Schema,
   type ApprovalRequest,
 } from '../approvals/approvalRequestV1.js';
+import { settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { createActionExecutor } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
@@ -180,13 +181,14 @@ describe('approval result delivery is a receipt beside the run record', () => {
     const actionId = 'machines.managed.acquire';
     const accepted = { managedId: machine.id, operation: { operationId: 'our-acquire-operation' } };
     const { delivery: _delivery, ...originated } = prior;
-    let request = ApprovalRequestV2Schema.parse({ ...originated, actionId,
+    // The stored receipt has passed the settlement owner, which drops the approved input.
+    let request = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(ApprovalRequestV2Schema.parse({ ...originated,
+      status: 'executing', execution: undefined, requestInputDigest: undefined, settledReceiptV1: undefined, actionId,
       actionArgs: { selection: { kind: 'preset', homeId: 'home', id: 'team-preset', revision: 1 },
         agentStart: { directory: { kind: 'managed' }, agentTarget: { kind: 'agent',
           identity: { pluginId: 'custom.compute', localId: 'agent' } } } },
       executionOriginV1: { ...prior.executionOriginV1, actionId },
-      execution: { ...prior.execution, ok: true, result: accepted },
-    });
+    })), status: 'executed', execution: { ...prior.execution, ok: true, result: accepted } });
     const waiting = Promise.withResolvers<ActionOperationSnapshotV1>();
     const terminal = Promise.withResolvers<ActionOperationSnapshotV1>();
     const operation: ActionOperationSnapshotV1 = { version: 1, operationId: accepted.operation.operationId,

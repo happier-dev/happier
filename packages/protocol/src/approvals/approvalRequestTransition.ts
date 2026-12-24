@@ -20,6 +20,8 @@ import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToo
   digestPluginInstallApprovalReviewV1, digestPluginInstallDevelopmentIdentityV1 } from './approvalReceiptFactsV1.js';
 import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Schema, PileApplyResultStoredV1Schema } from '../storage/storageV1.js';
 import { DiscussionReplyInputV1Schema } from '../discussions/actions.js';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
+import { ManagedAcquireInputV1Schema } from '../machines/managed/actionsV1.js';
 import { projectSessionBoardUpsertReceiptBindingV1 } from '../sessions/board/actions.js';
 import { matchesAdmittedApprovalFailureReceiptV1 } from './approvalExecutionFailure.js';
 export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from './creation.js';
@@ -182,6 +184,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
   const storageRetryRefs = projectStorageRetryRefs(request, execution);
   const reply = request.actionId === 'discussion.reply' && request.executionOriginV1.discussionReplyReturn
     ? DiscussionReplyInputV1Schema.safeParse(request.actionArgs) : null;
+  const acquire = request.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? ManagedAcquireInputV1Schema.safeParse(request.actionArgs) : null;
   const pluginObligationKey = readPluginPublicationApprovalSubject(request)?.localId;
   const pending = request.actionId === 'plugins.install' ? readPluginInstallApprovalPendingReview(request.preview) : null;
   const development = pending ? developmentPluginInstallApprovalIdentityV1(pending, request.executionOriginV1) : null;
@@ -193,6 +196,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
     ...(storageRetryRefs ? { storageRetryRefs } : {}),
     ...(reply?.success && reply.data.localId && reply.data.replyTarget.kind === 'message'
       ? { discussionReply: { localId: reply.data.localId, messageId: reply.data.replyTarget.messageId } } : {}),
+    ...(acquire?.success && acquire.data.agentStart ? { managedAgentStartHomeId: acquire.data.selection.homeId } : {}),
     ...(pluginObligationKey ? { pluginObligationKey } : {}),
     ...(pending ? { pluginInstall: { pendingChangeId: pending.pendingChangeId, reviewDigest: digestPluginInstallApprovalReviewV1(pending),
       ...(development ? { developmentIdentityDigest: digestPluginInstallDevelopmentIdentityV1(development) } : {}) } } : {}),

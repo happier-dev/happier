@@ -19,6 +19,8 @@ function createWorkspaceSyncActionSpecs() {
   const relationshipCreate = {
     id: 'workspace.sync.relationship.create', executionPlacement: 'machine', sideEffectClass: 'danger', changesAccount: true, approval: {result: 'required',flow: 'deferred'},
     workspaceWrite: true,
+    // A finished link names both folders, and an unknown outcome is looked up again with this input.
+    approvalPresentation: { retainInputOnSettlement: true },
     originalExecution: { accountRoot: 'allowed' },
     bindings: { mcpToolName: 'workspace_sync_relationship_create', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE },
     operation: {

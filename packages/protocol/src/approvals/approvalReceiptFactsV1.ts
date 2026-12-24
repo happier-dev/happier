@@ -19,6 +19,8 @@ export const ApprovalReceiptFactsV1Schema = lazyZodSchema(() => z.strictObject({
   personSelectsEnvironmentSecret: z.optional(z.literal(true)),
   discussionId: z.optional(id()),
   discussionReply: z.optional(z.strictObject({ localId: id(), messageId: id() })),
+  /** The Home of an approved computer that starts an Agent; its asking Session follows that start. */
+  managedAgentStartHomeId: z.optional(id()),
   pluginObligationKey: z.optional(id()),
   pluginInstall: z.optional(z.strictObject({
     pendingChangeId: id(),

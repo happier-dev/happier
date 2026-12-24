@@ -10,6 +10,14 @@ import { t } from '@/text';
 import type { DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import { discussionFailureLabel } from './discussionFailureLabel';
 
+/** Failure codes speak to the reader; only these two also describe a participant's answer. */
+function participantFailureLabel(participant: string, code: string): string {
+    // It may have been posted, so it is not called a failure.
+    if (code === 'outcome_unknown') return `${participant} · ${discussionFailureLabel(code)}`;
+    const failed = t('session.collaboration.discussion.participantReturnFailed', { participant });
+    return code === 'discussions_unavailable' ? `${failed} ${discussionFailureLabel(code)}` : failed;
+}
+
 export function DiscussionDeliveryNotice(props: Readonly<{
     message: DiscussionOpenedMessageV1;
     resolveSessionLabel: (sessionId: string) => string | null;
@@ -32,10 +40,12 @@ export function DiscussionDeliveryNotice(props: Readonly<{
             : <Text key={delivery.participantSessionId}
             testID={`session-discussion-participant-${delivery.disposition}-${props.message.id}-${delivery.participantSessionId}`}
             accessibilityLiveRegion="polite" style={delivery.disposition === 'failed' ? props.errorStyle : props.textStyle}
-        >{t(delivery.disposition === 'failed' ? 'session.collaboration.discussion.participantReturnFailed'
-            : delivery.disposition === 'held' ? 'session.collaboration.discussion.participantHeld' : 'session.collaboration.discussion.participantPending', {
-            participant: props.resolveSessionLabel(delivery.participantSessionId) ?? t('session.collaboration.discussion.heldParticipant'),
-        })}</Text>)}
+        >{delivery.disposition === 'failed'
+            ? participantFailureLabel(props.resolveSessionLabel(delivery.participantSessionId)
+                ?? t('session.collaboration.discussion.heldParticipant'), delivery.failure.code)
+            : t(delivery.disposition === 'held' ? 'session.collaboration.discussion.participantHeld' : 'session.collaboration.discussion.participantPending', {
+                participant: props.resolveSessionLabel(delivery.participantSessionId) ?? t('session.collaboration.discussion.heldParticipant'),
+            })}</Text>)}
         {pending && props.onRetry ? <HappierPressable testID={`session-discussion-delivery-retry-${props.message.id}`}
             style={props.retryStyle} accessibilityRole="button" disabled={sending} busy={sending}
             accessibilityLabel={t('session.collaboration.discussion.retry')} onPress={async () => {

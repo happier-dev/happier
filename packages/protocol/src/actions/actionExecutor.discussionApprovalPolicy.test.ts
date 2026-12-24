@@ -767,6 +767,33 @@ describe('Discussion participant publication policy', () => {
     expect(h.publications).toEqual([]);
   });
 
+  it.each([['discussion_post_denied', 'failed'], ['discussions_unavailable', 'failed'], ['outcome_unknown', 'outcome_unknown']] as const)(
+    'tells the original answer once and for all that its approved post ended with %s', async (errorCode, status) => {
+    const settlements: unknown[] = [];
+    const h = harness('drafts_for_approval', {
+      discussionAction: async ({ actionId }) => actionId === 'discussion.participants.list'
+        ? { discussionId: 'discussion', ownerAccountId: 'alice', access: 'owner', grants: [],
+          participants: [{ participant: { kind: 'session', sessionId: 'receiver' }, answerPolicy: 'drafts_for_approval', createdAt: 1 }] }
+        : { ok: false, errorCode, error: errorCode },
+      sessionMessageReply: async ({ sessionId, requestLocalId, reviewDecision }) => {
+        settlements.push({ sessionId, requestLocalId, reviewDecision });
+        return { v: 1, ok: true, progress: { v: 1, mode: 'return', discussion: {
+          discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 'receiver',
+        }, acceptedTurnId: 'original-turn', disposition: 'released', outcome: { kind: 'pass' } } };
+      },
+    });
+    await h.executor.execute('discussion.reply', input, { ...context, actionCaller: { kind: 'host' },
+      discussionReplyReturn: { serverId: 'srv_home', requestLocalId: 'original-input', acceptedTurnId: 'original-turn' } });
+    expect(await h.executor.execute('approval.request.decide', { artifactId: 'private-draft', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice' }))
+      .toMatchObject({ ok: true, result: { status, execution: { ok: false, errorCode } } });
+    expect(h.stored()).toMatchObject({ status, actionArgs: null, execution: { errorCode } });
+    expect(settlements).toEqual([{ sessionId: 'receiver', requestLocalId: 'original-input', reviewDecision: {
+      kind: 'discussion_publication', discussionId: 'discussion', messageId: 'question', acceptedTurnId: 'original-turn',
+      approvalArtifactId: 'private-draft', publication: { kind: 'failed',
+        failure: { code: errorCode, phase: 'action_admission', retryable: false } } } }]);
+  });
+
   it('rechecks the participant policy after review before executing the publication', async () => {
     const h = harness();
     await h.executor.execute('discussion.reply', input, context);
