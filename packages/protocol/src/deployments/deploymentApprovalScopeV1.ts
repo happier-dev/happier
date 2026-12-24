@@ -77,7 +77,7 @@ export function resolveInitialDeploymentApprovalV1(context: ActionExecutorContex
   const { approvedActionReplay: replay, presentUserApproval: approval } = context;
   return artifactSavedByFromActionContextV1(context)?.kind === 'person'
     || (actionId === 'workflow.trigger.add' || actionId === 'account.apiTokens.create')
-      && replay && approval?.artifactId === replay.artifactId && approval.actionId === actionId ? 'automatic' : 'ask';
+      && replay && approval && approval.artifactId === replay.artifactId && approval.actionId === actionId ? 'automatic' : 'ask';
 }
 
 /** The same exact admitted metadata read serves CLI, daemon and UI policy preparation. */
