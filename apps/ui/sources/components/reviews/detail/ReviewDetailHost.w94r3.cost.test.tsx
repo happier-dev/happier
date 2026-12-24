@@ -37,6 +37,7 @@ function createRunningReviewArtifact(params: Readonly<{
   reviewId: string;
   runId: string;
   sourceServerId: string;
+  reviewerIds?: readonly string[];
 }>): Extract<DecryptedArtifact, { isDecrypted: true }> {
   return {
     id: params.reviewId,
@@ -56,7 +57,7 @@ function createRunningReviewArtifact(params: Readonly<{
         state: 'running',
         startedAt: 1,
         finishedAt: null,
-        reviewerIds: [],
+        reviewerIds: params.reviewerIds ?? [],
         runs: [{ kind: 'workflow', runId: params.runId }],
       }],
     }),
@@ -144,7 +145,11 @@ it('hydrates an uncached running Review Stop action via 1 lean summary list call
   }
 });
 
-it('issues 0 lean summary calls and 0 workflow.run.get calls when the running Review summary is already in the store', async () => {
+it.each([
+  { reviewers: 'no reviewers to count', reviewerIds: [], reads: [] },
+  // How each reviewer stands is only in the run's own steps; one read serves them all.
+  { reviewers: 'two reviewers', reviewerIds: ['claude', 'codex'], reads: ['invocations.list'] },
+])('reads only the reviewers\' steps when the running Review summary is already in the store ($reviewers)', async ({ reviewerIds, reads }) => {
   const reviewId = 'w94-r3-warm-review';
   const runId = '55555555-5555-4555-8555-555555555552';
   const run = createWorkflowRunSummaryFixture({
@@ -172,7 +177,7 @@ it('issues 0 lean summary calls and 0 workflow.run.get calls when the running Re
   const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
   getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], scope);
 
-  const artifact = createRunningReviewArtifact({ reviewId, runId, sourceServerId: fixture.scope.serverId });
+  const artifact = createRunningReviewArtifact({ reviewId, runId, sourceServerId: fixture.scope.serverId, reviewerIds });
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
 
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
@@ -183,9 +188,7 @@ it('issues 0 lean summary calls and 0 workflow.run.get calls when the running Re
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(operations.filter(op => op.operation === 'list')).toHaveLength(0);
-    expect(operations.filter(op => op.operation === 'get')).toHaveLength(0);
-    expect(operations).toHaveLength(0);
+    expect(operations.map(op => op.operation)).toEqual(reads);
   } finally {
     await screen.unmount();
   }

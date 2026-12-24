@@ -1232,7 +1232,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       : stopTargetKey && stoppableDirectRun && binding
         ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
         : null}
-    {presented && binding && record && round && runningWorkflowRunId
+    {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
         lifetime={binding} onSteps={setReviewerSteps} /> : null}
     </View>
