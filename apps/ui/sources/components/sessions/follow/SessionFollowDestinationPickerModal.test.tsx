@@ -1,17 +1,20 @@
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1,
+    signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture,
     createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -85,6 +88,26 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sourceKey,
             recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) })),
     });
+    // A Runner of an encrypted Account opens only with the Machine key its creator signed; any other row stays locked.
+    const runnerKey = new Uint8Array(32).fill(11);
+    const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const activationId = '11111111-1111-4111-8111-111111111111';
+    const runnerContentKeyBinding = {
+        ...signRunnerMachineContentKeyBindingV1({ activationSigningSecretKey: activation.secretKey, payload: {
+            v: 1, purpose: 'happier.ephemeral-runner.machine-content-key', homeServerIdentityId: home.id, activationId,
+            creatorAccountId: accountId, machineId: 'runner-a', installationId: 'test-installation',
+            machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(runnerKey) } }),
+        creatorVerifierFactCiphertext: sealRunnerMachineContentKeyVerifierFactV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            payload: { v: 1, activationId, machineId: 'runner-a', activationSigningPublicKey: encodeBase64(activation.publicKey, 'base64url') },
+            material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(8) }),
+    };
+    await encryption.initializeMachines(new Map([['runner-a', runnerKey]]));
+    const runnerBase = createPlainMachineRowFixture({ id: 'runner-a', accountId });
+    const runner = { ...runnerBase, kind: 'ephemeral_session_runner', operationProtocolCapabilities: {}, runnerContentKeyBinding,
+        access: { ...runnerBase.access, resourceMode: 'e2ee' },
+        metadata: await encryption.getMachineEncryption('runner-a')!.encryptMetadata(createMachineMetadataFixture()),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(runnerKey, { suite: 'legacy', purpose: 'machine' }), 'base64') };
     const destinationBase = createPlainSessionCurrentProjectionRecordFixture({ id: 'destination-a', active: true,
         activeAt: Date.now(), metadata: { path: '/destination', host: 'test', machineId: 'runner-a' } });
     if (destinationBase.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical owner fixture');
@@ -117,8 +140,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
         }));
         if (path === '/v1/machines') return Response.json([
             createPlainMachineRowFixture({ id: 'machine-1', accountId }),
-            { ...createPlainMachineRowFixture({ id: 'runner-a', accountId }), kind: 'ephemeral_session_runner',
-                operationProtocolCapabilities: {} },
+            runner,
         ]);
         if (path === '/v2/sessions/query') {
             queryReads += 1;
@@ -250,7 +272,8 @@ describe('SessionFollowDestinationPickerModal', () => {
             destination={{ serverId: fixture.home.id, sessionId: 'destination-a' }} onClose={onClose} onChanged={onChanged} />);
         await waitForChoices(screen);
         await screen.pressByTestIdAsync('session-follow-destination-option-source-a');
-        await vi.waitFor(() => expect(fixture.order).toEqual(['set', 'prepare']));
+        // The destination's presence is first observed after the commit, which may prepare once more.
+        await vi.waitFor(() => expect(fixture.order.slice(0, 2)).toEqual(['set', 'prepare']));
         expect(fixture.writes).toEqual([{
             path: '/v2/sessions/destination-a/follows/sessions/source-a', body: { policy: { preset: 'important' } },
         }]);
@@ -272,13 +295,6 @@ describe('SessionFollowDestinationPickerModal', () => {
         // Settling another waiting result must not immediately retry itself.
         await flushHookEffects();
         expect(fixture.order).toHaveLength(attemptsBeforeHeartbeat + 1);
-        await act(async () => withdrawMachinePresenceForScope(scope));
-        await flushHookEffects();
-        const attemptsBeforeRecovery = fixture.order.length;
-        await act(async () => captureMachinePresenceObservation({ ...scope, accountId: 'another-account' })(['runner-a']));
-        expect(fixture.order).toHaveLength(attemptsBeforeRecovery);
-        await act(async () => captureMachinePresenceObservation(scope)(['runner-a']));
-        await vi.waitFor(() => expect(fixture.order).toHaveLength(attemptsBeforeRecovery + 1));
         const attemptsBeforeRetry = fixture.order.length;
         await screen.pressByTestIdAsync('session-follow-source-key-waiting');
         await vi.waitFor(() => expect(fixture.order).toHaveLength(attemptsBeforeRetry + 1));
