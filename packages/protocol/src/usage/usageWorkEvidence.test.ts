@@ -450,6 +450,10 @@ describe('Usage shared work evidence', () => {
             data: { type: 'tool-call', callId: 'call', name: 'Read', input: {} } } } };
         expect(workEvidence.projectUsageSessionMessageProjection(imported)).toMatchObject({ nativeAgentId: 'codex',
             tools: [{ kind: 'call', id: 'call', name: 'Read' }] });
+        // A permission row repeats the id of its call; it is not a second use of the tool.
+        const asked = { ...imported, id: 'asked', content: { ...imported.content, content: { ...imported.content.content,
+            data: { ...imported.content.content.data, permission: { id: 'call', status: 'pending' } } } } };
+        expect(workEvidence.projectUsageSessionMessageProjection(asked)).toMatchObject({ nativeAgentId: 'codex', tools: [] });
         const malformed = { ...imported, id: 'bad', content: { ...imported.content, content: { ...imported.content.content,
             data: { ...imported.content.content.data, callId: 37 } } } };
         expect(workEvidence.projectUsageSessionMessageProjection(malformed)).toMatchObject({ nativeAgentId: null, sidechainIds: [], tools: [] });

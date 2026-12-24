@@ -51,7 +51,7 @@ export function runToolCallsPhase(params: Readonly<{
         if (msg.role === 'agent') {
             for (let contentIndex = 0; contentIndex < msg.content.length; contentIndex += 1) {
                 const c = msg.content[contentIndex]!;
-                if (c.type === 'tool-call') {
+                if (c.type === 'tool-call' && !c.permission) {
                     const transcriptBlockIndex = transcriptBlockIndexFromContentIndex(contentIndex);
                     // Direct lookup by tool ID (since permission ID = tool ID now)
                     const existingMessageId = state.toolIdToMessageId.get(c.id);
@@ -135,7 +135,7 @@ export function runToolCallsPhase(params: Readonly<{
                                 }
                             }
 
-                            const isPendingPermissionRequest = c.permission || isPermissionRequestToolCall(c.id, message.tool.input);
+                            const isPendingPermissionRequest = isPermissionRequestToolCall(c.id, message.tool.input);
                             if (isPendingPermissionRequest) {
                                 if (!message.tool.permission) {
                                     message.tool.permission = { id: c.id, status: 'pending' };
@@ -173,7 +173,6 @@ export function runToolCallsPhase(params: Readonly<{
                             description: c.description,
                             messageCreatedAt: msg.createdAt,
                             permission,
-                            transcriptPermission: c.permission,
                             isPendingPermissionRequest: !permission && isPermissionRequestToolCall(c.id, c.input),
                         });
                         const toolCall = projection.toolCall;

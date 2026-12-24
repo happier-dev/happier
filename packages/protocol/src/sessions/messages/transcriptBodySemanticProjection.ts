@@ -133,6 +133,8 @@ function projectAcpLikeData(params: Readonly<{
     return { semanticRole: 'reasoning', kind: 'reasoning', ...(text ? { text } : {}), ...commonFields };
   }
   if (type === 'tool-call') {
+    // A permission row annotates the call with the same id; the call has its own row.
+    if (params.data.permission) return { semanticRole: 'event', kind: 'permission-request', ...commonFields };
     const toolName = readNonEmptyString(params.data.name) ?? undefined;
     const callId = readFirstNonEmptyString(params.data, ['callId', 'call_id', 'id']) ?? undefined;
     const detail = summarizeToolInput(params.data.input);

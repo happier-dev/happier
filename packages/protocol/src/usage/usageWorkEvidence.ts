@@ -627,7 +627,10 @@ export function projectUsageSessionMessageProjection(message: OpenedUsageMessage
             }
             if ((raw.type === 'codex' || raw.type === 'acp') && raw.data.type === 'tool-call'
                 && typeof raw.data.callId === 'string' && typeof raw.data.name === 'string') {
-                tools.push({ kind: 'call', id: raw.data.callId, name: raw.data.name, input: raw.data.input });
+                // A permission row repeats the id of the call it belongs to; only the call is a use of the tool.
+                if (!('permission' in raw.data && raw.data.permission)) {
+                    tools.push({ kind: 'call', id: raw.data.callId, name: raw.data.name, input: raw.data.input });
+                }
             } else if ((raw.type === 'codex' || raw.type === 'acp') && (raw.data.type === 'tool-result' || raw.data.type === 'tool-call-result')
                 && typeof raw.data.callId === 'string') {
                 tools.push({ kind: 'result', id: raw.data.callId, name: '', result: raw.data.output });

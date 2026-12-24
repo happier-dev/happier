@@ -152,6 +152,24 @@ describe('fetchUserMessageHistoryPage', () => {
         ]);
     });
 
+    it('lists a tool call once when its permission request and answer have rows of their own', async () => {
+        const toolRow = (id: string, extra: Record<string, unknown>) => ({ role: 'agent', content: { type: 'acp', agentId: 'claude',
+            data: { type: 'tool-call', callId: 'write', id, name: 'Write', input: {}, ...extra } } });
+        const request = plainHistoryRequest([
+            { id: 'call', seq: 1, messageRole: 'agent', content: toolRow('call', {}), createdAt: 10 },
+            { id: 'asked', seq: 2, messageRole: 'agent', createdAt: 20, content: toolRow('asked', { permission: { id: 'write', status: 'pending',
+                nativeChoices: { requirementId: 'write', source: 'agent', choices: [
+                    { id: 'allow', label: 'Allow', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } }] } } }) },
+            { id: 'answered', seq: 3, messageRole: 'agent', createdAt: 30, content: toolRow('answered', { permission: { id: 'write', status: 'approved' } }) },
+        ]);
+
+        const result = await fetchUserMessageHistoryPage({
+            sessionId: 's1', sessionEncryptionMode: 'plain', request, getSessionEncryption: () => null,
+        });
+
+        expect(result.status === 'loaded' ? result.rows.map((row) => row.messageId) : []).toEqual(['call']);
+    });
+
     it('returns page rows newest-first so composer history walks from the most recent prompt', async () => {
         const request = plainHistoryRequest([
             { id: 'm1', seq: 1, messageRole: 'user', content: userPromptContent('oldest prompt'), createdAt: 10 },

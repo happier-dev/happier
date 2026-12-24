@@ -56,7 +56,9 @@ export type ACPMessageData = AcpSidechainMeta & (
   | { type: 'reasoning'; message: string }
   | { type: 'thinking'; text: string }
   | { type: 'tool-call'; callId: string; name: string; input: unknown; id: string;
-      permission?: { id: string; status: 'pending'; turnId?: string; source: string; nativeChoices: NativePermissionChoicesV1 } }
+      permission?:
+        | { id: string; status: 'pending'; turnId?: string; source?: string; nativeChoices: NativePermissionChoicesV1 }
+        | { id: string; status: 'approved' | 'denied' | 'canceled'; decision?: string } }
   | { type: 'tool-result'; callId: string; output: unknown; id: string; isError?: boolean;
       permissions?: { date: number; result: 'approved' | 'denied' | 'canceled'; decision?: string } }
   | { type: 'file-edit'; description: string; filePath: string; diff?: string; oldContent?: string; newContent?: string; id: string }

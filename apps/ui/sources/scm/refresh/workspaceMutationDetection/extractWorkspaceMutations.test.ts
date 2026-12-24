@@ -119,6 +119,17 @@ describe('extractWorkspaceMutationsFromNormalizedMessages', () => {
             expect([...result.paths]).toEqual([]);
         }
     });
+    it('does not take a permission row for a change', () => {
+        const message = toolCallMessage('Bash', { command: 'touch a.txt' });
+        if (message.role !== 'agent') throw new Error('expected an agent message');
+        const [part] = message.content;
+        if (part?.type !== 'tool-call') throw new Error('expected a tool call');
+        const result = extractWorkspaceMutationsFromNormalizedMessages({
+            messages: [{ ...message, content: [{ ...part, permission: { status: 'denied' } }] }],
+        });
+        expect(result.hasUnknownMutations).toBe(false);
+    });
+
     it('extracts filePath from file-edit tool calls', () => {
         const result = extractWorkspaceMutationsFromNormalizedMessages({
             messages: [toolCallMessage('file-edit', { filePath: 'apps/ui/src/app.ts' })],

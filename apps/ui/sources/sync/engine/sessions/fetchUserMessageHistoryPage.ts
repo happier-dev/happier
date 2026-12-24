@@ -88,7 +88,7 @@ function readAgentHistoryText(
             if (text) agentText = text;
             continue;
         }
-        if (block.type === 'tool-call') {
+        if (block.type === 'tool-call' && !block.permission) {
             const text = (block.description ?? block.name).trim();
             if (text) toolText = text;
         }

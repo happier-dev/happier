@@ -1197,10 +1197,12 @@ require a current caller declaration. Release readiness remains gated by mixed-v
 proof and the remaining integration/live checks, not by an operator activation mode or
 legacy socket drainage.
 
-In 0.3 development, the host writes OpenCode's offered Edit path, diff, request
-reference, and native choices to the Session transcript after admitting the request.
-The existing Session-mode envelope protects that content. Transcript readers can
-review the proposed edit. The decision still requires `approveRuntimePermissions`,
+In 0.3 development, the host writes each permission request with offered choices to
+the Session transcript after admitting it, for every Agent: the tool, its input, the
+request reference and the native choices, then its outcome and decision. An Edit
+offered as a path and diff keeps only those two operands. The existing Session-mode
+envelope protects that content, and every transcript reader can see it. Other private
+Agent state stays with the owner. The decision still requires `approveRuntimePermissions`,
 which the server checks when forwarding the response to the Session runtime.
 
 In unreleased 0.3, C79 (2026-11-13) permits one recipient-safe routing exception:

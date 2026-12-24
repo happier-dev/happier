@@ -135,7 +135,7 @@ export function runMessageToEventConversion({
     if (msg.role === 'agent') {
       for (const c of msg.content) {
         if (c.type === 'tool-call') {
-          incomingToolIds.add(c.id);
+          if (!c.permission) incomingToolIds.add(c.id);
         } else if (c.type === 'tool-result') {
           incomingToolResultIds.add(c.tool_use_id);
         }

@@ -129,6 +129,7 @@ import { runToolCallsPhase } from "./phases/toolCalls.js";
 import { runToolResultsPhase, markSidechainParentsChanged } from "./phases/toolResults.js";
 import { convertReducerMessageToMessage } from "./publishedMessages.js";
 import { runSidechainsPhase } from "./phases/sidechains.js";
+import { runTranscriptPermissionsPhase } from "./phases/transcriptPermissions.js";
 import { runModeSwitchEventsPhase } from "./phases/modeSwitchEvents.js";
 import { equalOptionalStringArrays } from "./helpers/arrays.js";
 import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultIfMissing, mergeStreamingChunkIntoResult } from "./helpers/streamingToolResult.js";
@@ -753,6 +754,13 @@ export function reducer(
         onChildInserted: (message, sidechainId) => {
             indexSidechainRow(transcriptIndex, message, sidechainId);
         },
+    });
+
+    runTranscriptPermissionsPhase({
+        state,
+        nonSidechainMessages,
+        changed,
+        allocateId,
     });
 
     runModeSwitchEventsPhase({

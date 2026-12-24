@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import * as protocol from '../../index.js';
 
 describe('projectTranscriptBodySearchableText', () => {
+  it('reads a permission row as an event, not as another use of its tool', () => {
+    expect(protocol.projectTranscriptBodySemanticContent({ role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+      type: 'tool-call', callId: 'write-1', id: 'row-1', name: 'Write', input: { file_path: 'a.txt' }, permission: { id: 'write-1', status: 'pending' },
+    } } })).toEqual({ semanticRole: 'event', kind: 'permission-request', provider: 'claude' });
+  });
+
   it('retains correlation evidence for native tool sends and accepted results without treating them as assistant text', () => {
     expect(protocol.projectTranscriptBodySemanticContent({ role: 'agent', content: {
       type: 'codex', data: { type: 'tool-call', callId: 'send-1', name: 'session_message_send', input: { sessionId: 'lead', message: 'final' } },

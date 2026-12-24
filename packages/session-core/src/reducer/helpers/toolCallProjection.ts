@@ -173,7 +173,6 @@ export function createTranscriptToolCallProjection(params: Readonly<{
     description: string | null;
     messageCreatedAt: number;
     permission?: ReducerStoredPermission;
-    transcriptPermission?: Pick<ReducerStoredPermission, 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
     isPendingPermissionRequest: boolean;
 }>): Readonly<{
     toolCall: ToolCall;
@@ -182,13 +181,12 @@ export function createTranscriptToolCallProjection(params: Readonly<{
     const toolInput = params.permission ? params.permission.arguments : params.toolInput;
     const toolCreatedAt = params.permission ? params.permission.createdAt : params.messageCreatedAt;
     const pendingPermission: ReducerStoredPermission | undefined = !params.permission
-        && (params.transcriptPermission || params.isPendingPermissionRequest)
+        && params.isPendingPermissionRequest
         ? {
             tool: params.toolName,
             arguments: params.toolInput,
             createdAt: params.messageCreatedAt,
             status: 'pending',
-            ...params.transcriptPermission,
         } : undefined;
     const toolCall: ToolCall = {
         id: params.toolId,
@@ -207,9 +205,7 @@ export function createTranscriptToolCallProjection(params: Readonly<{
         toolCall.permission = buildToolPermissionFromStored(params.toolId, params.permission);
         applyStoredPermissionTerminalState(toolCall, params.permission, params.messageCreatedAt);
     } else if (pendingPermission) {
-        toolCall.permission = params.transcriptPermission
-            ? buildToolPermissionFromStored(params.toolId, pendingPermission)
-            : { id: params.toolId, status: 'pending' };
+        toolCall.permission = { id: params.toolId, status: 'pending' };
     }
 
     return {

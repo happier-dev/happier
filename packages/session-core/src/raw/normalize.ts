@@ -45,7 +45,8 @@ type NormalizedAgentContent =
         id: string;
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
+        /** Present on a permission row: it annotates the call with this id and is no call itself. */
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
         name: string;
         input: any;
         description: string | null;
@@ -173,25 +174,29 @@ function toolResultContentToText(content: unknown): string {
     }
 }
 
+function readPermissionOutcome(value: unknown): 'approved' | 'denied' | 'canceled' | undefined {
+    return value === 'approved' || value === 'denied' || value === 'canceled' ? value : undefined;
+}
+
+function readPermissionDecision(value: unknown): NonNullable<ToolCall['permission']>['decision'] {
+    return value === 'approved'
+        || value === 'approved_for_session'
+        || value === 'approved_execpolicy_amendment'
+        || value === 'denied'
+        || value === 'abort'
+        ? value : undefined;
+}
+
 function normalizeToolResultPermissions(rawPermissions: unknown): ToolResultPermissions {
     if (!rawPermissions || typeof rawPermissions !== 'object') return undefined;
     const record = rawPermissions as Record<string, unknown>;
     const date = typeof record.date === 'number' ? record.date : undefined;
-    const result = record.result === 'approved' || record.result === 'denied' || record.result === 'canceled'
-        ? record.result : undefined;
+    const result = readPermissionOutcome(record.result);
     const mode = typeof record.mode === 'string' ? record.mode : undefined;
     const allowedTools = Array.isArray(record.allowedTools)
         ? record.allowedTools.filter((tool): tool is string => typeof tool === 'string')
         : undefined;
-    const decisionRaw = record.decision;
-    const decision =
-        decisionRaw === 'approved'
-        || decisionRaw === 'approved_for_session'
-        || decisionRaw === 'approved_execpolicy_amendment'
-        || decisionRaw === 'denied'
-        || decisionRaw === 'abort'
-            ? decisionRaw
-            : undefined;
+    const decision = readPermissionDecision(record.decision);
 
     if (date === undefined || result === undefined) return undefined;
     return {
@@ -1016,11 +1021,14 @@ function normalizeRawMessageFromRaw(
                 const toolName = typeof acpDataRecord.name === 'string' ? acpDataRecord.name : 'unknown';
                 const callId = typeof acpDataRecord.callId === 'string' ? acpDataRecord.callId : '';
                 const rawPermission = acpDataRecord.permission;
-                const pending = isPlainRecord(rawPermission) && rawPermission.status === 'pending'
-                    && rawPermission.id === callId && callId ? rawPermission : null;
+                const ownPermission = isPlainRecord(rawPermission) && rawPermission.id === callId && callId ? rawPermission : null;
+                const outcome = readPermissionOutcome(ownPermission?.status);
+                const decision = readPermissionDecision(ownPermission?.decision);
+                const pending = ownPermission?.status === 'pending' ? ownPermission : null;
                 const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
-                const permission = pending && choices?.success ? {
+                const permission = outcome ? { status: outcome, ...(decision ? { decision } : {}) } : pending && choices?.success ? {
+                    status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
                     nativeChoices: choices.data,

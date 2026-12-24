@@ -362,6 +362,8 @@ export function runUserAndTextPhase(params: Readonly<{
                         }
                     }
                 } else if (c.type === 'tool-call') {
+                    // Permission rows annotate a call; runTranscriptPermissionsPhase applies them.
+                    if (c.permission) continue;
                     // Tool calls are handled in Phase 2 for permission matching and late-arriving updates,
                     // but we still materialize the tool-call message here to preserve the intra-message
                     // timeline ordering (thinking → tool → thinking).
@@ -381,7 +383,6 @@ export function runUserAndTextPhase(params: Readonly<{
                         description: c.description,
                         messageCreatedAt: msg.createdAt,
                         permission,
-                        transcriptPermission: c.permission,
                         isPendingPermissionRequest: !permission && isPermissionRequestToolCall(c.id, c.input),
                     });
                     const toolCall = projection.toolCall;

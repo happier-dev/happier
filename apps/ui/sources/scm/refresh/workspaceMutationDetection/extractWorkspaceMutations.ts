@@ -335,7 +335,8 @@ export function extractWorkspaceMutationsFromNormalizedMessages(input: Readonly<
     for (const message of input.messages) {
         if (!message || message.role !== 'agent' || !Array.isArray(message.content)) continue;
         for (const part of message.content) {
-            if (part.type === 'tool-call') {
+            // A permission row belongs to a call with its own row and changes nothing itself.
+            if (part.type === 'tool-call' && !part.permission) {
                 const extracted = readToolCallMutationPaths(part);
                 for (const path of extracted.paths) paths.add(path);
                 hasUnknownMutations ||= extracted.hasUnknownMutations;

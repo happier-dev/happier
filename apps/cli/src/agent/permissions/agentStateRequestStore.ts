@@ -20,7 +20,7 @@ import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCo
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccountUserDecisionActorV1Schema, SessionPermissionAutomationDecisionActorV1Schema, SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionIdempotencyKeyV1Schema, SessionPermissionSourceRefV1Schema, SessionPermissionSourceRevisionOrEpochV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
-import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import { readForegroundAgentRequestFollowEvent as readRequestFollowEvent } from './activeForegroundRequests';
@@ -508,6 +508,14 @@ function pendingIdentityEquals(left: unknown, right: unknown): boolean {
         }
     }
     return true;
+}
+
+/** An Edit is offered as its file and diff; the rest of its input stays with the owner. */
+function readOfferedToolInput(tool: string, input: unknown): unknown {
+    if (tool.toLowerCase() === 'edit' && input && typeof input === 'object' && 'filepath' in input && 'diff' in input) {
+        return { filepath: input.filepath, diff: input.diff };
+    }
+    return input;
 }
 
 export class AgentStateRequestStore {
@@ -1060,7 +1068,7 @@ export class AgentStateRequestStore {
             const current = this.target.readState()?.requests?.[params.requestId];
             if (!current || !publishedRequest || !isSameAgentStateRequestOccurrence(current, publishedRequest)) return;
             this.emitRunRequestChange(params.requestId);
-            this.publishNativeEditTranscript(params.requestId, current);
+            this.publishPermissionTranscript(params.requestId, current);
             this.notifyPermissionRequestPushBestEffort({
                 permissionId: params.requestId,
                 toolName: params.toolName,
@@ -1841,7 +1849,7 @@ export class AgentStateRequestStore {
         if (publication && isSameAgentStateRequestOccurrence(publication.request, completed)) {
             publication.cancel();
         }
-        if (completed) this.publishNativeEditTranscript(permissionId, completed);
+        if (completed) this.publishPermissionTranscript(permissionId, completed);
         if (this.target.markRequestCompleted) {
             try {
                 void Promise.resolve(this.target.markRequestCompleted(permissionId)).catch((error) => {
@@ -1862,33 +1870,33 @@ export class AgentStateRequestStore {
         }
     }
 
-    private publishNativeEditTranscript(requestId: string, request: AgentStateRequestEntry | AgentStateCompletedEntry): void {
+    /**
+     * People who may answer but do not own the Session cannot read the Agent's private state, so the
+     * request and its outcome are also written to the transcript they do read, for every Agent.
+     */
+    private publishPermissionTranscript(requestId: string, request: AgentStateRequestEntry | AgentStateCompletedEntry): void {
         const session = this.session;
         if (!session?.enqueueAgentMessageCommitted || request.sidechainId
             || readRunScopedExecutionPermissionRequestIdentity(requestId)) return;
         const { source, nativeChoices, turnId, createdAt, tool } = request;
-        if ((source !== NATIVE_TOOL_APPROVAL_REQUEST_SOURCE && source !== NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE)
-            || tool.toLowerCase() !== 'edit' || !nativeChoices || typeof createdAt !== 'number') return;
-        const operands: unknown = request.arguments;
-        if (!operands || typeof operands !== 'object' || !('filepath' in operands) || !('diff' in operands)
-            || typeof operands.filepath !== 'string' || typeof operands.diff !== 'string') return;
+        if (!nativeChoices || typeof createdAt !== 'number') return;
 
         const completed = 'status' in request ? request : undefined;
-        const localId = `native-edit:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
-        const observationAt = completed?.completedAt ?? createdAt;
-        const body: ACPMessageData = completed
-            ? { type: 'tool-result', callId: requestId, id: localId, output: null, isError: completed.status !== 'approved',
-                permissions: { date: observationAt, result: completed.status, ...(completed.decision ? { decision: completed.decision } : {}) } }
-            : { type: 'tool-call', callId: requestId, id: localId, name: tool,
-                input: { filepath: operands.filepath, diff: operands.diff },
-                permission: { id: requestId, status: 'pending', source, ...(turnId ? { turnId } : {}), nativeChoices } };
+        const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
+        const body: ACPMessageData = {
+            type: 'tool-call', callId: requestId, id: localId, name: tool,
+            input: completed ? {} : readOfferedToolInput(tool, request.arguments),
+            permission: completed
+                ? { id: requestId, status: completed.status, ...(completed.decision ? { decision: completed.decision } : {}) }
+                : { id: requestId, status: 'pending', ...(source ? { source } : {}), ...(turnId ? { turnId } : {}), nativeChoices },
+        };
         // Transcript readers get the offered operands, never a copy of the private request entry.
         void session.enqueueAgentMessageCommitted('happier', body, {
-            localId, createdAt: observationAt, provenance: { kind: 'non_dependent', source: 'background' },
+            localId, createdAt: completed?.completedAt ?? createdAt, provenance: { kind: 'non_dependent', source: 'background' },
         }).then(result => {
-            if (!result.persisted) logger.debug(`${this.logPrefix} Native Edit transcript observation was not persisted`);
+            if (!result.persisted) logger.debug(`${this.logPrefix} Permission transcript row was not persisted`);
         }, () => {
-            logger.debug(`${this.logPrefix} Native Edit transcript observation failed`);
+            logger.debug(`${this.logPrefix} Permission transcript row failed`);
         });
     }
 
