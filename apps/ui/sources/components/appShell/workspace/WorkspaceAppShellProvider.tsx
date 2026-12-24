@@ -107,8 +107,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         || (presentation !== null && presentation !== 'entry' && admittedLifetime.current === undefined);
     const homeAdmission = useStorage(state => readsHomeAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
         { homeAdmission: true });
-    const homeAuthRefusal = (retainColdRefusal || retainWarmRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
-        && homeAdmission?.verdict.kind === 'auth_failed';
+    // Native has a page to open from every card (this device's Homes page), so its navigator outlives any failed verdict.
+    const homeRefusal = (retainColdRefusal || retainWarmRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
+        && homeAdmission !== null
+        && (Platform.OS === 'web' ? homeAdmission.verdict.kind === 'auth_failed' : 'retryable' in homeAdmission.verdict);
     // The verified Home can present its own layout and acquire its visible inventories
     // while core Settings are still loading. Addressed routes keep their normal handoff.
     const mayRestoreVerifiedRoot = Platform.OS === 'web' && !dataReady && presentation !== null
@@ -161,7 +163,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             if (destination && readWorkspacePluginAppPageAddress(destination)) pendingPhonePluginHref = href;
         }
     }
-    const pendingFirstAccount = homeAuthRefusal || (firstWorkspace
+    const pendingFirstAccount = homeRefusal || (firstWorkspace
         && ((!displayScope && !reconcilingPrepaint && (!accountScope || (!dataReady && !restoreRetainedHome))) || pendingPhonePluginHref !== null));
     React.useLayoutEffect(() => {
         // A public route's descriptive catalog has not admitted an Account. Marking it here
@@ -183,9 +185,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const restoring = Platform.OS === 'web' && pendingFirstAccount;
     const openPage = retainWarmRefusal ? readCurrentRouteAddress() : null;
     const openPageHref = openPage ? openPage.pathname + openPage.search : null;
-    // Native keeps its navigator under the card. Sign in pushes the Home's recovery route there, so a public
+    // Native keeps its navigator under the card. Sign in and Manage Homes push their route there, so a public
     // page is shown instead of the card; leaving it brings the card back. Signed in, `/` is the workspace.
-    const nativeRefusal = Platform.OS !== 'web' && homeAuthRefusal;
+    const nativeRefusal = Platform.OS !== 'web' && homeRefusal;
     // Web has no navigator under its card: `useWorkspacePresentation` already leaves such a page without a workspace.
     const publicPage = (nativeRefusal || (Platform.OS === 'web' && requestedPresentation === null))
         && !isWelcomeRoute(routeSegments) && isPublicRouteForUnauthenticated([...routeSegments]);
