@@ -428,9 +428,9 @@ it.each([['session', 'session'], ['executionRun', 'session'], ['session', 'raw']
     await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).resolves.toMatchObject(kind === 'session'
       ? { status: 'admitted' }
       : { status: 'rejected', diagnostic: { details: { failureCause } } });
-    expect(events).toContainEqual(expect.objectContaining(kind === 'session'
-      ? { kind: 'input-custody-unknown', issue: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }
-      : { kind: 'turn-failed', diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }));
+    // The Run host fails the Run on this same event, so both keep the cause.
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown',
+      issue: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }));
     expect(JSON.stringify(events)).not.toContain('PRIVATE_CAUSE_SENTINEL');
   } finally { subscription.dispose(); await runtime.dispose(); }
 });
@@ -6581,14 +6581,14 @@ describe('createOpenCodeServerRuntime', () => {
       expect.objectContaining({ retry: { attempt: 3, reason: 'unknown' } }),
       expect.not.objectContaining({ retry: expect.anything() }),
     ]);
-    expect(progress.filter(event => !event.retry)).toHaveLength(scope === 'run' ? 2 : 1);
+    expect(progress.filter(event => !event.retry)).toHaveLength(1);
     await status('ses-1', { ...retry, attempt: 0 });
     expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown' } }));
     await runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
       sessionID: 'ses-1', messageID: 'retry-answer', partID: 'retry-answer-part', partType: 'text', delta: 'Recovered',
     } });
     await status('ses-1', { type: 'busy' });
-    expect(events.filter(event => event.kind === 'turn-progress' && !event.retry)).toHaveLength(scope === 'run' ? 3 : 2);
+    expect(events.filter(event => event.kind === 'turn-progress' && !event.retry)).toHaveLength(2);
     await runtime.cancelTurn();
     const settledEventCount = events.length;
     await status('ses-1', retry);
