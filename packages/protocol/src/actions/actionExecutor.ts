@@ -16,6 +16,7 @@ import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
+import { readWorkflowRunRequesterStartV1 } from '../workflows/workflowDefinitionV1.js';
 import { deriveActionActorV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
@@ -2928,7 +2929,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(origin.data.serverIdentityId ? { serverIdentityId: origin.data.serverIdentityId } : {}),
         actionRequestId: origin.data.requestId,
         ...(origin.data.accountId ? { runtimeAccountId: origin.data.accountId } : {}),
+        // The start of another person's turn only names who answers the Ask: the step stays the Account's own work.
         ...(origin.data.externalActionExecutionAuthorization
+          && !(replayCaller.kind === 'workflowRun' && readWorkflowRunRequesterStartV1(replayCaller.authorization))
           ? { externalActionExecutionAuthorization: retainedLogsContext?.externalActionExecutionAuthorization
               ?? origin.data.externalActionExecutionAuthorization }
           : {}),

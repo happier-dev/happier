@@ -5982,6 +5982,51 @@ describe('createActionExecutor (approvals)', () => {
     expect(sent).toMatchObject([{ workflowSessionInput: step }]);
   });
 
+  it.each([['this Session', 's1', true], ["another Session of the owner", 's2', false]] as const)(
+    'sends the approved message of a Workflow a guest\'s turn started as the owner\'s own work, to %s', async (_name, sessionId, sends) => {
+    let stored: ApprovalRequestV2 | null = null;
+    const sent: ActionExecutorContext[] = [];
+    const executor = createExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'session.message.send': { approvalRequiredSurfaces: ['agent'] } } }),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'a1' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      // Home knows no Session that this one leads.
+      sessionRead: async ({ sessionIds }) => ({ results: sessionIds.map(id => ({ sessionId: id, detail: { status: 404, body: { error: 'Session not found' } } })) }),
+      prepareApprovalExecutionAuthorization: async ({ authorization }) => ({ authorization }),
+      sessionSendMessage: async ({ context }) => { sent.push(context!); return { status: 'accepted', localId: 'local-1' }; },
+    });
+    const cause = { requestRef: 'turn', requester: { serverId: 'server-1', accountId: 'guest' }, persona: { serverId: 'server-1', sessionId: 's1' }, origin: null };
+    // Home admitted the shared Session's turn, which names the guest, to start this Run as the owner.
+    const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
+      actionId: 'workflow.run.start', requestId: 'start', machineId: 'machine-1', installationId: 'installation-1',
+      target: { kind: 'machine', machineId: 'machine-1' }, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'start', actionRequestAttributionV1: cause },
+      sessionActionSource: { machineId: 'machine-1', installationId: 'installation-1' } } });
+    const asked = await executor.execute('session.message.send', { sessionId, message: 'hello' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', serverIdentityId: 'home', runtimeAccountId: 'owner', defaultSessionId: 's1',
+      sessionListAccess: 'led_subtree',
+      actionRequestId: 'run/logical-step/0', executionRunWorkflowRunId: 'run',
+      workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'step-record' },
+      actionRequestAttributionV1: cause, signExternalActionApprovalInput: () => 'A'.repeat(86),
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'session', sessionId: 's1' },
+        admittedPermissionCeiling: 'default', externalActionExecutionAuthorization: start } },
+    });
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'a1', decision: 'approve' }, {
+      surface: 'rpc', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'home', runtimeAccountId: 'owner', requesterApprovalDecision: { sessionId: 's1',
+        actor: { kind: 'accountUser', accountId: 'guest', relationship: 'sharedApprover' }, isCurrent: async () => true } });
+    const evidence = JSON.stringify({ asked, decided });
+    expect(sent.map(context => context.externalActionExecutionAuthorization?.binding.actionId ?? 'own work'), evidence).toEqual(sends ? ['own work'] : []);
+    // The receiving Session still learns whose turn asked.
+    expect(sent.map(context => context.actionRequestAttributionV1), evidence).toEqual(sends ? [cause] : []);
+    expect(sends ? decided : asked, evidence).toMatchObject(sends ? { ok: true, result: { status: 'executed', execution: { ok: true } } }
+      : { ok: false, errorCode: 'permission_denied' });
+  });
+
   it('returns an approved blocking decision without executing when an external waiter owns execution', async () => {
     const approvalsGet = vi.fn(async () => createApprovalRequest('open', {
       actionId: 'session.list',
