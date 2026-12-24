@@ -1668,7 +1668,9 @@ for retained 0.2 Session data when a modern model catalog is absent.
 A child Session can inherit an authorized observed model while a different model
 is configured for a future prompt. That read revalidates the observed source and
 materialization basis before taking its final current-publisher permit; an unknown
-model or withdrawn authority cannot supply an inherited selection.
+model or withdrawn authority cannot supply an inherited selection. When the Agent
+moved to another model by itself, the child starts with the model the person chose;
+the Session itself still waits until they accept the move or choose again.
 
 OpenCode's server-native runtime publishes observed assistant model identity
 through that existing host models service on Provider routes too. Its controller

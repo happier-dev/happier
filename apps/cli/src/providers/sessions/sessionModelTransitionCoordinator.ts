@@ -682,16 +682,20 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     options?.signal?.throwIfAborted();
     let applied = await readAppliedTarget();
     while (applied.status === 'unavailable' && applied.reason === 'active_target_changed') applied = await readAppliedTarget();
-    if (applied.status === 'applied' || applied.reason !== 'runtime_model_unconfirmed' || applied.failureCause
-      || !startupSettled) return applied;
     const target = activeTarget;
-    const reportsNoModel = (): boolean => latestRuntimeObservedModelId === null;
+    // An Agent that moved to another model by itself leaves the person's choice as it was: the child starts with that.
+    const movedByItself = (): boolean => runtimeObservedDriftModelId !== null;
+    const offersChosenModel = (reason: SessionAppliedModelTransitionUnavailableReason | null): boolean =>
+      reason === 'runtime_model_unconfirmed' || reason === 'reconciliation_required' && movedByItself();
+    if (applied.status === 'applied' || !offersChosenModel(applied.reason) || applied.failureCause
+      || !startupSettled) return applied;
+    const hasNoModelToReadBack = (): boolean => latestRuntimeObservedModelId === null || movedByItself();
     // The runtime reported a model that this owner has not read back yet.
     const readReportedModel = async (): Promise<SessionAppliedModelTransitionTarget> => {
       await reconcileRuntimeModel();
       return await readAppliedTarget();
     };
-    if (!reportsNoModel() || readNonBlankOpaqueIdentifier(await params.readRuntimeModelId?.()) !== null) return await readReportedModel();
+    if (!hasNoModelToReadBack() || !movedByItself() && readNonBlankOpaqueIdentifier(await params.readRuntimeModelId?.()) !== null) return await readReportedModel();
     const authorization = await targetAuthorizationStillCurrent(target);
     if (!authorization.current) {
       if (activeTarget === target) recordConfirmationRefusal(target, authorization.failureCause);
@@ -699,11 +703,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     const launched = await runWithCurrentPublisherPermit(async (): Promise<SessionAppliedModelTransitionTarget> => {
       const reason = readAppliedTargetUnavailableReason();
-      return reason === 'runtime_model_unconfirmed' && reportsNoModel() && activeTarget === target
+      return offersChosenModel(reason) && hasNoModelToReadBack() && activeTarget === target
         ? { status: 'applied', target }
         : unavailableAppliedTarget(reason ?? 'active_target_changed');
     });
-    if (launched.status === 'completed' && launched.value.status === 'unavailable' && !reportsNoModel()) return await readReportedModel();
+    if (launched.status === 'completed' && launched.value.status === 'unavailable' && !hasNoModelToReadBack()) return await readReportedModel();
     return launched.status === 'completed' ? launched.value
       : unavailableAppliedTarget(readAppliedTargetUnavailableReason() ?? 'publisher_authority_unavailable');
   };

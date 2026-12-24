@@ -725,6 +725,25 @@ describe('the model a child Run starts with', () => {
       } finally { await coordinator.dispose(); }
     });
 
+  it.each([
+    { name: 'starts with the chosen model when the Agent moved to another one by itself', allowed: true },
+    { name: 'refuses the chosen model after such a move when it is no longer authorized', allowed: false },
+  ])('$name', async ({ allowed }) => {
+    let current = true;
+    const { coordinator, report } = starting({ ...authorized(launched), revalidateBeforeEffect: async () => current });
+    try {
+      report(launched.modelId);
+      coordinator.markStartupSettled();
+      await expect(coordinator.readChildStartTarget({ waitForReady: true })).resolves.toMatchObject({ status: 'applied' });
+      report('moved-by-the-agent');
+      current = allowed;
+      await expect(coordinator.readChildStartTarget({ waitForReady: true })).resolves.toMatchObject(allowed
+        ? { status: 'applied', target: { selection: launched } } : { status: 'unavailable' });
+      // The Session itself still waits for its person to accept the move or choose again.
+      await expect(coordinator.readAppliedTarget()).resolves.toMatchObject({ status: 'unavailable', reason: 'reconciliation_required' });
+    } finally { await coordinator.dispose(); }
+  });
+
   it('refuses the launched model when it is no longer authorized', async () => {
     const { coordinator } = starting({ ...authorized(launched), revalidateBeforeEffect: async () => false });
     try {
