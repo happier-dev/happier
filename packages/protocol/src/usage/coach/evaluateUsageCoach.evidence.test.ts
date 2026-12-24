@@ -39,10 +39,10 @@ const accounting = (reads: number[]) => {
 };
 
 const HOUR = 3_600_000;
-const quotaRead = (accountId: string, meters: readonly { id: string; hours: number; usedPct: number; resetInHours?: number }[]) => {
+const quotaRead = (accountId: string, meters: readonly { id: string; hours: number; usedPct: number; resetInHours?: number }[], readHoursAgo = 0) => {
     const now = 1_000 * HOUR;
     const recordKey = { providerId: 'test', accountSubjectId: accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
-    return projectProviderAccountUsageQuotaReadV1({ nowMs: now,
+    return projectProviderAccountUsageQuotaReadV1({ nowMs: now + readHoursAgo * HOUR,
         input: { source: { bindingKind: 'account', ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId } } },
         current: ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
             providerId: 'test', accountSubject: { kind: 'providerSubject', id: accountId }, observedAtMs: now, fetchedAtMs: now,
@@ -51,8 +51,8 @@ const quotaRead = (accountId: string, meters: readonly { id: string; hours: numb
                 utilizationPct: meter.usedPct, unit: 'requests', windowDurationMs: meter.hours * HOUR, status: 'ok', details: {},
                 resetsAt: meter.resetInHours === undefined ? null : now + meter.resetInHours * HOUR })) }) });
 };
-const allowance = (quota: ReturnType<typeof quotaRead>[]) =>
-    evaluateUsageCoach({ ...base, period: { startMs: 900 * HOUR, endMs: 1_001 * HOUR }, asOfMs: 1_000 * HOUR, unusedAllowance: projectUsageCoachUnusedAllowance(quota) },
+const allowance = (quota: ReturnType<typeof quotaRead>[], asOfMs = 1_000 * HOUR) =>
+    evaluateUsageCoach({ ...base, period: { startMs: 900 * HOUR, endMs: 1_003 * HOUR }, asOfMs, unusedAllowance: projectUsageCoachUnusedAllowance(quota, asOfMs) },
         bundledUsageModelPriceCatalog);
 const allowanceRow = (...input: Parameters<typeof allowance>) =>
     allowance(...input).evaluations.find(row => row.detectorId === 'unused_allowance');
@@ -84,6 +84,16 @@ describe('allowance that would go unused', () => {
         expect(allowanceRow([])?.status).toBe('insufficient_evidence');
         // On pace to use all of it: checked, nothing to say.
         expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 50, resetInHours: 84 }])])?.status).toBe('no_finding');
+    });
+    it('goes on speaking from the last reading while the next one is on its way, until the window resets', () => {
+        const read = quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct: 10, resetInHours: 84 }], 2);
+        expect(read.pace[0]?.value).toMatchObject({ status: 'unavailable', reason: 'stale' });
+        expect(allowanceRow([read], 1_002 * HOUR)).toMatchObject({ status: 'finding', finding: { allowance: { resetAtMs: 1_084 * HOUR },
+            evidence: [{ observedAtMs: 1_000 * HOUR }], measurements: [{ value: expect.closeTo(0.8, 6) }] } });
+        // A window that has reset since says nothing and doesn't cover for another plan.
+        const over = quotaRead('over', [{ id: 'weekly', hours: 168, usedPct: 5, resetInHours: 1 }], 2);
+        expect(allowanceRow([over], 1_002 * HOUR)?.status).toBe('insufficient_evidence');
+        expect(allowanceRow([over, read], 1_002 * HOUR)).toMatchObject({ finding: { allowance: { account: { accountId: 'idle' } } } });
     });
     it('speaks for a rolling period whose reads finish after it was asked for, not for a range that is over', () => {
         const now = 1_000 * HOUR;
