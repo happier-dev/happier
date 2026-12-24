@@ -140,6 +140,17 @@ export type UiActionResponseRecovery = {
         onDeploymentCandidateAuthorized?: (token: string) => void;
     }>) => Promise<ActionExecuteResult>;
 };
+/**
+ * One start's sealed request, kept in memory by the press that sent it. The Home accepts a Retry only as the exact
+ * request it admitted, and sealing again changes its bytes. Never stored or logged.
+ */
+export type UiActionSentRequest = {
+    sent?: Readonly<{
+        binding: ExternalActionEncryptionBindingV2; input: unknown; envelope: ExternalActionRequestEnvelopeV2;
+        /** The one-request key it was sealed with for another Account's Machine; never this Account's own key. */
+        requestKey?: ExternalActionInvocationMaterialV2;
+    }>;
+};
 type DeploymentReviewTransport = Readonly<{
     responseRecovery?: UiActionResponseRecovery;
     deploymentReview?: ExternalActionExecutionAuthorizationRequestV1['deploymentReview'];
@@ -576,6 +587,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
         workflowPreparation: ExternalActionWorkflowPreparationV1;
         retainedRoot?: ExternalActionRetainedWorkflowRootV1;
     }>;
+    sentRequest?: UiActionSentRequest;
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
@@ -824,8 +836,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     const prepareManagedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
-    // This invocation key is independent of every Account key and credential.
-    const codecMaterial = prepareManagedControllerCodec ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined;
     if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead && !deploymentReadCarrier) return failure('admission_unavailable');
     if (custody) {
         if (account.credentialAuthorityKind !== 'account' || !receivingMachineId || !('authentication' in binding)
@@ -839,6 +849,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let input: ReturnType<typeof projectNativeJsonValueForTransport>;
     try { input = projectNativeJsonValueForTransport(params.input); }
     catch { return failure('invalid_parameters'); }
+    const kept = params.sentRequest?.sent;
+    const resent = kept && sameStrictJsonValue(kept.binding, binding) && sameStrictJsonValue(kept.input, input) ? kept : undefined;
+    if (params.sentRequest && !resent) params.sentRequest.sent = undefined;
+    // This invocation key is independent of every Account key and credential.
+    const codecMaterial = prepareManagedControllerCodec
+        ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined;
     const selection = params.invocation?.selectedActionInput;
     if (selection) {
         const projected = projectPrivateMountedDatabaseReadInputV1(input);
@@ -926,7 +942,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
                 ? error.code : 'content_unavailable');
         }
-        accountCrypto = cryptoOutcome.value;
+        accountCrypto = cryptoOutcome.value.kind === 'recipient_transport' && resent?.requestKey
+            ? { ...cryptoOutcome.value, material: resent.requestKey } : cryptoOutcome.value;
     }
     const recipientTransport = accountCrypto?.kind === 'recipient_transport' ? accountCrypto : undefined;
     const transportMaterial = recipientTransport?.material;
@@ -992,11 +1009,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? projectPresentSessionSpawnFirstInputCreationTagV1(input, binding.requestId) : undefined;
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
     if (retainedRoot) sealed = retainedRoot.envelope;
+    else if (resent && material) sealed = resent.envelope;
     else if (material) {
         try {
             sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
                 ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}) });
+            const requestKey = codecMaterial ?? transportMaterial;
+            if (params.sentRequest) params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}) };
         } catch (error) {
             if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
             throw error;

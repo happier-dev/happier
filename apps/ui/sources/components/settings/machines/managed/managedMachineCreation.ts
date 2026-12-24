@@ -32,9 +32,13 @@ import { buildManagedInstallationRetryInput, canRetryManagedInstallation, manage
 import { buildReviewedManagedMachineDeleteInput, qualifyManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
+import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import { isManagedMachineBootstrapIncomplete, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { answerManagedCreationEstablish, answerManagedCreationPrompt } from './managedCreationPrompt';
 import { describeManagedActionFailureDiagnostic, describeManagedObservationDiagnostic } from './managedNativeFailurePresentation';
+
+/** Asking again sends the Start as it first went out; what the person changed since stays a draft. */
+type KeepsEdits = Readonly<{ keepsEdits?: true }>;
 
 export type ManagedMachineCreationProgress =
     | Readonly<{ kind: 'idle' }>
@@ -42,12 +46,12 @@ export type ManagedMachineCreationProgress =
     | Readonly<{ kind: 'session_starting';
         operationAddress: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']>;
         operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
-    | Readonly<{ kind: 'acquiring'; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
+    | KeepsEdits & Readonly<{ kind: 'acquiring'; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
     | Readonly<{ kind: 'enrollment_pending'; managedId: string }>
     | Readonly<{ kind: 'setup_pending'; managedId: string; machineId: string; state: 'pending' | 'running';
         machineSetup: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; operation?: ActionOperationSnapshotV1 }>
     | Readonly<{ kind: 'ready'; managedId: string; machineId: string }>
-    | Readonly<{ kind: 'failed'; code: string; failureCause?: ActionExecuteFailure['failureCause']; diagnosticDetail?: string;
+    | KeepsEdits & Readonly<{ kind: 'failed'; code: string; failureCause?: ActionExecuteFailure['failureCause']; diagnosticDetail?: string;
         managedId?: string; operation?: ActionOperationSnapshotV1;
         operationObservation?: ActionOperationObservation; retryInstallationAvailable?: boolean;
         machineSetup?: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; retrySetupAvailable?: boolean;
@@ -86,7 +90,9 @@ export type ManagedMachineCreationResult =
     | Readonly<{ kind: 'delete_requested'; managedId: string }>
     | Readonly<{ kind: 'failed'; code: string; agentStartFailure?: Extract<
         NonNullable<NonNullable<ActionOperationSnapshotV1['error']>['details']>, { kind: 'managedAgentStart' }
-    > }>;
+    >;
+        /** The create request itself was refused before anything was begun. Absent means a computer may exist. */
+        effectAttempted?: false }>;
 
 type ManagedMachineCreationDraft = ManagedMachineCreationIntent & Readonly<{
     archiveEffect?: 'keep' | 'stop' | 'delete';
@@ -129,6 +135,8 @@ export async function runManagedMachineCreation(input: Readonly<{
     acquisition: ManagedMachineAcquisitionDraft;
     /** With a retained acquisition, the exact Start its failed operation was given. */
     agentStart?: ManagedAcquireAgentStartV1;
+    /** Kept with that Start: its sealed request, for asking again. */
+    sentRequest?: UiActionSentRequest;
     acquireOnly?: true;
     reviewEnrolledDelete?: true;
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
@@ -242,7 +250,7 @@ export async function runManagedMachineCreation(input: Readonly<{
             : buildManagedMachineAcquireInput(input.draft, input.agentStart);
         if (!actionInput) return fail('content_unavailable');
         const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
-            | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({
+            | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure; effectAttempted?: false }>({
             signal: input.signal,
             execute: async callbacks => {
                 input.onProgress({ kind: 'acquiring', ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}) });
@@ -250,6 +258,7 @@ export async function runManagedMachineCreation(input: Readonly<{
                 const dispatch = input.retryInstallation ? execute : execute.confirmed;
                 const result = await dispatch(actionId, actionInput, {
                     ...context, actionRequestId: input.retryInstallation ? `${acquisition.requestId}:bootstrap:${alreadyAdmitted?.intentRevision}` : acquisition.requestId,
+                    ...(actionId === 'machines.managed.acquire' && input.sentRequest ? { managedAcquireSentRequest: input.sentRequest } : {}),
                     ...(actionId === 'machines.managed.acquire' && input.draft.presetOrigin
                         ? { managedPresetOrigin: input.draft.presetOrigin } : {}),
                     ...(controller ? { executionRunTargetMachineId: controller.machineId } : {}),
@@ -258,7 +267,8 @@ export async function runManagedMachineCreation(input: Readonly<{
                 if (outcome.kind === 'failed') {
                     const code = homeDomainFailureCode(outcome.failure);
                     const failure = result.ok ? undefined : result;
-                    return { kind: 'failed' as const, code, failure, diagnosticDetail: describeManagedActionFailureDiagnostic(code,
+                    // Only this direct answer proves it: a settled approval also records a plain failure after dispatch as not attempted.
+                    return { kind: 'failed' as const, code, failure, ...(failure?.effectAttempted === false ? { effectAttempted: false as const } : {}), diagnosticDetail: describeManagedActionFailureDiagnostic(code,
                         failure?.details, failure?.requestId ?? acquisition.requestId, failure?.failureCause) };
                 }
                 if (outcome.kind === 'approval_pending') {
@@ -275,7 +285,10 @@ export async function runManagedMachineCreation(input: Readonly<{
                 diagnosticDetail: describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId ?? acquisition.requestId, failure?.failureCause) }),
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
-        if (accepted.kind === 'failed') return fail(accepted.code, undefined, accepted.diagnosticDetail, accepted.failure);
+        if (accepted.kind === 'failed') {
+            const failed = fail(accepted.code, undefined, accepted.diagnosticDetail, accepted.failure);
+            return failed.kind === 'failed' && accepted.effectAttempted === false ? { ...failed, effectAttempted: false } : failed;
+        }
         if (acquisition.managedId && acquisition.managedId !== accepted.value.managedId) return fail('resource_mismatch');
         acquisition = { ...acquisition, managedId: accepted.value.managedId, operation: accepted.value.operation };
         // A retired draft must not write the accepted row into its replacement.

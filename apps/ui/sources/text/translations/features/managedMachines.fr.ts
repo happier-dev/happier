@@ -426,6 +426,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             openDetails: "Afficher les détails de création",
             fromThis: { phone: "Depuis ce téléphone", browser: "Depuis ce navigateur", desktop: "Depuis cet ordinateur" },
             keepOpen: ({ name }: { name: string }) => `Garde Happier ouvert jusqu’à ce que ${name} rejoigne.`,
+            sendsOriginal: "Ta demande d’origine est envoyée. Tes modifications restent en brouillon.",
             interruptedTitle: "Configuration interrompue",
             interruptedLead: ({ name, home }: { name: string; home: string }) => `${name} n’a pas rejoint ${home}.`,
             interruptedMayBill: "Elle existe toujours et peut être facturée tant qu’elle tourne. Ton message attend ici.",

@@ -37,8 +37,11 @@ import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { isProfileCompatibleWithBackendTarget, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { readCurrentPromptLibraryCatalogValue } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
@@ -716,8 +719,20 @@ export function useCreateNewSession(params: Readonly<{
     /** The replacement selection waiting on its release (`releaseFailedCreationThen`). */
     const replacementAfterDeleteRef = React.useRef<(() => void) | null>(null);
     const managedProgressRef = React.useRef<ManagedMachineCreationProgress>({ kind: 'idle' });
-    /** The Start sent with an acquisition. Asking for it again needs the exact same one. */
-    const sentAgentStartRef = React.useRef<Readonly<{ requestId: string; signature: string; agentStart: ManagedAcquireAgentStartV1 }> | null>(null);
+    /** The Start sent with an acquisition, in memory only. Asking for it again needs the exact same one. */
+    const sentAgentStartRef = React.useRef<Readonly<{ requestId: string; signature: string; agentStart: ManagedAcquireAgentStartV1;
+        sentRequest: UiActionSentRequest;
+        /** Every try so far was refused before anything was begun. Otherwise its computer may exist. */
+        nothingBegun?: true }> | null>(null);
+    const sentStartRetirementRef = React.useRef<Readonly<{ dispose(): void }> | null>(null);
+    /** The kept Start ends with the sign-in that sent it. */
+    const keepSentAgentStart = React.useCallback((sent: NonNullable<typeof sentAgentStartRef.current> | null, signIn?: ServerAccountScopeLifetime) => {
+        sentStartRetirementRef.current?.dispose();
+        sentAgentStartRef.current = sent;
+        sentStartRetirementRef.current = signIn?.onRetire(() => { sentAgentStartRef.current = null; }) ?? null;
+    }, []);
+    const sentStartScope = params.targetAccountScope ?? params.draftScope;
+    React.useEffect(() => () => keepSentAgentStart(null), [keepSentAgentStart, sentStartScope?.serverId, sentStartScope?.accountId]);
     const managedAcquisitionPropRef = React.useRef(params.managedMachineAcquisition);
     if (managedAcquisitionPropRef.current !== params.managedMachineAcquisition) {
         managedAcquisitionPropRef.current = params.managedMachineAcquisition;
@@ -1041,7 +1056,8 @@ export function useCreateNewSession(params: Readonly<{
                 && areServerAccountScopesEqual(latestParamsRef.current.targetAccountScope ?? latestParamsRef.current.draftScope, scope)
                 && (account === null || account.accountLifetime.isCurrent());
             const progress = (value: ManagedMachineCreationProgress) => {
-                if (isCurrent()) setManagedProgress({ signature: deletesManagedMachine ? readLaunchIntent(latestParamsRef.current) : signature, value });
+                if (isCurrent()) setManagedProgress({ signature: deletesManagedMachine ? readLaunchIntent(latestParamsRef.current) : signature,
+                    value: keepsEditedDraft && value.kind === 'acquiring' ? { ...value, keepsEdits: true } : value });
             };
             if (!isDeferredManagedMachineAuthorPresetDraft(managedDraft) && managedDraft.archiveEffect !== 'keep'
                 && resolveMachineRetentionNativeIntentV1(managedDraft.archiveEffect, managedDraft.receipt.retentionCapabilities.supportedIntents) === null) {
@@ -1059,7 +1075,11 @@ export function useCreateNewSession(params: Readonly<{
             createInFlightRef.current = true;
             current.setIsCreating(true);
             // A new try takes the last one's failure off the card before it prepares anything.
-            if (managedProgressRef.current.kind === 'failed' && !opts.managedMachineSetupRecovery) {
+            const askedAgain = sentAgentStartRef.current;
+            keepsEditedDraft = askedAgain !== null && askedAgain.requestId === managedAcquisitionRef.current?.requestId
+                && askedAgain.signature !== signature
+                && (managedAcquisitionRef.current.managedId ? opts.managedMachineStartAgain === true : !askedAgain.nothingBegun);
+            if ((managedProgressRef.current.kind === 'failed' || keepsEditedDraft) && !opts.managedMachineSetupRecovery) {
                 const managedId = managedAcquisitionRef.current?.managedId;
                 progress({ kind: 'acquiring', ...(managedId ? { managedId } : {}) });
             }
@@ -1087,7 +1107,12 @@ export function useCreateNewSession(params: Readonly<{
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
-                const acquisition = retained ?? {
+                // A changed Start is a new Start only when nothing was begun for the last one. Otherwise its computer may
+                // exist, so it is asked for as it was sent.
+                const lastSent = sentAgentStartRef.current;
+                const replacesSent = !createsMachineOnly && !retained?.managedId && lastSent?.nothingBegun === true
+                    && lastSent.requestId === retained?.requestId && lastSent.signature !== signature;
+                const acquisition = retained && !replacesSent ? retained : {
                     requestId: launchUserAttemptIdForCurrentIntentRef.current ?? createNewSessionLaunchAttempt({
                         prompt: opts.inputTextOverride ?? '', displayText: opts.inputTextOverride ?? '',
                         scopeKey: signature, configurationUpdatedAtMs: nowServerMs(),
@@ -1102,23 +1127,25 @@ export function useCreateNewSession(params: Readonly<{
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
-                // The unchanged Start asked for again keeps the answer its first press gave.
-                if (sentAgentStartRef.current?.requestId === acquisition.requestId && sentAgentStartRef.current.signature === signature) {
-                    agentInstallConsent = sentAgentStartRef.current.agentStart.agentInstallConsent;
+                const asksAgain = !createsMachineOnly && !acquisition.managedId && lastSent?.requestId === acquisition.requestId;
+                // A Start asked for again keeps the answer its first press gave.
+                if (lastSent?.requestId === acquisition.requestId && (asksAgain || lastSent.signature === signature)) {
+                    agentInstallConsent = lastSent.agentStart.agentInstallConsent;
                 }
-                if (!createsMachineOnly && !acquisition.managedId && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
+                const preparesStart = !createsMachineOnly && !acquisition.managedId && !asksAgain;
+                if (preparesStart && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
                     progress({ kind: 'idle' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
-                const preparedOrganizationPlacement = !createsMachineOnly && !acquisition.managedId ? await prepareNewSessionSpaceMembership({
+                const preparedOrganizationPlacement = preparesStart ? await prepareNewSessionSpaceMembership({
                     spaceMembership: submitted.spaceMembership,
                     organizationPlacement: submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] },
                     scope, signal: cancellation.signal,
                 }) : submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] };
                 if (!isCurrent()) return;
-                if (!createsMachineOnly && !acquisition.managedId && submitted.authoringDraft) {
-                    sentAgentStartRef.current = { requestId: acquisition.requestId, signature,
+                if (preparesStart && submitted.authoringDraft) {
+                    keepSentAgentStart({ requestId: acquisition.requestId, signature, sentRequest: {}, nothingBegun: true,
                         agentStart: buildManagedAcquireAgentStartV1FromAuthoringDraft({
                             draft: { ...submitted.authoringDraft, organizationPlacement: preparedOrganizationPlacement,
                                 // The new computer has no memory of the Agent shown here, so the Start names it.
@@ -1147,18 +1174,25 @@ export function useCreateNewSession(params: Readonly<{
                             sourceContext: submitted.sourceContext ?? null,
                             agentInstallConsent,
                             sideChatUiRouteV1: embeddedHost?.sideChatUiRouteV1,
-                        }) };
+                        }) }, captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: account.accountLifetime.scope,
+                        credentialKey: resolveAuthCredentialsScopeKey(account.credentials) }));
                     if (!isCurrent()) return;
                 }
-                const sentAgentStart = sentAgentStartRef.current;
+                let sentAgentStart = sentAgentStartRef.current;
                 // Once its computer exists, a Start is only asked for again by the Retry of its failure.
                 const agentStart = (!acquisition.managedId || opts.managedMachineStartAgain) && sentAgentStart?.requestId === acquisition.requestId
                     ? sentAgentStart.agentStart : undefined;
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
+                const nothingBegunBefore = sentAgentStart?.nothingBegun;
+                if (agentStart && sentAgentStart) {
+                    // Until this try is answered, its computer may exist.
+                    const { nothingBegun: _before, ...sent } = sentAgentStart;
+                    sentAgentStart = sentAgentStartRef.current = sent;
+                }
                 const result = await runManagedMachineCreation({
                     draft: managedDraft, acquisition, scope, signal: cancellation.signal, isCurrent,
                     teamCredentialPresentation: current.teamCredentialPresentation,
-                    ...(agentStart ? { agentStart } : {}),
+                    ...(agentStart ? { agentStart, sentRequest: sentAgentStart!.sentRequest } : {}),
                     retryInstallation: opts.managedMachineRetryInstallation,
                     setupRecovery: opts.managedMachineSetupRecovery,
                     reviewDelete: census => confirmManagedMachineDeleteReview(managedDraft, scope, census),
@@ -1167,6 +1201,10 @@ export function useCreateNewSession(params: Readonly<{
                         if (isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                 });
+                if (nothingBegunBefore && sentAgentStart && sentAgentStartRef.current === sentAgentStart
+                    && result.kind === 'failed' && result.effectAttempted === false) {
+                    sentAgentStartRef.current = { ...sentAgentStart, nothingBegun: true };
+                }
                 // A failed creation's Cancel whose machine is already gone has nothing left to remove: it retires too.
                 if (isCurrent() && (result.kind === 'delete_requested' || opts.managedMachineSetupRecovery === 'delete'
                     && result.kind === 'failed' && result.code === 'enrollment_retired')) {
@@ -3463,8 +3501,16 @@ export function useCreateNewSession(params: Readonly<{
     // While a new try prepares, the retained operation is still the last try's; this try reports its own failure.
     const endedBeforeThisTry = recoveredManagedProgress.kind === 'acquiring'
         && (managedOperation?.snapshot.state === 'failed' || managedOperation?.snapshot.state === 'cancelled');
-    const managedMachineCreationProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation && !endedBeforeThisTry
+    const observedManagedProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation && !endedBeforeThisTry
         ? { ...recoveredManagedProgress, operation: managedOperation.snapshot, operationObservation: managedOperation.observation } : recoveredManagedProgress;
+    // A failure whose Retry repeats the sent Start says so once the draft differs from it.
+    const retryKeepsEdits = observedManagedProgress.kind === 'failed' && sentAgentStartRef.current !== null
+        && sentAgentStartRef.current.requestId === managedAcquisitionRef.current?.requestId
+        && sentAgentStartRef.current.signature !== launchIntentSignature
+        && (managedAcquisitionRef.current.managedId ? isManagedAgentStartFailure(observedManagedProgress)
+            : !sentAgentStartRef.current.nothingBegun);
+    const managedMachineCreationProgress: ManagedMachineCreationProgress = retryKeepsEdits
+        ? { ...observedManagedProgress, keepsEdits: true } : observedManagedProgress;
     managedProgressRef.current = managedMachineCreationProgress;
     const canRetryManagedMachineCreation = !isManagedAgentStartFailure(managedMachineCreationProgress)
         || sentAgentStartRef.current?.requestId === managedAcquisitionRef.current?.requestId;

@@ -426,6 +426,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             openDetails: "显示创建详情",
             fromThis: { phone: "来自这部手机", browser: "来自这个浏览器", desktop: "来自这台电脑" },
             keepOpen: ({ name }: { name: string }) => `请保持 Happier 打开，直到 ${name} 加入。`,
+            sendsOriginal: "发送的是你原来的请求。你的修改会保留为草稿。",
             interruptedTitle: "设置已中断",
             interruptedLead: ({ name, home }: { name: string; home: string }) => `${name} 尚未加入 ${home}。`,
             interruptedMayBill: "它仍然存在，运行期间可能会计费。你的消息会在这里等待。",

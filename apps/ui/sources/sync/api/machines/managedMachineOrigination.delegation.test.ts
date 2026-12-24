@@ -244,6 +244,7 @@ describe('delegated managed preset origination', () => {
 
             let deliveredInput: unknown;
             let deliveryError: unknown;
+            const envelopes: unknown[] = [];
             const routingReads: unknown[] = [];
             setRuntimeFetch(async (url, init) => {
                 const path = new URL(String(url)).pathname;
@@ -274,6 +275,7 @@ describe('delegated managed preset origination', () => {
                             ...controller, installationPrivateKey: keys.secretKey });
                         if (!material) throw new Error('Expected the exact installation to open the invocation codec');
                         expect(material.machineKey).not.toEqual(encryption.getContentPrivateKey());
+                        envelopes.push(envelope);
                         deliveredInput = openExternalActionRequestV2({ envelope, binding, material,
                             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
                         return Response.json(prepareExternalActionResponseV2({ request: envelope, binding, material, randomBytes: getRandomBytes,
@@ -289,8 +291,10 @@ describe('delegated managed preset origination', () => {
             const account = await captureLazyActionAccountContext(homeId);
             onTestFinished(() => account.dispose());
 
-            const result = await executeManagedMachineNativeAction({ account, actionId, input,
-                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId } });
+            const managedAcquireSentRequest = {};
+            const press = () => executeManagedMachineNativeAction({ account, actionId, input,
+                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId, managedAcquireSentRequest } });
+            const result = await press();
             if (placement === 'local-refusal') {
                 expect(result).toMatchObject({ ok: false, errorCode: 'guest_cli_identity_unavailable',
                     failureCause: { errorCode: 'guest_cli_identity_unavailable' } });
@@ -302,6 +306,13 @@ describe('delegated managed preset origination', () => {
             expect(result).toEqual({ ok: true, result: approval });
             expect(routingReads).toEqual([{ homeId, id: presetId, revision: preset.revision, controller }]);
             expect(deliveredInput).toEqual({ input: boundInput });
+
+            // Asked again, the controller gets the same sealed request with the one key that opens it and its answer.
+            const again = await press();
+            expect(deliveryError).toBeUndefined();
+            expect(again).toEqual({ ok: true, result: approval });
+            expect(envelopes).toHaveLength(2);
+            expect(envelopes[1]).toEqual(envelopes[0]);
         },
     );
 

@@ -20,7 +20,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
 import { readManagedMachineActionOutputV1 } from './managedMachineResponse';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication,
-    readCurrentOwnActionMachine, readOriginalAccountActionMachine, resolveOriginalAccountPluginInvocation, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+    readCurrentOwnActionMachine, readOriginalAccountActionMachine, resolveOriginalAccountPluginInvocation, type UiActionResponseRecovery, type UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
@@ -52,7 +52,7 @@ type ManagedMachineNativeActionParams = Readonly<{
     account: LazyActionAccountContext;
     actionId: ManagedMachineActionIdV1 | 'action.operations.list' | 'action.operations.get';
     input: unknown;
-    context: ActionExecutorContext & { managedAcquireResponseRecovery?: ManagedAcquireResponseRecovery };
+    context: ActionExecutorContext & { managedAcquireResponseRecovery?: ManagedAcquireResponseRecovery; managedAcquireSentRequest?: UiActionSentRequest };
     confirmInFlow?: boolean;
     /** The receiving Machine's carried review this in-flow confirmation answers. */
     reviewDigest?: string;
@@ -395,6 +395,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         ...(invocation.pluginInvocation ? { pluginInvocation: invocation.pluginInvocation } : {}),
         ...(machineCustody ? { machineCustody } : {}),
         ...(responseRecovery ? { responseRecovery } : {}),
+        ...(actionId === 'machines.managed.acquire' && context.managedAcquireSentRequest ? { sentRequest: context.managedAcquireSentRequest } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(actionId === MANAGED_EXEC_ACTION_ID_V1 && context.onTransportIssued ? { onTransportIssued: context.onTransportIssued } : {}),
         invalidResponseCode: 'managed_response_invalid', requestFailureCode: 'managed_request_failed' });

@@ -426,6 +426,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             openDetails: "作成の詳細を表示",
             fromThis: { phone: "このスマートフォンから", browser: "このブラウザから", desktop: "このコンピューターから" },
             keepOpen: ({ name }: { name: string }) => `${name} が参加するまで Happier を開いたままにしてください。`,
+            sendsOriginal: "元の依頼が送信されます。編集内容は下書きとして残ります。",
             interruptedTitle: "セットアップが中断されました",
             interruptedLead: ({ name, home }: { name: string; home: string }) => `${name} は ${home} に参加していません。`,
             interruptedMayBill: "まだ存在しており、実行中は課金される場合があります。メッセージはここで待機します。",

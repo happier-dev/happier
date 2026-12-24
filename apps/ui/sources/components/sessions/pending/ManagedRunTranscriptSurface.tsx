@@ -43,8 +43,8 @@ export type ManagedRunPresentation =
       activeStepStartedAtMs: number | null;
       /** The owner's typed failure as a sentence; its code or diagnostic, said once, behind Technical details. */
       failure: Readonly<{ cause: string; details?: string }> | null;
-      /** A fact the person must act on while it runs ("Keep Happier open until … joins"), with its device glyph. */
-      note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' }>;
+      /** A fact the person must know with it ("Keep Happier open until … joins", which text is sent), with its glyph. */
+      note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' | 'pencil-simple' }>;
       busy: boolean;
       /** Running: stop the work. Failed: leave it (a draft keeps its text and drops the machine). */
       onCancel?: () => void;
@@ -122,16 +122,6 @@ function ManagedRunSurface(
           testID="pendingMessages.managedRun.steps"
         />
       </View>
-      {run.note ? (
-        <View style={[styles.cause, styles.fitted]} testID="pendingMessages.managedRun.note">
-          <View style={styles.mark}>
-            <Icon name={run.note.icon} size={CAUSE_GLYPH_PX} color={theme.colors.text.secondary} />
-          </View>
-          <Text variant="meta" style={[styles.causeBody, styles.causeText]}>
-            {run.note.text}
-          </Text>
-        </View>
-      ) : null}
       {run.failure ? (
         <View style={[styles.cause, styles.fitted]} testID="pendingMessages.managedRun.cause">
           <View style={styles.mark}>
@@ -156,6 +146,16 @@ function ManagedRunSurface(
               </ItemGroupRowPositionBoundary>
             ) : null}
           </View>
+        </View>
+      ) : null}
+      {run.note ? (
+        <View style={[styles.cause, styles.fitted]} testID="pendingMessages.managedRun.note">
+          <View style={styles.mark}>
+            <Icon name={run.note.icon} size={CAUSE_GLYPH_PX} color={theme.colors.text.secondary} />
+          </View>
+          <Text variant="meta" style={[styles.causeBody, styles.causeText]}>
+            {run.note.text}
+          </Text>
         </View>
       ) : null}
       {failed ? <ManagedRunFailureActions run={run} /> : run.onCancel ? (

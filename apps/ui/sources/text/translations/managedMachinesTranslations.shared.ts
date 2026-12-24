@@ -441,6 +441,7 @@ export const managedMachinesEn = {
             openDetails: "Show creation details",
             fromThis: { phone: "From this phone", browser: "From this browser", desktop: "From this computer" },
             keepOpen: ({ name }: { name: string }) => `Keep Happier open until ${name} joins.`,
+            sendsOriginal: "Your original request is sent. Your edits stay as a draft.",
             interruptedTitle: "Setup interrupted",
             interruptedLead: ({ name, home }: { name: string; home: string }) => `${name} hasn’t joined ${home}.`,
             interruptedMayBill: "It still exists and may bill while it runs. Your message waits here.",

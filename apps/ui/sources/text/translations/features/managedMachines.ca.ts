@@ -426,6 +426,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             openDetails: "Mostra els detalls de la creació",
             fromThis: { phone: "Des d’aquest telèfon", browser: "Des d’aquest navegador", desktop: "Des d’aquest ordinador" },
             keepOpen: ({ name }: { name: string }) => `Mantén Happier obert fins que ${name} s’uneixi.`,
+            sendsOriginal: "S’envia la petició original. Els teus canvis es queden com a esborrany.",
             interruptedTitle: "Configuració interrompuda",
             interruptedLead: ({ name, home }: { name: string; home: string }) => `${name} no s’ha unit a ${home}.`,
             interruptedMayBill: "Encara existeix i pot facturar mentre funcioni. El teu missatge espera aquí.",

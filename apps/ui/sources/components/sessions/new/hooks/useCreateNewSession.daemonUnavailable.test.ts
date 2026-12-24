@@ -1086,6 +1086,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(readAcquisition().operation)] });
           await act(async () => { type('Edited after the failure'); });
           await hook.rerender();
+          // Retry sends the Start as it was, so the card says the edit stays behind.
+          expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', keepsEdits: true });
           // A reopened page shows the same failure, but its Start is gone: no Retry that could only repeat the failure.
           const { acquisition: reopenedAcquisition } = hook.getCurrent();
           const reopened = await renderHook(() => context.useCreateNewSession({ ...params, managedMachineAcquisition: reopenedAcquisition }));
@@ -1096,6 +1098,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         act(() => { hook.getCurrent().retryManagedMachineCreation!(); });
         // The new try is on screen at once, without the last one's failure.
         expect(describeManagedCreationProgress('Sandbox', hook.getCurrent().managedMachineCreationProgress)).toMatchObject({ failed: false, failureMessage: null });
+        expect('keepsEdits' in hook.getCurrent().managedMachineCreationProgress).toBe(edited);
         await act(async () => { await enrollmentRequested.promise; });
       } else {
         await act(async () => {
@@ -1288,7 +1291,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
-  it('asks for vendor consent before managed acquire, retains the draft when declined and keeps the answer for the Retry of that Start', async () => {
+  it('asks for vendor consent before managed acquire, retains the draft when declined, repeats exactly that Start on Retry and sends a changed one as new', async () => {
     const context = await setupCurrentAccountSessionActionHarness();
     const { useCreateNewSession, storageState, sessionSpawnNewActionBoundarySpy, scope } = context;
     const { Modal } = await import('@/modal');
@@ -1301,11 +1304,14 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const profile = getServerProfileById(scope.serverId);
     if (!profile?.serverIdentityId) throw new Error('Expected the restored Home identity');
     const acquireRequests: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedAcquireInputV1[] = [];
+    const requestIds: Array<string | undefined> = [];
+    let refusal: Readonly<{ errorCode: string; error: string; effectAttempted?: false }> = {
+      errorCode: 'policy_denied_field', error: 'policy_denied_field', effectAttempted: false };
     const boundary = await createExternalActionAccountHttpBoundary({
       serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId, accountId: scope.accountId,
       machineId: 'controller', actionId: 'machines.managed.acquire', tokenEpoch: 0,
-      execute: input => { acquireRequests.push(ManagedAcquireInputV1Schema.parse(input)); return null; },
-      failure: () => ({ errorCode: 'policy_denied_field', error: 'policy_denied_field' }),
+      execute: (input, { requestId }) => { acquireRequests.push(ManagedAcquireInputV1Schema.parse(input)); requestIds.push(requestId); return null; },
+      failure: () => refusal,
     });
     const managedActionRequests: string[] = [];
     context.additionalBoundary.http = async (url, init) => {
@@ -1354,12 +1360,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(confirm).toHaveBeenCalledTimes(2);
       // No computer exists yet. Retry sends the same Start with the answer already given, and its card starts afresh.
       expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
+      const pressedAt = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(pressedAt + 1));
       act(() => { hook.getCurrent().retryManagedMachineCreation!(); });
       expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'acquiring' });
       await act(async () => { await vi.waitFor(() => expect(acquireRequests).toHaveLength(2)); });
       await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' }));
       expect(confirm).toHaveBeenCalledTimes(2);
-      expect(acquireRequests[1]).toMatchObject({ agentStart: { agentInstallConsent: { vendorRecipe: true } } });
+      expect(acquireRequests[1]).toEqual(acquireRequests[0]);
+      expect(requestIds[1]).toBe(requestIds[0]);
       // Another choice since then is another Start: it asks again, and declining leaves no attempt on the card.
       launchIntentSignature = 'changed-since';
       await hook.rerender();
@@ -1368,6 +1377,50 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(confirm).toHaveBeenCalledTimes(3);
       expect(acquireRequests).toHaveLength(2);
       expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
+      // Nothing was begun for the refused Start, so the changed one goes out under its own request.
+      refusal = { errorCode: 'target_unavailable', error: 'target_unavailable' };
+      confirm.mockResolvedValueOnce(true);
+      promptStore.setPrompt('Only list the tests');
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(acquireRequests).toHaveLength(3);
+      expect(acquireRequests[2]).toMatchObject({ agentStart: { initialInput: { text: 'Only list the tests' } } });
+      expect(requestIds[2]).not.toBe(requestIds[0]);
+      expect(hook.getCurrent().managedMachineCreationProgress).not.toHaveProperty('keepsEdits');
+      // That failure doesn't say that nothing was begun: its computer may exist, so it is repeated and the edit stays with the person.
+      refusal = { errorCode: 'policy_denied_field', error: 'policy_denied_field', effectAttempted: false };
+      launchIntentSignature = 'changed-while-uncertain';
+      await hook.rerender();
+      promptStore.setPrompt('Edited while uncertain');
+      let resent: Promise<void> | undefined;
+      act(() => { resent = hook.getCurrent().handleCreateSession(); });
+      expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'acquiring', keepsEdits: true });
+      await act(async () => { await resent; });
+      expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field', keepsEdits: true });
+      expect(acquireRequests).toHaveLength(4);
+      expect(acquireRequests[3]).toEqual(acquireRequests[2]);
+      expect(requestIds[3]).toBe(requestIds[2]);
+      expect(promptStore.getPrompt()).toBe('Edited while uncertain');
+      // The later refusal says nothing about the first try: another edit still repeats the original.
+      launchIntentSignature = 'changed-again';
+      await hook.rerender();
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(acquireRequests).toHaveLength(5);
+      expect(acquireRequests[4]).toEqual(acquireRequests[2]);
+      expect(requestIds[4]).toBe(requestIds[2]);
+      // The kept Start ends with the sign-in that sent it: after signing in again nothing is repeated.
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const signIn = { serverId: profile.id };
+      const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, signIn);
+      if (!credentials) throw new Error('Expected the signed-in Account');
+      expect(confirm).toHaveBeenCalledTimes(4);
+      await act(async () => {
+        await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, signIn);
+        await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, signIn, credentials);
+      });
+      confirm.mockResolvedValueOnce(false);
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(confirm).toHaveBeenCalledTimes(5);
+      expect(acquireRequests).toHaveLength(5);
     } finally { await hook.unmount(); }
   });
 

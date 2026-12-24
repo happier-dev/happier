@@ -130,6 +130,9 @@ export function presentNewSessionManagedRun(
       : undefined,
   );
   if (!run) return null;
+  // The Start goes out as it was first sent, so the person sees that their edits are not in it.
+  const editsNote = (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
+    ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {
     const retryAction = selectManagedMachineCreationRetryAction(progress);
     const onRetry =
@@ -153,6 +156,7 @@ export function presentNewSessionManagedRun(
       steps: run.steps,
       activeStepStartedAtMs: null,
       failure: { cause: run.failure.cause, ...(details ? { details } : {}) },
+      ...editsNote,
       busy: false,
       onRetry,
       ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
@@ -171,6 +175,7 @@ export function presentNewSessionManagedRun(
     failure: null,
     busy: false,
     onCancel: draft.cancel,
+    ...editsNote,
     ...(localRecipe && device
       ? {
           note: {

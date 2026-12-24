@@ -426,6 +426,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             openDetails: "Details zur Erstellung anzeigen",
             fromThis: { phone: "Von diesem Telefon", browser: "Von diesem Browser", desktop: "Von diesem Computer" },
             keepOpen: ({ name }: { name: string }) => `Lass Happier geöffnet, bis ${name} beitritt.`,
+            sendsOriginal: "Deine ursprüngliche Anfrage wird gesendet. Deine Änderungen bleiben als Entwurf erhalten.",
             interruptedTitle: "Einrichtung unterbrochen",
             interruptedLead: ({ name, home }: { name: string; home: string }) => `${name} ist ${home} nicht beigetreten.`,
             interruptedMayBill: "Er existiert noch und kann Kosten verursachen, solange er läuft. Deine Nachricht wartet hier.",

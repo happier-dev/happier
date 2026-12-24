@@ -6721,6 +6721,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   rollbackResponseRecovery?: UiActionResponseRecovery;
   /** One composer pre-warm can join its issued Acquire after a lost response. Never serialized. */
   managedAcquireResponseRecovery?: import('@/sync/api/machines/managedMachineAccountHome').ManagedAcquireResponseRecovery;
+  /** The kept Start's sealed Acquire, so its Retry is the request the Home admitted. Never serialized. */
+  managedAcquireSentRequest?: import('@/sync/api/externalActionAccountTransport').UiActionSentRequest;
   /** Destination-owner navigation leaf, consumed only in this invocation. */
   openRoute?: (route: string) => void | Promise<void>;
 }>;

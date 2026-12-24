@@ -166,6 +166,18 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     ]);
   });
 
+  it('says that the original is sent and the edits stay a draft, while it runs and beside its Retry', () => {
+    for (const progress of [
+      { kind: 'acquiring', keepsEdits: true },
+      { kind: 'failed', code: 'outcome_unknown', keepsEdits: true },
+    ] as const) {
+      const run = presentNewSessionManagedRun(draft({ progress }));
+      expect(run?.kind === 'run' && run.note?.text).toBe(t('managedMachines.creation.sendsOriginal'));
+      const unedited = presentNewSessionManagedRun(draft({ progress: { ...progress, keepsEdits: undefined } }));
+      expect(unedited).not.toHaveProperty('note');
+    }
+  });
+
   it('reads a retained, bound, unjoined machine as Setup interrupted with the same-resource Retry', () => {
     const retryInstallation = vi.fn();
     const base = draft({
