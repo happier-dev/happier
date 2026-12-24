@@ -45,6 +45,21 @@ async function captureHome(serverId: string) {
 }
 
 describe('Discussion Invite source composition', () => {
+    it('lists the people someone may invite before they type a name, with a chosen person once and first', async () => {
+        const home = boundary.serverIds[1]!;
+        const accountLifetime = await captureHome(home);
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/search', { body: { nextCursor: null,
+            users: [user(accountLifetime.scope.accountId), user('teammate'), user('chosen')] } });
+        const chosen = [presentSharePrincipal({ ref: { kind: 'account', accountId: 'chosen' } })];
+        const hook = await renderHook(() => useExecutableParticipantSections({ accountLifetime, enabled: true,
+            sessionsContext: 'Reviewer', onChoose: () => undefined,
+            people: { title: 'People', chosen, onChoose: () => undefined } }));
+        const section = hook.getCurrent().peopleSection;
+        if (section?.kind !== 'dynamic') throw new Error('expected the People section');
+        const { options } = await act(async () => section.resolve('', new AbortController().signal));
+        expect(options.map(option => option.id)).toEqual(['account:chosen', 'account:teammate']);
+    });
     it('keeps the chosen directory person named after clearing search, within the captured Home', async () => {
         const home = boundary.serverIds[1]!;
         const accountLifetime = await captureHome(home);
@@ -68,6 +83,7 @@ describe('Discussion Invite source composition', () => {
         expect(screen.getTextContent()).not.toContain(t('accountDisplay.unnamed'));
         expect(boundary.http.requests.filter(request => request.path.startsWith('/v1/user/profiles'))).toHaveLength(0);
         const otherLifetime = await captureHome(boundary.serverIds[0]!);
+        boundary.http.answer(boundary.serverIds[0]!, '/v1/user/search', { body: { users: [], nextCursor: null } });
         await screen.update(<People lifetime={otherLifetime} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('accountDisplay.unnamed')));
         expect(screen.getTextContent()).not.toContain('@ada');

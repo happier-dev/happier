@@ -391,14 +391,13 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
     theme.colors.text.secondary,
     theme.colors.text.tertiary,
   ]);
-  // New Discussion: the Home's people lead, found as the person types through the shared directory
-  // (its own pagination and cancellation); the viewer is never offered to themselves.
+  // New Discussion: the Home's people lead, listed at once and narrowed as the person types through the
+  // shared directory (its own pagination and cancellation); the viewer is never offered to themselves.
   const people = input.people;
   const viewerAccountId = input.accountLifetime.scope.accountId;
   const chosenPeople = React.useMemo(() => people?.chosen.map(principal => chosenNames[principal.key] ?? principal)
     ?? NO_CHOSEN_PEOPLE, [chosenNames, people?.chosen]);
   const resolvePeople = candidates.people.resolve;
-  const browsePeople = candidates.candidates;
   const peopleSection = React.useMemo<SelectionListSectionDescriptor | null>(() => {
     if (!people || !input.enabled) return null;
     const toOption = (principal: SharePrincipalPresentation): ExecutableParticipantSectionOption[] => {
@@ -418,21 +417,18 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
           people.onChoose({ kind: 'account', accountId: ref.accountId });
         } }];
     };
-    const principals = (rows: typeof browsePeople) => rows.flatMap(candidate => candidate.kind === 'account' ? [candidate.principal] : []);
     return {
       kind: 'dynamic', id: 'people', title: people.title,
       resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', busy, chosenPeople, people.rightAccessoryKey]),
       resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1,
-      resolve: async (query, signal) => ({
-        options: query.trim()
-          ? principals(await resolvePeople(query, signal)).flatMap(toOption)
-          : (() => {
-            const chosenKeys = new Set(people.chosen.map(chosen => chosen.key));
-            return [...chosenPeople, ...principals(browsePeople).filter(principal => !chosenKeys.has(principal.key))].flatMap(toOption);
-          })(),
-      }),
+      resolve: async (query, signal) => {
+        const found = (await resolvePeople(query, signal)).map(candidate => candidate.principal);
+        if (query.trim()) return { options: found.flatMap(toOption) };
+        const chosenKeys = new Set(chosenPeople.map(chosen => chosen.key));
+        return { options: [...chosenPeople, ...found.filter(principal => !chosenKeys.has(principal.key))].flatMap(toOption) };
+      },
     };
-  }, [browsePeople, busy, candidates.people.resolverKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
+  }, [busy, candidates.people.resolverKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
   // Add an agent (lab dpRev `add`) opens its recipe where a new participant starts.
   const consumerSessionId = input.consumerSessionId ?? null;
   const preferredMachineId = input.preferredMachineId ?? null;
