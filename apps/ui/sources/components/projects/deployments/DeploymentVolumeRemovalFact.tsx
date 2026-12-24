@@ -15,8 +15,8 @@ type VolumeRemovalFactProps = Readonly<{
   | Readonly<{ phase: 'receipt'; volumeRemoval: DeploymentPlatformProvenanceV1['observation']['volumeRemoval'] }>
 );
 
-/** Present the provider's storage consequence before approval and its observed outcome on the receipt. */
-export function DeploymentVolumeRemovalFact({ phase, volumeRemoval, serverId, accountId, testID }: VolumeRemovalFactProps) {
+/** What happens to the provider's stored data, in one sentence. */
+export function describeDeploymentVolumeRemoval({ phase, volumeRemoval }: Pick<VolumeRemovalFactProps, 'phase' | 'volumeRemoval'>) {
   if (!volumeRemoval) return null;
   const review = phase === 'review';
   const unverifiedCreation = volumeRemoval.kind === 'unchecked' || volumeRemoval.kind === 'kept-unchecked'
@@ -40,7 +40,14 @@ export function DeploymentVolumeRemovalFact({ phase, volumeRemoval, serverId, ac
       title = unverifiedCreation?.name ?? preservedReason ?? t('projects.deployments.review.railwayVolumeKeptUnchecked');
       break;
   }
-  const url = volumeRemoval.kind === 'kept' ? volumeRemoval.url : unverifiedCreation?.url;
+  return { title, preservedReason, unverifiedCreation, url: volumeRemoval.kind === 'kept' ? volumeRemoval.url : unverifiedCreation?.url };
+}
+
+/** Present the provider's storage consequence before approval and its observed outcome on the receipt. */
+export function DeploymentVolumeRemovalFact({ phase, volumeRemoval, serverId, accountId, testID }: VolumeRemovalFactProps) {
+  const fact = describeDeploymentVolumeRemoval({ phase, volumeRemoval });
+  if (!fact) return null;
+  const { title, preservedReason, unverifiedCreation, url } = fact;
   const open = url ? () => requestOpenExternalUrl(url, {
     serverId: serverId ?? undefined, expectedAccountId: accountId,
   }) : undefined;

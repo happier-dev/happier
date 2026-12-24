@@ -7,9 +7,10 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 
-import { deploymentAddressExpected, deploymentLiveAddressDemand, formatDeploymentLiveAddress, resolveDeploymentLiveAddress } from './deploymentLiveAddressFacts';
+import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
 import { deploymentHealthFact } from './deploymentPresentation';
-import { useDeploymentEnvironmentDomains, useDeploymentEnvironmentHealthRecord, useReceiptRead } from './useDeploymentReads';
+import { useDeploymentLiveAddress } from './useDeploymentLiveAddress';
+import { useDeploymentEnvironmentHealthRecord } from './useDeploymentReads';
 
 /**
  * What a person checks before Production (deploy auto-mode U9): the source Environment's address and health, read from
@@ -29,23 +30,14 @@ export const DeploymentReviewPreview = React.memo(function DeploymentReviewPrevi
   const detail = record.snapshot.value;
   const activeId = detail?.runtimeTargetLink?.activeDeploymentId ?? null;
   const shown = detail !== null && (activeId === null || activeId === props.deploymentId);
-  const serving = useReceiptRead(props.controller, shown ? props.environmentId : null, shown ? activeId : null, props.demand);
-  const value = serving.snapshot.value;
-  const active = value?.content ? value : null;
-  const needsDomains = deploymentLiveAddressDemand(active, shown);
-  const domains = useDeploymentEnvironmentDomains(needsDomains ? props.controller : null,
-    needsDomains ? props.environmentId : null, props.demand);
+  const live = useDeploymentLiveAddress(props.controller, props.environmentId, shown ? activeId : null, props.demand);
   if (!shown) return null;
-  const address = active ? resolveDeploymentLiveAddress(active, domains.result.items, true) : null;
   const health = deploymentHealthFact(detail.healthAggregate);
   const toneColor = health.tone === 'danger' ? theme.colors.state.danger.textForeground
     : health.tone === 'attention' ? theme.colors.state.warning.textForeground : undefined;
-  const url = address?.url ?? null;
-  const noAddress = !url && active && needsDomains
-    && (domains.result.status === 'empty' || domains.result.status === 'ready')
-    && !deploymentAddressExpected(active, domains.result.items, true);
+  const url = live.address?.url ?? null;
   const addressTitle = url ? formatDeploymentLiveAddress(url)
-    : t(noAddress ? 'projects.sources.noAddress' : 'projects.deployments.review.previewNotLive');
+    : t(live.none ? 'projects.sources.noAddress' : 'projects.deployments.review.previewNotLive');
   return (
     <ItemGroup testID="project-deployments.review.preview" title={t('projects.deployments.review.previewTitle')}
       description={t('projects.deployments.review.previewDescription')}>

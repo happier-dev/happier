@@ -18,9 +18,10 @@ import { isLiteralLoopbackHostname} from '@happier-dev/protocol/server/urls/loop
 import { type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
-import { DeploymentVolumeRemovalFact } from '@/components/projects/deployments/DeploymentVolumeRemovalFact';
+import { DeploymentVolumeRemovalFact, describeDeploymentVolumeRemoval } from '@/components/projects/deployments/DeploymentVolumeRemovalFact';
 import { deploymentBindingSourceTitle } from '@/components/projects/deployments/deploymentBindingSource';
 import { useEnvironmentName, useEnvironmentRecord } from '@/components/projects/deployments/useEnvironmentName';
+import { useEnvironmentPlace } from '@/components/projects/deployments/useEnvironmentPlace';
 import { useProjectSourceName, useProjectSourceNameReading } from '@/components/projects/sources/useProjectSources';
 import { deploymentEnvironmentSubject, deploymentVolumeLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -30,6 +31,10 @@ import { useMachineListForServer, useServerScopedMachine } from '@/sync/store/ho
 import { ActionApprovalFieldsCard, type ApprovalFieldExtras, type ApprovalFieldsPresentation } from './ActionApprovalFieldsCard';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+
+/** In the Session's own card the facts take the card's anatomy, and its folding, failure and output lines. */
+export type DeploymentFactsCard = Pick<React.ComponentProps<typeof ActionApprovalFieldsCard>,
+  'collapsed' | 'summary' | 'failureTechnicalDetails' | 'outputText'>;
 
 type PlatformReview =
   | Extract<DeploymentApprovalReviewV1, { platformRollback: unknown }>['platformRollback']
@@ -180,19 +185,19 @@ function describeRemovalFields(removal: DeploymentRemovalReviewV1, names: Machin
   const deleted = volumes.filter(volume => volume.removed).map(describeVolume);
   const kept = volumes.filter(volume => !volume.removed).map(describeVolume);
   // A volume name can still be the engine's handle: it keeps one line, its exact value under Technical details.
-  const dataLine = { singleLine: true } as const;
+  const dataLine = { ...LEAD, singleLine: true } as const;
   return { rows: [
-    ...field('removal.project', t('capabilities.store.appPage.projectTitle'), projectName),
-    ...field('removal.environment', t('projects.deployments.review.environment'), removal.environment, {
+    ...field('removal.project', t('capabilities.store.appPage.projectTitle'), projectName, LEAD),
+    ...field('removal.environment', t('projects.deployments.review.environment'), removal.environment, { ...LEAD,
       note: removal.removeEnvironment ? t('projects.deployments.review.removalEnvironmentToo') : undefined,
     }),
     ...field('removal.where', t('projects.deployments.review.whereTitle'),
-      subject.kind === 'platformResource' ? providerScope ?? subject.platform : null),
+      subject.kind === 'platformResource' ? providerScope ?? subject.platform : null, LEAD),
     ...removal.placements?.flatMap(({ machineId, services }, index) =>
       field(`removal.placement.${index}`, t('projects.deployments.machine'),
-        names[machineId] ?? t('approvals.machineNotKnown'), { note: services?.join(', ') })) ?? [],
+        names[machineId] ?? t('approvals.machineNotKnown'), { ...LEAD, note: services?.join(', ') })) ?? [],
     ...field('removal.name', t('projects.deployments.review.createName'), subject.kind === 'platformResource' && !providerScope ? subject.name : null),
-    ...domains.flatMap((hostname, index) => field(`removal.domains.${index}`, t('projects.deployments.domainFieldHost'), hostname, {
+    ...domains.flatMap((hostname, index) => field(`removal.domains.${index}`, t('projects.deployments.domainFieldHost'), hostname, { ...LEAD,
       note: t('projects.deployments.review.removalDomainStops'),
     })),
     ...field('removal.data', t('projects.deployments.factData'), deleted.length ? deleted.join(', ')
@@ -238,12 +243,13 @@ export function describeDeploymentRemovalStepTitle(
 }
 
 /** What a provider create makes, where, and what it builds from. */
-function describeCreateFields(create: DeploymentPlatformCreateReviewV1): ApprovalFieldsPresentation {
+function describeCreateFields(create: DeploymentPlatformCreateReviewV1, place: EnvironmentPlace): ApprovalFieldsPresentation {
   const source = joinHappierFacts(create.repository ?? null, create.productionBranch ?? null) || null;
   return { rows: [
     // Where in Happier it links leads, as the deploy review leads with its Environment.
-    ...field('create.environment', t('projects.deployments.review.environment'), create.environment?.name),
-    ...field('create.where', t('projects.deployments.review.whereTitle'), create.platformName),
+    ...field('create.project', t('capabilities.store.appPage.projectTitle'), place.projectName, LEAD),
+    ...field('create.environment', t('projects.deployments.review.environment'), create.environment?.name, LEAD),
+    ...field('create.where', t('projects.deployments.review.whereTitle'), create.platformName, LEAD),
     ...(create.parentResource ? field('create.parent', create.parentResource.label, create.parentResource.name) : []),
     ...field('create.name', t('projects.deployments.review.createName'), create.resourceName),
     ...field('create.source', t('projects.deployments.review.createSource'), source, {
@@ -326,7 +332,12 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
 
 const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}) =>
   value ? [{ kind: 'value' as const, path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
-    ...(extras.note ? { note: extras.note } : {}), ...(extras.singleLine ? { singleLine: true } : {}) }] : [];
+    ...(extras.note ? { note: extras.note } : {}), ...(extras.singleLine ? { singleLine: true } : {}),
+    ...(extras.lead ? { lead: true } : {}) }] : [];
+
+/** What a request changes, and where: these facts also stand in the Session's own card, beside Approve. */
+const LEAD = { lead: true } as const;
+type EnvironmentPlace = ReturnType<typeof useEnvironmentPlace>;
 
 const sentences = (...parts: readonly (string | null | false | undefined)[]) => parts.filter(Boolean).join(' ') || undefined;
 
@@ -408,11 +419,12 @@ function describeReviewFields(
   names: MachineNames,
   collectorMachineId: string | null,
   projectName: string | null,
+  place: EnvironmentPlace,
   /** The sole Machine's own CPU (its Machine record), when known: a build for that CPU is not emulated. */
   soleMachineArch: string | null = null,
 ): ApprovalFieldsPresentation {
   const { review, promotion } = approval;
-  if (isPlatformCreate(review)) return describeCreateFields(review);
+  if (isPlatformCreate(review)) return describeCreateFields(review, place);
   if (isRemoval(review)) return describeRemovalFields(review, names, projectName);
   const { environment, revision } = review;
   const reviewedVersion = promotion?.sourceRevision ?? revision;
@@ -433,15 +445,17 @@ function describeReviewFields(
       : replaces ? t('projects.deployments.review.replacesNote', { revision: revisionText(replaces.revision) })
         : t('projects.deployments.review.replacesNothing');
   const rows = [
+    // Several Projects have a "Production": the Project says which one this is.
+    ...field('project', t('capabilities.store.appPage.projectTitle'), place.projectName, LEAD),
     // A promotion replaces what the destination serves: that note belongs to the Destination, not to the version (R12-D4).
     ...field('destination', t('projects.deployments.promotion.destination'), promotion ? environment?.name : null,
-      { note: promotion ? replacesNote : undefined }),
-    ...field('environment', t('projects.deployments.review.environment'), !promotion ? environment?.name : null),
+      { ...LEAD, note: promotion ? replacesNote : undefined }),
+    ...field('environment', t('projects.deployments.review.environment'), !promotion ? environment?.name : null, LEAD),
     // What it replaces finishes the version's line (lab d3: "Replaces #38 · b81e0d4"); alone it keeps its own row.
-    ...(reviewedVersion ? field('version', t('projects.deployments.review.version'), revisionText(reviewedVersion), {
+    ...(reviewedVersion ? field('version', t('projects.deployments.review.version'), revisionText(reviewedVersion), { ...LEAD,
       note: promotion ? undefined : replacesNote,
     }) : field('replaces', t('projects.deployments.review.replaces'), replaces === undefined ? null
-      : replaces ? revisionText(replaces.revision) : t('projects.deployments.review.replacesNothing'))),
+      : replaces ? revisionText(replaces.revision) : t('projects.deployments.review.replacesNothing'), LEAD)),
     ...(revision?.kind === 'folder' ? describeDeploymentFolderReviewFiles(revision)
       .flatMap((row) => field(row.key, row.label, row.value, 'names' in row ? { names: row.names } : {})) : []),
     ...field('secrets', t('projects.deployments.review.secrets'), secretBindingNames?.length ? secretBindingNames.join(', ') : null, {
@@ -454,13 +468,13 @@ function describeReviewFields(
         ? undefined : t('projects.deployments.review.emulationCost'),
     }),
     ...(platform ? field('where.platform', t('projects.deployments.review.whereTitle'),
-      joinHappierFacts(platform.platformName, platform.providerResourceId, platform.providerEnvironment)) : []),
+      joinHappierFacts(platform.platformName, place.where ?? platform.providerResourceId, platform.providerEnvironment), LEAD) : []),
     ...machines.flatMap((machine, index) => [
       ...(() => {
         const where = describeMachine(valueNameOf(machine.id), machine.review);
         const staging = describeReceivingImageStagingDisk(machine.review.receivingImageStagingDisk);
         return [
-          ...field(`where.${index}`, t('projects.deployments.review.whereTitle'), where.value, { note: where.note }),
+          ...field(`where.${index}`, t('projects.deployments.review.whereTitle'), where.value, { ...LEAD, note: where.note }),
           ...(staging ? field(`receivingImageStagingDisk.${index}`, staging.title, staging.value, { note: staging.detail }) : []),
         ];
       })(),
@@ -474,7 +488,8 @@ function describeReviewFields(
       { note: t('projects.deployments.review.telemetryCollectorAtLaunch') }),
     ...(rollbackData ? field('rollbackData', t('projects.deployments.review.rollbackData'),
       rollbackData === 'restoreBackup' ? t('projects.deployments.review.rollbackDataRestored')
-        : t('projects.deployments.review.rollbackDataKept')) : []),
+        : t('projects.deployments.review.rollbackDataKept'), LEAD) : []),
+    ...field('address', t('projects.sources.address'), place.address, LEAD),
     // How it is reached follows where it runs, as the lab places Domain; the version leads the facts.
     ...field('ingress', t('projects.deployments.review.reachedThrough'), ingress
       ? ingress.kind === 'cloudflareTunnel' ? t('projects.deployments.review.ingressTunnel') : valueNameOf(ingress.edgeMachineId)
@@ -797,6 +812,7 @@ export const DeploymentReviewApprovalFacts = React.memo(
       decided?: boolean;
       /** The request's exact ids, kept one press away under Technical details. */
       technicalRows?: ApprovalFieldsPresentation['rows'];
+      card?: DeploymentFactsCard;
     }>,
   ) {
     const { review } = props.approval;
@@ -810,6 +826,7 @@ export const DeploymentReviewApprovalFacts = React.memo(
       ?.review.deferredTelemetryCollectorMachineId ?? null;
     const environment = !isRemoval(props.approval.review) && 'environment' in props.approval.review
       ? props.approval.review.environment : undefined;
+    const place = useEnvironmentPlace(props.serverId, environment?.id ?? null);
     const ids = React.useMemo(() => {
       const ingress = environment?.ingress;
       return [...new Set([
@@ -825,7 +842,7 @@ export const DeploymentReviewApprovalFacts = React.memo(
       <NamedMachines serverId={props.serverId} ids={ids}>
         {(names) => (
           <ReviewFields approval={props.approval} machines={machines} names={names} collectorMachineId={collectorMachineId} projectName={projectName}
-            soleMachineArch={soleMachineArch}
+            soleMachineArch={soleMachineArch} place={place} card={props.card}
             serverId={props.serverId} testID={props.testID} decided={props.decided === true} technicalRows={props.technicalRows} />
         )}
       </NamedMachines>
@@ -839,7 +856,9 @@ const ReviewFields = React.memo(function ReviewFields(props: Readonly<{
   names: MachineNames;
   collectorMachineId: string | null;
   projectName: string | null;
+  place: EnvironmentPlace;
   soleMachineArch: string | null;
+  card?: DeploymentFactsCard;
   serverId: string | null;
   testID: string;
   decided: boolean;
@@ -847,31 +866,40 @@ const ReviewFields = React.memo(function ReviewFields(props: Readonly<{
 }>) {
   const { presentation, kept } = React.useMemo(() => {
     const facts = describeReviewFields(props.approval, props.machines, props.names, props.collectorMachineId, props.projectName,
-      props.soleMachineArch);
+      props.place, props.soleMachineArch);
     const isKept = (row: ApprovalFieldsPresentation['rows'][number]) => row.kind === 'value' && row.path === REMOVAL_KEPT_PATH;
     const isTechnical = (row: ApprovalFieldsPresentation['rows'][number]) => row.kind === 'value' && row.technical === true;
     const keptRows = facts.rows.filter(isKept);
     // Technical details close the last section the review draws, so the exact ids sit after every fact they name.
     const technical = [...facts.rows.filter(isTechnical), ...props.technicalRows ?? []];
     const factRows = facts.rows.filter(row => !isKept(row) && !isTechnical(row));
+    // The Session card has one list of facts, so what stays says so in its own label.
+    if (props.card) {
+      const removal = isRemoval(props.approval.review) ? describeDeploymentVolumeRemoval({ phase: 'review',
+        volumeRemoval: props.approval.review.volumeRemoval }) : null;
+      return { presentation: { ...facts, rows: [...factRows,
+        ...field('removal.volumeRemoval', t('projects.deployments.factData'), removal?.title, LEAD),
+        ...keptRows.map(row => ({ ...row, title: t('projects.deployments.review.removalKeptTitle') })), ...technical] }, kept: null };
+    }
     return keptRows.length
       ? { presentation: { ...facts, rows: factRows }, kept: { rows: [...keptRows, ...technical], unrepresentable: null } }
       : { presentation: { ...facts, rows: [...factRows, ...technical] }, kept: null };
-  }, [props.approval, props.machines, props.names, props.collectorMachineId, props.projectName, props.soleMachineArch, props.technicalRows]);
+  }, [props.approval, props.machines, props.names, props.collectorMachineId, props.projectName, props.place, props.soleMachineArch,
+    props.card, props.technicalRows]);
   const multiple = props.machines.length > 1;
   return (
     <>
-      <ActionApprovalFieldsCard presentation={presentation} anatomy="page" serverId={props.serverId}
+      <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
         title={t(isPlatformCreate(props.approval.review) ? 'projects.deployments.review.createWhatTitle'
           : isRemoval(props.approval.review) ? 'projects.deployments.review.removalWhatTitle'
           : readRollbackData(props.approval.review) ? 'projects.deployments.review.rollbackWhatChanges'
             : 'projects.deployments.review.whatTitle')} testID={`${props.testID}.fields`} />
-      {'buildStrategy' in props.approval.review && props.approval.review.buildStrategy
+      {!props.card && 'buildStrategy' in props.approval.review && props.approval.review.buildStrategy
         ? <DeploymentRailpackReviewFacts strategy={props.approval.review.buildStrategy} testID={`${props.testID}.railpack`} /> : null}
       {/* Kept data is its own section: listed under "What gets deleted" it read as deleted (R19-D6). */}
       {kept ? <ActionApprovalFieldsCard presentation={kept} anatomy="page" serverId={props.serverId}
         title={t('projects.deployments.review.removalKeptTitle')} testID={`${props.testID}.kept`} /> : null}
-      {isRemoval(props.approval.review) ? <DeploymentVolumeRemovalFact phase="review" volumeRemoval={props.approval.review.volumeRemoval}
+      {!props.card && isRemoval(props.approval.review) ? <DeploymentVolumeRemovalFact phase="review" volumeRemoval={props.approval.review.volumeRemoval}
         serverId={props.serverId} testID={`${props.testID}.volumeRemoval`} /> : null}
       {props.machines.map((machine, index) => (
         <MachineRisks key={machine.id ?? 'host'} machine={machine} multiple={multiple} decided={props.decided} serverId={props.serverId}
@@ -1058,6 +1086,7 @@ export const DeploymentPreviewCreateApprovalFacts = React.memo(function Deployme
   preview?: unknown;
   testID: string;
   technicalRows?: ApprovalFieldsPresentation['rows'];
+  card?: DeploymentFactsCard;
 }>) {
   const { approval } = props;
   const record = useEnvironmentRecord(props.serverId, approval.templateEnvironmentId);
@@ -1070,7 +1099,7 @@ export const DeploymentPreviewCreateApprovalFacts = React.memo(function Deployme
     const facts = describeDeploymentPreviewCreateFields(approval, { name, machine }, reviewed);
     return { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
   }, [approval, name, machine, reviewed, props.technicalRows]);
-  return <ActionApprovalFieldsCard presentation={presentation} anatomy="page" serverId={props.serverId}
+  return <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
     title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
 });
 
@@ -1165,6 +1194,7 @@ export const DeploymentEnvironmentUpdateApprovalFacts = React.memo(function Depl
   preview?: unknown;
   testID: string;
   technicalRows?: ApprovalFieldsPresentation['rows'];
+  card?: DeploymentFactsCard;
 }>) {
   const { approval } = props;
   const record = useEnvironmentRecord(props.serverId, approval.environmentId);
@@ -1181,7 +1211,7 @@ export const DeploymentEnvironmentUpdateApprovalFacts = React.memo(function Depl
   return <NamedEnvironments serverId={props.serverId} ids={referenced}>
     {(names) => <EnvironmentUpdateFields approval={approval} name={name} services={services} names={names}
       previewsOn={previewsOn} previewMachine={previewMachine}
-      serverId={props.serverId} testID={props.testID} technicalRows={props.technicalRows} />}
+      serverId={props.serverId} testID={props.testID} technicalRows={props.technicalRows} card={props.card} />}
   </NamedEnvironments>;
 });
 
@@ -1195,13 +1225,14 @@ const EnvironmentUpdateFields = React.memo(function EnvironmentUpdateFields(prop
   serverId: string | null;
   testID: string;
   technicalRows?: ApprovalFieldsPresentation['rows'];
+  card?: DeploymentFactsCard;
 }>) {
   const presentation = React.useMemo(() => {
     const facts = describeDeploymentEnvironmentUpdateFields(props.approval, { name: props.name, services: props.services,
       previewsOn: props.previewsOn, previewMachine: props.previewMachine }, props.names);
     return { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
   }, [props.approval, props.name, props.services, props.previewsOn, props.previewMachine, props.names, props.technicalRows]);
-  return <ActionApprovalFieldsCard presentation={presentation} anatomy="page" serverId={props.serverId}
+  return <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
     title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
 });
 

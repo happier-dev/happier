@@ -70,6 +70,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
 import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
+import { DeploymentEnvironmentApprovalFields, readDeploymentRequestEnvironmentId } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -165,6 +166,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
         [props.databaseTarget, props.request]);
     if (databaseTarget) return <DatabaseChangeApprovalFields {...reading} target={databaseTarget} />;
+    const deploymentEnvironmentId = props.request ? readDeploymentRequestEnvironmentId(props.request) : null;
+    if (deploymentEnvironmentId && props.serverId) return (
+        <DeploymentEnvironmentApprovalFields environmentId={deploymentEnvironmentId} serverId={props.serverId} presentation={presentation}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </DeploymentEnvironmentApprovalFields>
+    );
     if ((props.anatomy === 'page' || detailsOpen) && props.request && props.serverId) {
         const automationId = readTriggerUpdateApprovalAutomationId(props.request);
         const triggerEnvironmentId = readPluginEventTriggerApprovalEnvironmentId(props.request);

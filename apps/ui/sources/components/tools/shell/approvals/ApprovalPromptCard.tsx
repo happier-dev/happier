@@ -38,6 +38,7 @@ import { ServiceOutputDisclosure } from '@/components/sessions/localServices/Ser
 import { presentActionFailureOutcome, presentApprovalFailureOutcome, resolveApprovalActionTitle } from './approvalFailureOutcome';
 import { useFailedApprovalDismissal } from './failedApprovalDismissal';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails } from '@/components/approvals/ActionApprovalFieldsCard';
+import { DeploymentRequestFacts, readDeploymentRequest } from '@/components/approvals/DeploymentRequestFacts';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { DiscussionDraftAnswer, readDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { PromptDocApprovalDiff } from '@/components/approvals/PromptDocApprovalDiff';
@@ -420,6 +421,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     }, [confidentialAction, confidentialApproval, failureOutcome, props.approval]);
     const actionFields = React.useMemo(() => confidentialAction ? null
         : approveAdmission?.presentation ?? describeApprovalRequestFields(reviewedBindingRequest), [confidentialAction, approveAdmission, reviewedBindingRequest]);
+    // A deployment request reads by the facts its own page shows.
+    const deploymentRequest = React.useMemo(() => readDeploymentRequest(props.approval), [props.approval]);
     // An agent's finite Project command reads as its exact command, target and identity (lab `s-agent` ADHOC).
     const projectCommand = React.useMemo(() => readProjectCommandApproval(props.approval), [props.approval]);
     const projectCommandTitle = useProjectCommandApprovalTitle(projectCommand);
@@ -542,6 +545,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
     // Declared before the branches below return, so a card that changes branch keeps one hook order.
     const [cardSummary, setCardSummary] = React.useState<string | null>(null);
+    // A prompt waiting on a decision shows what it changes and keeps the rest behind Details, at every width.
+    const factsCard = React.useMemo(() => ({ summary: draftAnswer ?? cardSummary,
+        failureTechnicalDetails: failureOutcome?.technicalDetails, outputText: toolOutput,
+        collapsed: failureOutcome !== null || draftAnswer !== null || (chrome === 'inline' && props.approval.status === 'open') }),
+    [cardSummary, chrome, draftAnswer, failureOutcome, props.approval.status, toolOutput]);
 
     // An approved Agent visual is that visual's one transcript occurrence (owner amendment 2026-10-26): the same
     // live reference and controls as an Allowed call, at the request's position, with no card around it.
@@ -753,15 +761,13 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     testID="approval-prompt-prompt-doc-diff" />
             // A Computer ask's card already says what and where; only a failure or output adds to it (as on the approval page).
             ) : computerAction && !failureOutcome && !toolOutput ? null
-            : actionFields && (actionFields.rows.length > 0 || failureOutcome || toolOutput) ? (
+            : actionFields && (deploymentRequest || actionFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
                 <ItemGroupRowPositionBoundary>
-                    <ActionApprovalFieldsCard presentation={actionFields} request={props.approval} serverId={approvalHome.serverId}
-                        summary={draftAnswer ?? cardSummary}
-                        failureTechnicalDetails={failureOutcome?.technicalDetails}
-                        outputText={toolOutput}
-                        // A prompt waiting on a decision shows its first fact and keeps the rest behind Details, at every width.
-                        collapsed={failureOutcome !== null || draftAnswer !== null || (chrome === 'inline' && props.approval.status === 'open')} />
+                    {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={props.approval}
+                        serverId={approvalHome.serverId} card={factsCard} decided={props.approval.status !== 'open'} testID="approval-prompt" />
+                        : <ActionApprovalFieldsCard {...factsCard} presentation={actionFields} request={props.approval}
+                            serverId={approvalHome.serverId} />}
                 </ItemGroupRowPositionBoundary>
             ) : null}
             {/* A specialized body keeps the same failure facts when it replaces the generic fields card. */}

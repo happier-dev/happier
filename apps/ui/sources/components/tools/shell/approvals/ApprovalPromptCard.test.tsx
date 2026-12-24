@@ -343,6 +343,96 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
     }
 
+    describe('for a deployment an Agent asks for', () => {
+        const environmentId = 'cenvironmentrawid00000001';
+        const targetLinkId = 'link-1';
+
+        /** The Home's own answers: the Environment, its Project, its live version and the Domain that serves it. */
+        async function answerEnvironment() {
+            const { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 }
+                = await import('@happier-dev/deployments/testing/v1');
+            const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+            const { DeploymentDomainHeaderV1Schema } = await import('@happier-dev/protocol/deployments/deploymentDomainV1');
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const base = createDeploymentEnvironmentDetailV1();
+            const environment = { ...base.environment, id: environmentId, serverId: 'srv_stable-home-a', contentArtifactId: 'art-environment',
+                runtimeTargetLinkId: targetLinkId, projectSourceId: 'source-app' };
+            const receiptFixture = createDeploymentReceiptDetailV1();
+            const receipt = { ...receiptFixture.deployment, id: 'deployment-live', environmentId, targetLinkId, contentArtifactId: 'art-receipt' };
+            const link = createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId, targetKind: 'ownServer',
+                machines: ['machine-exact'], activeDeploymentId: receipt.id, members: [{ machineId: 'machine-exact', installationId: 'installation-exact', state: 'active' }] });
+            const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'domain-1', environmentId, targetLinkId, revision: 1, state: 'active',
+                contentArtifactId: 'art-domain', contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account-1',
+                createdAtMs: 1, updatedAtMs: 1, placements: [] });
+            const writer = await captureLazyActionAccountContext(homeId);
+            try {
+                await writer.createArtifactDocument({ artifactId: 'art-environment',
+                    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+                    body: JSON.stringify({ ...base.content, name: 'Production' }) });
+                await writer.createArtifactDocument({ artifactId: 'art-receipt',
+                    header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build' }, body: JSON.stringify(receiptFixture.content) });
+                await writer.createArtifactDocument({ artifactId: 'art-domain', header: { kind: 'deployment-domain.v1', title: 'shop.example.test' },
+                    body: JSON.stringify({ hostname: 'shop.example.test', target: { service: 'app', containerPort: 3000 } }) });
+            } finally {
+                writer.dispose();
+            }
+            const machine = createMachineFixture({ id: 'machine-exact', metadata: { displayName: 'Studio server', host: 'studio.local',
+                platform: 'linux', happyCliVersion: '0.0.0-test', happyHomeDir: '/h', homeDir: '/h' } });
+            storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [homeId]: [machine] },
+                machineListStatusByServerId: { [homeId]: 'idle' } });
+            const path = `/v1/deployments/environments/${environmentId}`;
+            home.answer(homeId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [link] } });
+            home.answer(homeId, `GET ${path}/domains`, { body: { ok: true, environmentId, revision: 1, domains: [domain], nextCursor: null } });
+            home.answer(homeId, `GET /v1/deployments/receipts/${receipt.id}`, { body: { ok: true, deployment: receipt, cancellable: false } });
+            home.answer(homeId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: { id: 'source-app', revision: 1,
+                name: 'Library', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' } } });
+        }
+
+        it.each([
+            ['deployments.deploy', undefined],
+            ['deployments.rollback', 'restoreBackup'],
+        ] as const)('says for %s which Project, version, computer and address it changes, by name', async (actionId, rollbackData) => {
+            await answerEnvironment();
+            const machineReview = { inspection: 'complete', risks: [], services: [],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } };
+            const actionArgs = { serverId: homeId, environmentId, expectedRevision: 3, requestKey: 'request-key-1',
+                deploymentId: 'cdeploymentrawid000000001' };
+            const screen = await renderCard(ApprovalRequestSchema.parse({ ...approvalRequest(), actionId, actionArgs, summary: 'Change Production',
+                preview: { actionId, actionArgs, summary: 'Change Production', deploymentReview: { ...machineReview,
+                    environment: { id: environmentId, name: 'Production' },
+                    revision: { kind: 'repository', sha: 'a'.repeat(40) },
+                    replaces: { deploymentId: 'deployment-live', revision: { kind: 'repository', sha: 'b'.repeat(40) } },
+                    ...(rollbackData ? { rollbackData } : {}),
+                    runtimeMachines: [{ machineId: 'machine-exact', review: machineReview }] } } }), { chrome: 'inline' });
+            // Details is still folded: this is what stands beside Approve.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('shop.example.test'));
+            const facts = screen.getTextContent();
+            for (const fact of ['Library', 'aaaaaaa', 'projects.deployments.review.replacesNote', 'Studio server',
+                ...(rollbackData ? ['projects.deployments.review.rollbackDataRestored'] : [])]) expect(facts).toContain(fact);
+            // The exact ids stay for whoever needs them, one press away.
+            expect(screen.getTextContent()).not.toContain(environmentId);
+            await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+            expect(screen.getTextContent()).toContain(environmentId);
+        });
+
+        it.each([
+            ['deployments.domains.add', { domainId: 'cdomainrawid0000000000001', targetLinkId, expectedTargetLinkRevision: 1, requestKey: 'request-key-1',
+                content: { hostname: 'new.example.test', target: { service: 'app', containerPort: 3000 } } }],
+            ['deployments.backups.restore', { mode: 'prepare', machineId: 'machine-exact', installationId: 'installation-exact', targetLinkId,
+                deploymentId: 'cdeploymentrawid000000001', source: { kind: 'repository', snapshotId: 'snapshot', backupOperationId: 'backup' } }],
+        ] as const)('names the Project and Environment %s changes', async (actionId, input) => {
+            await answerEnvironment();
+            const actionArgs = { serverId: homeId, environmentId, expectedRevision: 3, ...input };
+            const screen = await renderCard(ApprovalRequestSchema.parse({ ...approvalRequest(), actionId, actionArgs, summary: 'Change Production',
+                preview: { actionId, actionArgs, summary: 'Change Production' } }), { chrome: 'inline' });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('shop.example.test'));
+            for (const fact of ['Library', 'Production']) expect(screen.getTextContent()).toContain(fact);
+            expect(screen.getTextContent()).not.toContain(environmentId);
+            for (const id of ['approvals.details-disclosure', 'approvals.technical-details']) await expandDisclosureAsync(screen.findAllByTestId(id));
+            expect(screen.getTextContent()).toContain(environmentId);
+        });
+    });
+
     it('uses the Action title in the Session private-entry tray', async () => {
         const action = getActionSpec(SECRET_REQUEST_ACTION_ID_V1);
         const actionArgs = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'TEST_VALUE' } };

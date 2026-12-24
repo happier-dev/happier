@@ -68,8 +68,8 @@ const LazyPetImportConfirmationCard = React.lazy(() =>
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ComputerActionApprovalCard, describeComputerActionApproval, type ComputerActionApproval } from './ComputerActionApprovalCard';
 import { ComputerApprovalCapture } from './ComputerApprovalCapture';
-import { DeploymentEnvironmentUpdateApprovalFacts, DeploymentPreviewCreateApprovalFacts, readDeploymentPreviewCreateApproval, DeploymentReviewApprovalFacts, describeDeploymentFolderReviewFiles, isDeploymentRemovalReview,
-  readDeploymentEnvironmentUpdateApproval, readDeploymentReviewApproval, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
+import { describeDeploymentFolderReviewFiles, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
+import { DeploymentRequestFacts, readDeploymentRequest } from './DeploymentRequestFacts';
 import { ProjectCommandApprovalFacts, readProjectCommandApproval } from './ProjectCommandApprovalFacts';
 import { ReviewApplyCoverageFact } from './ReviewApplyCoverageFact';
 import { describeApprovalRequestFields, resolveApprovalVisualPreview } from './approvalFieldValues';
@@ -132,11 +132,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const sessionHookInstallReview = React.useMemo(() => actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1
     ? PluginSessionHookInstallPreparedInputV1Schema.safeParse(actionArgs).data?.installPreview
     : undefined, [actionId, actionArgs]);
-  const deployment = React.useMemo(() => readDeploymentReviewApproval(request), [request]);
-  // An Environment update has no host review: its own arguments are the exact change it makes.
-  const environmentUpdate = React.useMemo(() => deployment ? null : readDeploymentEnvironmentUpdateApproval(request), [deployment, request]);
-  // A pull request's preview Create reads as the preview it makes (R20-D2), never as the Create form's fields.
-  const previewCreate = React.useMemo(() => deployment ? null : readDeploymentPreviewCreateApproval(request), [deployment, request]);
+  const deploymentRequest = React.useMemo(() => readDeploymentRequest(request), [request]);
+  const deployment = deploymentRequest?.kind === 'review' ? deploymentRequest.approval : null;
   const template = React.useMemo(() => readDeploymentTemplateApprovalReview(preview), [preview]);
   const domainSetup = React.useMemo((): DeploymentDomainNativeSetupReviewV1['domainNativeSetup'] | null => {
     if (actionId !== DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1) return null;
@@ -164,21 +161,16 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   // Hatch pet's import request: its preview card is the confirmation (Add to my pets is approving it).
   const petImport = React.useMemo(() => readPetImportConfirmationV1(request), [request]);
   const handoff = React.useMemo(() => HandoffTargetReplacementApprovalV1Schema.safeParse(readRecord(preview).handoffTargetReplacementApproval), [preview]);
-  const generic = !deployment && !environmentUpdate && !previewCreate && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
+  const generic = !deploymentRequest && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
   const language = usePreferredLanguage();
   const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, language, props.fields, request]);
-  // A teardown or an Environment update reads by its facts; the request's own ids stay one press away under Technical details.
-  const removalTechnicalRows = React.useMemo(() => props.technical !== 'diagnostics'
-    && (isDeploymentRemovalReview(deployment) || environmentUpdate || previewCreate)
-    ? describeApprovalRequestFields(request).rows.flatMap(row => row.kind === 'value' ? [{ ...row, technical: true as const }] : [])
-    : undefined, [deployment, environmentUpdate, language, previewCreate, props.technical, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
   const accountErasure = React.useMemo(() => (actionId === ACCOUNT_DELETE_ACTION_ID_V1
     ? AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure) : null), [actionId, preview]);
   const hasPreviewSummary = React.useMemo(
-    () => props.summaryPlacement !== 'host' && !deployment && !environmentUpdate && !previewCreate && !template && !computer
+    () => props.summaryPlacement !== 'host' && !deploymentRequest && !template && !computer
       && Boolean(readApprovalPreviewSummary(preview, request)),
-    [computer, deployment, environmentUpdate, preview, previewCreate, props.summaryPlacement, request, template],
+    [computer, deploymentRequest, preview, props.summaryPlacement, request, template],
   );
   const storeCancellations = accountErasure?.success ? accountErasure.data.storeCancellations : undefined;
   return <>
@@ -217,12 +209,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       </React.Suspense>
     </SectionContentRow></ItemGroup> : null}
     {visual ? <ApprovalVisualPreview preview={visual} artifactId={props.artifactId ?? testID} serverId={serverId} testID={`${testID}.visual`} /> : null}
-    {deployment ? <DeploymentReviewApprovalFacts approval={deployment} serverId={serverId} technicalRows={removalTechnicalRows}
-      testID={`${testID}.deployment-review`} decided={props.decided} /> : null}
-    {previewCreate ? <DeploymentPreviewCreateApprovalFacts approval={previewCreate} serverId={serverId} preview={preview}
-      technicalRows={removalTechnicalRows} testID={`${testID}.preview-create`} /> : null}
-    {environmentUpdate ? <DeploymentEnvironmentUpdateApprovalFacts approval={environmentUpdate} serverId={serverId} preview={preview}
-      technicalRows={removalTechnicalRows} testID={`${testID}.environment-update`} /> : null}
+    {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={request} serverId={serverId}
+      technical={props.technical} testID={testID} decided={props.decided} /> : null}
     {domainSetup?.length ? <ItemGroup title={t('projects.deployments.review.domainSetupTitle')}>
       {domainSetup.map(machine => <DomainSetupMachineRow key={machine.machineId} machine={machine}
         serverId={serverId} testID={`${testID}.domain-setup.${machine.machineId}`} />)}
@@ -253,7 +241,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {reboot.kind === 'machineReboot' ? <PreparedMachineRebootFacts review={reboot} serverId={serverId} testID={`${testID}.reboot`} /> : null}
     {/* A previews switch's and a backup setup's own facts say what they do; their steps are mechanism, one press away. */}
     <ApprovalIncludedSteps preview={preview} serverId={serverId} testID={`${testID}.included-steps`}
-      placement={environmentUpdate?.previewTemplate !== undefined || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? 'technical' : 'section'} />
+      placement={deploymentRequest?.kind === 'environmentUpdate' && deploymentRequest.approval.previewTemplate !== undefined || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? 'technical' : 'section'} />
   </>;
 }
 
