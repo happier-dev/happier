@@ -25,7 +25,20 @@ import { buildProjectTerminalKey, resolveProjectTerminalScope } from '@/componen
 import { resolveSessionTerminalIdentity } from '@/components/sessions/terminal/sessionTerminalMode';
 import { awaitPendingMachineTerminalCreation, serializeMachineTerminalAdmission } from '@/sync/ops/machineTerminal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+
+type TerminalAccount = Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'accountLifetime' | 'assertAccountCurrent' | 'fetchArtifact' | 'dispose'>;
+
+/** The Demo holds no credentials: its terminal runs in this window, under the Demo Account that is open. */
+async function captureTerminalAccount(serverId: string): Promise<TerminalAccount> {
+    const accountLifetime = isDemoRuntimeInstalled() ? captureActiveServerAccountScopeLifetime() : null;
+    if (!accountLifetime) return captureLazyActionAccountContext(serverId);
+    return { ...accountLifetime.scope, accountLifetime, dispose: () => {},
+        assertAccountCurrent: () => { if (!accountLifetime.isCurrent()) throw demoUnavailableError('Account context'); },
+        fetchArtifact: async () => { throw demoUnavailableError('Artifact read'); } };
+}
 
 /** The mounted controller consumes the original Action result, never replays an approved open. */
 export type MachineTerminalAdmissionResult = Extract<DaemonTerminalEnsureResponse, { ok: true }>
@@ -43,7 +56,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         [input.terminalKey, workspace]);
     const serverId = React.useMemo(() => workspace?.serverId ?? input.serverId ?? getActiveServerSnapshot().serverId,
         [input.terminalKey, input.serverId, workspace?.serverId]);
-    const accountContext = React.useRef<LazyActionAccountContext | null>(null);
+    const accountContext = React.useRef<TerminalAccount | null>(null);
     React.useEffect(() => () => {
         const captured = accountContext.current;
         accountContext.current = null;
@@ -60,7 +73,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
         serverId, onExecuted: () => {} });
     const capture = React.useCallback(async (signal: AbortSignal) => {
         signal.throwIfAborted();
-        const authority = accountContext.current ?? await captureLazyActionAccountContext(serverId);
+        const authority = accountContext.current ?? await captureTerminalAccount(serverId);
         if (signal.aborted) {
             if (accountContext.current !== authority) authority.dispose();
             signal.throwIfAborted();

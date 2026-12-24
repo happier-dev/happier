@@ -279,6 +279,7 @@ const routesRequiringDemoRefusal = new Set([
     'settings/external-sessions',
     'settings/home',
     'settings/secrets',
+    'settings/crews/[crewId]',
     'settings/connected-services/secrets',
     // The Demo has no managed browser: the read's typed refusal reaches the page's failed card unchanged.
     'session/[id]/tab-groups',
@@ -292,6 +293,11 @@ function usesSignedOutEntry(route: string): boolean {
 function rendersRouteControls(route: string, body: Element, content: string): boolean {
     const has = (testId: string) => body.querySelector(`[data-testid="${testId}"]`) !== null;
     switch (route) {
+        case 'projects/[workspaceRefId]/terminal':
+            // The Demo's Project starts with no terminal open and offers one.
+            return has('project-terminal-workspace-empty') && has('project-terminal-workspace-new-shell');
+        case 'settings/crews/new':
+            return has('crew.editor') && has('crew.name') && has('crew.create');
         case 'settings/pets':
             return has('settings-pets-disabled') && content.includes(t('settingsPets.disabledTitle'));
         case 'settings/plugins/webhooks':

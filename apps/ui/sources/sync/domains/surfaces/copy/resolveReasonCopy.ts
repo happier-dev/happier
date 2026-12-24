@@ -14,6 +14,7 @@ import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDae
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -1168,6 +1169,10 @@ export function resolveReasonCopy(input: Readonly<{
     details?: unknown;
 }>): ResolvedReasonCopy {
     const rawCode = input.reasonCode ?? null;
+    if (isDemoUnavailable(rawCode)) {
+        const body = t('common.demo.notInDemoReason');
+        return { title: t('common.demo.notInDemo'), body, message: body, diagnosticCode: rawCode };
+    }
     const frameTitleKey = !rawCode ? undefined
         : input.kind === 'browserFrame' ? BROWSER_FRAME_TITLE_KEYS[rawCode as keyof typeof BROWSER_FRAME_TITLE_KEYS]
         : input.kind === 'simulatorPreview' ? SIMULATOR_PREVIEW_TITLE_KEYS[rawCode as keyof typeof SIMULATOR_PREVIEW_TITLE_KEYS]

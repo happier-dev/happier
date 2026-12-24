@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { log } from '@/log';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 export type PermissionActionFailureKind =
@@ -15,8 +16,9 @@ export type PermissionActionFailureKind =
 /**
  * `failed`: the response is known not to have been applied, so answering again is safe.
  * `outcomeUnknown`: the response was dispatched but its result was lost, so it may already be applied.
+ * `demoUnavailable`: the Demo does not run this; it explains itself with its own notice.
  */
-export type PermissionActionDisposition = 'failed' | 'outcomeUnknown';
+export type PermissionActionDisposition = 'failed' | 'outcomeUnknown' | 'demoUnavailable';
 
 export type PermissionActionFailureState = Readonly<{
     action: PermissionActionFailureKind;
@@ -36,6 +38,7 @@ function readPermissionAnswerUnconfirmedReason(error: unknown): PermissionAnswer
 }
 
 export function readPermissionActionDisposition(error: unknown): PermissionActionDisposition {
+    if (isDemoUnavailable(error)) return 'demoUnavailable';
     return readPermissionAnswerUnconfirmedReason(error) ? 'outcomeUnknown' : 'failed';
 }
 

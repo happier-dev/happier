@@ -14,6 +14,8 @@ import {
     readBoundServerCredentials,
     resolveServerCredentialAccountScope,
 } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { resolveServerScopedMachineLiveStreamRelaySocket } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket';
 import { resolveMachineDaemonReadServerId } from '../useMachineDaemonReadTarget';
 import { createMachineLiveStreamGrantRenewal, openMachineLiveStreamRelayClient, type MachineLiveStreamRelayClientInput } from '../peer/mediation/stream/relayClient';
@@ -33,6 +35,8 @@ export async function openMachineVitalsStream(input: MachineVitalsReadInput & Re
     onUpdate(update: MachineVitalsStreamUpdateV1): void;
 }>): Promise<StreamOutcome> {
     const { machineId, signal } = input;
+    // The Demo has no computer to stream from: its recorded figures answer the finite read.
+    if (isDemoRuntimeInstalled()) return { kind: 'unsupported', reasonCode: DEMO_UNAVAILABLE };
     const resolution = await resolveServerCredentialAccountScope(resolveMachineDaemonReadServerId(input.serverId));
     if (signal?.aborted) return { kind: 'closed', reasonCode: 'viewer_closed' };
     if (resolution.kind !== 'bound' || (input.expectedAccountId && input.expectedAccountId !== resolution.scope.accountId)) {
