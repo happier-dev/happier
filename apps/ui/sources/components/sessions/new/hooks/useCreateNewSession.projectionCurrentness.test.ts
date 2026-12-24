@@ -99,6 +99,7 @@ let managedFirstOperation: Record<string, unknown> | null = null;
 /** The Session Home holds under the first request's creation key. */
 let managedSessionLeft: string | null = null;
 const managedSessionLookups: unknown[] = [];
+let managedSessionLookupGate: Promise<void> | null = null;
 let managedConsentHttp: ((path: string, init?: RequestInit) => Promise<Response | null>) | null = null;
 let managedConsentRpc: ((method: string, params: unknown) => Promise<unknown | null>) | null = null;
 const scopeRules = new Map<string, AutomationDefinitionDetail>();
@@ -133,6 +134,7 @@ beforeEach(async () => {
     managedDeleteFailure = null;
     managedSessionLeft = null;
     managedSessionLookups.length = 0;
+    managedSessionLookupGate = null;
     managedConsentRpc = null;
     scopeRules.clear();
     spawnResult = createDeferred<SessionSpawnNewResultV1>();
@@ -219,6 +221,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (requestUrl.pathname === '/v2/sessions/lookup-by-tags') {
             managedSessionLookups.push(JSON.parse(String(init?.body)));
+            await managedSessionLookupGate;
             const id = managedSessionLeft;
             if (!id) return Response.json({ sessions: [] });
             const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
@@ -1135,6 +1138,122 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (starts) expect(managedAcquireRequests[0]).not.toHaveProperty('agentStart.agentTarget');
             else expect(managedAcquireRequests[0]).toMatchObject({ agentStart: { agentTarget } });
         } finally { await hook.unmount(); }
+    });
+    it.each([
+        { made: 'its controller', reload: 'before its request was answered', later: null },
+        { made: 'its controller', reload: 'after the Session started', later: null },
+        { made: 'its controller', reload: 'before its request was answered', later: 'Written after Send' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null },
+        { made: 'the Home', reload: 'after the Session started', later: 'Written after Send' },
+        { made: 'its controller', reload: 'before its request was answered', later: null, deleted: 'before the answer' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, deleted: 'before the answer' },
+        { made: 'the Home', reload: 'after the Session started', later: null, deleted: 'while its Session is looked up' },
+    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted)', async ({ made, reload, later, deleted }) => {
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { flushSessionDraft, resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { useNewSessionActionOperationReconciliation } = await import('./screenModel/useNewSessionActionOperationReconciliation');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const draftId = '0d0a6f0e-7f0c-4a7b-9a51-54a3a4a4c001';
+        const address = { kind: 'newSession', draftId } as const;
+        const selection = await createManagedDraft();
+        const draft = () => readNewSessionDraftFromRepository({ scope, draftId });
+        const input = { selectedMachineId: null, selectedPath: '/tmp', selectedProfileId: null, selectedSecretId: null, agentType: agentId,
+            permissionMode: 'default', acpSessionModeId: null, managedMachineSelection: selection } as const;
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: { ...input, input: 'Submitted work', updatedAt: 1 } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            // The page is reloaded before this answer arrives.
+            execute: async request => { managedAcquireRequests.push(request); return await new Promise(() => {}); } });
+        const sender = await mount(null, false, { managedMachineSelection: selection, draftScope: scope, draftId,
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
+                agentTarget: null, profileId: '', permissionMode: 'default', connectedServices: null }),
+            selectedMachineId: null, selectedMachine: null, promptStore: createNewSessionPromptStore('Submitted work'),
+            onManagedMachineAcquisitionChange: value => writeNewSessionDraftToRepository({ scope, draftId,
+                draft: { ...input, input: 'Submitted work', managedMachineAcquisition: value, updatedAt: 2 } }),
+            onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
+        await act(async () => { void sender.getCurrent().handleCreateSession(); });
+        await vi.waitFor(() => expect(managedAcquireRequests).toHaveLength(1));
+        const requestId = draft()!.managedMachineAcquisition!.requestId;
+        await sender.unmount();
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+        managedActionHttp = null;
+
+        const controller = selection.receipt.controller;
+        const resource = { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'made' } };
+        const home = made === 'the Home';
+        const ready = reload === 'after the Session started';
+        const row = (done: boolean): ManagedMachineV1 => ({ id: 'made', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, allocation: 'bound', resource, bootstrapInstalled: true, creationState: 'active',
+            desired: deleted === 'before the answer' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            ...(done ? { enrolledMachineId: 'm1' } : {}),
+            ...(home ? { homeCreation: done ? {} : { pending: true } } : { controller }) });
+        const report = (done: boolean) => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [{
+            version: 1, operationId: 'made-operation', requestId, revision: done ? 2 : 1, actionId: 'machines.managed.acquire',
+            state: done ? 'succeeded' : 'running', scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Install',
+            createdAt: 1, startedAt: 1, ...(done ? { settledAt: 2 } : {}), cancellation: 'supported',
+            domainRef: { kind: 'managedMachine', id: 'made', resource, controller: controller!, ...(done ? { childSessionId: 'created-session' } : {}) } }] });
+        const work = (done: boolean) => {
+            managedMachine = row(done);
+            if (!home) report(done);
+            managedSessionLeft = done ? 'created-session' : null;
+            publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
+        };
+        if (home) writeNewSessionDraftToRepository({ scope, draftId, draft: { ...draft()!, updatedAt: 3,
+            managedMachineAcquisition: { ...draft()!.managedMachineAcquisition!, managedId: 'made' } } });
+        const replace = vi.fn();
+        let deleting = false;
+        let given = false;
+        const lookup = createDeferred<void>();
+        if (deleted === 'while its Session is looked up') managedSessionLookupGate = lookup.promise;
+        const reopened = await renderHook(() => useNewSessionActionOperationReconciliation({ draftId, draftScope: scope,
+            requestId: draft()?.launchUserAttemptId ?? null, managedMachineAcquisition: given ? null : draft()?.managedMachineAcquisition ?? null,
+            localCreationInFlight: deleting, disableDraftPersistence: vi.fn(), resetLaunchRequestId: vi.fn(), router: { replace } }),
+        { wrapper: runtime.Wrapper });
+        try {
+            if (later) writeNewSessionDraft({ scope, draftId, patch: { text: later }, materializationIntent: 'userEdit' });
+            await act(async () => { work(ready); });
+            if (!ready) {
+                // Nothing has started yet: the draft keeps its card and its text.
+                expect(replace).not.toHaveBeenCalled();
+                expect(draft()).toMatchObject({ input: later ?? 'Submitted work', managedMachineAcquisition: { requestId } });
+                expect(managedSessionLookups).toEqual([]);
+                await act(async () => { work(true); });
+            }
+            if (deleted) {
+                if (deleted === 'while its Session is looked up') {
+                    await vi.waitFor(() => expect(managedSessionLookups).toHaveLength(1));
+                    deleting = true;
+                    await reopened.rerender();
+                    given = true;
+                    deleting = false;
+                    await reopened.rerender();
+                    await act(async () => { lookup.resolve(); });
+                }
+                // The person gave this computer up: its Session stays in the list, and nothing opens it from here.
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+                expect(replace).not.toHaveBeenCalled();
+                expect(draft()).toMatchObject({ input: 'Submitted work' });
+                expect(managedSessionLookups).toHaveLength(deleted === 'before the answer' ? 0 : 1);
+                return;
+            }
+            await vi.waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+            expect(replace.mock.calls[0]![0]).toContain('/session/created-session');
+            // The sent message is gone from the draft, newer text is not, and its next Send is a new start.
+            expect(draft()?.input ?? '').toBe(later ?? '');
+            expect(draft()?.managedMachineAcquisition ?? null).toBeNull();
+            expect(draft()?.launchUserAttemptId).toBeUndefined();
+            expect(spawnRequests).toEqual([]);
+            expect(managedAcquireRequests).toHaveLength(1);
+            expect(managedSessionLookups).toHaveLength(home ? 1 : 0);
+        } finally {
+            await reopened.unmount();
+            resetSessionDraftRepositoryForTests();
+        }
     });
     // Owner ruling 2026-12-05: the creation stands above the draft's composer; no Session exists until the machine is ready.
     it('keeps a refused creation on the draft with its ways forward, and Retry sends the same draft again', async () => {
@@ -2212,7 +2331,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
             installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
             execute: input => { managedAcquireRequests.push(input); return null; } });
-        const onManagedMachineEnrolled = vi.fn(async () => {
+        const onManagedMachineEnrolled = vi.fn(async (_machineId: string, _signal: AbortSignal, options?: Readonly<{ asleep?: boolean }>) => {
+            // This computer never tells its Agents, and a Session that exists needs none of them.
+            if (expected === 'opens' && !options?.asleep) await new Promise(() => {});
             managedActionHttp = null;
             await serveOwnMachineSpawnAdmission();
             // Nobody can read the Agents of a sleeping computer; the start itself wakes it.

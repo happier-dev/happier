@@ -1231,6 +1231,7 @@ export function useCreateNewSession(params: Readonly<{
                     scope, signal: cancellation.signal,
                 }) : submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] };
                 if (!isCurrent()) return;
+                const configurationUpdatedAtMs = submitted.authoringDraft?.permissionModeUpdatedAt ?? nowServerMs();
                 if (preparesStart && submitted.authoringDraft) {
                     keepSentAgentStart({ requestId: acquisition.requestId, signature, sentRequest: {},
                         agentStart: buildManagedAcquireAgentStartV1FromAuthoringDraft({
@@ -1254,7 +1255,7 @@ export function useCreateNewSession(params: Readonly<{
                                 recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(scope, cancellation.signal),
                             } : {}),
                             permissionMode: parsePermissionIntentAlias(submitted.permissionMode) ?? 'default',
-                            configurationUpdatedAtMs: submitted.authoringDraft.permissionModeUpdatedAt ?? nowServerMs(),
+                            configurationUpdatedAtMs,
                             initialMessage: opts.initialMessage === 'skip' ? null : opts.inputTextOverride,
                             initialStructuredInput: opts.initialInputStructuredInput,
                             initialReviewComments: opts.initialInputReviewComments,
@@ -1270,6 +1271,16 @@ export function useCreateNewSession(params: Readonly<{
                 const agentStart = !acquisition.managedId && sentAgentStart?.requestId === acquisition.requestId
                     ? sentAgentStart.agentStart : undefined;
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
+                // The work goes on without this app, so the draft notes what it sent before the request goes out.
+                if (agentStart && !keepsEditedDraft && submitted.draftScope && submitted.draftId) {
+                    submitted.flushComposerInput?.();
+                    submitted.flushAuthoringDraft?.();
+                    // A Start built now under a kept id sends what the draft holds now.
+                    if (preparesStart) releaseNewSessionDraftLaunchAttempt({ scope: submitted.draftScope, draftId: submitted.draftId,
+                        launchUserAttemptId: acquisition.requestId });
+                    captureNewSessionDraftLaunchCurrentness({ scope: submitted.draftScope, draftId: submitted.draftId,
+                        launchUserAttemptId: acquisition.requestId, configurationUpdatedAtMs });
+                }
                 const result = await runManagedMachineCreation({
                     draft: managedDraft, scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
                     // A creation that is over has nothing left to wait for.
@@ -1348,7 +1359,9 @@ export function useCreateNewSession(params: Readonly<{
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
-                const asleep = resolveManagedMachineRuntimeV1(result.machine, result.machine.enrolledMachineId).state !== null;
+                // Its Session exists already, so nothing has to be read from the computer first.
+                const hasSession = managedChildSessionId !== undefined;
+                const asleep = hasSession || resolveManagedMachineRuntimeV1(result.machine, result.machine.enrolledMachineId).state !== null;
                 const away = await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal,
                     { asleep, joinedEarlier: startsOnly !== null }) === 'away';
                 const enrolled = latestParamsRef.current;
@@ -1359,7 +1372,7 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 // Not ready: the Home looks at it and wakes it for this start, or says why it can't.
-                if (asleep || away) progress({ kind: 'idle' });
+                if (!hasSession && (asleep || away)) progress({ kind: 'idle' });
                 // The submitted authoring values stay in ordinary custody; only
                 // the actual enrolled Machine's runtime observations are refreshed.
                 current = { ...submitted,
@@ -1684,6 +1697,8 @@ export function useCreateNewSession(params: Readonly<{
         let submittedDraftCurrentness: ReturnType<typeof captureNewSessionDraftWorkflowCurrentness> | null = null;
         const clearCompletedDraft = async (launchUserAttemptId?: string): Promise<void> => {
             if (!current.draftScope || !current.draftId) return;
+            if (keepsEditedDraft && launchUserAttemptId) releaseNewSessionDraftLaunchAttempt({
+                scope: current.draftScope, draftId: current.draftId, launchUserAttemptId });
             await clearCapturedNewSessionDraftAfterLaunch({
                 scope: current.draftScope,
                 draftId: current.draftId,

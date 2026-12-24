@@ -39,6 +39,11 @@ import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawn
 import { sync } from '@/sync/sync';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
 
 type NewSessionReentryRouter = Readonly<{
     replace(path: unknown, options?: unknown): void;
@@ -151,6 +156,8 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
 export function useNewSessionActionOperationReconciliation(params: Readonly<{
     draftId: string;
     requestId: string | null;
+    /** The computer this draft's Send asked for; whoever makes it also starts the Session there. */
+    managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
     draftScope: ServerAccountScope | null;
     localCreationInFlight: boolean;
     disableDraftPersistence: () => void;
@@ -163,9 +170,14 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         : draft?.targetServerId ?? params.draftScope?.serverId;
     const crossHome = Boolean(executionServerId && params.draftScope
         && !areServerProfileIdentifiersEquivalent(executionServerId, params.draftScope.serverId));
+    // Ending the draft takes its computer away too; the settlement that does it still has the Session to open.
+    const settlingRef = React.useRef<Readonly<{ draftId: string; acquisition: ManagedMachineAcquisitionDraft }> | null>(null);
+    const acquisition = params.managedMachineAcquisition
+        ?? (settlingRef.current?.draftId === params.draftId ? settlingRef.current.acquisition : null);
+    const attemptId = params.requestId ?? acquisition?.requestId ?? null;
     const [targetAccount, setTargetAccount] = React.useState<LazyActionAccountContext | null>(null);
     React.useEffect(() => {
-        if (!crossHome || !executionServerId || !params.requestId || params.localCreationInFlight) { setTargetAccount(null); return; }
+        if (!crossHome || !executionServerId || !attemptId || params.localCreationInFlight) { setTargetAccount(null); return; }
         const cancellation = new AbortController();
         let captured: LazyActionAccountContext | null = null;
         void captureLazyActionAccountContext(executionServerId, cancellation.signal).then(account => {
@@ -179,7 +191,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
             });
         });
         return () => { cancellation.abort(); captured?.dispose(); };
-    }, [crossHome, executionServerId, params.draftScope?.accountId, params.draftScope?.serverId, params.requestId, params.localCreationInFlight]);
+    }, [crossHome, executionServerId, params.draftScope?.accountId, params.draftScope?.serverId, attemptId, params.localCreationInFlight]);
     const executionScope = crossHome ? targetAccount?.accountLifetime.isCurrent()
         && areServerProfileIdentifiersEquivalent(targetAccount.serverId, executionServerId ?? '')
         ? targetAccount.accountLifetime.scope : null : params.draftScope;
@@ -188,6 +200,68 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         : null;
     const operation = React.useSyncExternalStore(actionOperationStore.subscribe, readOperation, readOperation);
     const handledTerminalOperationIdRef = React.useRef<string | null>(null);
+    const readAcquired = () => {
+        const acquired = executionScope && acquisition ? actionOperationSelectors.selectSnapshotByRequestId(actionOperationStore.getSnapshot(),
+            acquisition.requestId, executionScope.serverId, executionScope.accountId) : null;
+        return acquired?.actionId === 'machines.managed.acquire' && acquired.state === 'succeeded'
+            && acquired.domainRef?.kind === 'managedMachine' && acquired.domainRef.childSessionId ? acquired : null;
+    };
+    const acquired = React.useSyncExternalStore(actionOperationStore.subscribe, readAcquired, readAcquired);
+    const acquiredId = acquired?.domainRef?.kind === 'managedMachine' ? acquired.domainRef.id : undefined;
+    // A computer the Home makes itself has no operation: its row says when the Home is done. For both, the row says
+    // whether the person gave the computer up, and then nothing opens its Session from here.
+    const madeId = params.localCreationInFlight ? undefined : acquiredId ?? (acquisition && !acquisition.operation ? acquisition.managedId : undefined);
+    const madeRows = useManagedMachineInventory(madeId && executionScope ? [executionScope.serverId] : NO_SERVERS, madeId);
+    const made = madeId && executionScope
+        ? madeRows.machinesByServerId[executionScope.serverId]?.find(machine => machine.id === madeId) : undefined;
+    const makerIsDone = Boolean(made && !isManagedMachineCreationEnded(made)
+        && (acquired || made.homeCreation && !made.homeCreation.pending && !made.homeCreation.errorCode && made.enrolledMachineId));
+    const settledAcquisitionRef = React.useRef<string | null>(null);
+
+    React.useEffect(() => {
+        const draftScope = params.draftScope;
+        const requestId = acquisition?.requestId;
+        if (params.localCreationInFlight || !requestId || !draftScope || !executionScope || !makerIsDone
+            || settledAcquisitionRef.current === requestId) return;
+        settledAcquisitionRef.current = requestId;
+        const settling = settlingRef.current = { draftId: params.draftId, acquisition };
+        const retired = new AbortController();
+        const isStillActive = () => !retired.signal.aborted && (!crossHome || targetAccount?.accountLifetime.isCurrent() === true);
+        let settled = false;
+        void (async () => {
+            let account: LazyActionAccountContext | null = null;
+            try {
+                let sessionId = acquired?.domainRef?.kind === 'managedMachine' ? acquired.domainRef.childSessionId : undefined;
+                if (!sessionId) {
+                    account = await captureLazyActionAccountContext(executionScope.serverId, retired.signal);
+                    if (!isStillActive() || account.accountId !== executionScope.accountId) return;
+                    sessionId = await findManualSessionCreation(account, requestId) ?? undefined;
+                    if (!isStillActive()) return;
+                }
+                // The computer was only prepared: no Send has reached it yet.
+                if (!sessionId) { settled = true; return; }
+                settled = await settleCreatedNewSessionLaunch({ sessionId, destinationServerId: executionScope.serverId, draftScope,
+                    draftId: params.draftId, requestId,
+                    // The message went out with the request, and its Session shows what became of it.
+                    initialInput: null, capturedFirstTurnText: null,
+                    router: params.router, isStillActive,
+                    ...(acquired ? { operation: qualifyActionOperationSnapshot(executionScope.serverId, acquired) } : {}),
+                    disableDraftPersistence: params.disableDraftPersistence });
+            } catch (error) {
+                if (!retired.signal.aborted) captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'reconcile_managed_start' } });
+            } finally {
+                account?.dispose();
+                if (settlingRef.current === settling) settlingRef.current = null;
+            }
+        })();
+        return () => {
+            retired.abort();
+            // A new run of this effect takes the computer up again; a Delete or another draft does not.
+            if (settlingRef.current === settling) settlingRef.current = null;
+            if (!settled && settledAcquisitionRef.current === requestId) settledAcquisitionRef.current = null;
+        };
+    }, [acquired, acquisition?.requestId, makerIsDone, params.disableDraftPersistence, params.draftId, params.draftScope,
+        params.localCreationInFlight, params.router, executionScope, targetAccount, crossHome]);
 
     React.useEffect(() => {
         if (!params.requestId || !params.draftScope || !executionScope) return;
@@ -237,6 +311,8 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
             || !operation
             || operation.actionId !== 'session.spawn_new'
             || operation.state !== 'succeeded'
+            // The controller's own answer names the same Session.
+            || acquired
             || handledTerminalOperationIdRef.current === operation.operationId
         ) {
             return;
@@ -274,6 +350,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
                     operation: qualifyActionOperationSnapshot(executionScope.serverId, settled),
                     disableDraftPersistence: params.disableDraftPersistence,
                 });
+                if (completed) settledAcquisitionRef.current = requestId;
             } catch (error) {
                 handledTerminalOperationIdRef.current = null;
                 captureExceptionIfEnabled(error, {
@@ -297,6 +374,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         };
     }, [
         operation,
+        acquired,
         params.disableDraftPersistence,
         params.draftId,
         params.draftScope,
@@ -338,5 +416,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         launchApproval,
     };
 }
+
+const NO_SERVERS: readonly string[] = [];
 
 function noop(): void {}

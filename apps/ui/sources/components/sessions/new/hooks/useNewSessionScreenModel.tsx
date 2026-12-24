@@ -1654,6 +1654,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const { isCreatingFromOperation, launchApproval } = useNewSessionActionOperationReconciliation({
         draftId,
         requestId: launchUserAttemptId,
+        managedMachineAcquisition,
         draftScope,
         localCreationInFlight: isCreatingLocally,
         disableDraftPersistence: disableDraftPersistenceForActionOperation,

@@ -10,9 +10,11 @@ import {
     clearSessionDraftCurrentness,
     clearSessionDraftLaunchCurrentness,
     getSessionComposerDraftSnapshot,
+    getSessionDraftSnapshot,
     readSessionDraftLaunchCapture,
     readSessionDraftLaunchCurrentness,
     writeExistingSessionDraft,
+    writeSessionDraftLocalSupplement,
     type ExistingSessionDraftPatch,
     type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -164,7 +166,8 @@ export function captureNewSessionDraftWorkflowCurrentness(params: Readonly<{
 
 /**
  * Completes launch custody by clearing only fields whose mutation ids still
- * match the submitted snapshot. Later edits remain in the same draft.
+ * match the submitted snapshot. Later edits remain in the same draft, but the computer
+ * made for this launch does not: it now belongs to the created Session.
  */
 export async function clearCapturedNewSessionDraftAfterLaunch(params: Readonly<{
     scope: ServerAccountScope;
@@ -181,6 +184,11 @@ export async function clearCapturedNewSessionDraftAfterLaunch(params: Readonly<{
             userAttemptId: launchUserAttemptId,
         })
         : params.currentness ?? null;
+    const localState = getSessionDraftSnapshot(params.scope, address)?.localSupplement.newSessionLocalState;
+    if (localState?.managedMachineAcquisition) {
+        const { managedMachineAcquisition: _used, ...rest } = localState;
+        writeSessionDraftLocalSupplement({ scope: params.scope, address, patch: { newSessionLocalState: rest } });
+    }
     if (currentness) {
         await clearSessionDraftCurrentness({ scope: params.scope, address, currentness });
     }
