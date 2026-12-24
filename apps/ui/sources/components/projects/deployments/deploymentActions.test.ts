@@ -22,6 +22,10 @@ import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invoca
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import * as deploymentActionIds from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentDeployInputV1Schema, DeploymentPromoteInputV1Schema, DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -212,6 +216,82 @@ describe('deployment UI Action callbacks', () => {
         expect(homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname
             === `/v1/deployments/environments/${environment.id}`)).toHaveLength(1);
         expect(homes.artifacts(serverId).list()).toEqual([]);
+    });
+
+    it('takes the press on the backup form as the yes for every way it saves, and still asks for an agent', async () => {
+        const homeId = `srv_${'7'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Backup press', serverUrl: 'https://backup-press.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId });
+        homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
+            body: { ok: true, environment, targetLinks: [] },
+        });
+        homes.answer(serverId, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, {
+            body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }),
+        });
+        const { createUiActionAutomationPortV1 } = await import('@/sync/ops/actions/actionAutomations');
+        const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1, occurrenceId: 'nightly',
+            destinationRef: { pluginId: 'example.backups', localId: 's3' }, config: { bucket: 'backups' }, credentialBindings: [],
+            retention: { kind: 'keepEverything' }, sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }],
+            ownership: { environmentId: environment.id, prefix: '' } });
+        const effects: string[] = [];
+        const agentRequests: string[] = [];
+        // The controller's own policy and consent binding stay real; only its deployment owner answers here.
+        const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
+            actionAutomations: createUiActionAutomationPortV1(account),
+            resolveEnvironmentApprovalScope: async () => ({ scope: null }),
+            approvalsCreate: async ({ request }) => {
+                agentRequests.push(request.actionId);
+                return { artifactId: `request-${agentRequests.length}` };
+            },
+            // A backup with credentials also writes them, so the controller lists that write with the request.
+            prepareHostReviewedChildren: async ({ input }) => !(typeof input === 'object' && input !== null && 'intent' in input)
+                || input.intent === 'markNotNeeded' ? null
+                : { children: [{ action: 'deployments.bindings.set', role: DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 }] },
+            deploymentAction: async (_actionId, input) => {
+                if (!('intent' in input)) throw new Error('Expected a backup configuration');
+                effects.push(input.intent);
+                return input.intent === 'markNotNeeded'
+                    ? { kind: 'notNeeded', environmentId: environment.id, revision: environment.revision + 1 }
+                    : { kind: 'configured', environmentId: environment.id, revision: environment.revision + 1, configuration };
+            },
+        }));
+        await answerExternalActionAccountForHome(homes, serverId, {
+            machineId: environment.controllerMachineId, actionId: 'deployments.backups.configure', tokenEpoch: 0,
+            failure: result => {
+                const failure = ActionExecuteFailureSchema.safeParse(result);
+                return failure.success ? failure.data : null;
+            },
+            execute: async (input, transport) => {
+                if (!('authentication' in transport.authorization.binding)) throw new Error('Expected signed Home Account admission');
+                const authority = resolveInvocationAuthority({ credential: transport.authorization.binding.authentication.kind,
+                    surface: transport.invocation.surface, actionId: 'deployments.backups.configure' });
+                const context = { serverId, serverIdentityId: homeId, actionsSettings: normalizeActionsSettingsV1(undefined), runtimeAccountId: account.accountId,
+                    externalActionTarget: transport.target, actionRequestId: transport.requestId };
+                const pressed = await receiver.execute('deployments.backups.configure', input, { ...context,
+                    surface: transport.invocation.surface, authority, actionCaller: transport.invocation.caller,
+                    presentUserConfirmation: transport.invocation.presentUserConfirmation,
+                    externalActionExecutionAuthorization: transport.authorization, originalActionEnvelope: transport.envelope });
+                const saved = effects.length;
+                await receiver.execute('deployments.backups.configure', input, { ...context,
+                    surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } });
+                expect(effects).toHaveLength(saved);
+                return pressed.ok ? pressed.result : pressed;
+            },
+        });
+        try {
+            const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+            await actions.configureBackup(environment, { intent: 'save', configuration });
+            await actions.configureBackup(environment, { intent: 'initializeAndSave', configuration });
+            await actions.configureBackup(environment, { intent: 'rekeyAndSave',
+                replacement: { ref: formatSharedSavedSecretRefV1('new-phrase'), resourceRevision: 1 } });
+            await actions.configureBackup(environment, { intent: 'markNotNeeded' });
+            expect(nativeReview.shown).toEqual([]);
+            expect(effects).toEqual(['save', 'initializeAndSave', 'rekeyAndSave', 'markNotNeeded']);
+            expect(agentRequests).toEqual(effects.map(() => 'deployments.backups.configure'));
+        } finally { account.dispose(); }
     });
 
     it('saves telemetry choices through the controller Action and keeps the typed deletion refusal', async () => {

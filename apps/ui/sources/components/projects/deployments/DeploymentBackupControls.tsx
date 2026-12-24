@@ -802,8 +802,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
           backupRetention: configuration.retention, ...(backupSchedule === undefined ? {} : { backupSchedule }) } });
       try {
-        // Save looks first, which asks nothing, so its one review already says whether it creates a repository.
-        // Setting up another Machine is itself reviewed, so there Save stays a single request.
+        // Save looks first, and creates the repository when there is none yet.
+        // Setting up another Machine has nothing to look at yet, so there Save stays a single request.
         const found = intent === 'save' && !destinationSetup ? await request('test') : null;
         if (found) setResult(found);
         if (found?.kind !== 'tested') next = found ?? await request(intent);
@@ -880,7 +880,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     note={busy ? null : incompleteReason} noteTestID={`${id}.incomplete`}>
     {intent ? null : <SectionActionButton testID={`${id}.test`} title={t('projects.deployments.settingsSections.destinationTest')}
       disabled={!complete || locked} loading={testing} onPress={() => submit('test')} />}
-    {/* Creating a repository is offered only once Test or Save found none there, so its review names the creation. */}
+    {/* Creating a repository is offered only once Test or Save found none there, and the button names the creation. */}
     {/* When none was found there, creating one and saving is the sheet's one way forward (R15-D3). */}
     {/* While it works, the button says so in words rather than turning into dots (R18 Backups). */}
     {!intent && repositoryMissing ? <RoundButton testID={`${id}.initialize`} size="normal"

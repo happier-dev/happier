@@ -643,13 +643,17 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 ...input, serverId: lifetime.scope.serverId,
             }, operation));
         },
-        /** Candidate testing and the reserved backup leaf share the controller's configure owner. */
+        /**
+         * Candidate testing and the reserved backup leaf share the controller's configure owner. The person's press on the
+         * form they filled in is the yes, for the credentials it saves too.
+         */
         async configureBackup(environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>,
             input: DeploymentUiBackupConfigureInput, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(await invoke(
                 'deployments.backups.configure', { ...input, serverId: lifetime.scope.serverId,
-                    environmentId: environment.id, expectedRevision: environment.revision }, operation));
+                    environmentId: environment.id, expectedRevision: environment.revision },
+                { ...operation, confirmed: true }));
         },
         /**
          * One manager-owned Environment setting (build Machine, who may deploy), admitted against the read revision and
