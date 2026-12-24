@@ -702,6 +702,35 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         expect(channels).toHaveLength(2);
     });
 
+    it('asks the target for the helper programs that lie beside this Machine\'s own Agent CLI', async () => {
+        const { guest, target } = await localGuest();
+        const { mkdir: mkdirAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
+        const command = join(guest, 'host', 'bin', 'fakerel');
+        await mkdirAsync(dirname(command), { recursive: true });
+        await writeFileAsync(command, macho(target.platform.arch));
+        await writeFileAsync(join(dirname(command), 'fakerel-helper'), 'helper-bytes', { mode: 0o755 });
+        await writeFileAsync(join(dirname(command), 'unrelated'), 'not part of it');
+        const runtimeSpec = { id: 'fakerel', title: 'Fake release CLI', binaryName: 'fakerel', knownUserBinDirSuffixes: null,
+            sourcePreferenceDefault: 'system-first' as const, manualInstallKind: null, manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+            managedInstall: { kind: 'github_release_binary' as const, githubRepo: 'example/fakerel', releaseTag: 'v1', binaryName: 'fakerel',
+                assetNameByPlatform: { darwin: { arm64: 'd-a', x64: 'd-x' }, win32: { arm64: 'w-a', x64: 'w-x' }, linux: { arm64: 'l-a', x64: 'l-x' } },
+                archiveEntriesByPlatform: { win32: [], linux: [], darwin: ['bin/fakerel', 'bin/fakerel-helper', 'resources/not-installed-here']
+                    .map(path => ({ archivePath: path, destinationPath: path })) } } };
+        const asked: string[] = [];
+        const launch = await deliverSessionTargetLaunch({ sessionKey: 'own-cli', runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null,
+            // A target that already holds whatever files it is asked for.
+            target: { ...target, platform: { ...target.platform, os: 'darwin' as const },
+                exec: async (guestCommand: string) => {
+                    if (!guestCommand.includes('/.happier/agent-cli/')) return { status: 0, stdout: '', stderr: '' };
+                    asked.push(...[...guestCommand.matchAll(/[0-9a-f]{64} {2}(\S+)$/gmu)].map(match => match[1]!));
+                    return { status: 0, stdout: 'present\n', stderr: '' };
+                } },
+            agent: leasedAgent('fakerel', [], runtimeSpec), agentCommand: command,
+            workspace: { hostRoot: '/h', targetRoot: '/t' }, onSessionEnd: () => undefined });
+        expect(asked).toEqual(['bin/fakerel', 'bin/fakerel-helper']);
+        expect(launch.executables[command]).toMatch(/\/agent-cli\/[0-9a-f]{64}\/bin\/fakerel$/u);
+    });
+
     it.each(['ready', 'mkdir refused', 'both refused'] as const)('overlaps warm Agent CLI verification with private home setup (%s)', async outcome => {
         const { guest, target, channels } = await localGuest();
         const command = join(guest, 'controller-agent');
@@ -1204,6 +1233,12 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         } });
         await expect(deliverSessionTargetLaunch({ ...base, requestAuthMaterializedRoot: null, agentCommand: process.execPath,
             target: { ...target, platform: { ...target.platform, arch: target.platform.arch === 'x64' ? 'arm64' : 'x64' } } }))
+            .rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
+        // An Agent that can never run there is refused at once, not after the Project files were copied.
+        await expect(deliverSessionTargetLaunch({ ...base, requestAuthMaterializedRoot: null, agentCommand: script,
+            projectFiles: { selection: { kind: 'copy_once' }, activeServerDir: '/unused',
+                projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
+                prepareSource: async ({ signal }) => await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })) } }))
             .rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
     });
 

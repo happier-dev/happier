@@ -456,10 +456,14 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         const executable = await readExecutablePlatform(command).catch(() => null);
         operationSignal.throwIfAborted();
         const release = executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
-            ? { root: dirname(command), files: [basename(command)], command: basename(command) }
+            ? await readOwnAgentCliRelease(command, runtime, platform.os)
             : await measureSessionLaunchPhase('guest_agent_cli_stage', correlation, () =>
                 stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal: operationSignal }));
-        if (!release) return;
+        if (!release) {
+            // Refuses an Agent that can never run there now, not after the Project files were copied.
+            planAgentCliInstallInTarget({ platform, runtime });
+            return;
+        }
         return await measureSessionLaunchPhase('guest_agent_cli_transfer', correlation, () =>
             placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release,
                 run: command => run(command, operationSignal), signal: operationSignal, targetSignal: targetLifetime }));
@@ -675,6 +679,22 @@ async function prepareSessionTargetWorkspace(
 
 type AgentCliRelease = Readonly<{ root: string; files: ReadonlyArray<string>; command: string }>;
 
+/** This Machine's own Agent CLI, with the helper programs its release declares when they lie beside it. */
+async function readOwnAgentCliRelease(
+    command: string,
+    runtime: AgentCliRuntimeDescriptor | null,
+    os: ManagedSessionTarget['platform']['os'],
+): Promise<AgentCliRelease> {
+    const install = runtime?.managedInstall;
+    const declared = install?.kind === 'github_release_binary' ? (install.archiveEntriesByPlatform?.[os] ?? []).map(entry => entry.destinationPath) : [];
+    const own = declared.find(file => command.split(sep).join('/').endsWith(`/${file}`));
+    if (!own) return { root: dirname(command), files: [basename(command)], command: basename(command) };
+    const root = command.slice(0, -own.length - 1);
+    const installed = await Promise.all(declared.map(async file =>
+        (await stat(join(root, ...file.split('/'))).catch(() => null))?.isFile() ? file : null));
+    return { root, files: installed.filter(file => file !== null).sort(), command: own };
+}
+
 /**
  * The Agent's GitHub release for a target of another OS or architecture, staged
  * on this Machine by the install owner. `null` when the Agent has no such
@@ -776,6 +796,19 @@ async function readSessionTargetAgent(agent: Readonly<{ id: string; catalog: Ses
 }
 
 
+/** The commands a target user can run to install this Agent there, or the refusal when it has none. */
+function planAgentCliInstallInTarget({ platform, runtime }: Readonly<{
+    platform: ManagedSessionTarget['platform'];
+    runtime: AgentCliRuntimeDescriptor | null;
+}>) {
+    const planned = runtime ? planAgentCliInstallForRuntime({ runtimeSpec: runtime, platform: platform.os }) : null;
+    if (!runtime || !planned?.ok || planned.plan.installMode !== 'vendor_recipe' || planned.plan.requiresAdmin) {
+        throw refusal('agent_cli_target_unavailable', `This Agent CLI cannot run in a ${platform.os}-${platform.arch} target: `
+            + 'this Machine\'s CLI cannot run in it and the Agent has no install recipe a target user can run');
+    }
+    return { runtime, commands: planned.plan.commands };
+}
+
 /**
  * The provider's install recipe run in the target (the guest user's own
  * install, like an Agent install on a member Machine): reused when the CLI is
@@ -792,22 +825,19 @@ async function installAgentCliInTarget(input: Readonly<{
 }>): Promise<string> {
     const { platform } = input.target;
     const unavailable = (detail: string) => refusal('agent_cli_target_unavailable', `This Agent CLI cannot run in a ${platform.os}-${platform.arch} target: ${detail}`);
-    const planned = input.runtime ? planAgentCliInstallForRuntime({ runtimeSpec: input.runtime, platform: platform.os }) : null;
-    if (!input.runtime || !planned?.ok || planned.plan.installMode !== 'vendor_recipe' || planned.plan.requiresAdmin) {
-        throw unavailable('this Machine\'s CLI cannot run in it and the Agent has no install recipe a target user can run');
-    }
+    const { runtime, commands } = planAgentCliInstallInTarget({ platform, runtime: input.runtime });
     const q = safeBashSingleQuote;
-    const binDirectories = (input.runtime.knownUserBinDirSuffixes ?? []).map(suffix => posix.join(input.target.home, suffix));
+    const binDirectories = (runtime.knownUserBinDirSuffixes ?? []).map(suffix => posix.join(input.target.home, suffix));
     const prelude = [`export HOME=${q(input.target.home)}`,
         ...(binDirectories.length ? [`export PATH=${q(binDirectories.join(':'))}:"$PATH"`] : []), 'cd "$HOME"'].join('; ');
     const run = (command: string) => execWithManagedChannelEnvironment({ path: input.environmentPath,
         environment: input.env, command: `${prelude}; ${command}`, signal: input.signal,
         exec: command => input.target.exec(command, input.signal),
         openChannel: argv => input.target.openChannel(argv, input.signal) });
-    const locate = async () => (await run(`command -v ${q(input.runtime!.binaryName)} || true`)).stdout.trim();
+    const locate = async () => (await run(`command -v ${q(runtime.binaryName)} || true`)).stdout.trim();
     const present = await locate();
     if (present.startsWith('/')) return present;
-    for (const step of planned.plan.commands) {
+    for (const step of commands) {
         const runnable = (await run(`command -v ${q(step.cmd)} >/dev/null 2>&1 && echo yes`)).stdout.trim();
         if (runnable !== 'yes') throw unavailable(`its install recipe needs \`${step.cmd}\` in the target`);
         const result = await run([step.cmd, ...step.args].map(q).join(' '));
