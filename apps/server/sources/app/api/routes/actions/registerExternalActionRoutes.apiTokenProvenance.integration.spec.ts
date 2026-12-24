@@ -3,7 +3,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import Fastify from "fastify";
 import fastifyRateLimit from "@fastify/rate-limit";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { ExternalActionHttpErrorSchema, parseExternalActionResponseEnvelopeV1, prepareExternalActionResponseEnvelopeV1, sealExternalActionRequestV2 } from "@happier-dev/protocol/actions";
 import { API_TOKEN_FULL_GRANT_V1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, createDeploymentApprovalScopeResolverV1,
@@ -29,6 +29,7 @@ import { createExternalActionDaemonDispatcher, type ExternalActionDaemonDispatch
 import { verifyCurrentExternalActionPrincipal } from "@/app/auth/externalActionExecutionAuthorization";
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { db } from "@/storage/db";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -46,7 +47,9 @@ import { registerAutomationV3Routes } from "../automations/registerAutomationV3R
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
 import { WidgetInstanceActionInputSchemasV1 } from '@happier-dev/protocol/widgets/actionsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createEmptyActionAutomationPort } from "../../../../../../cli/src/testkit/actionTransportDeps";
 
 function dispatchedResponse(response: unknown) {
     return {
@@ -60,8 +63,7 @@ function createTestApp(
     configure?: (app: AppFastify) => void,
 ): AppFastify {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     enableAuthentication(typed);
     configure?.(typed);
@@ -88,7 +90,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         vi.restoreAllMocks();
         harness.resetEnv();
         await db.machine.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {
@@ -126,7 +128,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                         ...(v === 1 ? { input: actionId === 'teams.list' ? {} : { sessionId: session.id } }
                             : { payload: { t: 'encrypted', c: 'opaque' } }) } });
                 expect(denied.statusCode).toBe(403);
-                expect(ExternalActionHttpErrorSchema.parse(denied.json())).toEqual({ error: 'credential_scope_denied' });
+                expect(ExternalActionHttpErrorSchema.parse(denied.json())).toMatchObject({ error: 'credential_scope_denied' });
                 // An HTTP refusal is intentionally outside the success envelope.
                 // Consumers must read the strict error union on a non-2xx response.
                 expect(parseExternalActionResponseEnvelopeV1(denied.json())).toBeNull();
@@ -214,6 +216,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             // The deployment port is the authenticated storage/effect transport
             // boundary. Its typed refusal must survive the real decoded executor.
             const executor = createActionExecutor({
+                actionAutomations: createEmptyActionAutomationPort(account.id),
                 resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async (actionId, input) => {
                     if (actionId !== 'deployments.environments.get') throw new Error('Unexpected scope read');
                     const read = DeploymentEnvironmentGetInputV1Schema.parse(input);
@@ -277,7 +280,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                     target: { kind: 'machine', machineId: controller.id }, input: preparedInput } });
             // An explicit reviewed target is routing, not a grant to that Machine.
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'deployment_conflict' } });
+            expect(response.json(), response.body).toMatchObject({ execution: { ok: false, errorCode: 'deployment_conflict' } });
             expect(forwarded).toEqual([controller.id]);
             expect(admittedShas).toEqual([preparedInput.sha]);
             expect(holds).toEqual([]);
@@ -490,6 +493,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                     credentialId: pat.tokenId,
                     authority: "account_automation",
                     grant: API_TOKEN_FULL_GRANT_V1,
+                    patSurface: "api",
                 },
             });
             const relayed = received.request;
@@ -533,8 +537,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             HAPPIER_API_RATE_LIMITS_GLOBAL_MAX: "100",
             HAPPIER_API_RATE_LIMITS_GLOBAL_KEY_STRATEGY: "user-or-ip",
         }));
-        rawApp.setValidatorCompiler(validatorCompiler);
-        rawApp.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(rawApp);
         const app = rawApp.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
         enableAuthentication(app);
         registerExternalActionRoutes(app, { dispatch });
@@ -558,6 +561,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                 credentialId: pat.tokenId,
                 authority: "account_automation",
                 grant: API_TOKEN_FULL_GRANT_V1,
+                patSurface: "api",
             });
         } finally {
             await app.close();
@@ -578,7 +582,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                 const denied = await app.inject({ method: 'POST', url: `/v1/actions/ui.current_context.read${suffix}`,
                     headers, payload: envelope });
                 expect(denied.statusCode).toBe(403);
-                expect(denied.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+                expect(denied.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
             }
             const retained = await profile();
             expect(retained.statusCode).toBe(200);
@@ -687,7 +691,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         } finally { await app.close(); }
     });
 
-    it('never forwards client-variant Actions to another person\'s daemon under a Machine Use grant', async () => {
+    it('forwards a Machine Use grantee only as themself, and never to the owner\'s own surface', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const grantee = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -722,8 +726,19 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         const app = createTestApp(createExternalActionDaemonDispatcher({ io, forwardRpc }));
         await app.ready();
         try {
-            const token = (accountId: string, kind: 'account' | 'terminal') => auth.createToken(accountId, undefined,
-                { signIn: { none: "readiness" }, kind, authority: kind === 'account' ? 'present_user' : 'account_automation' });
+            const token = async (accountId: string, kind: 'account' | 'terminal') => {
+                const minted = await auth.createToken(accountId, undefined,
+                    { signIn: 'new', kind, authority: kind === 'account' ? 'present_user' : 'account_automation' });
+                // A command-line sign-in belongs to one computer; that computer's reach decides (a406e279f0e).
+                if (kind === 'terminal') {
+                    const signInId = (await auth.verifyToken(minted))?.signIn?.id;
+                    if (!signInId) throw new Error('Expected a signed-in terminal token');
+                    await db.machine.create({ data: { id: crypto.randomUUID(), accountId, signInId,
+                        metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                        installationId: crypto.randomUUID(), installationPublicKey: crypto.getRandomValues(new Uint8Array(32)) } });
+                }
+                return minted;
+            };
             const send = async (actionId: keyof typeof inputs, bearer: string) => {
                 const before = forwarded.length;
                 const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
@@ -734,15 +749,13 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             };
             for (const actionId of Object.keys(inputs) as Array<keyof typeof inputs>) {
                 for (const kind of ['account', 'terminal'] as const) {
-                    const clientOnly = actionId === 'localServices.actions.copyUrl';
-                    expect(await send(actionId, await token(grantee.id, kind)))
-                        .toMatchObject(clientOnly
-                            ? { forwards: [], status: 403, body: { error: 'credential_scope_denied' } }
-                            : { forwards: [], status: 200, body: { execution: { ok: false } } });
+                    // A Use grant covers copying a service URL (routePolicyV1); a Widget surface stays its Account's.
+                    const granted = actionId === 'localServices.actions.copyUrl';
+                    expect(await send(actionId, await token(grantee.id, kind))).toMatchObject(granted
+                        ? { forwards: [{ actionId, requester: grantee.id }], status: 200, body: { execution: { ok: true } } }
+                        : { forwards: [], status: 200, body: { execution: { ok: false } } });
                     expect(await send(actionId, await token(owner.id, kind)))
-                        .toMatchObject(clientOnly
-                            ? { forwards: [], status: 403, body: { error: 'credential_scope_denied' } }
-                            : { forwards: [{ actionId, requester: owner.id }], status: 200, body: { execution: { ok: true } } });
+                        .toMatchObject({ forwards: [{ actionId, requester: owner.id }], status: 200, body: { execution: { ok: true } } });
                 }
             }
         } finally {

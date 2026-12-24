@@ -159,7 +159,11 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                 expect(openedRollbacks).toEqual([]);
                 const guestRollback = await rollbackFromCli(guest);
                 expect(openedRollbacks, `sealed guest sign-in: ${JSON.stringify(guestRollback)}`).toEqual([guest.accountId]);
-                expect(guestRollback, JSON.stringify(guestRollback)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                // Going back takes messages away, so the guest is asked first, on their own Account.
+                expect(guestRollback, JSON.stringify(guestRollback)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                const asked = guestRollback.ok ? guestRollback.result as { artifactId?: string } : {};
+                expect(await db.artifact.findUnique({ where: { id: asked.artifactId ?? '' }, select: { accountId: true } }))
+                    .toEqual({ accountId: guest.accountId });
                 return;
             }
             const getMetadata = async () => await runWithServerHttpBaseUrl(server.baseUrl, async () => {

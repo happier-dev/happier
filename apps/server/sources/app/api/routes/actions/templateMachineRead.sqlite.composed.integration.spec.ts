@@ -10,6 +10,9 @@ import { createSignedDiscussionHttpFixture } from './discussionExecutionAuthoriz
 import { createExternalActionAuthorizedRequestHeaders, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import axios from '../../../../../../cli/src/api/client/credentialAxios';
 
+/** The CLI marks its headers with a local symbol that never leaves the process. */
+const wireHeaders = (headers: Readonly<Record<string, string>>) => Object.fromEntries(Object.entries(headers));
+
 describe('approved Copy Machine read through Home authentication', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -59,14 +62,16 @@ describe('approved Copy Machine read through Home authentication', () => {
                                 reviewedChild, refusal: 'reviewed_child' },
                         ];
                         for (const request of refusedRequests) {
-                            const response = await axios.get(`${origin}${request.path}`, { headers: {
-                                ...createExternalActionAuthorizedRequestHeaders({ authorization,
+                            // The CLI client turns a signed refusal into an error; read the Home's own answer.
+                            const response = await fetch(`${origin}${request.path}`, { headers: {
+                                ...wireHeaders(createExternalActionAuthorizedRequestHeaders({ authorization,
                                     effectActionId: request.effectActionId, target: authorization.binding.target,
                                     method: 'GET', path: request.path, reviewedChild: request.reviewedChild,
-                                    installationId: f.machine.installationId!, privateKey: f.keyPair.secretKey }),
+                                    installationId: f.machine.installationId!, privateKey: f.keyPair.secretKey })),
                                 'x-happier-account-stored-content-protocol': '2',
-                            }, validateStatus: () => true });
-                            expect({ status: response.status, refusal: response.data.authorizationRefusal }, request.name)
+                            } });
+                            const body = await response.json() as { authorizationRefusal?: string };
+                            expect({ status: response.status, refusal: body.authorizationRefusal }, request.name)
                                 .toEqual({ status: 401, refusal: request.refusal });
                         }
                     }

@@ -1,4 +1,3 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol';
@@ -17,12 +16,9 @@ import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 import { db } from '@/storage/db';
 import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { openExternalActionResponseV2, prepareExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import tweetnacl from 'tweetnacl';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { startPlainAccountE2eeInterval } from '@/testkit/plainAccountE2eeInterval.testkit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { dispatchOriginalAccountAction } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -41,7 +37,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, MachineConnectorSecretGrantInputV1Schema, type MachineConnectorSecretGrantBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { encodeEnvironmentMachineSecretGrantEnvelope, machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCloudflareConnectorSetupSteps } from '@happier-dev/cli-common/machineSetup';
 
 let server: Awaited<ReturnType<typeof startWorkflowSharedMachineServer>>;
@@ -86,8 +82,8 @@ it.each([
     });
     const accepted = snapshot;
     const secret = new Uint8Array(32).fill(7);
-    const material = { type: 'dataKey' as const, machineKey: secret };
-    const contentBinding = createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(secret).publicKey);
+    const material: { type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array } = { type: 'dataKey', machineKey: secret };
+    let account: Awaited<ReturnType<typeof startPlainAccountE2eeInterval>> | undefined;
     const mode = intent === 'setup-e2ee' || fleet ? 'e2ee' : 'plain';
     const machineContentBefore = mode === 'e2ee' ? await db.machine.findMany({
         where: { id: { in: server.machines.map(machine => machine.id) } },
@@ -95,9 +91,10 @@ it.each([
     }) : [];
     try {
         if (mode === 'e2ee') {
-            await db.account.update({ where: { id: server.accountId }, data: { encryptionMode: mode, ...contentBinding } });
+            account = await startPlainAccountE2eeInterval(server.accountId, secret);
+            material.contentRoot = account.contentRoot;
             for (const machine of machineContentBefore) {
-                const key = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: contentBinding.contentPublicKey,
+                const key = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: account.contentPublicKey,
                     randomBytes: length => new Uint8Array(randomBytes(length)) });
                 await db.machine.update({ where: { id: machine.id }, data: {
                     metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(machine.metadata!), key.encryptionKey)),
@@ -109,7 +106,7 @@ it.each([
         }
         let parent: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
         {
-            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: account!.writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: server.homeId, accountId: server.accountId,
                     authentication: { kind: 'account', tokenEpoch: server.tokenEpoch }, actionId: parentActionId, requestId: parentRequestId,
                     target: { kind: 'machine', machineId: publisher.id } }, input: combinedInput, material,
@@ -152,11 +149,7 @@ it.each([
         }));
         await admitWorkflowRun({ accountId: server.accountId, machineId: publisher.id, runId,
             accountCurrentness, origin: { kind: 'direct' }, acceptedEnvelope,
-            ...(mode === 'e2ee' ? { recipientKeyEnvelopes: [{ recipientAccountId: server.accountId,
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentBinding.contentPublicKey),
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: secret,
-                    recipientPublicKey: contentBinding.contentPublicKey, randomBytes: length => new Uint8Array(randomBytes(length)) })),
-            }] } : {}),
+            ...(account ? { recipientKeyEnvelopes: [account.sealRunKey(secret)] } : {}),
         });
         await server.claim(publisher.id);
         if (!remote && !fleet) {
@@ -168,7 +161,7 @@ it.each([
                 const extra = { ...setupInput.targets[0], machineId: unlisted.id };
                 const input = MachineSetupApplyInputV1Schema.parse({ ...setupInput, machineId: target.machineId,
                     targets: broadenScope ? [...setupInput.targets, extra] : [extra] });
-                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: account!.writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: server.homeId, accountId: server.accountId,
                         authentication: { kind: 'account', tokenEpoch: server.tokenEpoch }, actionId, requestId, target },
                     input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
@@ -188,7 +181,7 @@ it.each([
         const requestId = `${runId}/${randomUUID()}/0`;
         const target = { kind: 'machine' as const, machineId: receiver.id };
         const input = fleet ? update : setupInput;
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: account!.writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
             serverIdentityId: server.homeId, accountId: server.accountId, authentication: { kind: 'account', tokenEpoch: server.tokenEpoch },
             actionId, requestId, target }, input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
             : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input });
@@ -256,7 +249,7 @@ it.each([
                         execution: { ok: true, result: { operationId } } }));
             });
             const dispatchInput = { actionId, input, requestId, target,
-                credentials: { token: publisherToken, encryption: mode === 'e2ee' ? { ...material, publicKey: contentBinding.contentPublicKey } : null }, serverHttpBaseUrl: server.baseUrl,
+                credentials: { token: publisherToken, encryption: account ? { ...material, publicKey: account.contentPublicKey } : null }, serverHttpBaseUrl: server.baseUrl,
                 serverIdentityId: server.homeId, authority: 'account_automation', installedWorkflow: {
                     machineId: publisher.id, installationId: publisher.installationId, privateKey: publisher.keys.secretKey,
                     context: { executionRunWorkflowRunId: runId, actionRequestId: requestId,
@@ -288,9 +281,7 @@ it.each([
             expect(deliveries).toBe(1);
         }
     } finally {
-        if (mode === 'e2ee') await db.account.update({ where: { id: server.accountId }, data: {
-            encryptionMode: 'plain', publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
-        } });
+        await account?.restore();
         for (const machine of machineContentBefore) {
             await db.machine.update({ where: { id: machine.id }, data: {
                 metadata: machine.metadata, daemonState: machine.daemonState, dataEncryptionKey: machine.dataEncryptionKey,
@@ -492,7 +483,8 @@ it('lets a reviewed Setup child set and remove only its admitted connector grant
     const send = async (destination: typeof subject, operation: 'set' | 'remove') => {
         const common = { serverId: server.homeId, hostMachineId: receiver.id, hostInstallationId: receiver.installationId, subject: destination };
         const body: MachineConnectorSecretGrantBodyV1 = operation === 'set'
-            ? { ...common, operation, grant: { ...destination, sealedContent: 'target-installation-ciphertext' } } : { ...common, operation };
+            ? { ...common, operation, grant: { ...destination, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({
+                issuer: { homeId: server.homeId, accountId: server.accountId }, ciphertext: 'target-installation-ciphertext' }) } } : { ...common, operation };
         const payload = MachineConnectorSecretGrantInputV1Schema.parse({ ...body, proof: signMachineInstallationProof({
             privateKey: receiver.keys.secretKey, payload: { version: 1, accountId: server.accountId, machineId: receiver.id,
                 installationId: receiver.installationId,

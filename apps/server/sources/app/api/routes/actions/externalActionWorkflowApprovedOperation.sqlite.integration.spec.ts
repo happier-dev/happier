@@ -1,4 +1,3 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -29,13 +28,10 @@ import { DeploymentReceiptResultV1Schema, computeDeploymentTransitionRequestDige
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { openExternalActionResponseV2, prepareExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import tweetnacl from 'tweetnacl';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { startPlainAccountE2eeInterval } from '@/testkit/plainAccountE2eeInterval.testkit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -174,8 +170,8 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
         parent: { actionId: 'workflow.trigger.add', input: {} }, approvedBy: { accountId: server.accountId }, steps: [],
     } } : snapshot;
     const secret = new Uint8Array(32).fill(7);
-    const material = { type: 'dataKey' as const, machineKey: secret };
-    const contentBinding = createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(secret).publicKey);
+    const material: { type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array } = { type: 'dataKey', machineKey: secret };
+    let account: Awaited<ReturnType<typeof startPlainAccountE2eeInterval>> | undefined;
     const mode = intent === 'e2ee' || intent === 'move-link' ? 'e2ee' : 'plain';
     const machineContentBefore = mode === 'e2ee' ? await db.machine.findMany({
         where: { id: { in: server.machines.map(machine => machine.id) } },
@@ -183,9 +179,10 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
     }) : [];
     try {
         if (mode === 'e2ee') {
-            await db.account.update({ where: { id: server.accountId }, data: { encryptionMode: mode, ...contentBinding } });
+            account = await startPlainAccountE2eeInterval(server.accountId, secret);
+            material.contentRoot = account.contentRoot;
             for (const machine of machineContentBefore) {
-                const key = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: contentBinding.contentPublicKey,
+                const key = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: account.contentPublicKey,
                     randomBytes: length => new Uint8Array(randomBytes(length)) });
                 await db.machine.update({ where: { id: machine.id }, data: {
                     metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(machine.metadata!), key.encryptionKey)),
@@ -206,11 +203,7 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
         }));
         await admitWorkflowRun({ accountId: server.accountId, machineId: publisher.id, runId,
             accountCurrentness, origin: { kind: 'direct' }, acceptedEnvelope,
-            ...(mode === 'e2ee' ? { recipientKeyEnvelopes: [{ recipientAccountId: server.accountId,
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentBinding.contentPublicKey),
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: secret,
-                    recipientPublicKey: contentBinding.contentPublicKey, randomBytes: length => new Uint8Array(randomBytes(length)) })),
-            }] } : {}),
+            ...(account ? { recipientKeyEnvelopes: [account.sealRunKey(secret)] } : {}),
         });
         await server.claim(publisher.id);
         const requestId = `${runId}/${randomUUID()}/0`;
@@ -229,7 +222,7 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
             serverIdentityId: server.homeId, accountId: server.accountId, authentication: { kind: 'account', tokenEpoch: server.tokenEpoch },
             actionId, requestId, target,
         } as const;
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: account!.writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
             : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target, input });
         const workflowActionOrigin = { runId, requestId };
@@ -263,7 +256,7 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
             const siblingInput = { ...input, requestKey: `${randomUUID()}:link`, replacesLinkId: siblingLink.id,
                 expectedTargetLinkRevision: siblingLink.revision };
             const siblingBinding = { ...binding, requestId: siblingRequestId };
-            const siblingEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            const siblingEnvelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: account!.writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: siblingBinding, input: siblingInput, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
                 : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: siblingRequestId, target, input: siblingInput });
             const siblingOrigin = { runId, requestId: siblingRequestId };
@@ -302,9 +295,7 @@ it.each(['ask', 'trigger-template', 'e2ee', 'teardown', 'move-link', 'move-link-
         expect(authorization.binding.deploymentCandidatePublication).toEqual(expect.objectContaining({
             environmentId: environment.id, source: { id: project.projectSourceId, revision: 1 } }));
     } finally {
-        if (mode === 'e2ee') await db.account.update({ where: { id: server.accountId }, data: {
-            encryptionMode: 'plain', publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
-        } });
+        await account?.restore();
         for (const machine of machineContentBefore) {
             await db.machine.update({ where: { id: machine.id }, data: {
                 metadata: machine.metadata, daemonState: machine.daemonState, dataEncryptionKey: machine.dataEncryptionKey,
