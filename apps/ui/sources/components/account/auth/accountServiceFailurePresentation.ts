@@ -33,7 +33,7 @@ export type AccountServiceFailurePresentation = Readonly<{ title: string; body: 
 
 type OAuthErrorKey =
     | 'notFinished' | 'provider' | 'expired' | 'identityChanged' | 'unavailable' | 'exchange' | 'storage'
-    | 'homeLink' | 'directoryRefresh' | 'homeEnrollment' | 'invalid' | 'accountDisabled';
+    | 'homeLink' | 'directoryRefresh' | 'homeEnrollment' | 'invalid' | 'accountDisabled' | 'notAllowed';
 
 function oauthError(key: OAuthErrorKey): AccountServiceFailurePresentation {
     return {
@@ -205,6 +205,12 @@ export function describeOAuthSignInFailure(code: AccountServiceFailureCode, home
 export function describeHomeOAuthFinalizeFailure(code: string, status: number, homeUrl?: string) {
     if (code === 'signup-disabled') {
         return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled'), action: { kind: 'leave', label: t('common.done') } } as const;
+    }
+    if (code === 'not-eligible') {
+        return {
+            ...oauthError('notAllowed'),
+            action: { kind: 'restart', label: t('settingsAccount.accountServiceOAuth.actions.startAgain') },
+        } as const;
     }
     const failure = classifyAccountServiceOAuthCallbackFailure(code);
     if (failure.source === 'oauth_callback' && failure.code === 'token_exchange_failed') {

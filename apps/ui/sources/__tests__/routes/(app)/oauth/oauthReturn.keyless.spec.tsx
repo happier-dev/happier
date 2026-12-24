@@ -765,6 +765,20 @@ describe('oauth/[provider] return (keyless)', () => {
         });
     });
 
+    it('says that the signed-in account is not allowed instead of blaming the provider', async () => {
+        setPendingExternalAuthState(teamPendingState());
+        localSearchParamsMock.mockReturnValue(teamCallbackParams());
+        installTeamFinalizeAnswer({ error: 'not-eligible' }, 403);
+
+        await runWithOAuthScreen(async (tree) => {
+            await flushOAuthEffects();
+            const result = JSON.stringify(tree.toJSON());
+            expect(result).toContain(t('settingsAccount.accountServiceOAuth.errors.notAllowed.title'));
+            expect(result).toContain(t('settingsAccount.accountServiceOAuth.errors.notAllowed.body'));
+            expect(result).not.toContain(t('settingsAccount.accountServiceOAuth.errors.provider.title'));
+        });
+    });
+
     it('finalizes keyless oauth auth for a plaintext account and logs in with token-only credentials', async () => {
         replaceSpy.mockReset();
         clearPendingExternalAuthMock.mockClear();
