@@ -10,7 +10,7 @@ import type { SessionListRenderableSession } from './sessionListRenderable';
 import { buildSessionListViewData } from './sessionListViewData';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 
-/** Complete the open Home's keyless associations through the existing grouping owner. */
+/** Show each of the open Home's Sessions under the Project its checkout belongs to now, through the existing grouping owner. */
 export function projectSessionListAcceptedProjects(input: Readonly<{
     source: readonly SessionListIndexItem[];
     workspaceRefs: readonly WorkspaceRefV1[] | undefined;
@@ -59,16 +59,16 @@ export function projectSessionListAcceptedProjects(input: Readonly<{
         const row = input.resolveSessionRow(item.serverId, item.sessionId);
         if (!row) { missing.push({ item, header }); continue; }
         rows[row.id] = row;
-        if (row.projectKey || item.projectKey) continue;
         const census = admitProjectWorkspaceCensusForSubject({
             subject: { kind: 'session', ownerAccountId: row.ownerAccountId, access: row.access, accessLevel: row.accessLevel },
             rowServerId: item.serverId ?? '', censusServerId: input.censusServerId,
             viewerAccountId: input.viewerAccountId, workspaceRefs: input.workspaceRefs, sessionProjectKeyResolver: resolveProject,
         });
-        const result = census.sessionProjectKeyResolver?.(row.metadata, item.serverId ?? '');
-        if (result?.kind === 'resolved') {
+        const result = census.sessionProjectKeyResolver?.(row.metadata, item.serverId ?? '', row.projectKey);
+        if (result?.kind === 'resolved'
+            && projectGroupIdentityKey(result.projectKey) !== (item.projectKey ? projectGroupIdentityKey(item.projectKey) : item.groupKey)) {
             projectsBySessionId.set(row.id, result.projectKey);
-            if (projectGroupIdentityKey(result.projectKey) !== item.groupKey) changed = true;
+            changed = true;
         }
     }
     if (!changed) return input.source;

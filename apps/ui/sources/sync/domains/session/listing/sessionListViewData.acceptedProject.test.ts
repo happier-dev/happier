@@ -305,6 +305,31 @@ describe('accepted Project list grouping', () => {
         })).toEqual({ [internal]: [sessionKey, unseen] });
     });
 
+    it.each(['projects', 'recent_activity'] as const)('shows a Session started before its checkout joined a Project under that Project (%s)', (layoutV1) => {
+        const lead = row('lead', 'anchor', 'm1', '/repo', 1);
+        const joined = row('joined', 'checkout', 'm2', '/checkout', 2);
+        const sessions = { lead, joined };
+        const source = buildSessionListIndexWithServerScope({ sessions, machines: {}, serverScope: { serverId: 'home-a' }, layoutV1 });
+        const project = (workspaceRefs: readonly WorkspaceRefV1[]) => projectSessionListAcceptedProjects({ source, censusServerId: 'home-a',
+            viewerAccountId: 'viewer-account', layoutV1, workspaceRefs,
+            resolveSessionRow: (_home, id) => id === 'lead' ? lead : id === 'joined' ? joined : null });
+        const anchor = { id: 'anchor', serverId: 'home-a', machineId: 'm1', rootPath: '/repo', createdAtMs: 1 };
+        const checkout = { id: 'checkout', serverId: 'home-a', machineId: 'm2', rootPath: '/checkout', createdAtMs: 2 };
+        expect(project([anchor, checkout])).toBe(source);
+        const after = project([anchor, { ...checkout, projectKey: 'anchor' }]);
+        expect(after.filter(item => item.type === 'session').map(item => item.projectKey?.projectKey)).toEqual(['anchor', 'anchor']);
+        if (layoutV1 === 'projects') expect(after.filter(item => item.type === 'header' && item.headerKind === 'project')).toHaveLength(1);
+        else expect(after.filter(item => item.type === 'session' && source.includes(item)).map(item => item.sessionId)).toEqual(['lead']);
+    });
+
+    it('groups the Sessions of a Project kept on a remote computer, which is no Machine of this Home', () => {
+        const remote = (id: string): WorkspaceRefV1 => ({ v: 2, kind: 'managed', id, serverId: 'home-a', managedId: `managed-${id}`,
+            controller: { machineId: 'm1', installationId: 'installation' }, rootPath: `/${id}`, createdAtMs: 1 });
+        const projects = headers([row('first', 'one', 'm1', '/one', 1), row('second', 'two', 'm1', '/two', 2),
+            row('third', 'three', 'm1', '/three', 3)], 'home-a', [remote('one'), remote('two')]);
+        expect(projects.map(item => item.title).sort()).toEqual(['one', 'three', 'two']);
+    });
+
     it('completes only the open Home and preserves missing-row frontiers through the visible projection', () => {
         const owner = row('owner', 'anchor', 'm1', '/repo', 1);
         const keyless = row('old', null, 'm2', '/checkout', 2);

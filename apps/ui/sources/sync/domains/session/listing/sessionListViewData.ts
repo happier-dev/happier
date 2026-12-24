@@ -353,7 +353,8 @@ function groupSessionsByProject(params: Readonly<{
                     ? t('session.folderless.chats')
                     : groupingParts.pathKey ? formatSessionPath(groupingParts.pathKey, groupingParts.homeDir ?? undefined) : null,
                 bucket: project ? 'path' : groupingParts.bucket,
-                machine: project ? projectDisplay?.baseline
+                // A Project first kept on a remote computer has no Machine of this Home to name.
+                machine: project ? projectDisplay?.baseline?.machineId
                     ? params.machines[projectDisplay.baseline.machineId] ?? makeUnknownMachine(projectDisplay.baseline.machineId)
                     : makeUnknownMachine('unknown') : displayMachine,
                 earliestCreatedAt: session.createdAt,
