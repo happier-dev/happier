@@ -2352,9 +2352,9 @@ export function createClaudeAgentSdkTurnOperations(
                     // publication, so a fresh quota turn can retain its identity.
                     await resumeIdentityOwner?.settleCurrentCandidate();
                 }
-                // The failed-turn issue carries the allowance message and its reset.
-                // Publishing it as assistant output would append it to the recovered answer.
-                const isUsageLimitFailure = nextProviderFailure?.usageLimit?.limitCategory === 'usage_limit';
+                // The failed-turn issue carries the limit's message and its reset.
+                // Publishing it as assistant output would say it twice, or append it to the recovered answer.
+                const isUsageLimitFailure = Boolean(nextProviderFailure?.usageLimit);
                 if (!isUsageLimitFailure && !isSdkResultMessage(message) && (params.publishSdkMessages === true
                     || (params.publishTranscriptMessages === true && message.type === 'stream_event'))) {
                     const runtimeEvent = mapSdkRuntimeEvent({

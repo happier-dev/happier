@@ -235,10 +235,15 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
         const operations = createClaudeAgentSdkTurnOperations({
             ctx, directory: '/tmp/claude-unnamed-rejection', launchEnv: {}, happierSessionId: 'rate-rejection', permissionMode: 'default',
+            publishTranscriptMessages: true,
             ...(configuredProvider ? { providerModel: { id: 'configured-model', name: 'Configured model' } } : {}),
         });
         const issues: unknown[] = [];
-        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        const replies: unknown[] = [];
+        operations.subscribeProviderEvents(event => {
+            if (event.kind === 'turn-failed') issues.push(event.issue);
+            if (event.kind === 'transcript-agent-message-committed') replies.push(event.body);
+        });
         try {
             operations.beginProviderTurn('rate-rejection-turn');
             await operations.sendProviderTurnPrompt('prompt');
@@ -248,6 +253,8 @@ describe('Claude SDK turn failure diagnostics', () => {
                 headers: { 'Retry-After': '2' }, message: { role: 'assistant', content: [{ type: 'text', text: 'Too many requests' }] } });
             await completion;
             expect(snapshots).toEqual([]);
+            // The failed turn says it; the same refusal is not also Claude's answer.
+            expect(replies).toEqual([]);
             expect(issues).toEqual([expect.objectContaining({
                 source: configuredProvider ? 'agent_session_error' : 'agent_status_error',
                 ...(configuredProvider ? { code: 'provider_endpoint_rate_limited' } : { sanitizedPreview: 'Too many requests. Try again shortly.' }),
