@@ -585,6 +585,10 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
     it('projects the shared Work classification, including outstanding reports and offline settlement', async () => {
         storage.getState().applySessions([
             waitingSession({ id: 'working', agentState: null, thinking: true, thinkingAt: NOW, latestTurnStatus: 'in_progress' }),
+            waitingSession({ id: 'retrying', agentState: null, thinking: true, thinkingAt: NOW, latestTurnStatus: 'in_progress', metadata: {
+                path: '/work/repo', host: 'box.local', flavor: 'claude',
+                sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 3, reason: 'connection_failed' },
+            } as Session['metadata'] }),
             waitingSession({ id: 'finished', agentState: null, latestTurnStatus: 'completed' }),
             waitingSession({ id: 'lead', agentState: null, latestTurnStatus: 'completed', managedSessions: {
                 total: 1, finished: 0, attentionPrimary: null, working: 1, needsYou: 0, stalled: 0,
@@ -598,11 +602,14 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         await expect(mounted.api.readSession('working')).resolves.toMatchObject({
             workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: expect.any(String) },
         });
+        await expect(mounted.api.readSession('retrying')).resolves.toMatchObject({
+            workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: expect.any(String) },
+        });
         await expect(mounted.api.readSession('finished')).resolves.toMatchObject({
             workStatus: { state: 'ready', bucket: 'finished', tone: 'neutral', attentionType: null },
         });
         await expect(mounted.api.readSession('lead')).resolves.toMatchObject({
-            workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null },
+            workStatus: { state: 'background_active', bucket: 'working', tone: 'neutral', attentionType: null },
         });
         await expect(mounted.api.readSession('finished-offline')).resolves.toMatchObject({
             runtime: 'offline',

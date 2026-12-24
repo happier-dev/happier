@@ -126,10 +126,12 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     });
     const identity = catalog?.identity ?? (catalog?.isBuiltIn && isBundledAgentId(catalog.agentId)
         ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[catalog.agentId] : null);
-    const workStatus = resolveWorkStatusTone({
+    // The App's own status also says how its rows draw the word; a plugin gets the published fields only.
+    const { state: workState, bucket, tone, attentionType, word, glyph } = resolveWorkStatusTone({
         kind: 'session',
         facts: sessionWorkStatusFactsFromStatus(session, status),
-    }) satisfies PluginUiSessionStateV1['workStatus'];
+    });
+    const workStatus: PluginUiSessionStateV1['workStatus'] = { state: workState, bucket, tone, attentionType, word, ...(glyph ? { glyph } : {}) };
     const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
     const questionPending = derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests;
     const requests = new Map<string, ProjectedPendingPermission>();
