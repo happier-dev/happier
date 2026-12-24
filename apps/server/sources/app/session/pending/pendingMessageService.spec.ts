@@ -90,6 +90,7 @@ type PendingSessionFixture = Readonly<{
     accountId: string;
     active: boolean;
     archivedAt: null;
+    createdByApiTokenId: null;
     encryptionMode: "e2ee" | "plain";
     pendingCount: number;
     pendingBlockedCount: number;
@@ -122,6 +123,7 @@ function createPendingSessionFixture(
         accountId: "u1",
         active: true,
         archivedAt: null,
+        createdByApiTokenId: null,
         encryptionMode: "e2ee",
         pendingCount: 0,
         pendingBlockedCount: 0,

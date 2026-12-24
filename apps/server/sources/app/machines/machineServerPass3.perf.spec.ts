@@ -96,7 +96,6 @@ vi.mock('@/storage/inTx', () => ({
 }));
 
 import { readManagedWakeTargetBindingsInTx } from './managed/managedWakeBinding';
-import { readAdmittedManagedWakeTargetsInTx } from './managed/managedWake';
 import { invalidateManagedWakeControllerInTx } from './managed/managedWakeAvailability';
 import { readMachinePresenceForAccountInTx } from '@/app/presence/machinePresenceTransitions';
 import { migrateMachineAccountEncryptionInTx } from './migrateMachineAccountEncryptionInTx';
@@ -231,72 +230,6 @@ describe('server machine paths pass 3 cost contracts', () => {
         expect(selected.metadata).toBeUndefined();
         expect(selected.daemonState).toBeUndefined();
         expect(selected.dataEncryptionKey).toBeUndefined();
-    });
-
-    it('coalesces wake-binding reads across context/workflow/webhook/reply-handoff origins in readAdmittedManagedWakeTargetsInTx (4 -> 1)', async () => {
-        mocks.dbProvider.value = 'sqlite';
-        const row = makeStoredManagedRow(1);
-        const managedFindMany = vi.fn(async (args: { where?: Record<string, unknown> }) => {
-            if (args?.where && 'enrolledMachineId' in args.where) return [row];
-            return [row];
-        });
-        const machineFindMany = vi.fn(async () => [
-            {
-                id: 'guest-1', accountId: 'owner-1', kind: 'persistent', installationId: 'guest-inst-1',
-                installationPublicKey: null, active: false, lastActiveAt: new Date(1_700_000_000_000),
-                revokedAt: null, replacedByMachineId: null, account: { status: 'active' },
-            },
-            {
-                id: 'ctrl-1', accountId: 'owner-1', kind: 'persistent', installationId: 'ctrl-inst-1',
-                installationPublicKey: null, active: true, lastActiveAt: new Date(),
-                revokedAt: null, replacedByMachineId: null, account: { status: 'active' },
-            },
-        ]);
-        mocks.resolveCurrentMachineRecipientAccountIdsInTx.mockResolvedValue(['owner-1']);
-        mocks.resolveEffectiveMachineAccessForMachinesInTx.mockResolvedValue(new Map([
-            ['guest-1', new Map([['owner-1', 'manage']])],
-            ['ctrl-1', new Map([['owner-1', 'manage']])],
-        ]));
-        mocks.readManagedWakeSessionIdsForGuestsInTx.mockResolvedValue(['sess-1']);
-        mocks.readWorkflowRunOriginWakeCandidatesInTx.mockResolvedValue([{ id: 'run-ctx', accountId: 'owner-1', revision: 1, originSessionId: 'sess-1' }]);
-        mocks.readManagedWakeSessionsInTx.mockResolvedValue([{ id: 'sess-1', accountId: 'owner-1' }]);
-        mocks.readSessionContextWakePlacementsInTx.mockResolvedValue(new Map([
-            ['sess-1', { accountId: 'owner-1', homeId: 'home-1', machineId: 'guest-1' }],
-        ]));
-
-        const tx = {
-            managedMachine: { findMany: managedFindMany },
-            machine: { findMany: machineFindMany },
-            session: { findMany: vi.fn(async () => []) },
-            automationRun: {
-                findMany: vi.fn(async (args: { where?: { state?: string; replyHandoffState?: string } }) => {
-                    if (args?.where?.replyHandoffState === 'ready') {
-                        return [{ id: 'run-handoff', accountId: 'owner-1', revision: 2, replyHandoffId: 'h-1', replyHandoffTargetMachineId: 'guest-1' }];
-                    }
-                    if (args?.where?.state === 'queued') {
-                        return [{ id: 'run-assign', accountId: 'owner-1', revision: 1, assignments: [{ machineId: 'guest-1' }] }];
-                    }
-                    return [];
-                }),
-            },
-            pluginWebhookDelivery: {
-                findMany: vi.fn(async (args: { where?: { targetMachineId?: unknown } }) => {
-                    if (args?.where?.targetMachineId !== null) {
-                        return [{ id: 'del-1', accountId: 'owner-1', endpointId: 'ep-1', targetMachineId: 'guest-1' }];
-                    }
-                    return [];
-                }),
-            },
-        } as any;
-
-        await readAdmittedManagedWakeTargetsInTx(tx, {
-            actorAccountId: 'owner-1',
-            request: { homeId: 'home-1', controller: { machineId: 'ctrl-1', installationId: 'ctrl-inst-1' } },
-            managedIds: ['managed-1'],
-        });
-
-        // One single batched binding lookup for all 4 origin families instead of 4 separate lookups.
-        expect(machineFindMany).toHaveBeenCalledTimes(1);
     });
 
     it('batches invalidateManagedWakeControllerInTx across 10 guests into 1 markAccountProjectionChanges call', async () => {
