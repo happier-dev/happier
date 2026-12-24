@@ -441,7 +441,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Start a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
+        { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations. To review code use review.start instead: it keeps the findings as a Review.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
         { path: 'presetId', title: 'Preset ID', widget: 'text' },
         { path: 'backendTarget', title: 'Backend target (json)', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
