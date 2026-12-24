@@ -521,9 +521,10 @@ it('uses the foreign installation transport after the requester Account switches
   expect(JSON.stringify(replay)).not.toContain('contentRoot');
 });
 
-it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as const)('projects only the switched guest’s selected Provider connection on a shared Machine (%s)', async (surface) => {
+it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'app-binding', 'cli-binding', 'invalid-list', 'absent-list'] as const)('projects only the switched guest’s selected Provider connection on a shared Machine (%s)', async (surface) => {
   await withConfiguredDaemonTestHome({ prefix: 'foreign-provider-projection-' }, async () => {
     const list = surface.endsWith('-list');
+    const binding = surface.endsWith('-binding');
     const fixture = await createManagedRunLaunchFixture({ externalProvider: true,
       ...(list ? { probeCatalog: true, manualModelPolicy: 'allowed' as const } : {}) });
     const channel = await createRequesterCurrentnessSocketHarness();
@@ -541,7 +542,7 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
     })() : undefined;
     const installed: StoredCredentials = { token: token('account', 'alice'), encryption: null, credentialProvenance: 'stored_session' };
     const serverId = configuration.activeServerId;
-    const actionId = list ? 'providers.models.list' : 'providers.models.projection';
+    const actionId = list ? 'providers.models.list' : binding ? 'providers.binding.status' : 'providers.models.projection';
     const machineTarget = { kind: 'machine', machineId: 'alice-machine' } as const;
     const installationId = 'alice-installation';
     const connectionId = fixture.record.connectionId;
@@ -606,6 +607,15 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
       machineActionDirectTargetTransport: { machineId: machineTarget.machineId, invoke: unexpected },
       ...(operation ? {
         executeProviderForAccount: async (request, context) => {
+          if (request.actionId === 'providers.binding.status') {
+            return providers.resolveBindingStatusForAccount({ ...request.input, machineId: machineTarget.machineId }, {
+              signal: context.signal ?? new AbortController().signal, resolveManagedPurposeBindingIntent: unexpected,
+              savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
+              isCurrent: () => operation.isCurrent(context.signal),
+              accountReadScope: { serverUrl: target.url, readCredentials: async () => operation.credentials,
+                readAccountSettingsSnapshot: async () => operation.readSnapshot(), isCurrent: () => operation.isCurrent(context.signal) },
+            });
+          }
           if (request.actionId !== 'providers.models.list') return unexpected();
           return providers.models({ ...request.input, machineId: machineTarget.machineId }, context.signal, createProviderAccountOperationScope({
             signal: context.signal ?? new AbortController().signal, resolveManagedPurposeBindingIntent: unexpected,
@@ -663,12 +673,19 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
         agentTargetKey: fixture.agentTargetKey, sourceConnectionId: connectionId,
         mode: 'management', refreshPolicy: 'current_only',
       } as const;
-      const expected = list ? { status: 'success', connectionId, catalogObserved: false,
+      const bindingRef = { agentTargetKey: projection.agentTargetKey, providerConnectionId: connectionId, modelId: 'model-a' };
+      const bindingInput = { machineId: machineTarget.machineId, agentTargetKey: bindingRef.agentTargetKey,
+        selection: { v: 1, updatedAt: 1, ref: bindingRef },
+        launchBinding: { v: 1, connectionId, contributionKey: null, connectionRevision: 0, protocol: 'openai-responses', materialization: 'spawnEnv',
+          compatibilityFingerprint: 'earlier', bindingSecurityFingerprint: 'earlier', displaySnapshot: { providerName: 'Guest', connectionName: 'Guest',
+            connectionRole: 'named', connectionDisplayNameMode: 'custom' } } };
+      // The computer resolved the guest's own connection far enough to tell that this launch binding is an older one.
+      const expected = binding ? { status: 'changed', nextBindingSecurityFingerprint: expect.any(String) } : list ? { status: 'success', connectionId, catalogObserved: false,
         models: [expect.objectContaining({ id: 'guest-manual', source: 'manual', loadState: 'unknown' })],
       } : { status: 'success',
         groups: [{ connectionId, rows: [expect.objectContaining({ descriptor: expect.objectContaining({ id: 'model-a' }) })] }],
       };
-      if (surface === 'cli' || surface === 'cli-rotated' || surface === 'cli-list') {
+      if (surface === 'cli' || surface === 'cli-rotated' || surface === 'cli-list' || surface === 'cli-binding') {
         const signedIn: StoredCredentials = { token: credentials.token, credentialProvenance: 'stored_session',
           encryption: rotated ? { type: 'rotatedContent', contentRoot: accountCrypto.contentRoot,
             recoveryLocator: new Uint8Array(32).fill(24) } : { type: 'legacy', secret } };
@@ -677,7 +694,7 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
           const previousExitCode = process.exitCode;
           try {
             await handleActionsCommand(['invoke', actionId, '--request-id', requestId,
-              '--machine-id', machineTarget.machineId, '--input-json', JSON.stringify(list ? { connectionId } : {
+              '--machine-id', machineTarget.machineId, '--input-json', JSON.stringify(binding ? bindingInput : list ? { connectionId } : {
                 agentTargetKey: projection.agentTargetKey, sourceConnectionId: projection.sourceConnectionId, mode: projection.mode,
               }), '--json'], {
               readCredentialsFn: async () => signedIn,
@@ -717,7 +734,7 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
         return;
       }
       async function project(requestId: string) {
-        return createDefaultActionExecutor().execute(actionId, list ? { machineId: machineTarget.machineId, connectionId } : projection, {
+        return createDefaultActionExecutor().execute(actionId, binding ? bindingInput : list ? { machineId: machineTarget.machineId, connectionId } : projection, {
           authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, serverId: app.serverId,
           actionRequestId: requestId });
       }

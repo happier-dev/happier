@@ -17,7 +17,8 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
   sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { readSavedSecretValueForSelectedProvider } from '@/providers/settings/selectedProviderCredentials';
+import { openSelectedProviderCredentialsV1, projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '@/providers/probe/client';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema,
@@ -40,7 +41,6 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readSavedSecretCatalogAdmissionForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -548,7 +548,10 @@ it.each([
       const selected = projectSelectedProviderConnectionV1({ machineId: fixture.machineId,
         connectionId: 'run-gateway', snapshot: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } });
       if (!selected) throw new Error('Expected selected requester connection');
-      const selectedProviderConnection = loadAsk ? { ...selected, credentials: [{ ref: resourceRef, value: secretValue }] } : selected;
+      // The requester's own computer opens the key where they enabled the Provider, as its sender does.
+      const selectedProviderConnection = loadAsk ? { ...selected, credentials: [{ ref: resourceRef, value: secretValue }] }
+        : await openSelectedProviderCredentialsV1(selected, ref => readSavedSecretValueForSelectedProvider(ref,
+          { credentials: encryptedRequester, serverHttpBaseUrl: endpoint }));
       const dispatch = async (operation: 'load' | 'cancel',
         requesterCredentials = sealedRequesterCredentials!, requestSuffix = '') => {
         const actionId = operation === 'load' ? 'providers.models.load' : 'providers.models.cancel_load';
@@ -612,15 +615,12 @@ it.each([
         const source = createInvocationSavedSecretOperationContextV1({ credentials: encryptedRequester,
           serverHttpBaseUrl: endpoint, isCurrent: async () => true,
           machineAdmission: { actorAccountId: 'requester-a', custodianAccountId: 'worker-b', role: 'use' },
+          // Load needs the list that this same sent connection and key observed.
+          selectedProviderConnection,
           snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(requesterToken),
             providerConnectionsCatalog: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } },
         });
         try {
-          const materialAdmission = await readSavedSecretCatalogAdmissionForOperation({
-            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(requesterToken),
-            references: [{ ref: resourceRef }], operationContext: source,
-          });
-          expect(materialAdmission.snapshot.savedSecretResources).toHaveLength(1);
           return await services.probeForAccount({ machineId: fixture.machineId, connectionId: 'run-gateway' }, {
             getAccountSettingsSnapshot: source.readSnapshot,
             savedSecretOperationContext: source,
@@ -698,8 +698,8 @@ it.each([
         expect(observation).toMatchObject({ status: 'success' });
         const post = await postStarted.promise;
         expect(post.signal.aborted).toBe(false);
-        expect(requesterSecretMaterialReads).toBeGreaterThan(materialsBeforeLoad);
-        const materialsBeforeCancel = requesterSecretMaterialReads;
+        // The guest's own device sent the key. This computer asks Home for none.
+        expect(requesterSecretMaterialReads).toBe(materialsBeforeLoad);
         expect(await dispatch('cancel')).toMatchObject({ ok: true, result: { status: 'cancelled' } });
         expect(post.signal.aborted).toBe(true);
         releasePost.resolve();
@@ -707,7 +707,7 @@ it.each([
         expect(privateCustodianReads).toBe(0);
         expect(requesterSettingsReads).toBe(0);
         expect(requesterCatalogReads).toBe(0);
-        expect(requesterSecretMaterialReads).toBe(materialsBeforeCancel);
+        expect(requesterSecretMaterialReads).toBe(materialsBeforeLoad);
       } finally {
         releasePost.resolve();
         await load;

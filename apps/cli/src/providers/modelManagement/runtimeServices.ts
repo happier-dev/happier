@@ -2182,7 +2182,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     return result.status === 'success' ? { ...result, models: [...result.models] } : result;
   };
   const resolveBindingStatusForAccount: RuntimeProviderModelManagementServices['resolveBindingStatusForAccount'] =
-    (request, context) => resolveBindingStatus(request, undefined, context);
+    (request, context) => resolveBindingStatus(request, undefined,
+      // A guest's own Settings stay withheld here: the connection they sent is all this check may read.
+      { ...context, getAccountSettingsSnapshot: createProviderAccountOperationScope(context).getAccountSettingsSnapshot });
   const projectModelsForAccount: RuntimeProviderModelManagementServices['projectModelsForAccount'] =
     async (request, context) => {
       const operation = context.savedSecretOperationContext;
@@ -2254,6 +2256,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const operation = createInvocationSavedSecretOperationContextV1({
         credentials: root.credentials, machineAdmission: root.machineAdmission, secretSources: root.secretSources,
         serverHttpBaseUrl: root.serverHttpBaseUrl, snapshot: readProviderProjectionSnapshot(root), isCurrent: root.isCurrent,
+        // The keys sent with the connection are the only ones this computer can use for it.
+        ...(root.selectedProviderConnection.credentials ? { selectedProviderConnection: root.selectedProviderConnection } : {}),
       });
       try {
         return await rpcHandler(request, { signal: context.signal, accountScope: {
