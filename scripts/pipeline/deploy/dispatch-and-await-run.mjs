@@ -67,7 +67,7 @@ function isCiSummaryReportingLaneFailure(job) {
 }
 
 /** GitHub cancels a job that gets no hosted runner within its limit. Such a job ran nothing, so it can run again. */
-async function rerunUnacquiredJobs(run, attempt, { repository, request, readChecks, resolveRerunCommand, ciSummary }) {
+async function rerunUnacquiredJobs(run, attempt, { repository, request, resolveRerunCommand, ciSummary }) {
   const route = `repos/${repository}`;
   const pages = JSON.parse(await request(['api', '--paginate', '--slurp', `${route}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`]));
   const failed = pages.flatMap(({ jobs }) => jobs).filter(({ conclusion }) => conclusion !== 'success' && conclusion !== 'skipped');
@@ -79,7 +79,7 @@ async function rerunUnacquiredJobs(run, attempt, { repository, request, readChec
       || job.runner_id !== 0 || !Array.isArray(job.steps) || job.steps.length !== 0) return false;
     const checkId = job.check_run_url?.match(/\/check-runs\/([1-9]\d*)$/u)?.[1];
     if (!checkId) return false;
-    const annotations = JSON.parse(await readChecks(['api', '--paginate', '--slurp', `${route}/check-runs/${checkId}/annotations?per_page=100`])).flat();
+    const annotations = JSON.parse(await request(['api', '--paginate', '--slurp', `${route}/check-runs/${checkId}/annotations?per_page=100`])).flat();
     if (!annotations.some(({ message }) => message === 'The job was not acquired by Runner of type hosted even after multiple attempts')) return false;
   }
   const rerun = resolveRerunCommand ? await resolveRerunCommand() : request;
@@ -117,8 +117,8 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
             requeuedAttempt = current.run_attempt + 1;
             continue;
           }
-        } catch {
-          console.warn(`[release] Could not verify or requeue a hosted runner acquisition failure for ${run.url}`);
+        } catch (error) {
+          console.warn(`[release] Could not verify or requeue a hosted runner acquisition failure for ${run.url}: ${String(error.stderr || error.message).trim()}`);
         }
       }
       throw new HostedRunFailedError(run, current.conclusion);

@@ -442,8 +442,8 @@ export async function runReleaseOperation(input, {
     () => mode === 'local' ? localSecrets(input.environment).env : process.env, mode);
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
-  const hostedRunnerRetry = { readChecks: createGitHubCommand(process.env) };
-  const ciRunnerRetry = { ...hostedRunnerRetry, resolveRerunCommand: resolveCommand, ciSummary: true };
+  const hostedRunnerRetry = {};
+  const ciRunnerRetry = { resolveRerunCommand: resolveCommand, ciSummary: true };
   const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse, onRun }) => {
     const inputs = {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,

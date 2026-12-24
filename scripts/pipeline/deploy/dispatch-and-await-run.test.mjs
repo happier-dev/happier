@@ -46,6 +46,11 @@ test('reruns jobs that never got a hosted runner and keeps real job failures ter
         attempt++;
         return '';
       }
+      if (/\/check-runs\/4[23]\/annotations/u.test(path)) {
+        return JSON.stringify([fixture.annotations ?? [
+          { message: 'The job was not acquired by Runner of type hosted even after multiple attempts' },
+        ]]);
+      }
       const listed = /\/attempts\/(\d+)\/jobs/u.exec(path);
       if (listed) return JSON.stringify([{ jobs: fixture.attempts[Number(listed[1]) - 1] }]);
       const pinned = /\/attempts\/(\d+)$/u.exec(path);
@@ -53,14 +58,10 @@ test('reruns jobs that never got a hosted runner and keeps real job failures ter
       return JSON.stringify({ status: 'completed', conclusion: attempt > fixture.attempts.length ? 'success' : 'failure', run_attempt: attempt });
     };
     const options = {
-      repository, command,
+      repository,
+      // A wait longer than an hour outlives the credential it started with, so each step asks for a current one.
+      command: async () => { throw new Error('HTTP 401'); }, resolveCommand: async () => command,
       runnerRetry: {
-        readChecks: async (args) => {
-          assert.ok(args.some((arg) => /\/check-runs\/4[23]\/annotations/u.test(arg)));
-          return JSON.stringify([fixture.annotations ?? [
-            { message: 'The job was not acquired by Runner of type hosted even after multiple attempts' },
-          ]]);
-        },
         ...(fixture.ciSummary && { ciSummary: true, resolveRerunCommand: async () => command }),
       },
     };
