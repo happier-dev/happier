@@ -8,8 +8,13 @@ import { Text } from '@/components/ui/text/Text';
 import { workStatusGlyphColor } from '@/components/work/status/workStatusTreatment';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
-import { resolveAccountActorName, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
-import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
+import {
+    resolveAccountActorName,
+    resolveAccountActorPresentation,
+    resolveUnknownAccountActorName,
+} from '@/sync/domains/account/accountActorPresentation';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 /**
@@ -39,6 +44,8 @@ export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Re
     );
 });
 
+const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
+
 /**
  * A native decision collapsed to one line: the exact offered label that was applied, then who answered and
  * when (lab mb B `mbBoards:out`). Only rows with such an answer mount it, so only they read the viewer scope.
@@ -47,14 +54,24 @@ export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswe
     permission: NonNullable<ToolCall['permission']>;
     serverId?: string;
 }>) {
-    const viewer = useServerCredentialAccountScopeResolution(props.serverId);
+    const { resolution, binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const viewerScope = resolution.kind === 'bound' ? resolution.scope : null;
+    const actor = props.permission.decisionActor;
+    const accountId = actor?.kind === 'accountUser' ? actor.accountId : null;
+    const isViewer = accountId !== null && viewerScope?.accountId === accountId;
+    const accountIds = React.useMemo(() => (accountId !== null && !isViewer ? [accountId] : []), [accountId, isViewer]);
+    // The Session Home says which people this viewer may name; anybody else stays "Another person".
+    const people = useDiscussionParticipantProfiles({
+        scope: viewerScope ?? NO_SCOPE, roster: null, accountIds, enabled: binding !== null, accountLifetime: binding,
+    });
     const answer = resolveNativePermissionAnswer(props.permission);
     if (!answer) return null;
-    const actor = props.permission.decisionActor;
-    const who = actor?.kind === 'accountUser'
-        ? (viewer.kind === 'bound' && viewer.scope.accountId === actor.accountId
-            ? resolveAccountActorName({ accessibility: 'current', profile: null }, true) : resolveUnknownAccountActorName('value'))
-        : actor?.kind === 'externalHuman' ? resolveUnknownAccountActorName('value') : null;
+    const person = accountId !== null ? people.accounts.get(accountId) : undefined;
+    const who = isViewer ? resolveAccountActorName({ accessibility: 'current', profile: null }, true)
+        : person?.profile ? resolveAccountActorPresentation(person, viewerScope).name
+            // While the name is being read the line shows the answer and time only, never a wrong "Another person".
+            : accountId !== null && (people.status === 'loading' || resolution.kind === 'resolving') ? null
+                : accountId !== null || actor?.kind === 'externalHuman' ? resolveUnknownAccountActorName('value') : null;
     const when = typeof props.permission.date === 'number' ? formatAsOfTime(props.permission.date) : null;
     const byline = [who, when].filter((part): part is string => part !== null).join(', ');
     return (
