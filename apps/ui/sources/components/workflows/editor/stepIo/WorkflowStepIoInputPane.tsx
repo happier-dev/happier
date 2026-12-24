@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { readWorkflowWorkspaceReferenceDescriptorV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
@@ -133,6 +133,15 @@ function readInputValue(params: Readonly<{
       if (producerPath === null) return undefined;
       const descriptor = readWorkflowWorkspaceReferenceDescriptorV1(readProducerProgress(producerPath));
       return descriptor?.[reference.field];
+    }
+    case 'step_failure': {
+      const blockId = findWorkflowStepFailureOwnerId(draft, consumerOccurrencePath.blockId);
+      const failedPath = blockId === undefined ? null
+        : resolveWorkflowProducerOccurrencePath(draft, { blockId, scope: { kind: 'current' } }, consumerOccurrencePath);
+      const reason = failedPath === null ? undefined : readProducerProgress(failedPath)?.reason;
+      if (reason === undefined) return undefined;
+      const cause = reason.failureCause ?? { errorCode: reason.code };
+      return reference.field === 'cause' ? cause : cause.errorCode ?? reason.code;
     }
     default:
       return undefined;

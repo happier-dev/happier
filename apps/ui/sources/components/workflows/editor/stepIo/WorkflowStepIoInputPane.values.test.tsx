@@ -386,6 +386,59 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(home.requestsFor(route)).toEqual([]);
   });
 
+  it.each([
+    { recorded: 'a cause', failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'deploy_refused', httpStatus: null }, errorCode: 'deploy_refused' },
+    { recorded: 'only a reason', failureCause: undefined, errorCode: 'action_failed' },
+  ])('shows a failure step what the failed step recorded when it left $recorded', async ({ failureCause, errorCode }) => {
+    const step = (id: string) => ({ kind: 'step' as const, id, name: id,
+      document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { ...step('deploy'), onFailure: { then: 'stop', steps: [step('notify')] } },
+    ] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+      draftId: sourceArtifactId, name: 'Failure values', definition,
+    }));
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+    const failed = createWorkflowInvocationIndexFixture({
+      id: 'deploy-0', runId, parentRecordId: root.id, memberOrdinal: '0', sequence: '1', lifecycle: 'failed',
+    });
+    const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId: 'input-values-account', runId, recordId: failed.id,
+        sequence: failed.sequence, parentRecordId: failed.parentRecordId, memberOrdinal: failed.memberOrdinal, attempt: failed.attempt },
+      progress: WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
+        logicalInvocationRecordId: failed.id, invocationPath: { blockId: 'deploy', scope: [] },
+        reason: { code: 'action_failed', message: 'The deployment was refused.', ...(failureCause ? { failureCause } : {}) },
+      }),
+    }));
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      runId, ownerAccountId: 'input-values-account', access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null,
+      callerDataEncryptionKey: null, visibleTeamId: null, recipients: [],
+      ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    home.answer(serverId, route, {
+      select: raw => {
+        const { invocationId, invocationIds } = raw as Readonly<{ invocationId?: string; invocationIds?: readonly string[] }>;
+        return { body: invocationId === undefined && invocationIds === undefined
+          ? { invocations: [root, failed], parentRevision: 2 }
+          : { invocations: [failed], parentRevision: 2, keyCensus, progressEnvelopesByInvocationId: { [failed.id]: envelope } } };
+      },
+    });
+    function Pane() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      const history = useWorkflowRunInvocationHistory(runId, lifetime);
+      return <WorkflowStepIoInputPane draftStore={draftStore} blockId="notify" pins={[]} runId={runId}
+        runDefinition={definition} runHistory={history} runLifetime={lifetime} testIDPrefix="editor-step-io" />;
+    }
+    const screen = await renderScreen(<Pane />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const detail = (field: 'errorCode' | 'cause') => screen.findAllByType(Item).find(row => row.props.testID ===
+      `editor-step-io-input-option-${JSON.stringify({ kind: 'step_failure', field })}`)?.props.detail;
+    await waitForHomeGovernance(() => { expect(detail('errorCode')).toBe(errorCode); });
+    expect(detail('cause')).toBe(JSON.stringify(failureCause ?? { errorCode }));
+  });
+
   it('opens the selected and previous producer bodies in one Values request', async () => {
     const scope = { serverId, accountId: 'input-values-account' };
 
