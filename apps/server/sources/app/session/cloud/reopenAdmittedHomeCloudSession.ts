@@ -3,7 +3,9 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionExplicitStopV1FromMetadata, resolveSessionAutoResumeAdmissionV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
+import { readSessionManagerInTx } from '@/app/session/follow/sessionManagerService';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
+import { db } from '@/storage/db';
 
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
@@ -66,5 +68,8 @@ export async function wakeIdleHomeCloudSession(
     if (metadata.active || resolveSessionAutoResumeAdmissionV1({
         metadata: metadata.ownerEnvelope.v.runtime ?? {}, machineAvailable: true, authorityAvailable: true,
     }) !== 'eligible') return;
-    await reopenAdmittedHomeCloudSession({ ...params, manager: null });
+    // Another Session's Agent starts it only when that Session leads this one.
+    const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
+    await reopenAdmittedHomeCloudSession({ ...params,
+        manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null });
 }

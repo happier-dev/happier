@@ -1281,6 +1281,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(next.publisherGeneration).toBeGreaterThan(lifecycleRetired.publisherGeneration);
                 expect(next.runtimeMachineTarget).toEqual(retired.runtimeMachineTarget);
 
+                // The runtime ended without a person stopping it: the leading Session's message starts it again.
+                await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders);
+                expect((await readSession()).active).toBe(false);
                 const sent = await invokeFromAgent(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' });
                 expect(sent.statusCode, sent.body).toBe(200);
                 expect(sent.json()).toMatchObject({ execution: { ok: true } });
