@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Happier Browser Bridge",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqyvcNTFPMseB1N0Br+CHqo6kQ8u6hPanCBo/L2SvAcRvTfB/1pm2Ves2sOFLwOejJ/Aq7wNE1mvihCQJYIIaym0gsCyfNV2jPJvBXcEzKLfI0PKz74XCauxBAGj+dSm6whcnbfkWhOtz0sziB9c+tK05fz0u4+wnxn/4nWihHFUvgECcyqZxz6QlRp4qlt5/9UlscMliz3sOL9AVNbDJ97ISatOnm8nZxGK0KFPSIwI6/yOemr3yynD4yi6lC6ddoYbKIPLMdqLx6WMO6J9dWRtTEQ/x8a1IfkEa5niAd/pLGBXJozq6qa443F2wSbB9p6YZTgrxOyFTIlI5Wso1GQIDAQAB",
   "description": "Connect your browser to Happier using sandboxed per-session tab groups and click-triggered capture with zero host permissions.",
   "permissions": [
     "debugger",

@@ -97,11 +97,12 @@ Native-host setup failures retain their typed cause in the app's existing Action
 failure presenter.
 
 Chromium setup uses an explicitly supplied or configured companion extension ID.
-It can also repair the launcher for a supported current-user native registration
-that already points to it. That repair preserves the registered browser's
-existing allowed origins. If neither source is available, Connect returns an
-install refusal and tells the person how to supply the companion ID on that
-Machine. Firefox remains available through its explicit setup command.
+Without one, Connect repairs the launcher of a current-user native registration
+that already points to it and keeps that browser's allowed origins. On a Machine
+with no such registration it registers the companion extension as shipped, whose
+ID follows from the public `key` in `apps/browser-extension/manifest.json`
+(`DEFAULT_CHROMIUM_EXTENSION_ID`). Change both together when a store listing
+assigns another key. Firefox remains available through its setup command.
 
 ## Firewall closure review and opened-port retention (unreleased 0.3)
 

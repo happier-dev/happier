@@ -33,6 +33,8 @@ export const SUPPORTED_NATIVE_HOST_BROWSERS = [
 ] as const;
 
 export const DEFAULT_FIREFOX_EXTENSION_ID = 'browser-bridge@happier.dev';
+/** What Chromium calls the companion extension: it follows from `key` in apps/browser-extension/manifest.json. */
+export const DEFAULT_CHROMIUM_EXTENSION_ID = 'pjhadooenpnjbhkjocepecnhkmemhepn';
 
 export type SupportedChromiumBrowser = (typeof SUPPORTED_CHROMIUM_BROWSERS)[number];
 export type SupportedFirefoxBrowser = (typeof SUPPORTED_FIREFOX_BROWSERS)[number];
@@ -403,14 +405,14 @@ export async function installNativeHostManifests(input: Readonly<{
   const hasFirefoxTarget = targets.some((target) => target.browser === 'firefox');
 
   const chromiumExtensionIds = input.extensionIds.map(id => id.trim()).filter(id => id && !isFirefoxAddonId(id));
-  const repairExistingChromium = hasChromiumTarget && chromiumExtensionIds.length === 0;
-  if (repairExistingChromium) {
+  let repairExistingChromium = false;
+  if (hasChromiumTarget && chromiumExtensionIds.length === 0) {
     const chromiumTargets = targets.filter(target => target.browser !== 'firefox');
     const readRegistry = input.readWindowsRegistryKey ?? (process.platform === 'win32' ? readWindowsRegistryKeyDefault : undefined);
     const registered = await Promise.all(chromiumTargets.map(target => hasExistingChromiumRegistration(target, wrapperPath, readRegistry)));
-    if (input.browsers ? !registered.every(Boolean) : !registered.some(Boolean)) {
-      throw new Error('Chromium extension ID is missing. Copy the Happier extension ID from your browser’s extensions page and run happier browser bridge install --extension-ids <extension-id> on this Machine.');
-    }
+    // A Machine already set up keeps the extension it was set up for; otherwise this is the one Happier ships.
+    repairExistingChromium = input.browsers ? registered.every(Boolean) : registered.some(Boolean);
+    if (!repairExistingChromium) chromiumExtensionIds.push(DEFAULT_CHROMIUM_EXTENSION_ID);
   }
 
   const chromiumPayload = hasChromiumTarget && !repairExistingChromium

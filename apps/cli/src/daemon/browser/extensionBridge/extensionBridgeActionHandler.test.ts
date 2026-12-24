@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, readdir, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -23,6 +23,8 @@ import {
   createExtensionBridgeActionHandler,
   type BrowserBridgeActionHandler,
 } from './extensionBridgeActionHandler';
+import { extensionIdFromPublicKey } from '../extensions/crx';
+import { resolveNativeHostManifestTargets } from './installNativeHost';
 import {
   createExtensionCdpControlTransport,
   type ExtensionBridgeCapturePayload,
@@ -1026,7 +1028,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
   });
 
-  it('refuses fresh Chromium setup without an ID, then installs only the explicit origin', async () => {
+  it('connects a Machine that was never set up to the extension as shipped, then installs an explicit origin', async () => {
     const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-fresh-install-'));
     tempDirs.push(tempHome);
 
@@ -1050,10 +1052,14 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         accessLevel: 'admin',
         canApprovePermissions: true,
       });
-      await expect(handler.execute('browser.bridge.installHost', {}, context)).resolves.toMatchObject({
-        status: 'unavailable', code: 'install_failed', message: expect.stringContaining('--extension-ids'),
-      });
-      expect(await readdir(tempHome)).toEqual([]);
+      // The App's Connect names only the Machine. What Chrome calls the extension follows from its own manifest.
+      const shipped = JSON.parse(await readFile(new URL('../../../../../browser-extension/manifest.json', import.meta.url), 'utf8')) as { key: string };
+      const shippedId = extensionIdFromPublicKey(Buffer.from(shipped.key, 'base64'));
+      const connected = await handler.execute('browser.bridge.installHost', {}, context) as { status: string; writtenPaths: string[] };
+      expect(connected.status).toBe('installed');
+      const chromePath = resolveNativeHostManifestTargets({ platform: 'linux', homeDir: tempHome, browsers: ['chrome'] })[0]!.manifestPath;
+      expect(connected.writtenPaths).toContain(chromePath);
+      expect(JSON.parse(await readFile(chromePath, 'utf8'))).toMatchObject({ allowed_origins: [`chrome-extension://${shippedId}/`] });
 
       const chromiumId = 'abcdefghijklmnopabcdefghijklmnop';
       const result = await handler.execute('browser.bridge.installHost', {

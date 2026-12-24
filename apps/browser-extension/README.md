@@ -20,8 +20,8 @@ The daemon, active-tab capture and native WebView presence check use the field r
 ## Loading Unpacked
 
 ### Chromium (Chrome, Edge, Brave, Vivaldi, Arc, Chromium)
-1. Register the `dev.happier.browser` Native Messaging host manifest via Happier CLI/Settings.
-2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** pointing to `apps/browser-extension/`.
+1. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** pointing to `apps/browser-extension/`. The `key` in its manifest gives it the same ID on every computer.
+2. Press **Connect** on the app's tab groups page, or paste the popup's setup command in a terminal.
 
 ### Firefox (Capture-Only Mode)
 1. Copy `manifest.firefox.json` over `manifest.json` in a temporary packaging directory.
