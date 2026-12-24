@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { projectMachineProvisionerActionFailure as projectExternalActionFailure, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -29,9 +29,9 @@ type Workspace = ReturnType<typeof workspaceSchema.parse>;
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
 class CoderNativeError extends PluginError {
-  constructor(code: string) { super({ code }); }
+  constructor(code: string, message?: string) { super({ code, ...(message ? { message } : {}) }); }
 }
-const fail = (code: string): never => { throw new CoderNativeError(code); };
+const fail = (code: string, message?: string): never => { throw new CoderNativeError(code, message); };
 export const coderFailureCode = (error: unknown) => error instanceof CoderNativeError ? error.code : 'provider_unavailable';
 // Native failures retain operation-specific recovery after an effect. If one
 // escapes before admission, the host still receives the canonical PluginError.
@@ -65,15 +65,21 @@ const pendingStop = (build: Workspace['latest_build']) => build.transition === '
 
 export function createCoderClient(input: { endpoint?: string; request: (path: string, init?: RequestInit) => Promise<Response>; signal: AbortSignal; observedAt: number; waitForObservation: () => Promise<void> }) {
   let userPromise: Promise<ReturnType<typeof userSchema.parse>> | undefined;
+  const server = input.endpoint ? `The Coder server at ${input.endpoint}` : 'The Coder server';
   async function request(path: string, method = 'GET', body?: unknown, acceptMissing = false) {
     input.signal.throwIfAborted();
     const response = await input.request('/api/v2' + path, { method, redirect: 'error', signal: input.signal,
       headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) }).catch((error: unknown) => {
+      input.signal.throwIfAborted();
+      if (isPluginError(error)) throw error;
+      return fail('provider_unavailable', `${server} can’t be reached.`);
+    });
     if (response.status === 401) throw coderCredentialUnavailable();
     if (response.status === 403) throw new PluginError({ code: 'permission_denied' });
     if (response.status === 404 && acceptMissing) return null;
-    if (!response.ok) fail(response.status >= 400 && response.status < 500 ? 'invalid_request' : 'provider_unavailable');
+    if (response.status >= 400 && response.status < 500) fail('invalid_request');
+    if (!response.ok) fail('provider_unavailable', `${server} answered with an error (${response.status}).`);
     try { return await response.json() as unknown; } catch { return fail('coder_invalid_response'); }
   }
   async function qualifyTemplateVersion(selection: Pick<CoderLaunch, 'templateVersionId' | 'templateId' | 'organizationId'>) {

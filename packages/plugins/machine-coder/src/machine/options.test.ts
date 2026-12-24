@@ -71,4 +71,12 @@ describe('Coder existing options/editor launch projection',()=>{
   expect(h.result.base?.launch??{}).not.toHaveProperty('agentName');
   expect(projectMachineProvisionerSelectionV1({options:h.result,selection:{image:'template'},launchSchema:CoderLaunchSchema.jsonSchema}).kind).not.toBe('ready');
  });
+ it('names the Coder server when it cannot be reached or answers with a server error',async()=>{
+  const client=(request:()=>Promise<Response>)=>createCoderClient({endpoint:'https://coder.example.test',request,signal:new AbortController().signal,observedAt:1,waitForObservation:async()=>{}});
+  const query=CoderOptionsSchema.parse({attachExisting:true});
+  await expect(coderOptions(client(async()=>{throw new TypeError('fetch failed');}),query)).rejects
+    .toMatchObject({code:'provider_unavailable',message:expect.stringContaining('https://coder.example.test')});
+  await expect(coderOptions(client(async()=>new Response('bad gateway',{status:502})),query)).rejects
+    .toMatchObject({code:'provider_unavailable',message:expect.stringContaining('502')});
+ });
 });
