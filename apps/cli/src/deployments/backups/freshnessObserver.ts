@@ -22,7 +22,7 @@ export function createBackupFreshnessObserver(
         host.onBackupTargetsObserved?.(hasBackupTargets);
         await publishBackupFreshnessNotices({ ...host, async readEnvironment({ environmentId }) {
             const result = await executor.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-                { serverId: host.serverId, environmentId }, context);
+                { serverId: host.serverId, environmentId, includeBackupTarget: true }, context);
             if (!result.ok) throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
             const current = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!current.ok) throw createActionExecuteFailureError({ ok: false, errorCode: current.error, error: current.error });

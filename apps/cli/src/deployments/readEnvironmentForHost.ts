@@ -63,6 +63,7 @@ export async function readDeploymentEnvironmentForHost(
         /** Whose Environment the person saved. Nothing is opened when the Home answers another owner. */
         expectedOwner?: ArtifactOwnerV1;
         backupPolicy?: DeploymentBackupPolicyV1;
+        includeBackupTarget?: true;
         linkCoordinatesForPlugin?: string;
     }>,
     host: Readonly<{
@@ -86,7 +87,7 @@ export async function readDeploymentEnvironmentForHost(
     if (!content.ok) return refuseDeploymentArtifactRead(content);
     await host.assertCurrent(request.context);
     const backup = content.content.backup;
-    const backupTarget = request.backupPolicy && backup && !('notNeeded' in backup)
+    const backupTarget = (request.backupPolicy || request.includeBackupTarget) && backup && !('notNeeded' in backup)
         ? deploymentBackupTargetOperands({ environment: detail.environment,
             runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1({ environment: detail.environment,
                 targetLinks: detail.targetLinks.map(targetLink => ({ targetLink })) }) }, backup) : null;
@@ -104,7 +105,7 @@ export async function readDeploymentEnvironmentForHost(
 
 /**
  * Canonical `deployments.environments.get` opener shared by CLI and daemon.
- * Honors `backupPolicy`, `includeTelemetryFunnel`, and `linkCoordinatesForPlugin` through one owner.
+ * Honors `backupPolicy`, `includeBackupTarget`, `includeTelemetryFunnel`, and `linkCoordinatesForPlugin` through one owner.
  */
 export async function executeOpenedDeploymentEnvironmentGetForHost(
     input: unknown,
@@ -124,7 +125,8 @@ export async function executeOpenedDeploymentEnvironmentGetForHost(
     if (!input || typeof input !== 'object') return null;
     const wantsBackupPolicy = 'backupPolicy' in input && input.backupPolicy !== undefined;
     const wantsTelemetryFunnel = 'includeTelemetryFunnel' in input && input.includeTelemetryFunnel === true;
-    if (!wantsBackupPolicy && !wantsTelemetryFunnel) return null;
+    const wantsBackupTarget = 'includeBackupTarget' in input && input.includeBackupTarget === true;
+    if (!wantsBackupPolicy && !wantsBackupTarget && !wantsTelemetryFunnel) return null;
     const selected = DeploymentEnvironmentGetInputV1Schema.safeParse(input);
     if (!selected.success) return projectDeploymentFailure('invalid_parameters');
     if (host.expectedServerId !== undefined && selected.data.serverId !== host.expectedServerId) {

@@ -815,6 +815,8 @@ export const DeploymentEnvironmentGetInputV1Schema = lazyZodSchema(() => z.stric
   /** Account-host-only demand for the selected plugin's live Links in this Environment. */
   linkCoordinatesForPlugin: z.optional(asProtocolZod(PluginIdSchema)),
   includeTelemetryFunnel: z.optional(z.literal(true)),
+  /** Account-host-only: also return what a backup of the current configuration would run on, when there is one. */
+  includeBackupTarget: z.optional(z.literal(true)),
   backupPolicy: z.optional(DeploymentBackupPolicyV1Schema),
 }));
 /** Host-private authority projection; no content availability or native-effect authority is implied. */
