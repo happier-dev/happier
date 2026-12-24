@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveAntigravityLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { createExecutionRunRequesterHomePreparer } from './requesterHome';
 
 describe('requester home of a Run', () => {
@@ -13,7 +14,7 @@ describe('requester home of a Run', () => {
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'run-requester-home-'));
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [
-      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo', 'happier.agent.opencode'] } });
+      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo', 'happier.agent.opencode', 'happier.agent.antigravity'] } });
   }, 120_000);
   afterAll(async () => {
     await runtime?.dispose();
@@ -41,6 +42,15 @@ describe('requester home of a Run', () => {
     const paths = Object.values(env).filter(value => value.startsWith('/'));
     expect(paths.length).toBeGreaterThan(1);
     expect(paths.every(value => value.startsWith(join(root, 'materialized')))).toBe(true);
+  });
+
+  it("starts Antigravity in a guest's background Run without the keyring that holds the computer owner's sign-in", async () => {
+    const values = (await preparer()(run('run-antigravity', 'antigravity')))!.env;
+    const launch = resolveAntigravityLaunch({ launchEnvironment: { values, unset: [] } });
+    expect(launch.geminiDir!.startsWith(join(root, 'materialized'))).toBe(true);
+    // Without this, an empty profile signs in with the login in the keyring of the computer's user.
+    expect(launch.launchEnvironment.values).toMatchObject({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' });
+    expect(launch.launchEnvironment.unset).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
   });
 
   it.each([

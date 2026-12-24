@@ -455,7 +455,7 @@ beforeAll(async () => {
   requesterHome = await createRequesterCurrentnessSocketHarness();
   installFixturePluginAvailabilityBoundary();
   runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
-    controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.scm.backend.git'] } });
+    controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.scm.backend.git'] } });
   await runtime.registry.activateContributionsOnDemand([
     { pluginId: 'happier.agent.custom-acp', family: 'agents', localId: 'custom-acp' },
     { pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' },
@@ -5212,6 +5212,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { label: 'sign-in-required OpenCode model', agent: 'opencode', modelId: 'anthropic/claude-sonnet-4-6', admitsBirth: true },
     { label: 'signed-out Claude', agent: 'claude', modelId: undefined, admitsBirth: false },
     { label: 'signed-out Codex', agent: 'codex', modelId: undefined, admitsBirth: false },
+    { label: 'signed-out Antigravity', agent: 'antigravity', modelId: undefined, admitsBirth: false },
   ])('scoped native credential inventory defers only Agent-owned sign-in: $label', async ({ agent, modelId, admitsBirth }) => {
     const agentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent',
       identity: { pluginId: `happier.agent.${agent}`, localId: agent } });

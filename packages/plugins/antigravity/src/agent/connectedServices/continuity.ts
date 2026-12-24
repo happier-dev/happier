@@ -29,6 +29,8 @@ export const antigravityConnectedAccountLaunch: AgentConnectedAccountLaunchContr
       groupHome: 'selectedAccount',
       // agy can persist the selected authentication method in this profile.
       purposes: ['gemini-api-key'],
+      // The keyring belongs to the computer's user, so another person's profile must not fall back to it.
+      requesterEnvironment: { values: { [ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV]: '1' } },
     },
     providerSupportStatus: 'supported',
     config: {
