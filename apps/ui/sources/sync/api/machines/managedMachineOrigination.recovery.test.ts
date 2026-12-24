@@ -33,6 +33,7 @@ it.each([
     { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false },
     { actionId: 'machines.managed.bootstrap.retry', mode: 'e2ee', pendingPower: false },
     { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true },
+    { actionId: 'machines.managed.bootstrap.retry', mode: 'plain', pendingPower: false, retainedGuest: true, pressedInUpdates: true },
 ] as const)(
     'resumes $mode Account $actionId against Home retained identity with no allocation or Machine operation (pending power: $pendingPower, retained guest: $retainedGuest)', async scenario => {
     const { actionId, mode, pendingPower } = scenario;
@@ -188,6 +189,27 @@ it.each([
                 termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },
             } };
         } }) };
+    if ('pressedInUpdates' in scenario) {
+        // Nothing here can reach the computer, so its installation fails.
+        const { registerUpdatesActionOwner } = await import('@/updates/updatesActionRuntime');
+        const { readMachineUpdateRuns } = await import('@/updates/machineUpdateRuns');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const review = vi.spyOn(await import('@/components/approvals/ActionConfirmationReview'), 'confirmActionReview').mockResolvedValue(true);
+        onTestFinished(() => review.mockRestore());
+        const scope = account.accountLifetime.scope;
+        onTestFinished(registerUpdatesActionOwner(() => ({ scope, machineOnly: true, groups: [{ id: 'machine:joined', kind: 'machine',
+            machineId: 'joined', machineName: 'Retained', online: true, lastSeenAt: null, managedMachineRef: { homeId, managedId: machine.id },
+            items: [{ id: 'joined:happier-cli', subject: { kind: 'happier-cli' }, machineId: 'joined', title: 'Happier CLI', currentVersion: '0.3.0',
+                latestVersion: null, state: 'unknown', progressPercent: null, step: null, managedBy: 'happier',
+                action: { kind: 'run', verb: 'update' }, failure: null, skipped: false }] }] })));
+        const pressed = await createFrontDoorActionExecute().confirmed('machines.cli.update', { target: { kind: 'machine', machineId: 'joined' } },
+            { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+        // The person confirmed this update already.
+        expect(review).not.toHaveBeenCalled();
+        expect(pressed, JSON.stringify(pressed)).toMatchObject({ ok: false });
+        expect(readMachineUpdateRuns(scope).get('joined:happier-cli')).toMatchObject({ status: 'failed' });
+        return;
+    }
     const result = await executeManagedMachineNativeAction({ account, actionId, input, context,
         installNativePayload: async () => { installed++; return { binaryPath: '/guest/happier', installedVersion: '1.0.0' }; } });
     expect(result, JSON.stringify(result)).toMatchObject(actionId === 'machines.managed.inspect'

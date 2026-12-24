@@ -1635,6 +1635,18 @@ describe('ordinary managed creation continuation', () => {
         expect(retry.actions.find(value => value.actionId === 'machines.managed.bootstrap.retry')?.input).toEqual({ homeId: 'home', managedId: 'paid', expectedIntentRevision: 1 });
     });
 
+    it('offers Retry again when this device installs the computer itself and that fails once more', async () => {
+        if (draft.selection.kind !== 'one-off') throw new Error('Expected a one-off creation');
+        const { controller: _receiptController, ...receipt } = draft.receipt;
+        const { controller: _selectionController, ...selection } = draft.selection;
+        const retry = transport({ accountExecution: true, actionFailure: { actionId: 'machines.managed.bootstrap.retry',
+            error: new Error('installation_failed') } });
+        expect(await retry.run({ draft: createManagedMachineSelectionDraft({ ...draft, selection, receipt }),
+            acquisition: { requestId: 'send-1', selection, managedId: 'paid' }, retryInstallation: true }))
+            .toMatchObject({ kind: 'failed' });
+        expect(retry.progress.at(-1)).toMatchObject({ kind: 'failed', managedId: 'paid', retryInstallationAvailable: true });
+    });
+
     it('says that the state cannot be read, not that the start failed, once the creation was accepted', async () => {
         const unreadable = transport({ wait: async () => { throw Object.assign(new Error('refused'), { code: 'machine_access_not_supported' }); } });
         expect(await unreadable.run()).toMatchObject({ kind: 'failed' });

@@ -499,7 +499,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
         if (accepted.kind === 'failed') {
-            return fail(accepted.code, undefined, accepted.diagnosticDetail, accepted.failure);
+            // A failed installation leaves the computer there to try once more.
+            const kept = input.retryInstallation ? await read() : null;
+            return fail(accepted.code, kept ? canRetryManagedInstallation(kept) : undefined, accepted.diagnosticDetail, accepted.failure);
         }
         if (acquisition.managedId && acquisition.managedId !== accepted.value.managedId) return fail('resource_mismatch');
         acquisition = { ...acquisition, managedId: accepted.value.managedId, operation: accepted.value.operation };

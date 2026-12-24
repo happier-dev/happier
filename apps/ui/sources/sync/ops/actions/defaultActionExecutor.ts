@@ -249,7 +249,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions, readCurrentUiContextContributedActionSchemas } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
-import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isManagedUpdatesChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import type { ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { buildMachineAgentInventoryDescriptors } from '@/agents/machineAgents/machineAgentCatalog';
@@ -2547,7 +2547,12 @@ function deferActionPort<T>(create: () => T): () => T {
       } else if (executeOrdinaryChildAction && accountContext) {
         return executeOrdinaryChildAction(actionId, input, { signal, serverId: accountContext.serverId,
           expectedAccountId: accountContext.accountId,
-          execute: (childId, childInput, childContext) => createDefaultActionExecutor().execute(childId, childInput, childContext) });
+          execute: (childId, childInput, childContext) => {
+            const child = createDefaultActionExecutor();
+            // The person who confirmed the update has said yes to the installation it consists of.
+            return context.presentUserApproval?.actionId === parentId && isManagedUpdatesChildActionV1(parentId, childId)
+              ? child.executeConfirmed(childId, childInput, childContext) : child.execute(childId, childInput, childContext);
+          } });
       }
       return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
     }),

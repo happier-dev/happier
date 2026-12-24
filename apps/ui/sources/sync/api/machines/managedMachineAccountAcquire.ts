@@ -452,7 +452,8 @@ host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
     return reconcileManagedMachine({
             machine, action, requestId: params.requestId, signal: params.signal,
             provisioner: admitted.provisioner, home: client.home,
-            settleBootstrapFailure: retained => retained,
+            // A creation goes on from the computer it made; for a Retry the installation is all there is.
+            settleBootstrapFailure: action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? undefined : retained => retained,
             createNative: (readMachine, readRevision) => createUiManagedAccountNative(params, admitted, readMachine, readRevision, credential),
             waitForObservation: createManagedNativeObservationWait(params.signal),
             bootstrap: {
