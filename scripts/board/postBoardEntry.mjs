@@ -692,10 +692,13 @@ export function commitLane(git, commit) {
   return singleCommitLane(values.split('\0'));
 }
 
-export function commitSecurityReview(git, commit) {
-  const values = git(['show', '-s', '--format=' + trailerFormat('Security-Review'), commit]).split('\0');
+function commitTrailer(git, commit, key) {
+  const values = git(['show', '-s', '--format=' + trailerFormat(key), commit]).split('\0');
   return values.length === 1 ? values[0].trim() || undefined : undefined;
 }
+
+export const commitSecurityReview = (git, commit) => commitTrailer(git, commit, 'Security-Review');
+export const commitMigrationConsolidation = (git, commit) => commitTrailer(git, commit, 'Migration-Consolidation');
 
 export function commitLanesSince(git, base, head, inputs = []) {
   const range = base ? [base + '..' + head] : ['-1', head];

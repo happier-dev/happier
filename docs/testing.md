@@ -306,6 +306,13 @@ packet. Include both `Lane: <board name>` and `Security-Review: <status>`
 as Git trailers in the message file. Missing trailers stop the dry run
 before it checks the candidate's source.
 
+The trailer `Migration-Consolidation: approved` is only for a merge of the
+unreleased migrations that the owner has approved for that one commit. No other
+work may use it. It lets the commit remove whole migration folders, only when
+all three provider roots lose old folders and gain new ones together. A changed
+or partly removed folder stays refused, and so does a folder released in 0.2.
+The newest stable `server-v0.2.*` tag must be present locally.
+
 Ordinary commit packets can prepare against the current ref while earlier
 tickets wait for preparation. The gate checks a prepared packet against
 the current parent and publishes through one ref lock. It reuses verified

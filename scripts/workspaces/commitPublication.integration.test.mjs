@@ -1717,7 +1717,7 @@ function committedToolingFixture(t, files = {}) {
   // The fixture's published tooling is the version under test.
   const actionInputs = 'scripts/workspaces/actionDtoCommitInputs.mjs';
   const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
-  for (const path of [gatePath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
+  for (const path of [gatePath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs', 'scripts/board/postBoardEntry.mjs',
     'scripts/workspaces/commitProducerClosure.mjs',
     'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs', 'scripts/workspaces/commitCheckoutHunks.mjs',
     'scripts/workspaces/commitCheckoutHolds.mjs']) {
@@ -2706,6 +2706,53 @@ test('a queued migration checks the new parent for a timestamp collision', t => 
   assert.equal(result.status, 10, result.stdout + result.stderr);
   assert.match(result.stderr, /duplicate migration timestamp/);
   assert.equal(git('rev-parse', 'HEAD'), winner);
+});
+
+const migrationRoots = ['apps/server/prisma/migrations', 'apps/server/prisma/sqlite/migrations', 'apps/server/prisma/mysql/migrations'];
+const oneByOne = '20261209110000_one_by_one';
+const merged = '20261210110000_merged';
+const released = '20261208110000_first';
+for (const [label, expected, change] of [
+  ['lands when every root replaces whole folders', 0, {}],
+  ['is refused without the approval', 10, { trailer: '' }],
+  ['is refused with another value', 10, { trailer: 'Migration-Consolidation: pending\n' }],
+  ['is refused for a changed file', 10, { edit: [`${migrationRoots[0]}/${released}/migration.sql`, 'SELECT 9;\n'] }],
+  ['is refused for a partly removed folder', 10, { keep: `${migrationRoots[1]}/${oneByOne}/notes.sql` }],
+  ['is refused for a renamed file', 10, { edit: [`${migrationRoots[1]}/${oneByOne}/renamed.sql`, 'SELECT 1;\n'] }],
+  ['is refused when one root is left behind', 10, { roots: migrationRoots.slice(0, 2) }],
+  ['is refused when one root gains no folder', 10, { mergedRoots: migrationRoots.slice(0, 2) }],
+  ['is refused for a released folder', 10, { remove: [oneByOne, released] }],
+  ['is refused without the released tag', 75, { tag: false }],
+]) test('a migration consolidation ' + label, t => {
+  const files = Object.fromEntries(migrationRoots.flatMap(root => [
+    [`${root}/${released}/migration.sql`, 'SELECT 1;\n'],
+    [`${root}/${oneByOne}/migration.sql`, 'SELECT 1;\n'],
+    [`${root}/${oneByOne}/notes.sql`, 'SELECT 1;\n'],
+  ]));
+  const { git, commit, publish, base: singleSteps } = fixture(t, files);
+  if (change.tag !== false) {
+    git('rm', '-rq', '--cached', '--', ...migrationRoots.map(root => `${root}/${oneByOne}`));
+    git('tag', 'server-v0.2.9', git('commit-tree', git('write-tree'), '-m', 'release'));
+    git('read-tree', singleSteps);
+  }
+  for (const root of change.roots ?? migrationRoots) {
+    for (const folder of change.remove ?? [oneByOne]) git('rm', '-rq', '--cached', '--', `${root}/${folder}`);
+  }
+  if (change.keep) git('add', '--', change.keep);
+  const message = 'feat(server): merge\n\nLane: FIXTURE\nSecurity-Review: none\n'
+    + (change.trailer ?? 'Migration-Consolidation: approved\n');
+  let candidate;
+  if (change.edit) commit(...change.edit);
+  for (const root of change.mergedRoots ?? change.roots ?? migrationRoots) {
+    candidate = commit(`${root}/${merged}/migration.sql`, 'SELECT 1;\n', message);
+  }
+  const result = publish(candidate);
+  assert.equal(result.status, expected, result.stdout + result.stderr);
+  if (expected) {
+    assert.match(result.stderr, change.tag === false ? /no stable server-v0\.2/ : /existing migration directory is immutable|three migration roots/);
+    assert.equal(git('rev-parse', 'HEAD'), singleSteps);
+  }
+  else assert.equal(git('ls-tree', '--name-only', 'HEAD:' + migrationRoots[1]), `${released}\n${merged}`);
 });
 
 test('the v0.3 publisher requires a Lane trailer', t => {

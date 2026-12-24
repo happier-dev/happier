@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeSync } fr
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commitLane, commitSecurityReview } from '../board/postBoardEntry.mjs';
+import { commitLane, commitMigrationConsolidation, commitSecurityReview } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
   commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
@@ -41,7 +41,30 @@ const changesProtocolSourceShape = paths => paths.some(({ path, status }) =>
 const migrationPath = /^(apps\/server\/prisma\/(?:(?:mysql|sqlite)\/)?migrations)\/([^/]+)\//u;
 const migrationTimestamp = name => /^\d{14}(?=_|$)/u.exec(name)?.[0];
 
-function migrationFindings(git, base, paths) {
+function migrationFolders(git, revision, root) {
+  return new Set(git(['ls-tree', '-d', '--name-only', '-z', revision, '--', root + '/'])
+    .split('\0').filter(Boolean).map(path => path.slice(root.length + 1)));
+}
+
+// The owner approved merging the unreleased migrations into one set. Such a commit replaces whole folders in every root.
+async function approvedMigrationRemovals({ git, base, tree }) {
+  const { SERVER_MIGRATION_DIRECTORIES, resolveBaselineTag } = await import('../release/server-migration-consolidation-admission.mjs');
+  const baseline = resolveBaselineTag(git(['tag', '--list', 'server-v0.2.*']).split('\n').filter(Boolean));
+  const removals = new Map();
+  for (const root of SERVER_MIGRATION_DIRECTORIES) {
+    const before = migrationFolders(git, base, root);
+    const after = migrationFolders(git, tree, root);
+    const removed = [...before].filter(name => !after.has(name));
+    if (!removed.length || ![...after].some(name => !before.has(name))) {
+      return { removals: new Map(), findings: [`${root}: an approved consolidation replaces folders in all three migration roots`] };
+    }
+    const released = migrationFolders(git, `refs/tags/${baseline}`, root);
+    removals.set(root, new Set(removed.filter(name => !released.has(name))));
+  }
+  return { removals, findings: [] };
+}
+
+async function migrationFindings({ git, base, tree, paths, candidate }) {
   const changed = new Map();
   for (const { path } of paths) {
     const match = migrationPath.exec(path);
@@ -50,14 +73,16 @@ function migrationFindings(git, base, paths) {
     if (!changed.has(root)) changed.set(root, new Set());
     changed.get(root).add(name);
   }
-  const findings = [];
+  if (!changed.size) return [];
+  const { removals, findings } = candidate && commitMigrationConsolidation(git, candidate) === 'approved'
+    ? await approvedMigrationRemovals({ git, base, tree }) : { removals: new Map(), findings: [] };
   for (const [root, names] of changed) {
-    const existing = new Set(git(['ls-tree', '-d', '--name-only', '-z', base, '--', root + '/'])
-      .split('\0').filter(Boolean).map(path => path.slice(root.length + 1)));
+    const existing = migrationFolders(git, base, root);
     const taken = new Set([...existing].map(migrationTimestamp).filter(Boolean));
     for (const name of names) {
       if (existing.has(name)) {
-        findings.push(`${root}/${name}: existing migration directory is immutable`);
+        if (removals.get(root)?.has(name)) continue;
+        findings.push(`${root}/${name}: existing migration directory is immutable. Only the owner approves a consolidation; see Migration-Consolidation in docs/testing.md.`);
         continue;
       }
       const timestamp = migrationTimestamp(name);
@@ -122,7 +147,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
   cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining,
-  registeredOutput, rollingOwnsProtocolExports = false, checkUncommitted = true, git = gitIn(repo) }) {
+  registeredOutput, rollingOwnsProtocolExports = false, checkUncommitted = true, git = gitIn(repo), candidate }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -155,7 +180,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
       return refusal('credential Ask-first', [`${path}: removed credentialRequiresApproval. Reapply your edits on the current policy.`]);
     }
   }
-  const migrations = migrationFindings(git, base, paths);
+  const migrations = await migrationFindings({ git, base, tree, paths, candidate });
   if (migrations.length) return refusal('migrations', migrations);
   const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
   if (!intervening && sources.length) {
@@ -551,7 +576,7 @@ async function publishFrozenCommit({
   if (proofOnly) {
     const changedTooling = currentTooling('generated-proof');
     if (changedTooling) return changedTooling;
-    const gate = await runCommitGate({ repo, base, tree: originalTree, git, rollingOwnsProtocolExports: usesRollingWriter,
+    const gate = await runCommitGate({ repo, base, tree: originalTree, candidate, git, rollingOwnsProtocolExports: usesRollingWriter,
       checkUncommitted: false });
     if (gate.verdict !== 'pass') return { gate };
     // The proof judges the rendered outputs and their importers. Other broken imports belong to the ordinary
@@ -870,7 +895,7 @@ async function publishFrozenCommit({
     // A later refusal cannot undo the renderer's successful work. Keep it
     // for the existing input comparison if the parent moves during checks.
     if (!intervening && runtime) previous = { head, runtime };
-    const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, git,
+    const replayGate = await runCommitGate({ repo, base: head, tree, candidate, syntaxBase, env: process.env, replay, intervening, git,
       namesRemaining: scope === 'full' && syntaxBase !== head ? generated : undefined,
       generatedModuleTables: runtime?.projections.generatedModuleTables,
       registeredOutput: !render ? registeredOutput : undefined,
