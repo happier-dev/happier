@@ -12,8 +12,9 @@ import {
 import { readSupabaseSessionPooler } from './operations.js';
 import { openSupabaseReadOnlyTransport } from './transport.js';
 
-const unavailable = { ok: false, status: 'unavailable', code: 'database_operation_unavailable',
-  reason: 'The Supabase restricted endpoint supports catalog browsing and read statements without native PostgreSQL field metadata.' } as const;
+// Management API answers carry no field metadata, so opening a table needs a login of its own.
+const unavailable = { ok: false, status: 'unavailable', code: 'read_role_setup_required',
+  reason: 'Without a read-only login, Supabase only lists tables and runs read-only SQL. Set one up to open tables and statistics.' } as const;
 
 function isCatalogRead(operation: DatabaseOperationInputV1['operation']) {
   return operation === 'schemas.list' || operation === 'relations.list';

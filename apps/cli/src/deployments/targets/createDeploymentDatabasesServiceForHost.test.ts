@@ -1085,11 +1085,11 @@ describe('managed database attachment at the deployment owner', () => {
             const describeFallback = await service.resolve({ operation: 'describe', target }, 'read');
             try {
                 expect(describeFallback.descriptor.capabilities).toContainEqual(
-                    expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+                    expect.objectContaining({ operation: 'edits.apply', available: false, code: 'read_role_setup_required' }),
                 );
                 await expect(describeFallback.connection.execute({ operation: 'describe', target })).resolves.toMatchObject({
                     ok: true, operation: 'describe', descriptor: { capabilities: expect.arrayContaining([
-                        expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+                        expect.objectContaining({ operation: 'edits.apply', available: false, code: 'read_role_setup_required' }),
                     ]) },
                 });
             } finally { await describeFallback.connection.close(); }
@@ -1097,7 +1097,7 @@ describe('managed database attachment at the deployment owner', () => {
                 statement: { sql: 'SELECT current_database() AS database', parameters: [] } })).resolves.toMatchObject({ ok: true });
             expect(grants).not.toHaveBeenCalled();
             for (const request of [structure, rows]) {
-                await expect(execute(request)).resolves.toMatchObject({ ok: false, code: 'database_operation_unavailable' });
+                await expect(execute(request)).resolves.toMatchObject({ ok: false, code: 'read_role_setup_required' });
             }
             bind('write');
             await expect(execute({ operation: 'statement.run', target, mode: 'read',
@@ -1149,7 +1149,7 @@ describe('managed database attachment at the deployment owner', () => {
             stored.state.environment.content.bindings = stored.state.environment.content.bindings.filter(binding =>
                 !('role' in binding && binding.role === 'readOnlyPassword'));
             grants.mockClear();
-            await expect(execute(rows)).resolves.toMatchObject({ ok: false, code: 'database_operation_unavailable' });
+            await expect(execute(rows)).resolves.toMatchObject({ ok: false, code: 'read_role_setup_required' });
             expect(grants).not.toHaveBeenCalled();
 
             stored.state.environment.environment.capabilities.manageBindings = true;

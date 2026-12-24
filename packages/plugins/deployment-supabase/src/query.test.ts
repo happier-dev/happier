@@ -84,7 +84,7 @@ describe('Supabase managed database runtime', () => {
       const { result, listing } = await managed(h, read, true);
       expect(listing).toMatchObject({ targets: [{ target: managedTarget, placement, capabilities: expect.arrayContaining([
         { operation: 'describe', available: true }, { operation: 'statement.run', available: true },
-        expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+        expect.objectContaining({ operation: 'edits.apply', available: false, code: 'read_role_setup_required' }),
       ]) }], completeness: { complete: true } });
       expect(result).toMatchObject({ ok: true, operation: 'statement.run', results: [{
         durationMs: expect.any(Number),
@@ -97,12 +97,12 @@ describe('Supabase managed database runtime', () => {
       expect(JSON.parse(new TextDecoder().decode(h.requests.at(-1)?.body))).toEqual({ query: read.statement.sql, parameters: ['9007199254740993', ''] });
       expect((await managed(h, { operation: 'describe', target: managedTarget })).result).toMatchObject({
         ok: true, operation: 'describe', descriptor: { capabilities: expect.arrayContaining([
-          expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+          expect.objectContaining({ operation: 'edits.apply', available: false, code: 'read_role_setup_required' }),
         ]) },
       });
       expect((await managed(h, { operation: 'edits.apply', target: managedTarget,
         relation: { schema: 'public', name: 'items' }, changes: [] })).result).toMatchObject({
-        ok: false, status: 'unavailable', code: 'database_operation_unavailable',
+        ok: false, status: 'unavailable', code: 'read_role_setup_required',
       });
     } finally { await h.kit.dispose(); }
   });

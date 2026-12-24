@@ -102,6 +102,11 @@ describe('managed read-access setup', () => {
         await expect(access.openRead()).rejects.toMatchObject({ code: 'read_role_setup_required' });
         ports.prepareBinding.mockReturnValueOnce(async () => login('db.other-ref.supabase.co'));
         await expect(access.openRead()).rejects.toMatchObject({ code: 'target_mismatch' });
+        // The project's own login at the pooler's transaction port, as saved for the application's DATABASE_URL.
+        for (const [project, code] of [['parent-ref', 'write_connection_setup_required'], ['other-ref', 'target_mismatch']] as const) {
+            ports.prepareBinding.mockReturnValueOnce(async () => `postgresql://postgres.${project}:fixture-password@pool.example.test:6543/app`);
+            await expect(access.openWrite()).rejects.toMatchObject({ code });
+        }
         ports.prepareBinding.mockReturnValueOnce(async () => login('db.parent-ref.supabase.co', 'other'));
         await expect(access.openRead()).rejects.toMatchObject({ code: 'target_mismatch' });
         expect(ports.open).not.toHaveBeenCalled();

@@ -53,8 +53,11 @@ export function createManagedReadAccessForHost(ports: Ports) {
         source: 'binding' | 'attachment') => {
         const unavailable = role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid';
         if (source === 'binding' && supplied.username && supplied.password && supplied.engine === selected.address.engine
-            && supplied.database === selected.address.database && !matchesManagedDatabaseEndpoint(supplied, selected.address)
-            && selected.readSupersededConnectionString) {
+            && supplied.database === selected.address.database && !matchesManagedDatabaseEndpoint(supplied, selected.address)) {
+            // This project's login at the endpoint's other port: the transaction pooler an application uses.
+            if (selected.loginUsernameSuffix && supplied.username.endsWith(selected.loginUsernameSuffix)
+                && supplied.hostname.toLowerCase() === selected.address.hostname.toLowerCase()) return refuse(bindingRequired(role));
+            if (!selected.readSupersededConnectionString) return refuse('target_mismatch');
             const previous = parseManagedConnectionUrl(await selected.readSupersededConnectionString().catch(endpointFailure), 'target_mismatch');
             if (previous.hostname && !previous.username && !previous.password && matchesManagedDatabaseEndpoint(supplied, previous)) {
                 return refuse(bindingRequired(role));
