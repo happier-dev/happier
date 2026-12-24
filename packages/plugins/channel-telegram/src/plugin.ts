@@ -265,14 +265,14 @@ function createTelegramPluginDefinition() {
           },
           {
             // Webhooks reach the Home while your machine may be off. The Home reads this one saved token, with the
-            // Saved Secret owner's channel_status_notice consent, only to tell the chat it is waking that machine.
+            // Saved Secret owner's channel_status_notice consent, only to tell the chat it is waking that machine. Optional:
+            // without it messages still arrive, and an end-to-end encrypted Account can give the Home no token at all.
             path: 'telegramStatusNoticeSecret',
             title: { key: 'channels.telegram.setup.statusNoticeToken', fallback: 'Telegram bot token' },
             placeholder: { key: 'channels.telegram.setup.statusNoticeToken.placeholder', fallback: 'Paste the token from @BotFather' },
             widget: 'select',
             inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
             visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
-            requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
           },
         ],
       },

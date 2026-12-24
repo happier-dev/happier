@@ -1,6 +1,6 @@
 import { readPluginTranslationResources } from '../../../../scripts/testing/readPluginTranslationResources.js';
 
-import { ConversationProvidersContributionProtocolV1, ConversationProviderDescriptorV1Schema } from '@happier-dev/channels-protocol/v1';
+import { CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1, ConversationProvidersContributionProtocolV1, ConversationProviderDescriptorV1Schema } from '@happier-dev/channels-protocol/v1';
 import { assertConversationProviderContributionV1 } from '@happier-dev/channels-protocol/testing/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -207,6 +207,7 @@ describe('Telegram Channel plugin activation', () => {
       expect(testkit.registrations()).toEqual([
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive },
+        { family: 'actions', localId: CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.setup },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation },
@@ -250,17 +251,16 @@ describe('Telegram Channel plugin activation', () => {
               path: 'telegramStatusNoticeSecret',
               inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
               visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
-              requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
             },
           ],
         },
       });
-      // Webhook setup cannot submit without the status notice consent, and its pin is exactly the field the setup
-      // Action accepts.
+      // The waking note is optional: webhook setup submits without a second token. When it is filled, its pin is exactly
+      // the field the setup Action accepts.
       const setupHints = setup?.inputHints as Parameters<typeof resolveEffectiveInputFields>[0]['inputHints'];
       const noticeField = resolveEffectiveInputFields({ inputHints: setupHints }, { transport: 'durablePush' })
         .find(({ path }) => path === 'telegramStatusNoticeSecret');
-      expect(noticeField).toMatchObject({ visible: true, required: true });
+      expect(noticeField).toMatchObject({ visible: true, required: false });
       expect(TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse({ ...telegramSetupInput, transport: 'durablePush', directChatId: '4242',
         telegramStatusNoticeSecret: { resourceId: 'notice-secret', resourceRevision: 3 } }))
         .toMatchObject({ telegramStatusNoticeSecret: { resourceId: 'notice-secret', resourceRevision: 3 } });
@@ -284,6 +284,7 @@ describe('Telegram Channel plugin activation', () => {
       expect((PLUGIN_MANIFEST.contributes.actions ?? []).map(({ id }) => id)).toEqual([
         TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister,
         TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive,
+        CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
         TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup,
         TELEGRAM_CHANNEL_ACTION_IDS.setup,
         TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,

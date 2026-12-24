@@ -88,7 +88,6 @@ const SETUP_HINTS: ActionInputHints = {
       widget: 'select',
       inputType: { hostType: 'hostedWorkerSecret', consent: NOTICE_CONSENT },
       visibleWhen: DURABLE_PUSH,
-      requiredWhen: DURABLE_PUSH,
     },
   ],
 };
@@ -200,7 +199,7 @@ async function openSetup(
 
 const WEBHOOKS = { transport: 'durablePush', directChatId: '4242' } as const;
 
-it('refuses webhook setup until the person gives the Home its status notice token, and says why', async () => {
+it('sets up webhooks without a status notice token, and says what the token is for', async () => {
   const view = await openSetup(
     () => [
       // A token the Home may read only to deploy, and an end-to-end encrypted one, never stand in for this consent.
@@ -219,12 +218,11 @@ it('refuses webhook setup until the person gives the Home its status notice toke
         ),
       ).toBeDefined(),
     );
-    // Why the Home needs it stands with the field before anything is saved.
+    // What the Home does with it stands with the field before anything is saved.
     expect(view.screen.findByTestId(`action-input.hostedWorkerSecret.${FIELD}.reason`)).toBeDefined();
     await view.pressSubmit();
-    expect(view.submitted).not.toHaveBeenCalled();
-    await view.settle(() => expect(view.screen.getTextContent()).toContain(t('pluginRuntime.requiredFieldMissing')));
-    expect(view.form.getInput()).not.toHaveProperty(FIELD);
+    await view.settle(() => expect(view.submitted).toHaveBeenCalledTimes(1));
+    expect(view.submitted.mock.calls[0]![0]).toEqual(WEBHOOKS);
     expect(home!.creations).toHaveLength(0);
   } finally {
     await view.close();
@@ -346,7 +344,7 @@ it('saves a new token readable by the Home for status notices only after showing
   }
 });
 
-it('says before a token is typed that webhooks are unavailable on an end-to-end encrypted Account, and keeps polling open', async () => {
+it('sets up webhooks on an end-to-end encrypted Account and says why no token is asked for', async () => {
   const view = await openSetup(() => [], WEBHOOKS, 'e2ee');
   try {
     await view.settle(() =>
@@ -356,10 +354,9 @@ it('says before a token is typed that webhooks are unavailable on an end-to-end 
     expect(view.screen.findAllByTestId(`action-input.hostedWorkerSecret.${FIELD}.token`)).toHaveLength(0);
     expect(view.screen.findAllByTestId(`action-input.hostedWorkerSecret.${FIELD}.save`)).toHaveLength(0);
     expect(home!.creations).toHaveLength(0);
-    // The way out stays in the form: choosing polling clears the requirement.
-    await act(async () => { view.form.replaceInput({ transport: 'checkpointedPull' }); });
     await view.pressSubmit();
     await view.settle(() => expect(view.submitted).toHaveBeenCalledTimes(1));
+    expect(view.submitted.mock.calls[0]![0]).toEqual(WEBHOOKS);
   } finally {
     await view.close();
   }
@@ -383,11 +380,10 @@ it('asks for no Home-readable token when Telegram is polled', async () => {
   }
 });
 
-// A mixed form marks only its optional fields, so a required hosted-secret field must carry its requiredness
-// when it asks for a new token.
+// A mixed form marks only its optional fields; the hosted-secret field carries its own mark when it asks for a new token.
 const optionalMark = (label: string) => new RegExp(`${label}\\s*optional`, 'i');
 
-it('does not mark the required status notice token or chat as optional when the new token form is shown', async () => {
+it('marks the status notice token as optional and the chat as needed when the new token form is shown', async () => {
   const view = await openSetup(() => [], WEBHOOKS);
   try {
     await view.settle(() =>
@@ -396,9 +392,7 @@ it('does not mark the required status notice token or chat as optional when the 
       ).toBeDefined(),
     );
     const text = view.screen.getTextContent();
-    // Control: the form does mark its genuinely optional field.
-    expect(text).toMatch(optionalMark('Receive messages'));
-    expect(text).not.toMatch(optionalMark('Telegram bot token'));
+    expect(text).toMatch(optionalMark('Telegram bot token'));
     expect(text).not.toMatch(optionalMark('Private Telegram chat ID'));
   } finally {
     await view.close();
