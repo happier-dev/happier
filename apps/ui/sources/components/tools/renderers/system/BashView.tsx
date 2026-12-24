@@ -84,9 +84,9 @@ export const BashView = React.memo<ToolViewProps>((props) => {
     const display = getBashDisplay(props.tool, isFullView);
     // What a person read while the command ran stays after its end for as long as this row stays open.
     // The call still carries that text; its complete output is stored apart and opens in the details.
-    const [readWhileRunningId, setReadWhileRunningId] = React.useState<string | null>(null);
+    const [readWhileRunningId, setReadWhileRunningId] = React.useState<string | undefined>(undefined);
     if (state === 'running' && readWhileRunningId !== props.tool.id) setReadWhileRunningId(props.tool.id);
-    const readStreams = state !== 'running' && readWhileRunningId === props.tool.id && !display.stdout && !display.stderr
+    const readStreams = state !== 'running' && readWhileRunningId !== undefined && readWhileRunningId === props.tool.id && !display.stdout && !display.stderr
         && props.tool.toolOutputAvailability?.status === 'available' ? extractStdStreams(props.tool.input?._acp) : null;
     const { command, rawCommandTrimmed, didStripPrelude, workingDirectory, error } = display;
     const maxStreamingChars = isFullView ? LIVE_TOOL_OUTPUT_MAX_CHARS : 2000;
