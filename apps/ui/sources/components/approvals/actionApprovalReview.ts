@@ -19,13 +19,16 @@ import { readCapabilityEnableApproval } from '@/components/sessions/capabilities
 import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
-import { readActionApprovalConfirmLabel, readActionApprovalSubject } from './actionApprovalPresentation';
+import { readActionApprovalConfirmLabel, readActionApprovalSubject, readTeamSeatApprovalWithheld } from './actionApprovalPresentation';
 import { useApprovalAccountSignInReading, useApprovalReferenceLookup } from './approvalReferenceReading';
 import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
 export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalRequestApproveAdmission>
     | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalExecutorUnavailableReason;
+        presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
+    /** The request buys a seat whose price this app may not show. */
+    | Readonly<{ status: 'unavailable'; reason: 'price_not_shown'; message: string;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
     /** The request acts on something this review can't name (a device the person's own list can't confirm). */
     /** The App is still reading what the request acts on. The read settles, named or not, and Approve comes back. */
@@ -46,7 +49,7 @@ export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmis
     if (admission?.status === 'unavailable' && admission.reason === 'legacy_request' && !admission.presentation.unrepresentable) {
         return t('approvals.cannotRunLegacy');
     }
-    if (admission?.status === 'unavailable' && admission.reason === 'subject_unnamed') return admission.message;
+    if (admission?.status === 'unavailable' && (admission.reason === 'subject_unnamed' || admission.reason === 'price_not_shown')) return admission.message;
     if (admission?.status !== 'unavailable' || admission.reason !== 'cannot_run') return null;
     return admission.cause === 'missing_machine' ? t('approvals.cannotRunNoMachine') : t('approvals.cannotRun');
 }
@@ -88,6 +91,8 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
     const admission = resolveApprovalRequestApproveAdmission(request);
     if (admission.status !== 'available') return admission;
     if (unnamedSubject !== null) return { status: 'unavailable', reason: 'subject_unnamed', message: unnamedSubject, presentation: admission.presentation };
+    const seatWithheld = readTeamSeatApprovalWithheld(request);
+    if (seatWithheld !== null) return { status: 'unavailable', reason: 'price_not_shown', message: seatWithheld, presentation: admission.presentation };
     const executor = resolveApprovalExecutor(request);
     if (executor.kind === 'unavailable') return { status: 'unavailable', reason: 'cannot_run', cause: executor.reason, presentation: admission.presentation };
     const setup = readRetainedSetupRequest(request);

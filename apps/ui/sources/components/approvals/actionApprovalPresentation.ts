@@ -34,6 +34,7 @@ import { resolveTranscriptBrowserActionReference } from '@/components/sessions/t
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getPreferredLanguage } from '@/text/i18n';
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
@@ -285,7 +286,12 @@ function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<
     return reference.verb === 'look' || reference.verb === 'other' ? null : { source: describeBrowserAction(reference, 'pending'), entered };
 }
 
-/** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
+/** Where the App may not show a seat's price, its yes is given on the web, as on the Seats page. */
+export function readTeamSeatApprovalWithheld(input: Readonly<{ actionId: string; actionArgs?: unknown; preview?: unknown }>): string | null {
+    return !showsHostedPrices() && input.actionId === 'teams.members.add' && readTeamMemberSeatApproval(input.preview, input.actionArgs)
+        ? t('teams.billing.approveSeatOnWeb') : null;
+}
+
 /** What an approved seat charges today and each month, in the words the Seats page uses. */
 function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMemberSeatApproval>>): string {
     if (seat.priceUnknown) return t('teams.billing.seatPriceUnknown');
@@ -296,6 +302,7 @@ function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMember
     return seat.renewsPlan ? `${cost}\n\n${t('planSurface.renewsAgain')}` : cost;
 }
 
+/** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
 }> {
@@ -522,8 +529,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             t('settingsAccount.deleteAccountConsequence'),
             t('homeGovernance.erasureTeamOwnershipConsequence'),
         ].join('\n\n')
-        : teamMemberSeat && !distinctAuthoredSummary ? describeTeamSeatCost(teamMemberSeat)
-        : teamMember && !distinctAuthoredSummary ? null
+        : teamMemberSeat && !distinctAuthoredSummary && showsHostedPrices() ? describeTeamSeatCost(teamMemberSeat)
+        : (teamMember || teamMemberSeat) && !distinctAuthoredSummary ? null
         : !distinctAuthoredSummary && summarySource === `${spec.title}.`
         && (summary === titleSource || summary === `${titleSource}.`) ? null : summary);
     // Backup authority follows the Action into both confirmation and Inbox, including authored previews.

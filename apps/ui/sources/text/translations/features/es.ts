@@ -19741,6 +19741,7 @@ const spanish: TeamsTranslationRoot = {
             requestWaiting: ({ role }: { role: string }) => `Ha pedido ser ${role}`,
             requestAdding: 'Aprobado · se está añadiendo a la factura',
             seatPriceUnknown: "Añadir a esta persona puede comprar una plaza de pago. Ahora no se ha podido leer el precio.",
+            approveSeatOnWeb: "Es una plaza de pago. Apruébala en la app web o de escritorio.",
             autoApproveTitle: 'Añadir plazas nuevas automáticamente',
             autoApproveBody: 'Cada persona nueva se cobra al momento, sin preguntar a un propietario.',
             paymentOverdueTitle: 'El último pago no se ha completado',

@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -7,7 +8,7 @@ import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSu
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { readActionApprovalReview } from './actionApprovalReview';
+import { readActionApprovalReview, readApprovalCannotRunReason } from './actionApprovalReview';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board/item';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -15,7 +16,12 @@ import { describeApprovalActionFields } from '@happier-dev/protocol/actions/acti
 import { describeApprovalActionFields as describeUiApprovalActionFields } from './approvalFieldValues';
 import { toSharedFieldRow } from './approvalFieldRows';
 
-afterEach(() => setPreferredLanguageFromSettings('en'));
+const platform = Platform.OS;
+function runOn(os: 'web' | 'ios'): void { Object.defineProperty(Platform, 'OS', { configurable: true, value: os }); }
+afterEach(() => {
+    setPreferredLanguageFromSettings('en');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+});
 
 describe('the shared Action approval presentation owner', () => {
     it('names a reviewed document once, in its facts rather than the confirmation title', () => {
@@ -147,6 +153,7 @@ describe('the shared Action approval presentation owner', () => {
     });
 
     it('names what a Team member seat costs in the question itself', async () => {
+        runOn('web');
         await preloadTranslations('en');
         setPreferredLanguageFromSettings('en');
         const actionArgs = { v: 1, teamId: 'team-product', accountId: 'account-grace', role: 'member', historyAccess: 'from_membership', approveSeat: true };
@@ -161,6 +168,35 @@ describe('the shared Action approval presentation owner', () => {
         for (const args of [{ ...actionArgs, teamId: 'another-team' }, { ...actionArgs, approveSeat: undefined }]) {
             expect(presentActionApproval({ actionId: 'teams.members.add', actionArgs: args, preview: { teamMemberSeat } }).summary ?? '').not.toContain('$24');
         }
+    });
+
+    it('leaves the yes to a paid seat to the web where this app may not show its price', async () => {
+        await preloadTranslations('en');
+        setPreferredLanguageFromSettings('en');
+        const teamMemberSeat = { teamId: 'team-product', monthlyMinor: 2400, currency: 'usd', dueNowMinor: 1200, renewsPlan: false };
+        const spec = getActionSpec('teams.members.add');
+        const requestFor = (role: string, seat: typeof teamMemberSeat | Readonly<{ teamId: string; priceUnknown: true }>) => {
+            const actionArgs = spec.inputSchema.parse({ v: 1, teamId: 'team-product', accountId: 'account-grace', role, historyAccess: 'from_membership', approveSeat: true });
+            const preview = { summary: buildApprovalPreviewSummary(spec, actionArgs, { teamMemberSeat: seat }), teamMemberSeat: seat };
+            return ApprovalRequestV2Schema.parse({
+                v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, actionId: spec.id, actionArgs, preview, summary: preview.summary,
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                    serverId: 'home-a', sessionId: 'session-a', machineId: 'machine-a', actionId: spec.id, requestId: 'request-a' },
+            });
+        };
+        const seat = requestFor('member', teamMemberSeat);
+        runOn('web');
+        expect(readActionApprovalReview(seat)).toMatchObject({ simple: true, admission: { status: 'available' } });
+        runOn('ios');
+        for (const request of [seat, requestFor('member', { teamId: 'team-product', priceUnknown: true })]) {
+            const review = readActionApprovalReview(request);
+            expect(review).toMatchObject({ simple: false, admission: { status: 'unavailable' } });
+            expect(readApprovalCannotRunReason(review.admission)).toBe(t('teams.billing.approveSeatOnWeb'));
+            expect(readApprovalPreviewSummary(request.preview, request) ?? '').not.toContain('$');
+            expect(presentActionApproval(request).summary ?? '').not.toContain('$');
+        }
+        // A guest costs nothing, so the phone can answer.
+        expect(readActionApprovalReview(requestFor('guest', teamMemberSeat))).toMatchObject({ admission: { status: 'available' } });
     });
 
     it('keeps a saved Start sentence separate from its shared credential notice', () => {

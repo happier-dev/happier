@@ -19834,6 +19834,7 @@ const polish: TeamsTranslationRoot = {
             requestWaiting: ({ role }: { role: string }) => `Prosi o rolę: ${role}`,
             requestAdding: 'Zatwierdzone · dodawanie do faktury',
             seatPriceUnknown: "Dodanie tej osoby może oznaczać zakup płatnego miejsca. Nie udało się teraz odczytać ceny.",
+            approveSeatOnWeb: "To płatne miejsce. Zatwierdź je w aplikacji webowej lub na komputerze.",
             autoApproveTitle: 'Dodawaj nowe miejsca automatycznie',
             autoApproveBody: 'Opłata za każdą nową osobę jest pobierana od razu, bez pytania właściciela.',
             paymentOverdueTitle: 'Ostatnia płatność nie powiodła się',

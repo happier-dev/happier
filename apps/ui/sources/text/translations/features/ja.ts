@@ -19742,6 +19742,7 @@ const japanese: TeamsTranslationRoot = {
             requestWaiting: ({ role }: { role: string }) => `${role}への参加を希望`,
             requestAdding: '承認済み · 請求に追加中',
             seatPriceUnknown: "この人を追加すると、有料シートが購入される場合があります。現在、価格を読み取れません。",
+            approveSeatOnWeb: "これは有料シートです。Webアプリまたはデスクトップアプリで承認してください。",
             autoApproveTitle: '新しいシートを自動で追加',
             autoApproveBody: '新しいメンバーごとに、オーナーへの確認なしですぐに請求されます。',
             paymentOverdueTitle: '前回の支払いが完了しませんでした',

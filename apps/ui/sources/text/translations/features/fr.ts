@@ -19879,6 +19879,7 @@ const french: TeamsTranslationRoot = {
             requestWaiting: ({ role }: { role: string }) => `A demandé à devenir ${role}`,
             requestAdding: 'Approuvé · ajout à la facture en cours',
             seatPriceUnknown: "Ajouter cette personne peut acheter une place payante. Le prix n’a pas pu être lu pour le moment.",
+            approveSeatOnWeb: "C’est une place payante. Approuve-la dans l’application web ou de bureau.",
             autoApproveTitle: 'Ajouter les nouveaux sièges automatiquement',
             autoApproveBody: 'Chaque nouvelle personne est facturée aussitôt, sans demander à un propriétaire.',
             paymentOverdueTitle: 'Le dernier paiement a échoué',

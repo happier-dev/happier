@@ -19612,6 +19612,7 @@ const german: TeamsTranslationRoot = {
             requestWaiting: ({ role }: { role: string }) => `Möchte beitreten als ${role}`,
             requestAdding: 'Genehmigt · wird zur Rechnung hinzugefügt',
             seatPriceUnknown: "Das Hinzufügen dieser Person kann einen kostenpflichtigen Platz kaufen. Der Preis konnte gerade nicht gelesen werden.",
+            approveSeatOnWeb: "Das ist ein kostenpflichtiger Platz. Genehmige ihn in der Web- oder Desktop-App.",
             autoApproveTitle: 'Neue Plätze automatisch hinzufügen',
             autoApproveBody: 'Jede neue Person wird sofort berechnet, ohne einen Eigentümer zu fragen.',
             paymentOverdueTitle: 'Die letzte Zahlung ist fehlgeschlagen',

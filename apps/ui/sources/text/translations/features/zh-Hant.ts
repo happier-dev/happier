@@ -19702,6 +19702,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             requestWaiting: ({ role }: { role: string }) => `申請成為${role}`,
             requestAdding: '已核准 · 正在加入帳單',
             seatPriceUnknown: "新增此人可能會購買一個付費席位。目前無法讀取價格。",
+            approveSeatOnWeb: "這是付費席位。請在網頁版或桌面應用程式中核准。",
             autoApproveTitle: '自動新增席位',
             autoApproveBody: '每加入一人都會立即收費，不再詢問擁有者。',
             paymentOverdueTitle: '上次付款未成功',
