@@ -1783,10 +1783,11 @@ describe('Presets in the Machines collection', () => {
 
   it('keeps admitted machine, pool and preset controls mounted and selected while a later name hydrates', async () => {
     const { MachineCollectionRail } = await import('./collection/MachineCollectionList');
-    const named = machine('machine-a1', 'Studio', 'studio.local');
+    // Ids no other case uses: the App keeps showing a name it once read, so a known Machine never waits for one.
+    const named = machine('machine-unread', 'Studio', 'studio.local');
     await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [{ ...named, metadata: null, availability: undefined }] }],
       { currentAccount: true });
-    routeState.pathname = '/settings/machines/machine-a1';
+    routeState.pathname = '/settings/machines/machine-unread';
     poolFeatureState.value = 'enabled';
     await primeFeatures();
     const profileId = homeProfiles.get('srv_a')!;
@@ -1799,7 +1800,7 @@ describe('Presets in the Machines collection', () => {
       availability: { state: 'known', connectedCount: 0, enabledCount: 0 },
     }] } });
     const screen = await renderScreen(<MachineCollectionRail />);
-    const ids = ['settings.machines.row.srv_a.machine-a1',
+    const ids = ['settings.machines.row.srv_a.machine-unread',
       'settings.machinePools.row.srv_a.00000000-0000-4000-8000-000000000001', 'settings.machines.presets'];
     const read = (id: string) => screen.tree.findAll(node => typeof node.type === 'string' && node.props.testID === id)[0];
     // Initial hydration still holds the whole first answer.
@@ -1810,7 +1811,7 @@ describe('Presets in the Machines collection', () => {
     const admitted = ids.map(id => read(id));
     expect(read(ids[0]!)?.props.selected).toBe(true);
 
-    const arriving = { ...machine('machine-b', 'Builder', 'builder.local'), metadata: null, availability: undefined };
+    const arriving = { ...machine('machine-unread-b', 'Builder', 'builder.local'), metadata: null, availability: undefined };
     await act(async () => storage.getState().applyMachines([arriving], false, { sourceServerId: 'srv_a' }));
     await flushHookEffects();
     // No admitted row is unmounted to show collection skeletons.
@@ -1821,13 +1822,13 @@ describe('Presets in the Machines collection', () => {
     // Presets are one row that opens their table, counting the active presets (lab ideas-1118-platform scene 7).
     expect(read('settings.machines.presets')?.props.detail).toBe('1');
     for (const id of ids.slice(0, 2)) await act(async () => pressTestInstanceAsync(read(id)!));
-    expect(routerReplaceSpy).toHaveBeenCalledWith('/settings/machines/machine-a1?serverId=srv_a');
+    expect(routerReplaceSpy).toHaveBeenCalledWith('/settings/machines/machine-unread?serverId=srv_a');
     expect(routerReplaceSpy).toHaveBeenCalledWith('/settings/machines/pools/00000000-0000-4000-8000-000000000001?serverId=srv_a');
 
     await act(async () => storage.getState().applyMachines([
-      { ...machine('machine-b', 'Builder', 'builder.local'), metadataVersion: arriving.metadataVersion + 1 },
+      { ...machine('machine-unread-b', 'Builder', 'builder.local'), metadataVersion: arriving.metadataVersion + 1 },
     ], false, { sourceServerId: 'srv_a' }));
-    await waitForHomeGovernance(() => expect(read('settings.machines.row.srv_a.machine-b')?.props.title).toBe('Builder'));
+    await waitForHomeGovernance(() => expect(read('settings.machines.row.srv_a.machine-unread-b')?.props.title).toBe('Builder'));
     expect(read(ids[0]!) === admitted[0], 'selected machine row stayed mounted after hydration').toBe(true);
     expect(read(ids[0]!)?.props.selected).toBe(true);
     await screen.unmount();
