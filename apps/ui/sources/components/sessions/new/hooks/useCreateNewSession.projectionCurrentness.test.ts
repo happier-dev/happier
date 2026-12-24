@@ -46,10 +46,12 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 // Register the person-dialog boundary before the runtime harness imports its owners.
-vi.mock('@/modal', async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock().module;
+// The screen helpers register this boundary again, so both answer from one dialog.
+const readPersonDialog = vi.hoisted(() => {
+    let dialog: Promise<Record<string, unknown>> | undefined;
+    return () => dialog ??= import('@/dev/testkit/mocks/modal').then(({ createModalModuleMock }) => createModalModuleMock().module);
 });
+vi.mock('@/modal', () => readPersonDialog());
 // Static owner imports can reach Socket.IO before runtime setup; replace only its external transport.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -141,7 +143,7 @@ afterEach(async () => {
     restoreActionExecutorModuleLoader?.();
     (await import('@/sync/domains/actionOperations/actionOperationStore')).actionOperationStore.reset();
 });
-installNewSessionScreenModelCommonModuleMocks();
+installNewSessionScreenModelCommonModuleMocks({ modal: readPersonDialog });
 const unservedReads = createUnservedHttpReadLedger();
 const runtime = installSessionPaneRuntimeTestHarness({
     unservedReads,
