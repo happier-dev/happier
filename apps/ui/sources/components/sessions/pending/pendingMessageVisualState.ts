@@ -2,6 +2,7 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -21,6 +22,7 @@ import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/me
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export type PendingMessageVisualStateKind =
     /** A new Session's launch owns this first message and has not confirmed it. */
@@ -64,7 +66,7 @@ export type PendingMessageVisualState = Readonly<{
 
 export type PendingMessageQueuedStateOptions = Readonly<{
     session?: Pick<Session, 'activeAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>
-        & Partial<Pick<Session, 'active' | 'lastRuntimeIssue'>> | null;
+        & Partial<Pick<Session, 'active' | 'lastRuntimeIssue' | 'metadata' | 'ownerMetadataView' | 'metadataLayoutVersion'>> | null;
     machineAccessRemoved?: boolean;
     hasEarlierRow?: boolean;
     /** An earlier row in this queue is itself blocked, so this one waits behind it. */
@@ -398,7 +400,11 @@ export function getPendingDeliveryBlockedReasonPresentation(
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
         labelKey: lostInitialCloudReceipt ? 'session.pendingMessages.deliveryBlockedReasons.initialCloudDeliveryUncertain'
-            : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
+            // Only opened, never run by Happier: there is nothing to resume, taking it over helps.
+            : reason === 'session_input_target_unavailable' && session
+                && isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))
+                ? 'session.pendingMessages.admissionRejected.takeoverRequired'
+                : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
         ...(providerMessage ? { message: providerMessage } : {}),
         ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),

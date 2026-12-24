@@ -930,6 +930,25 @@ describe('PendingMessagesTranscriptBlock', () => {
     });
 
     it.each([
+        ['only opened', undefined, 'session.pendingMessages.admissionRejected.takeoverRequired'],
+        ['run by Happier', 'daemon', 'session.pendingMessages.deliveryBlockedReasons.targetUnavailable'],
+    ] as const)('tells what helps a message that waited in a conversation %s', async (_name, startedBy, said) => {
+        sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('owner'),
+            metadata: { path: '/repo', ...(startedBy ? { startedBy } : {}), externalSessionV1: {
+                v: 1, agentId: 'claude', machineId: 'm1', remoteSessionId: 'remote-1', linkedAtMs: 1_000,
+                source: { kind: 'claudeConfig', configDir: '/home/user/.claude' },
+                qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                    source: { kind: 'claudeConfig', contractVersion: 1 } } } } };
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', discardedMessages: [], pendingMessages: [{ id: 'waited', localId: 'waited', createdAt: 1, updatedAt: 1,
+                text: 'waited', rawRecord: {}, pendingDeliveryStatus: 'blocked' as const,
+                pendingDeliveryBlockedReason: 'session_input_target_unavailable' as const }] }));
+        expect(screen.getTextContent()).toContain(t(said));
+        await screen.unmount();
+    });
+
+    it.each([
         ['can take a message mid-turn', true],
         ['cannot take a message mid-turn', false],
     ] as const)('says on the button that the press interrupts, and asks nothing, when the Agent %s', async (_name, inFlightSteer) => {
