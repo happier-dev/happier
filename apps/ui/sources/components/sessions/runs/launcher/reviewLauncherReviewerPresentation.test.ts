@@ -72,6 +72,11 @@ it('says the Machine sign-in is missing only while the reviewer starts on the en
     const session = { selection: { agentTargetKey: target, providerConnectionId: null, modelId: 'gpt-5.5' }, label: 'GPT-5.5' };
     expect(presentReviewLauncherReviewer(reviewer, 0, [reviewer], codex!, session).subtitle).toBe(`${signIn} · GPT-5.5`);
     expect(says(reviewer, codex, { ...session, connectedServices: codexAccount })).toBe(false);
+    // In a Review of several reviewers a Role brings its own setup; a reviewer that names nothing keeps the Session's.
+    const composed = { ...session, connectedServices: codexAccount, rolesStartApart: true };
+    expect(presentReviewLauncherReviewer(reviewer, 0, [reviewer], codex!, composed).subtitle).toBe('Codex · GPT-5.5');
+    expect(presentReviewLauncherReviewer({ ...reviewer, roleId: 'reviewer' }, 0, [reviewer], codex!, composed).subtitle)
+        .toBe(`${signIn} · ${t('agentInput.model.useCliSettings')}`);
     // The Agent's own default does not borrow the Session's account.
     expect(says({ ...reviewer, childSelection: 'agentDefault' }, codex,
         { ...session, connectedServices: codexAccount })).toBe(true);

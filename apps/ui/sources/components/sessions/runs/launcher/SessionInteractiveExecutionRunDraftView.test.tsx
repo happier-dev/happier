@@ -463,6 +463,11 @@ async function send(text = 'Inspect this', waitForCompletion = true) {
     await settle();
     if (waitForCompletion) await waitFor(() => expect(screen.findByTestId('execution-run-conversation-phase')).toBeNull());
 }
+/** Why Start waits, on the line under the box. */
+function startFoot() {
+    return screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
+        .flatMap(node => node.children.filter(child => typeof child === 'string')).join('');
+}
 // Select through the shared list's real row, preserving its controlled selection.
 function whoList() { return screen.findAllByType(SelectionList).find(node => node.props.testID === 'contextual-start-who')!; }
 function agentRows(): readonly SelectionListOption[] {
@@ -1297,8 +1302,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it('starts with the reopened alternate reviewer Profile, its options and its own consent', async () => {
-        // The Account asks before paid work, so each cost starts unaccepted.
-        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         const defaultProfileId = 'fixture.claude/review';
         const selectedProfileId = 'fixture.claude/security';
         const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
@@ -1523,8 +1526,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toEqual([]);
     });
     it.each([[1, 'claude'], [2, 'claude'], [1, 'deepsec']] as const)('acknowledges each of %i engine costs for this start while retaining the mixed roster (%s)', async (engineCount, engineId) => {
-        // The Account asks before paid work, so each cost starts unaccepted.
-        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         reviewCostEngineId = engineId;
         if (engineId === 'deepsec') backends.deepsec = { available: true, intents: ['review'] };
         reviewCostConsent = engineId === 'deepsec'
@@ -1661,9 +1662,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).not.toContain('reviewWalkthrough.start.sharedWithUnavailable');
     });
 
-    it('keeps Start unavailable until every engine cost in the roster is accepted (lab start-deep)', async () => {
-        // The Account asks before paid work, so each cost starts unaccepted.
-        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
+    it('starts with the charges unaccepted whatever automatic work may spend, and says so by Start (lab start-deep)', async () => {
+        setSettings({ paidAutomaticWorkV1: { mode: 'unlimited' } });
         // The engine inventory owner advertises the cost consent; the roster is the mounted draft's own input.
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
@@ -1672,16 +1672,36 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
         await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
         expect(composer().isSendDisabled).toBe(true);
+        expect(startFoot()).toBe('Accept DeepSec charges');
         await screen.pressByTestIdAsync('review-start-cost-consent');
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(startFoot()).toBeUndefined();
         expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it('returns a Review selection without an answer about charges that nobody ticked', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewCostEngineId = 'deepsec';
+        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
+        await letReviewerChangeFiles();
+        const onLaunchSelection = vi.fn();
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition', onLaunchSelection,
+            initialActionInput: { cwd: '/repo', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }] } });
+        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
+        // Ticked and unticked again is no answer either: the setting for automatic work decides when it runs.
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        expect(startFoot()).toBeUndefined();
+        await send('Review the repository', false);
+        await waitFor(() => expect(onLaunchSelection).toHaveBeenCalledTimes(1));
+        expect(onLaunchSelection.mock.calls[0]![0].input.reviewers).toEqual([
+            expect.objectContaining({ engineId: 'deepsec', options: { mode: 'repository_security_audit' } })]);
     });
 
     // The daemon's own cases cover what happens after the relay: the paid start reaching the native reviewer
     // (review-deepsec activate.test) and fresh consent per round (Protocol actionExecutor.reviewRounds.test).
     it('relays the mounted DeepSec estimate consent on this start only, without saving it', async () => {
-        // The Account asks before paid work, so each cost starts unaccepted.
-        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
@@ -3766,7 +3786,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const start = { intent: 'review' as const, initialActionInput: { reviewers: [
             { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } };
         await mount(start);
-        await waitFor(() => expect(screen.findByTestId('review-start-problem')).not.toBeNull());
+        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec', role: t('roles.builtInNames.reviewer') })));
         await type('Review this');
         expect(composer().isSendDisabled).toBe(true);
         await screen.unmount();
@@ -3774,7 +3794,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount(start);
         await type('Review this');
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
-        expect(screen.findByTestId('review-start-problem')).toBeNull();
+        expect(startFoot()).toBeUndefined();
     });
 
     it('asks a review tool that can change files for a Role that lets it, on its own card alone', async () => {
@@ -3783,7 +3803,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await refreshPromptLibraryCatalog({ serverId, accountId: 'account_1' });
         invalidateRoleCatalog();
         await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } });
-        await waitFor(() => expect(screen.findByTestId('review-start-problem')).not.toBeNull());
+        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec', role: t('roles.builtInNames.reviewer') })));
         const card = (agent: string) => `contextual-start-change:${agentRows().find(option => option.testID === `contextual-start-agent:${agent}`)!.id}`;
         const roleMenu = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.items.some((item: { title: string }) => item.title === t('roles.rail.manage')));
         await screen.pressByTestIdAsync(card('claude'));
@@ -3798,14 +3818,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const { ReviewStartBody } = await import('./ReviewStartBody');
         expect(screen.findByType(ReviewStartBody).props.input.reviewers).toEqual([{ kind: 'engine', engineId: 'claude' },
             expect.objectContaining({ kind: 'engine', engineId: 'deepsec', roleId: 'scout' })]);
-        expect(screen.findByTestId('review-start-problem')).toBeNull();
+        expect(startFoot()).toBeUndefined();
     });
     it('offers the Reviewer role as one ready row of the list, on the Session\'s own Agent, and starts it', async () => {
         await mount({ intent: 'review' });
-        const foot = () => screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
-            .flatMap(node => node.children.filter(child => typeof child === 'string')).join('');
         await waitFor(() => expect(screen.findByTestId('review-start-role:reviewer')).not.toBeNull());
-        await waitFor(() => expect(foot()).toBe(t('agentStart.chips.reviewerNeeded')));
+        await waitFor(() => expect(startFoot()).toBe(t('agentStart.chips.reviewerNeeded')));
         const selected = () => [...whoList().props.selection.selectedIds];
         expect(selected()).toEqual([]);
         await screen.pressByTestIdAsync('review-start-role:reviewer');

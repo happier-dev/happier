@@ -40,6 +40,7 @@ export function ReviewCostConsentRows(props: Readonly<{ costs: readonly ReviewSt
           subtitle={cost.description ?? t('reviewWalkthrough.start.billedTo', {
             engine: cost.engine,
           })}
+          subtitleLines={0}
           accessibilityRole="checkbox"
           accessibilityChecked={cost.accepted}
           onPress={() => { void commands.invoke(`review.start.cost.${cost.id}`, { value: !cost.accepted }); }}

@@ -56,6 +56,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     [],
   );
   const costs = props.costs;
+  const estimates = costs.filter(cost => cost.estimate);
   const narratorAsked = props.walkthrough ? props.narrator?.plan.narrator ?? null : null;
   // The folded row names what stands inside it, and there is no row while nothing does.
   const contents = [
@@ -63,7 +64,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     props.credentials ? t('reviewWalkthrough.start.keysAndAccounts') : null,
     props.more?.label ?? null,
     props.onSaveAsWorkflow ? t('workflows.run.saveAsWorkflow') : null,
-    costs.length > 0 ? t('reviewWalkthrough.start.costEstimate') : null,
+    estimates.length > 0 ? t('reviewWalkthrough.start.costEstimate') : null,
   ].filter(value => value !== null);
   const onThenChange = props.onThenChange;
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [...(onThenChange ? [{
@@ -177,13 +178,13 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
           onPress={props.onSaveAsWorkflow}
           disabled={props.disabled}
         /> : null}
-        {costs.map(cost => (
+        {estimates.map(cost => (
           <Item
             key={cost.id}
-            title={cost.estimate ? t('reviewWalkthrough.start.costEstimate') : cost.title}
+            title={t('reviewWalkthrough.start.costEstimate')}
             mode="info"
             showChevron={false}
-            detail={[cost.engine, cost.estimate ?? cost.description].filter(Boolean).join(' · ')}
+            detail={`${cost.engine} · ${cost.estimate}`}
           />
         ))}
       </ExpandableItem> : null}

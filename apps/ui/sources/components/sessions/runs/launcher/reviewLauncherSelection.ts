@@ -1,6 +1,4 @@
 import * as React from 'react';
-import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import { resolveReviewCostConsentDefaultV1 } from '@happier-dev/protocol/reviews/reviewEngines';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -127,22 +125,20 @@ export function readReviewInventoryItemForReviewer(
 /**
  * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
  * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a
- * roster with an unaccepted cost can't start; server admission still refuses it on its own.
+ * roster with an unaccepted cost can't start; server admission still refuses it on its own. Only the person's own tick
+ * accepts: the setting for paid automatic work speaks for starts nobody is at, and the Machine reads it there.
  */
 export function readReviewLauncherCostConsents(
     input: Record<string, unknown>,
     choices: readonly ExecutionRunLauncherBackendChoice[],
     inventory?: ReviewEngineInventory,
-    preference?: AccountSettings['paidAutomaticWorkV1'],
 ) {
     return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
         const consent = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem)?.costConsent;
         if (!choice || !consent) return [];
-        const explicit = reviewer.options?.[consent.optionKey];
-        const accepted = resolveReviewCostConsentDefaultV1(explicit === undefined ? undefined : explicit === true, preference);
-        return [{ stepIndex, reviewerIndex, choice, consent, accepted }];
+        return [{ stepIndex, reviewerIndex, choice, consent, accepted: reviewer.options?.[consent.optionKey] === true }];
     }));
 }
 
@@ -195,19 +191,9 @@ export function updateReviewLauncherStepInput(input: Record<string, unknown>, st
 
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
-    paidCost?: Readonly<{ choices: readonly ExecutionRunLauncherBackendChoice[]; inventory?: ReviewEngineInventory; preference?: AccountSettings['paidAutomaticWorkV1'] }>,
 ): Record<string, unknown> {
     const { steps: _steps, outputs, ...rest } = input;
-    const costs = paidCost ? readReviewLauncherCostConsents(input, paidCost.choices, paidCost.inventory, paidCost.preference) : [];
-    const steps = readReviewLauncherSteps(input).map((step, stepIndex) => ({
-        ...step,
-        instructions: step.instructions.trim() || instructions,
-        reviewers: step.reviewers.map((reviewer, reviewerIndex) => {
-            if (reviewer.kind !== 'engine') return reviewer;
-            const cost = costs.find(row => row.stepIndex === stepIndex && row.reviewerIndex === reviewerIndex);
-            return cost ? { ...reviewer, options: { ...reviewer.options, [cost.consent.optionKey]: cost.accepted } } : reviewer;
-        }),
-    }));
+    const steps = readReviewLauncherSteps(input).map(step => ({ ...step, instructions: step.instructions.trim() || instructions }));
     return { ...rest, ...(Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
         reviewers: steps[0]?.reviewers ?? [],
         ...(steps.length > 1 ? { steps } : {}),
@@ -216,9 +202,9 @@ export function compileReviewLauncherInput(input: Record<string, unknown>, instr
     };
 }
 
-/** A composed Review starts each reviewer detached, so only an uncomposed start hands its reviewer the Session's route. */
-export function reviewLauncherStartInheritsSession(input: Record<string, unknown>): boolean {
-    return !requiresReviewWorkflowCompositionV1(compileReviewLauncherInput(input, '', null));
+/** A composed Review starts a Role's reviewer on the Role's own setup; every other start hands it the Session's route. */
+export function reviewLauncherRolesStartApart(input: Record<string, unknown>): boolean {
+    return requiresReviewWorkflowCompositionV1(compileReviewLauncherInput(input, '', null));
 }
 
 /** Scalar launch controls and the first step edit the same roster. */

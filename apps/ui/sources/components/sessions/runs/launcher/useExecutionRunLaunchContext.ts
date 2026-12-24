@@ -38,7 +38,7 @@ import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/exec
 import { resolveConnectedServicesAuthLabel } from '@/components/settings/connectedServices/model/resolveConnectedServicesAuthLabel';
 import { t } from '@/text';
 
-const LAUNCH_SETTINGS_KEYS = ['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault', 'paidAutomaticWorkV1'] as const;
+const LAUNCH_SETTINGS_KEYS = ['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault'] as const;
 
 /** Exact Account, Session and Machine admission shared by every Run launcher presentation. */
 export function useExecutionRunLaunchContext(sessionId: string | null, serverId: string | null,
@@ -188,7 +188,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction, readExactSettings,
+        backendTarget, inheritedModelSelection, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

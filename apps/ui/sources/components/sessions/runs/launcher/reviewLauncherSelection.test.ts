@@ -5,24 +5,15 @@ import { compileReviewLauncherInput, readReviewLauncherCostConsents, updateRevie
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
 describe('review launcher submission', () => {
-    it('uses the Account preference for an omitted paid consent and preserves an explicit choice', () => {
+    it("accepts an engine's charges only when the person ticked them, and adds no answer of its own", () => {
         const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'], executionRunsBackends: {},
             reviewEngines: [{ engineId: 'claude', value: 'agent:happier.agent.claude/claude', label: 'Claude', enabled: true,
                 capabilities: { structuredNarration: false }, costConsent: { optionKey: 'acceptCharge', title: 'Accept charge' } }] });
-        const makeDraft = (explicit?: boolean) => ({ reviewers: [{ kind: 'engine', engineId: 'claude',
-            ...(explicit === undefined ? {} : { options: { acceptCharge: explicit } }) }] });
-        const preferenceCases = [
-            { mode: 'unlimited' }, { mode: 'bounded', perRunUsd: 2 }, { mode: 'manual' },
-        ] as const;
-        for (const preference of preferenceCases) {
-            for (const explicit of [undefined, false, true]) {
-                const input = makeDraft(explicit);
-                const expected = explicit ?? (preference.mode === 'unlimited');
-                const [cost] = readReviewLauncherCostConsents(input, choices, undefined, preference);
-                expect(cost?.accepted).toBe(expected);
-                const compiled = compileReviewLauncherInput(input, 'Inspect', null, { choices, preference });
-                expect(ReviewStartInputSchema.parse(compiled).reviewers).toMatchObject([{ options: { acceptCharge: expected } }]);
-            }
+        for (const options of [undefined, { acceptCharge: false }, { acceptCharge: true }]) {
+            const reviewers = [{ kind: 'engine', engineId: 'claude', ...(options ? { options } : {}) }];
+            expect(readReviewLauncherCostConsents({ reviewers }, choices).map(cost => cost.accepted)).toEqual([options?.acceptCharge === true]);
+            // What is saved for later without an answer leaves the question to the setting that rules when it runs.
+            expect(compileReviewLauncherInput({ reviewers }, 'Inspect', null).reviewers).toEqual(reviewers);
         }
     });
 

@@ -22,7 +22,6 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
@@ -62,8 +61,6 @@ type Props = Readonly<{
     /** The options of a step's chosen reviewers, by their Who row. */
     stepDetails?: (input: Record<string, unknown>, setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>) =>
         ReadonlyMap<string, () => React.ReactNode>;
-    /** Why this roster can't start, said under the reviewers it is about. */
-    problem?: string | null;
     narrator?: ReviewStartOptionsProps['narrator'];
     credentials?: React.ReactNode;
     onSaveAsWorkflow?: () => void;
@@ -201,8 +198,12 @@ export function ReviewStartBody(props: Props) {
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,
             onAcceptedChange: (next: boolean) => props.onChange(previous => updateReviewLauncherStepInput(previous, stepIndex, current => ({
-                ...current, reviewers: readReviewLauncherReviewers(current).map((value, index) => index === reviewerIndex && value.kind === 'engine'
-                    ? { ...value, options: { ...value.options, [consent.optionKey]: next } } : value),
+                ...current, reviewers: readReviewLauncherReviewers(current).map((value, index) => {
+                    if (index !== reviewerIndex || value.kind !== 'engine') return value;
+                    // Unticked is no answer, not a refusal: saved for later, it must not hold back work the setting allows.
+                    const { [consent.optionKey]: _answer, ...options } = value.options ?? {};
+                    return { ...value, options: next ? { ...options, [consent.optionKey]: true } : options };
+                }),
             }))) }));
     const changeType = ReviewChangeTypeSchema.safeParse(props.input.changeType);
     const comparisonSource = ScmComparisonSourceSchema.safeParse(props.input.source);
@@ -243,7 +244,6 @@ export function ReviewStartBody(props: Props) {
         <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
             transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}
             presentReviewer={presentReviewer} renderWho={renderWho} />
-        {props.problem ? <SurfaceStateCard testID="review-start-problem" size="line" kind="denied" title={props.problem} /> : null}
         <ReviewStartOptions then={props.input.then === 'fix' ? 'fix' : 'report'}
             onThenChange={props.fixable ? then => props.onChange(previous => ({ ...previous, then })) : null}
             walkthrough={props.walkthrough}

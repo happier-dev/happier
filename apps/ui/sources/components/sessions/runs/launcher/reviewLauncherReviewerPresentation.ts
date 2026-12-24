@@ -22,11 +22,14 @@ export type ReviewLauncherInheritedModel = Readonly<{
     label: string | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
+    /** A composed Review starts a Role's reviewer on the Role's own setup, not the Session's. */
+    rolesStartApart?: boolean;
 }>;
 
 /** Only a reviewer that chooses nothing takes the Session's route. */
-function inheritsSessionRoute(reviewer: ReviewEngineReviewerSelectionV1): boolean {
-    return reviewer.connectedServices === undefined && reviewer.childSelection !== 'agentDefault';
+function inheritsSessionRoute(reviewer: ReviewEngineReviewerSelectionV1, inherited: ReviewLauncherInheritedModel | undefined): boolean {
+    return reviewer.connectedServices === undefined && reviewer.childSelection !== 'agentDefault'
+        && !(inherited?.rolesStartApart && reviewer.roleId);
 }
 
 /** Whether the reviewer runs on an account (its own, a pool's or a Team's) or on the Agent's own sign-in. */
@@ -35,7 +38,7 @@ function readReviewerSignInRoute(reviewer: ReviewEngineReviewerSelectionV1, agen
     const authored = normalizeConnectedServiceSelectionInput(reviewer.connectedServices);
     if (!authored.ok) return 'unknown';
     if (authored.defaultServiceIds.length > 0) return 'account';
-    const bindings = inheritsSessionRoute(reviewer) ? inherited?.connectedServices : authored.bindings;
+    const bindings = inheritsSessionRoute(reviewer, inherited) ? inherited?.connectedServices : authored.bindings;
     return agent?.agentCatalogEntry?.connectedAccounts.some(declaration => {
         const binding = bindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(declaration.service)];
         return binding !== undefined && binding.source !== 'native';
@@ -54,7 +57,7 @@ export function reviewLauncherReviewerNeedsSignIn(reviewer: ReviewEngineReviewer
     // A model source can stand in for the sign-in only where the engine takes a model: the daemon re-targets or
     // refuses a Session model under an account-only engine, and neither signs that engine in.
     if (getAgentModelConfig(choice.agentId)?.supportsSelection !== false) {
-        const session = inheritsSessionRoute(reviewer) && !reviewer.modelSelection ? inherited : undefined;
+        const session = inheritsSessionRoute(reviewer, inherited) && !reviewer.modelSelection ? inherited : undefined;
         const model = reviewer.modelSelection ?? session?.selection;
         if (reviewer.teamCredentialModel || session?.teamCredentialModel || (model && isSessionModelRefSourceBound(model))) return false;
     }
@@ -76,7 +79,7 @@ export function resolveReviewLauncherRoleChoice(role: RoleRailItem, choices: rea
     preferredTargetKey: string | null, inherited?: ReviewLauncherInheritedModel): ExecutionRunLauncherBackendChoice | null {
     const ready = choices.filter(choice => isFreshExecutionRunBackendChoice(choice)
         && choice.agentCatalogEntry?.capabilities?.sessions !== undefined && canReviewLauncherChoiceTakeRole(choice, role)
-        && !readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId }, choice, inherited));
+        && !readReviewLauncherReviewerReason({ kind: 'engine', engineId: choice.reviewEngineId ?? choice.backendId, roleId: role.id }, choice, inherited));
     const { agentTargetKey } = role;
     return (agentTargetKey ? ready.find(choice => choiceRunsAgent(choice, agentTargetKey))
         : ready.find(choice => choice.targetKey === preferredTargetKey) ?? ready[0]) ?? null;
@@ -108,6 +111,7 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
     }
     const target = reviewer.runnerAgentTarget ?? agent?.backendTarget;
     const inherited = inheritedModel?.selection && target && reviewer.childSelection !== 'agentDefault'
+        && !(inheritedModel.rolesStartApart && reviewer.roleId)
         && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined
         && backendTargetKeysMatch(inheritedModel.selection.agentTargetKey, target) ? inheritedModel : null;
     const modelSelection = reviewer.modelSelection ?? inherited?.selection;

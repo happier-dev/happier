@@ -121,6 +121,15 @@ describe('ReviewStartOptions', () => {
     await screen.unmount();
   });
 
+  it("asks for an engine's charges once when it gives no estimate", async () => {
+    const screen = await renderScreen(
+      <Harness cost={{ id: 'deepsec', engine: 'DeepSec', title: 'Accept DeepSec charges', description: 'Uses paid model access.' }} />,
+    );
+    expect(screen.findByTestId('review-start-advanced:header')).toBeNull();
+    expect(screen.getTextContent().split('Uses paid model access.')).toHaveLength(2);
+    await screen.unmount();
+  });
+
   it('offers the narrator in Advanced whenever Walk me through it is on, for any roster', async () => {
     const chosen: string[] = [];
     const screen = await renderScreen(<Harness narration onNarrator={(engineId) => chosen.push(engineId)} />);
