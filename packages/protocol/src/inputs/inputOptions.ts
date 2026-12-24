@@ -306,7 +306,7 @@ function readDynamicOptionDirectory(
 function readExecutionRunOptionDetail(run: DaemonExecutionRunEntry, machineLabel: string | undefined): ExecutionRunOptionDetailV1 {
   const display = readRecord((run as Record<string, unknown>).display);
   const title = readNonEmptyString(display.title)?.trim() || readNonEmptyString(display.participantLabel)?.trim();
-  return { runId: run.runId, intent: run.intent, status: run.status, startedAtMs: run.startedAtMs,
+  return { runId: run.runId, ...(run.happySessionId ? { sessionId: run.happySessionId } : {}), intent: run.intent, status: run.status, startedAtMs: run.startedAtMs,
     ...(title ? { title } : {}), ...(machineLabel ? { machineLabel } : {}) };
 }
 

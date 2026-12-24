@@ -7,7 +7,7 @@ import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/mess
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -21,6 +21,14 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')>(),
     sessionRpcWithServerScope: async (request: Parameters<typeof machine.answer>[0]) => machine.answer(request),
     sessionRpcWithServerAccountScope: async (request: Parameters<typeof machine.answer>[0]) => machine.answer(request),
+}));
+
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
+    machineRpcWithServerScope: async (request: { method: string }) => {
+        if (request.method !== 'daemon.executionRuns.list') throw new Error(`Unexpected Machine request ${request.method}`);
+        return { runs: Object.entries(WORK).flatMap(([happySessionId, work]) => work.runs.map(entry => ({ ...entry, happySessionId, pid: 1, updatedAtMs: 1 }))) };
+    },
 }));
 
 const home = createHomeGovernanceHarness();
@@ -91,7 +99,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     // The Machine's records of finished Runs, asked when its live Session doesn't have the Run.
     await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional',
         actionId: 'execution.run.get', execute: async () => GONE, failure: () => GONE });
-    const desk = createMachineFixture({ id: MACHINE, kind: 'persistent', active: true });
+    const desk = createAnsweredMachineFixture({ id: MACHINE, kind: 'persistent', active: true, activeAt: Date.now() });
     storage.setState(state => ({ ...state, profileScope: scope, sessions, machines: { [MACHINE]: desk },
         machineListByServerId: { ...state.machineListByServerId, [serverId]: [desk] }, settings: { ...state.settings, voice: voice as typeof state.settings.voice } }));
 
@@ -156,14 +164,15 @@ describe('Voice shows a Run or a message on the screen', () => {
 
     it('opens the Run that failed, of the Session it belongs to', async () => {
         call = await startCall();
-        const failed: { sessionId: string; runId: string }[] = [];
-        for (const sessionId of Object.keys(WORK)) {
-            const listed = await call.calls('listExecutionRuns', { sessionId });
-            expect(listed, JSON.stringify(listed)).toMatchObject({ status: 'success' });
-            for (const { runId, status } of listed.output.runs) if (status === 'failed') failed.push({ sessionId, runId });
-        }
-        expect(failed).toHaveLength(1);
-        const { sessionId, runId } = failed[0]!;
+        // The person named no Session: the refusal says where the Runs of all of them are listed.
+        const refused = await call.calls('listExecutionRuns', { status: 'failed' });
+        expect(refused, JSON.stringify(refused)).toMatchObject({ status: 'error', errorCode: 'execution_run_target_not_selected' });
+        const [, optionsSourceId] = /"optionsSourceId":"([^"]+)"/.exec(refused.errorDetails.nextStep) ?? [];
+        const listed = await call.calls('action_execute', { actionId: 'action.options.resolve', input: { optionsSourceId } });
+        expect(listed, JSON.stringify(listed)).toMatchObject({ status: 'success' });
+        const runs: { sessionId: string; runId: string; status: string }[] = listed.output.result.executionRunDetails;
+        expect(runs.map(({ sessionId, status }) => [sessionId, status])).toEqual([['blue-notes', 'succeeded'], ['red-notes', 'failed']]);
+        const { sessionId, runId } = runs.find(({ status }) => status === 'failed')!;
         const result = await call.calls('openSession', { sessionId, destination: { kind: 'run', runId } });
         expect(result, JSON.stringify(result)).toMatchObject({ status: 'success' });
         expect(call.shown()).toEqual([{ path: '/session/red-notes/runs/run-bad', home: call.serverId, message: null }]);
