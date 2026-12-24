@@ -4,7 +4,6 @@ import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolve
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { RequesterAccountActionCustody } from '../sessionEncryption/requesterAccountActionProjection';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
-import { readAgentIsolationNativeIdentity } from './agentIsolationNativeIdentity';
 import { selectHostRequesterExecutionIdentity, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext,
   type HostRequesterExecutionIdentity, type HostRequesterExecutionIdentityInput, isHostAgentIsolationPolicyUnread,
   refuseIsolationNotReady } from './agentIsolationLaunchPolicy';
@@ -167,6 +166,8 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
       await options.agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal });
       const snapshot = options.agentIsolation?.read();
       assertHostRequesterExecutionAdmissionForHost({ identity, snapshot, agentLaunchKind: 'exec' });
+      // Only this placement reads the native identity; every runner loads the policy above at start.
+      const { readAgentIsolationNativeIdentity } = await import('./agentIsolationNativeIdentity');
       return { kind: 'sharedAgent', requesterIdentity, snapshot,
         identity: await readAgentIsolationNativeIdentity(signal) };
     }
