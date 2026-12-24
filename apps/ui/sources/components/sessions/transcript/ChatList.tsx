@@ -5,6 +5,7 @@ import { TranscriptMessageSelectionBoundary } from '@/components/sessions/transc
 import { PluginMessageActionHostProvider } from '@/components/sessions/transcript/messageActions/PluginMessageActions';
 import { areChatListPropsEqual } from '@/components/sessions/transcript/chatListPropsEquality';
 import { useChatListRootState } from '@/components/sessions/transcript/useChatListRootState';
+import { TranscriptWorkflowRunAnswerProvider } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
 import { ChatListInternal } from '@/components/sessions/transcript/ChatListInternal';
 import { PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
@@ -15,7 +16,9 @@ export type { TranscriptViewportChangeState } from '@/components/sessions/transc
 export const ChatList = React.memo(function ChatList(props: ChatListProps) {
     return (
         <PluginContextualResourceStoreProvider>
-            <ChatListContent {...props} />
+            <TranscriptWorkflowRunAnswerProvider>
+                <ChatListContent {...props} />
+            </TranscriptWorkflowRunAnswerProvider>
         </PluginContextualResourceStoreProvider>
     );
 }, areChatListPropsEqual);

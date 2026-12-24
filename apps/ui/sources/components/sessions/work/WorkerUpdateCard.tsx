@@ -16,6 +16,7 @@ import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useCurrentWorkerUpdate } from '@/components/sessions/transcript/source/useCurrentWorkerUpdate';
+import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -387,7 +388,6 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
     const engine = update.engine;
     const pointer = update.transcriptPointer;
-    const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined;
     const serverId = props.serverId ?? transcriptSource.serverId;
     // The run's own progress and name, when this device already knows the run in its exact Home (the active
     // store holds only the active Account's runs). A stated fact, never a read the card starts.
@@ -395,6 +395,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const runInActiveHome = update.workerKind === 'workflow_run' && activeScope !== null && Boolean(serverId)
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId ?? '');
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
+    const { canOpen } = useTranscriptWorkflowRunAnswer(pointer?.kind === 'workflow_run' ? pointer.runId : null, run !== null);
+    const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen;
     const progress = run?.summary ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
     const workerTitle = useWorkerTitle(update, props.serverId, props.runName);

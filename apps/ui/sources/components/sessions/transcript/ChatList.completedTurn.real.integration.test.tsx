@@ -40,6 +40,11 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { createSessionFixture, createSessionMessagesFixture, createPendingMessageFixture, standardCleanup } = await import('@/dev/testkit');
 const { ChatList } = await import('./ChatList');
+const { buildLatestWorkerUpdates } = await import('@/sync/store/latestWorkerUpdates');
+const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit');
+const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 const { listTranscriptApprovalArtifactsForSession } = await import('@/sync/domains/artifacts/approvalArtifacts');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -287,6 +292,61 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+});
+
+describe('a finished Workflow Run in the mounted transcript', () => {
+    const runId = '0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f11';
+    const storageRoute = '/v3/automations/runs/workflow-storage';
+
+    async function openTranscript(reader: 'owner' | 'edit') {
+        const serverId = await homes.addHome({ name: 'Shared Session', serverUrl: 'https://shared-run.test', accountId: 'reader' });
+        homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        homes.answer(serverId, storageRoute, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://shared-run.test')!.token! });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
+        installTranscriptGeometry(false, () => 1_000);
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'ask', seq: 1, localId: null, createdAt: 1, text: 'Run the release check.' },
+            { kind: 'agent-event', id: 'finished', seq: 2, localId: null, createdAt: 2, event: { type: 'worker-update', update: {
+                v: 1, workerKind: 'workflow_run', workerId: runId, ownerState: 'succeeded', wake: 'finished', headline: 'Workflow succeeded',
+                result: 'The release is ready.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId } } } },
+        ];
+        const session = createSessionFixture({ id: 'shared-run', serverId, access: createSessionAccessFixture(reader) });
+        storage.setState({
+            sessions: { [session.id]: session },
+            sessionMessages: { [session.id]: { ...createSessionMessagesFixture({ messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])), isLoaded: true }),
+                latestWorkerUpdates: buildLatestWorkerUpdates(messages) } },
+            profileScope: { serverId, accountId: 'reader' },
+            settings: { ...storage.getState().settings, experiments: true, featureToggles: { automations: true } },
+        });
+        const transcript = document.createElement('div');
+        container = transcript;
+        document.body.appendChild(transcript);
+        root = createRoot(transcript);
+        await act(async () => {
+            root?.render(<AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                <ChatList session={session} sessionSurfaceKey="shared-run" onEditPendingMessage={() => {}} />
+            </AppSessionTranscriptSourceProvider>);
+        });
+        for (let pass = 0; pass < 8; pass++) {
+            await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
+        }
+        expect(transcript.textContent).toContain('The release is ready.');
+        return { opens: () => transcript.querySelectorAll('[data-testid="worker-update-inspect"]').length };
+    }
+
+    it('shows the result without a way into a Run the Home does not list for this reader', async () => {
+        expect((await openTranscript('edit')).opens()).toBe(0);
+        resetServerFeaturesClientForTests();
+    });
+
+    it('keeps the way in for the Session\'s owner', async () => {
+        expect((await openTranscript('owner')).opens()).toBe(1);
+        resetServerFeaturesClientForTests();
+    });
 });
 
 describe('Work tool visibility in the mounted Session transcript', () => {

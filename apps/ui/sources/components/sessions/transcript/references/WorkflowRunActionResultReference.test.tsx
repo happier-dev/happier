@@ -19,8 +19,10 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 /**
  * The agent-origin managed workflow card at the real transcript row.
@@ -77,6 +79,9 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
 const { ToolView } = await import('@/components/tools/shell/views/ToolView');
 const { useTranscriptWorkflowRunNotice } = await import('../source/useTranscriptWorkflowRuns');
+const { TranscriptWorkflowRunAnswerProvider } = await import('../source/TranscriptWorkflowRunAnswer');
+const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
+const { WorkerUpdateCard } = await import('@/components/sessions/work/WorkerUpdateCard');
 let serverId: string;
 let credentials: Awaited<ReturnType<typeof TokenStorage.getCredentialsForServerUrl>>;
 let previousState = storage.getState();
@@ -231,7 +236,10 @@ describe('inline transcript workflow Run result', () => {
         storage.getState().applyWorkflowRunListPage({ windowId: 'attention', runs: [run], projection: 'membership',
             metadataByRunId: {}, mode: 'replace', nextCursor: null });
         await answerRun('running', 2);
-        const screen = await renderCardRow(); await settle();
+        const screen = await renderCardRow();
+        // The file's first read also loads the Action modules, which can outlast the settle cycles.
+        await waitForHomeGovernance(() => expect(rowReads()).toHaveLength(1));
+        await settle();
         expect(rowReads().map(request => request.input)).toEqual([
             expect.objectContaining({ operation: 'list', request: WorkflowRunListRequestV1Schema.parse({ runIds: [RUN_ID], invocationProvenance: [] }) }),
         ]);
@@ -530,5 +538,107 @@ describe('inline transcript workflow Run result', () => {
         await settle();
         expect(unrelated.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}`)).toHaveLength(0);
         expect(home.requestsFor(STORAGE_ROUTE)).toHaveLength(0);
+    });
+});
+
+describe('workflow Run cards in a Session shared with the reader', () => {
+    const SESSION_ID = 'session-1';
+    const OTHER_RUN_ID = '1b1f7f2e-6c55-4a43-9a3e-0b6d5a1f2c22';
+    const NEWER_RUN_ID = '2c2f7f2e-6c55-4a43-9a3e-0b6d5a1f2c33';
+    const openStarted = `transcript-workflow-run-${RUN_ID}-open`;
+
+    function finished(runId: string): WorkerUpdateV1 {
+        return { v: 1, workerKind: 'workflow_run', workerId: runId, ownerState: 'succeeded', wake: 'finished',
+            headline: 'Workflow succeeded', result: `Result of ${runId}`, canInspect: true,
+            transcriptPointer: { kind: 'workflow_run', runId } };
+    }
+
+    async function applyFinished(runId: string, seq: number) {
+        await act(async () => {
+            storage.getState().applyMessages(SESSION_ID, [{ id: `finished-${runId}`, localId: null, seq, createdAt: seq, role: 'event',
+                isSidechain: false, content: { type: 'worker-update', update: finished(runId) } }]);
+        });
+    }
+
+    function Cards(props: Readonly<{ runIds: readonly string[] }>) {
+        return <>
+            {props.runIds.includes(RUN_ID) ? <ToolView tool={startToolCall()} metadata={null} messages={[]}
+                sessionId={SESSION_ID} serverId={serverId} messageId="message-1" /> : null}
+            {props.runIds.map(runId => <WorkerUpdateCard key={runId} update={finished(runId)} serverId={serverId} />)}
+        </>;
+    }
+
+    async function openTranscript(reader: 'guest' | 'owner') {
+        storage.setState({ sessions: { ...storage.getState().sessions, [SESSION_ID]: createSessionFixture({ id: SESSION_ID, serverId,
+            access: createSessionAccessFixture(reader === 'owner' ? 'owner' : 'edit') }) } });
+        await applyFinished(RUN_ID, 1);
+        await applyFinished(OTHER_RUN_ID, 2);
+        const transcript = (runIds: readonly string[]) => <InjectedAuthProvider credentials={credentials}>
+            <AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                <TranscriptWorkflowRunAnswerProvider><Cards runIds={runIds} /></TranscriptWorkflowRunAnswerProvider>
+            </AppSessionTranscriptSourceProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderBareScreen(transcript([RUN_ID, OTHER_RUN_ID]));
+        const count = (testID: string) => screen.findAllHostsByTestId(testID).length;
+        return { show: (runIds: readonly string[]) => screen.update(transcript(runIds)),
+            results: () => count('worker-update-result'), opens: () => ({ started: count(openStarted), finished: count('worker-update-inspect') }) };
+    }
+
+    function askedRunIds() {
+        return rowReads().map(request => (request.input as { request: { runIds?: readonly string[] } }).request.runIds);
+    }
+
+    it('keeps the result and offers no way into a Run the Home does not list', async () => {
+        const answered = createDeferred<void>();
+        home.answer(serverId, STORAGE_ROUTE, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} }, respondAfter: answered.promise });
+        const cards = await openTranscript('guest');
+        await waitForHomeGovernance(() => expect(rowReads()).toHaveLength(1));
+        expect(cards.opens()).toEqual({ started: 0, finished: 0 });
+
+        await act(async () => { answered.resolve(); await answered.promise; });
+        await settle();
+        expect(cards.opens()).toEqual({ started: 0, finished: 0 });
+        expect(cards.results()).toBe(2);
+    });
+
+    it('asks once for all Runs of the transcript, however often its cards mount, and once more for a new Run', async () => {
+        home.answer(serverId, STORAGE_ROUTE, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+        const cards = await openTranscript('guest');
+        await settle();
+        await cards.show([]);
+        await cards.show([RUN_ID, OTHER_RUN_ID]);
+        await settle();
+        expect(askedRunIds()).toEqual([[RUN_ID, OTHER_RUN_ID]]);
+
+        await applyFinished(NEWER_RUN_ID, 3);
+        await cards.show([RUN_ID, OTHER_RUN_ID, NEWER_RUN_ID]);
+        await settle();
+        expect(askedRunIds()).toEqual([[RUN_ID, OTHER_RUN_ID], [RUN_ID, OTHER_RUN_ID, NEWER_RUN_ID]]);
+        expect(cards.opens()).toEqual({ started: 0, finished: 0 });
+    });
+
+    it('offers the Run to a reader the Home lists it for, such as a member of its Team', async () => {
+        await answerRun('succeeded');
+        const cards = await openTranscript('guest');
+        await settle();
+        expect(cards.opens()).toEqual({ started: 1, finished: 1 });
+    });
+
+    it('hides nothing when the Home could not be asked', async () => {
+        home.answer(serverId, STORAGE_ROUTE, { dispatchThenFail: true });
+        const cards = await openTranscript('guest');
+        await settle();
+        expect(cards.opens()).toEqual({ started: 1, finished: 2 });
+    });
+
+    it('offers every Run at once in the reader\'s own Session, without asking for the finished ones', async () => {
+        const answered = createDeferred<void>();
+        home.answer(serverId, STORAGE_ROUTE, { body: await getResult('succeeded'), respondAfter: answered.promise });
+        const cards = await openTranscript('owner');
+        expect(cards.opens()).toEqual({ started: 1, finished: 2 });
+        await act(async () => { answered.resolve(); await answered.promise; });
+        await settle();
+        // The start card's own read, as before.
+        expect(askedRunIds()).toEqual([[RUN_ID]]);
     });
 });

@@ -1,5 +1,6 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptWorkflowRunCardsAvailable, useTranscriptWorkflowRunNotice } from '@/components/sessions/transcript/source/useTranscriptWorkflowRuns';
+import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import * as React from 'react';
 import { View } from 'react-native';
 import {
@@ -116,9 +117,11 @@ function MountedWorkflowRunReference(props: Readonly<{
     // available — it neither advertises the Run nor reads it.
     const readable = useTranscriptWorkflowRunCardsAvailable(props.serverId);
     const row = useWorkflowRun(readable ? runId : null);
+    const { asked, canOpen } = useTranscriptWorkflowRunAnswer(runId, row !== null);
     const summary = row?.summary ?? null;
-    const needsExactSummary = summary === null
-        || (summary.invocationAttentionRequired && summary.heldStep === undefined);
+    // In somebody else's Session the transcript asks once for all its unknown Runs.
+    const needsExactSummary = (summary === null && !(asked && row === null))
+        || (summary?.invocationAttentionRequired === true && summary.heldStep === undefined);
     const notice = useTranscriptWorkflowRunNotice(transcriptSource.sessionId, props.serverId,
         readable && transcriptSource.kind === 'app' ? runId : null);
 
@@ -146,7 +149,7 @@ function MountedWorkflowRunReference(props: Readonly<{
     const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) })
         : notice ? resolveWorkStatusTone({ kind: 'worker_update', facts: { update: notice } }) : null;
     const progress = summary ? describeWorkflowRunProgress(summary.stepProgress) : null;
-    const canNavigate = transcriptSource.navigate !== null;
+    const canNavigate = transcriptSource.navigate !== null && canOpen;
     const open = (): void => {
         navigateWithBlurOnWeb(() => {
             transcriptSource.navigate?.(createWorkflowRunRoute(runId, props.serverId));
