@@ -56,7 +56,7 @@ const httpEndpoint = lazyZodSchema(() => z.string().check(z.refine(value => {
         const url = new URL(value);
         return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
     } catch { return false; }
-})));
+}, { abort: true })));
 
 /** Domain identity lives on the binding; its path/status are read from that Domain. */
 export const HealthCheckDomainHttpConfigV1Schema = lazyZodSchema(() => z.strictObject({ keyword: z.optional(keyword) }));

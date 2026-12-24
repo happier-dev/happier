@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { isHealthCheckLoopbackRefusedV1 } from './healthCheckSourceV1.js';
+import { HomeMonitorDefinitionV1Schema, isHealthCheckLoopbackRefusedV1 } from './healthCheckSourceV1.js';
 
 const subject = { kind: 'machineService', machineId: 'shop-prod', serviceId: 'compose:uptime-kuma' } as const;
 
@@ -17,4 +17,12 @@ it('refuses a loopback host only when a different Machine runs the check, as the
     expect(isHealthCheckLoopbackRefusedV1({ subject, observerMachineId: 'build-01', kindLocalId: 'dns',
         config: { hostname: 'localhost', recordType: 'A' } })).toBe(false);
     expect(isHealthCheckLoopbackRefusedV1({ subject, observerMachineId: 'build-01', kindLocalId: 'tcp', config: { host: '127.0.0.1' } })).toBe(false);
+});
+
+it('answers that a certificate check without a usable https address is not valid', () => {
+    const accepts = (endpoint: string) => HomeMonitorDefinitionV1Schema.safeParse({ kind: 'certificate', intervalSeconds: 60,
+        timeoutMs: 5_000, consecutiveFailuresBeforeAlerting: 2, target: { endpoint, expectStatus: 200 } }).success;
+    expect(accepts('shop.example.com')).toBe(false);
+    expect(accepts('http://shop.example.com')).toBe(false);
+    expect(accepts('https://shop.example.com')).toBe(true);
 });
