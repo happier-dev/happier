@@ -5,6 +5,7 @@ import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation'
 import { Redirect, Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AgentSignInPaneHost } from '@/components/machines/agents/AgentSignInPaneHost';
 import { MachineProjectTerminalsSection } from '@/components/machines/MachineProjectTerminalsSection';
+import { MachineOwnWorkflowRunsSection } from '@/components/machines/runs/MachineOwnWorkflowRunsSection';
 import { MachineRunsSection } from '@/components/machines/runs/MachineRunsSection';
 import { MachineSharedWorkflowRunsSection } from '@/components/machines/runs/MachineSharedWorkflowRunsSection';
 import { MachineRecentSessionsSection } from '@/components/machines/sessions/MachineRecentSessionsSection';
@@ -171,22 +172,19 @@ function MachineSubPageBody(props: Readonly<{
     }
 }
 
-/** Runs and workflows: this machine's runs, then the workflows other people run on it (owner/manager only). */
+/** Runs and workflows: the viewer's workflows here, this machine's runs, then other people's workflows (owner/manager only). */
 function MachineWorkRunsBody(props: Readonly<{ machine: Machine; serverId: string; online: boolean | null; isServerSwitching: boolean; refreshKey: number }>) {
     const canManage = canManageMachine(props.machine);
+    const lifetime = useServerCredentialAccountScopeBinding(props.serverId).binding ?? null;
     return (
         <>
+            <MachineOwnWorkflowRunsSection machineId={props.machine.id} serverId={props.serverId} lifetime={lifetime} />
             <MachineRunsSection machine={props.machine} serverId={props.serverId} online={props.online}
                 isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey} />
             {canManage ? (
-                <MachineOwnedSharedWorkflowRunsSection machineId={props.machine.id} serverId={props.serverId} refreshKey={props.refreshKey} />
+                <MachineSharedWorkflowRunsSection machineId={props.machine.id} lifetime={lifetime} refreshKey={props.refreshKey} />
             ) : null}
         </>
     );
-}
-
-function MachineOwnedSharedWorkflowRunsSection(props: Readonly<{ machineId: string; serverId: string; refreshKey: number }>) {
-    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-    return <MachineSharedWorkflowRunsSection machineId={props.machineId} lifetime={binding ?? null} refreshKey={props.refreshKey} />;
 }
 

@@ -280,7 +280,7 @@ export async function summarizeWorkflowCombinedRuns(params: Readonly<{
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `destination:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `destination:${string}` | `machine:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -312,6 +312,8 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };
     if (id.startsWith('trigger:')) return { triggerId: id.slice('trigger:'.length) };
     if (id.startsWith('destination:')) return { targetSessionId: id.slice('destination:'.length), ...buildWorkflowRunListFilter('active') };
+    // The caller's own Runs only: what other people run on a Machine is its manager's separate read.
+    if (id.startsWith('machine:')) return { machineId: id.slice('machine:'.length), starter: 'current_account', ...buildWorkflowRunListFilter('active') };
     if (id.startsWith('under:')) return { underSessionId: id.slice('under:'.length) };
     switch (id) {
         case 'all':

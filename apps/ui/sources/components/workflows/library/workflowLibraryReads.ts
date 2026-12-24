@@ -785,12 +785,12 @@ function runWindowReader(windowId: WorkflowRunListWindowId, lifetime: ActiveServ
 /**
  * The fixed windows (`all`, `active`, `attention`, `automationAttention`, `automationLatest`) keep
  * observing their Account's Run wakes for the reader's lifetime, so a reopen serves the shared Run
- * store without a read. Exact Run-set and contextual origin/destination windows stop observing with
- * their last reader.
+ * store without a read. Exact Run-set, Machine and contextual origin/destination windows stop observing
+ * with their last reader.
  */
 function observesWhileClosed(windowId: WorkflowRunListWindowId): boolean {
     return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
-        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:');
+        && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:') && !windowId.startsWith('machine:');
 }
 
 /** Two pending changes share one read; a coarse change (no named Runs or sources) supersedes them. */

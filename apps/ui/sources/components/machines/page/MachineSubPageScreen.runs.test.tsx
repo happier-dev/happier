@@ -9,6 +9,7 @@ import {
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import {
     installDisconnectedServerSocketBoundary,
     restoreServerAccountForTest,
@@ -19,6 +20,8 @@ import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/react
 const probe = vi.hoisted(() => ({
     rpc: vi.fn(),
     machineControlReads: vi.fn(),
+    ownReads: vi.fn(),
+    ownRuns: [] as string[],
 }));
 
 vi.mock(
@@ -77,6 +80,13 @@ beforeEach(() => {
     installReactDomPortalBoundaryForTests();
     probe.rpc.mockImplementation(() => new Promise(() => {}));
     probe.machineControlReads.mockReset();
+    probe.ownReads.mockReset();
+    probe.ownRuns = [];
+    vi.spyOn(workflowRunListActions, 'listWorkflowRuns').mockImplementation(async (params) => {
+        probe.ownReads(params?.filter);
+        const runs = probe.ownRuns.map(id => createWorkflowRunSummaryFixture({ id, state: 'running', machineId: 'runs-machine' }));
+        return { runs, metadataByRunId: Object.fromEntries(runs.map(run => [run.id, { kind: 'available' as const, value: { title: `Title ${run.id}` } }])) };
+    });
     vi.spyOn(workflowRunListActions, 'listMachineControlWorkflowRuns').mockImplementation(async (params) => {
         probe.machineControlReads(params);
         return { runs: [], nextCursor: undefined };
@@ -94,7 +104,7 @@ afterEach(() => {
     });
 });
 
-async function renderRunsSubPage(role: 'manage' | 'use') {
+async function renderRunsSubPage(role: 'manage' | 'use', active = true) {
     const serverId = 'srv_machine_runs';
     const connection = await restoreServerAccountForTest({
         serverUrl: 'https://machine-runs.example.test',
@@ -104,8 +114,8 @@ async function renderRunsSubPage(role: 'manage' | 'use') {
     onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({
         id: 'runs-machine',
-        active: true,
-        activeAt: Date.now(),
+        active,
+        activeAt: active ? Date.now() : 1,
         storageMode: 'plain',
         access: {
             role,
@@ -140,4 +150,22 @@ it('reads machine-control shared workflow runs when the viewer can manage the Ma
     await vi.waitFor(() => {
         expect(probe.machineControlReads).toHaveBeenCalledTimes(1);
     });
+});
+
+it.each([['manage', true], ['use', true], ['manage', false]] as const)(
+    'lists the viewer’s own active Workflow Runs on the Machine and nobody else’s (%s, online %s)', async (role, online) => {
+        probe.ownRuns = ['own-run'];
+        const screen = await renderRunsSubPage(role, online);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-row:own-run')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Title own-run');
+        // The Home decides ownership: the request names the caller, never another person's Runs.
+        expect(probe.ownReads.mock.calls.map(([filter]) => filter)).toEqual([{ machineId: 'runs-machine', starter: 'current_account',
+            states: ['queued', 'claimed', 'running', 'pause_requested', 'paused', 'interrupted'] }]);
+    });
+
+it('shows no Workflows section while the viewer has none on the Machine', async () => {
+    const screen = await renderRunsSubPage('use');
+    await vi.waitFor(() => expect(probe.ownReads).toHaveBeenCalledTimes(1));
+    await flushHookEffects();
+    expect(screen.findByTestId('machine-own-workflow-runs')).toBeNull();
 });

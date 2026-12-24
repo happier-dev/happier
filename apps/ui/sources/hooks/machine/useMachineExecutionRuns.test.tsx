@@ -9,6 +9,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { useMachineExecutionRuns, type MachineExecutionRunsInput } from './useMachineExecutionRuns';
@@ -25,6 +26,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
+const workflowRunListActions = await import('@/sync/domains/workflows/workflowRunListActions');
 await import('@/sync/ops/actions/defaultActionExecutor');
 const servedHomes: Awaited<ReturnType<typeof serveActionHomes>>[] = [];
 
@@ -57,7 +59,7 @@ async function home() {
     return served;
 }
 
-afterEach(async () => { standardCleanup(); for (const served of servedHomes.splice(0)) await served.dispose(); rpc.mockReset(); });
+afterEach(async () => { standardCleanup(); for (const served of servedHomes.splice(0)) await served.dispose(); rpc.mockReset(); vi.restoreAllMocks(); });
 
 describe('useMachineExecutionRuns', () => {
     it('reads once on open, stays idle on unrelated activity, and reads current runs on machine activity and reconnect', async () => {
@@ -135,6 +137,23 @@ describe('useMachineExecutionRuns', () => {
         rpc.mockRejectedValue(new RpcError('Run access was refused', 'RPC_FORBIDDEN'));
         await act(async () => { notifyExecutionRunActivityReconnect(serverId); });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Run access was refused'));
+    });
+
+    it.each([true, false])('names the viewer’s newest active Workflow in the Work here row (online %s)', async (online) => {
+        const served = await home();
+        const serverId = served.homes.main!.id;
+        rpc.mockResolvedValue({ runs: [] });
+        const runs = [createWorkflowRunSummaryFixture({ id: 'nightly', state: 'running', machineId: 'machine-one', ownerAccountId: 'alice' })];
+        vi.spyOn(workflowRunListActions, 'listWorkflowRuns').mockResolvedValue({ runs,
+            metadataByRunId: { nightly: { kind: 'available', value: { title: 'Nightly e2e' } } } });
+        const screen = await renderScreen(<MachineWorkingCountsProvider>
+            <MachineWorkHereSection machineId="machine-one" serverId={serverId}
+                accountScope={createServerAccountScope(serverId, 'alice')} online={online} isServerSwitching={false} />
+        </MachineWorkingCountsProvider>);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Nightly e2e · workflows.runState.running'));
+        if (online) await vi.waitFor(() => expect(rpc).toHaveBeenCalled());
+        await flushHookEffects();
+        expect(screen.getTextContent()).not.toContain('localServices.pane.nothingRunning');
     });
 
     it('clears retained Run titles when another Account opens the same machine and role without remounting', async () => {
