@@ -23,7 +23,10 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
     /** The surface's focus, followed by subscription; the countdown ticks only while focused. Absent means focused. */
     surfaceFocus?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
     runtimeIssue?: SessionRuntimeIssueV1 | null;
+    /** Opens the account picker. */
     onUseAnotherAccount?: () => void;
+    /** Moves the limited pool to its next usable account. */
+    onSwitchAccountNow?: () => void;
     onManagePool?: () => void;
     hasPinnedPool?: boolean;
     accountRecoveryIsPrimary?: boolean;
@@ -34,13 +37,16 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
 }>;
 
 // The clock subscription belongs to this leaf; a tick never rerenders SessionView or its transcript.
-export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
+export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onSwitchAccountNow, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
     const issue = presentSessionRuntimeIssue(runtimeIssue);
     // The title owns the limit; a cause line only adds a localized cause, never the runtime's generic preview.
     const localizedCause = runtimeIssue ? presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue) : null;
     const accountRecoveryLabel = issue.recovery
         ?? (hasPinnedPool || onManagePool || deliveryRecovery === 'choose_account'
             ? t('session.pendingActivation.actions.chooseAccount') : null);
+    const usageLimit = runtimeIssue?.usageLimit;
+    const switchPool = usageLimit?.recoverability === 'switch_account' && usageLimit.connectedService?.groupId && !hasPinnedPool && !onManagePool
+        ? onSwitchAccountNow : undefined;
     const disclosure = useCoreDisclosureToggleBinding();
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const viewed = useViewed();
@@ -74,9 +80,10 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     const body = [localizedCause !== props.title ? localizedCause : null, accountLine, retryBody].filter(Boolean).join('\n');
     // One primary and one secondary: the account recovery when offered, else the first recovery the caller
     // ranked. The quiet Hide is the composer banner's own dismissal, not a recovery.
-    const accountAction = accountRecoveryLabel && onUseAnotherAccount && !accountRecoveryIsPrimary ? {
+    const onAccountAction = switchPool ?? onUseAnotherAccount;
+    const accountAction = accountRecoveryLabel && onAccountAction && !accountRecoveryIsPrimary ? {
         key: 'use-another-account', label: accountRecoveryLabel, accessibilityLabel: accountRecoveryLabel,
-        testID: `${props.testID}-switch-account`, disabled: props.disabled, onPress: onUseAnotherAccount,
+        testID: `${props.testID}-switch-account`, disabled: props.disabled, onPress: onAccountAction,
     } : null;
     const callerActions = props.secondaryActions ?? [];
     const recoveryActions = callerActions.filter(action => action.key !== 'hide');
@@ -92,7 +99,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
                 caret={disclosure.renderCaret(detailsOpen)} renderLabel={disclosure.renderLabel} focusColor={disclosure.focusColor} />
             {detailsOpen ? <DisclosedCodeText testID={`${props.testID}-details-code`}>{issue.details}</DisclosedCodeText> : null}
         </> : null}</>}
-        onActionPress={accountRecoveryIsPrimary && onUseAnotherAccount ? onUseAnotherAccount : props.onActionPress}
+        onActionPress={accountRecoveryIsPrimary && !switchPool && onUseAnotherAccount ? onUseAnotherAccount : props.onActionPress}
         secondaryActions={secondaryActions}
         title={overloadDeadline !== null && seconds > 0
             ? t('session.usageLimitRecovery.overloadCountdown', { seconds, attempt })

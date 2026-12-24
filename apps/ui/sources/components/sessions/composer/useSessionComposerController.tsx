@@ -7262,6 +7262,7 @@ export function useSessionComposerController({
                         onUseAnotherAccount={connectedServicesAuthRecoveryChip
                             ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); }
                             : undefined}
+                        onSwitchAccountNow={() => { void handleUsageLimitRecoveryAction('switch_account_now'); }}
                         accountRecoveryIsPrimary={visibleUsageLimitRecoveryPresentation.banner.mode === 'switch_account_now'}
                         temporaryThrottle={visibleUsageLimitRecoveryPresentation.banner.temporaryThrottle}
                         quotaRetryAtMs={visibleUsageLimitRecoveryPresentation.banner.quotaRetryAtMs}

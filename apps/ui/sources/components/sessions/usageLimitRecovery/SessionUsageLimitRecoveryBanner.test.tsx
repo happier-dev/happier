@@ -57,6 +57,25 @@ describe('overload recovery countdown', () => {
         await act(async () => { screen.pressByTestId('recovery-primary'); });
         expect(openAccountSwitcher).toHaveBeenCalledTimes(2);
     });
+    it.each([
+        ['while the Session waits', 'group', false, 'recovery-switch-account', 'switch'],
+        ['as the primary action', 'group', true, 'recovery-primary', 'switch'],
+        ['but opens the picker for a single account', null, false, 'recovery-switch-account', 'picker'],
+    ] as const)('switches a pool at once %s', async (_name, groupId, accountRecoveryIsPrimary, pressed, expected) => {
+        const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'claude', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',
+            usageLimit: { v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs: null, retryAfterMs: null,
+                connectedService: { serviceId: 'claude-subscription', profileId: 'first', groupId } },
+        });
+        const calls: string[] = [];
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery" title="Usage limit" body="Waiting" runtimeIssue={runtimeIssue}
+            actionTestID="recovery-primary" actionLabel="Primary" onActionPress={() => { calls.push(accountRecoveryIsPrimary ? 'switch' : 'cancel'); }}
+            accountRecoveryIsPrimary={accountRecoveryIsPrimary} onUseAnotherAccount={() => { calls.push('picker'); }}
+            onSwitchAccountNow={() => { calls.push('switch'); }} />);
+        await act(async () => { screen.pressByTestId(pressed); });
+        expect(calls).toEqual([expected]);
+    });
     it('keeps one primary and one secondary action, and names the account and its reset in the description', async () => {
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
             v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
