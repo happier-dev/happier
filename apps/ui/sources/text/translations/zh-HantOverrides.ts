@@ -8439,6 +8439,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               requester_session_custody_unavailable: "無法在這台機器上還原你對此工作階段的存取權。請繼續工作階段以重試。",
               requester_session_bootstrap_mismatch: "這台機器還原的是另一個要求的存取權。請繼續工作階段以重新開始。",
               requester_session_bootstrap_not_current: "你在這台機器上對此工作階段的存取權已失效。請繼續工作階段以更新它。",
+              connected_account_not_lent: "此工作階段中的執行只能使用你啟動時選擇的自己的 AI 帳號，不能使用團隊憑證或帳號池。請選擇其中一個帳號，或使用其他帳號啟動新的工作階段。",
+              lent_accounts_session_restart_required: "Happier 已在這台電腦上重新啟動。請停止此工作階段，然後傳送一則訊息以繼續。之後其中的執行即可恢復正常。",
               context_source_unavailable: "主工作階段的上下文無法使用，因此未能啟動新的工作階段。",
               database_transaction_timeout: "伺服器在建立此工作階段時逾時。請嘗試重新啟動工作階段。",
               SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在這台機器上重新載入 Happier，才能開始此步驟",

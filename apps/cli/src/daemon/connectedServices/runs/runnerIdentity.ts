@@ -6,7 +6,9 @@ import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { processGenerationMatches, readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { findTrackedSessionByRunnerPid, resolveTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
+import { runsWithoutRequesterSignIn } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
+import { createSessionLentConnectedAccountsReader } from '../sessionGrants/lentConnectedAccounts';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { logger } from '@/ui/logger';
@@ -83,6 +85,8 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const runnerStartTimeMs = runnerIdentity?.processStartTimeMs;
     if (runId !== undefined && (!runnerIdentity || runnerIdentity.pid !== runnerPid)) return null;
     return Object.freeze({ identity: tracked, parentSessionId,
+      ...(runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)
+        ? { lentConnectedAccounts: createSessionLentConnectedAccountsReader(tracked) } : {}),
       isCurrent: () => {
         const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);
         return resolveTracked() === tracked && tracked.happySessionId === parentSessionId

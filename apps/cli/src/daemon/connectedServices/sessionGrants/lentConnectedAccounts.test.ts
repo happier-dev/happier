@@ -1,0 +1,47 @@
+import { expect, it } from 'vitest';
+
+import { createSessionLentConnectedAccountsReader, type LentConnectedAccounts } from './lentConnectedAccounts';
+
+const serviceId = 'happier.voice.openai/openai';
+const chosen = (binding: object) => ({ v: 2, bindingsByServiceId: { [serviceId]: binding } }) as Parameters<ReturnType<typeof createSessionLentConnectedAccountsReader>>[0];
+const profile = (profileId: string) => chosen({ source: 'connected', selection: 'profile', profileId });
+const work: LentConnectedAccounts = new Map([[serviceId, { account: { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: 'work' },
+  content: { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+    payload: { v: 1, values: { token: 'lent-key' } } } }]]);
+
+/** Another person's running Session on this Machine. `lent` is missing after a restart of this daemon. */
+function guestSession(input: Readonly<{ mode: 'plain' | 'e2ee'; lent?: LentConnectedAccounts }>) {
+  return createSessionLentConnectedAccountsReader({ trackingKey: 'pid:1' as never, startedBy: 'daemon', pid: 1, happySessionId: 'guest-session',
+    ...(input.lent ? { lentConnectedAccounts: input.lent } : {}),
+    scopedSessionRequester: { homeServerIdentityId: 'home', attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
+      start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: input.mode, accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' },
+        ...(input.mode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [], sessionCredentialGrants: true } : {}) } } } });
+}
+
+it('answers with exactly the lent account that was asked for', () => {
+  expect(guestSession({ mode: 'e2ee', lent: work })(profile('work'))).toEqual({ ok: true, accounts: work });
+  expect(guestSession({ mode: 'e2ee', lent: work })({ v: 2, bindingsByServiceId: {} })).toEqual({ ok: true, accounts: new Map() });
+});
+
+it.each([
+  ['an account that was not lent', profile('private'), '"private"'],
+  ['an account pool', chosen({ source: 'connected', selection: 'group', groupId: 'everyone' }), '"everyone"'],
+  ['a Team credential', chosen({ source: 'team_resource', resourceId: 'team-key', deliveryMode: 'brokered' }), '"team-key"'],
+])('refuses %s by its name', (_label, asked, name) => {
+  expect(guestSession({ mode: 'e2ee', lent: work })(asked))
+    .toMatchObject({ ok: false, code: 'connected_account_not_lent', message: expect.stringContaining(name) });
+});
+
+it('does not call a Team credential unlent, which the Session itself may be working on', () => {
+  const answer = guestSession({ mode: 'e2ee', lent: work })(chosen({ source: 'team_resource', resourceId: 'team-key', deliveryMode: 'direct',
+    disclosedMember: { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: 'member' } }));
+  expect(answer).toMatchObject({ ok: false, message: expect.stringContaining('"team-key"') });
+  expect(answer).toMatchObject({ message: expect.not.stringContaining("wasn't lent") });
+});
+
+it('after a restart asks to continue a Session that was lent accounts, and says so for no other', () => {
+  expect(guestSession({ mode: 'e2ee' })(profile('work'))).toMatchObject({ ok: false, code: 'lent_accounts_session_restart_required' });
+  expect(guestSession({ mode: 'plain' })(profile('work'))).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+});

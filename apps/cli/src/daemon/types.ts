@@ -102,6 +102,8 @@ export interface TrackedSession {
   scopedSessionRequester?: import('./spawn/scopedSessionLaunch').ScopedSessionRequester;
   /** Non-secret identity and expiry of the immutable access-only grants this process received. */
   sessionGrantConnectedAccountAccess?: ReadonlyMap<string, import('./connectedServices/sessionGrants/sessionGrantConnectedAccounts').SessionGrantConnectedAccountAccess>;
+  /** The AI accounts lent to this Session, as its start opened them. In memory only, and gone when this daemon restarts. */
+  lentConnectedAccounts?: import('./connectedServices/sessionGrants/lentConnectedAccounts').LentConnectedAccounts;
   /** The custom Agent a scoped Session's start brought. In memory only, like its requester. */
   scopedSessionAgent?: import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp').SessionSuppliedAcpDefinition;
   /** Safe admitted launch facts, restored only through verified process adoption. */

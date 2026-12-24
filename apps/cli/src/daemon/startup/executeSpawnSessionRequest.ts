@@ -89,6 +89,7 @@ import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentit
 import { projectAccountPluginCensusLaunchError } from '@/plugins/projection/registry/builtIn/enablement';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
+import type { LentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
 import { resolveEffectiveSpawnTerminalRequest, routeSpawnModeAndWaitForWebhook } from '../spawn/routeSpawnModeAndWaitForWebhook';
 import { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
@@ -1344,6 +1345,7 @@ export async function executeSpawnSessionRequest(
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             // A Restricted birth's picked connected accounts, served only from its own grants.
             let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
+            let lentConnectedAccounts: LentConnectedAccounts = new Map();
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (!normalizedExistingSessionId) {
                 if (resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
@@ -1449,6 +1451,7 @@ export async function executeSpawnSessionRequest(
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
                     providerDiagnosticRedactionLease.add(Object.values(values));
                 }
+                if (committed.session.restrictedConnectedServices) lentConnectedAccounts = committed.session.restrictedConnectedServices;
                 if (committed.session.restrictedConnectedServices || committed.session.restrictedTeamCredentials) {
                     sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
                         grants: committed.session.restrictedConnectedServices ?? new Map(),
@@ -2231,7 +2234,10 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
-                    if (scopedSessionRequester) trackedSession.scopedSessionRequester = scopedSessionRequester;
+                    if (scopedSessionRequester) {
+                        trackedSession.scopedSessionRequester = scopedSessionRequester;
+                        trackedSession.lentConnectedAccounts = lentConnectedAccounts;
+                    }
                     if (sessionGrantConnectedAccounts?.accessByServiceId.size) {
                         trackedSession.sessionGrantConnectedAccountAccess = sessionGrantConnectedAccounts.accessByServiceId;
                     }

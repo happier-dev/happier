@@ -403,6 +403,7 @@ import {
 import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
+import { createSessionLentConnectedAccountsReader, LentConnectedAccountsRefusedError, openLentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { readExecutionRunConnectedServiceGenerationCurrent } from '../connectedServices/runs/executionRunGenerationAdmission';
 import { createSpawnBindingAccountApi } from '../connectedServices/spawnBindingAccountApi';
@@ -3815,15 +3816,20 @@ export async function startDaemonSessionControlRuntime(
             return;
           }
           let accountContext: RequesterSessionRuntimeContext | null;
+          let lentAccounts: Awaited<ReturnType<typeof openLentConnectedAccounts>> | null;
           try {
-            accountContext = await resolveSessionAccountContext(
+            lentAccounts = runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)
+              ? await openLentConnectedAccounts({ read: createSessionLentConnectedAccountsReader(tracked),
+                connectedServices: parsedBindings.data, reloadController: pluginRuntimeController })
+              : null;
+            accountContext = lentAccounts ? null : await resolveSessionAccountContext(
               sessionId,
               undefined,
               signal,
             );
-          } catch {
+          } catch (error) {
             if (!signal.aborted) {
-              unavailable('requester_session_not_current');
+              unavailable(error instanceof LentConnectedAccountsRefusedError ? error.code : 'requester_session_not_current');
             }
             return;
           }
@@ -3839,7 +3845,7 @@ export async function startDaemonSessionControlRuntime(
             }
             const activateSessionPurposeBindings = accountContext
               ? accountContext.activateSessionPurposeBindings
-              : params.activateSessionPurposeBindings;
+              : lentAccounts ? lentAccounts.owner.activateSessionPurposeBindings : params.activateSessionPurposeBindings;
             if (!activateSessionPurposeBindings) {
               unavailable('session_purpose_binding_owner_unavailable');
               return;
@@ -4005,7 +4011,7 @@ export async function startDaemonSessionControlRuntime(
               typeof activateSessionPurposeBindings
             >;
             try {
-              await assertSessionAccountCurrent(
+              await assertSessionProcessCurrent(
                 sessionId,
                 accountContext,
                 undefined,
@@ -4102,7 +4108,7 @@ export async function startDaemonSessionControlRuntime(
                   if (signal.aborted) {
                     throw new Error('reattached_agent_process_identity_changed');
                   }
-                  await assertSessionAccountCurrent(
+                  await assertSessionProcessCurrent(
                     sessionId,
                     accountContext,
                     undefined,
@@ -10748,7 +10754,20 @@ export async function startDaemonSessionControlRuntime(
           );
         }, undefined, undefined, requesterSessionBootstrap);
       },
-      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, ...input }) => {
+      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, ...input }) => {
+        if (lentConnectedAccounts) {
+          const { owner, credentialRevisionsByServiceId } = await openLentConnectedAccounts({ read: lentConnectedAccounts,
+            connectedServices: input.connectedServicesBindingsRaw, reloadController: pluginRuntimeController });
+          return await resolveConnectedServiceAuthForLaunch({ ...input, ...(parentSessionId ? { sessionId: parentSessionId } : {}),
+            activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot, null, owner),
+            connectedAccountsOwner: owner, grantedCredentialRevisionsByServiceId: credentialRevisionsByServiceId,
+            requesterWorkAttributionV1: parentSessionId === null ? undefined : readTrackedRequester(
+              findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), parentSessionId), params.serverId ?? ''),
+            allowNativeAccountState: false, accountSettings: null, accountUsageStore: null, predictiveSwitchGuard: null,
+            credentialRefreshService: null, activeServerDir: configuration.activeServerDir,
+            baseDir: params.connectedServicesMaterializationBaseDir, credentials: params.credentials, api: params.api,
+            nowMs: () => Date.now(), processEnv: params.processEnv ?? process.env }, async () => null);
+        }
         const context = await readRequesterHomeWithinActionLifetime(
           () => executionRunAccountAccess.resolve(parentSessionId, requesterSessionBootstrap, input.signal), input.signal);
         const assertPreparationCurrent = () => readRequesterHomeWithinActionLifetime(
@@ -10887,7 +10906,12 @@ export async function startDaemonSessionControlRuntime(
         });
       },
       purposeBindingOwner: Object.freeze({
-        activatePurposeBindings: async (input, { parentSessionId, requesterSessionBootstrap, requesterSessionRuntimeContext, signal }) => {
+        activatePurposeBindings: async (input, { parentSessionId, requesterSessionBootstrap, requesterSessionRuntimeContext, lentConnectedAccounts, signal }) => {
+          if (lentConnectedAccounts) {
+            const owner = lentConnectedAccounts.owner ?? (await openLentConnectedAccounts({ ...lentConnectedAccounts,
+              reloadController: pluginRuntimeController })).owner;
+            return { lease: owner.activatePurposeBindings(input) };
+          }
           const context = requesterSessionRuntimeContext ?? await readRequesterHomeWithinActionLifetime(
             () => executionRunAccountAccess.resolve(parentSessionId, requesterSessionBootstrap, signal), signal);
           const release = async () => {
@@ -17479,6 +17503,8 @@ export async function startDaemonSessionControlRuntime(
         runnerPid,
         registration,
       }) => {
+        const lent = executionRunConnectedServicesBridge.readLentRunCurrent({ runId, runnerPid });
+        if (lent !== null) return { ok: true as const, current: lent };
         let target =
           connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId);
         if (!target && registration) {
@@ -17500,6 +17526,8 @@ export async function startDaemonSessionControlRuntime(
               });
             },
           }).catch(() => false);
+          const readopted = executionRunConnectedServicesBridge.readLentRunCurrent({ runId, runnerPid });
+          if (readopted !== null) return { ok: true as const, current: readopted };
           target = connectedServiceRuntimeRegistry.getRunTargetByRunKey(runId);
         }
         if (

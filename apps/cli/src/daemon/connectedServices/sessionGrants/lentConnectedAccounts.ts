@@ -1,0 +1,74 @@
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { RequesterSessionRuntimeRefusalCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
+import type { RestrictedDaemonSessionConnectedServiceGrant } from '@/daemon/spawn/readRestrictedDaemonSessionEnvironment';
+import type { TrackedSession } from '@/daemon/types';
+
+import { ConnectedServicesBindingsIngressSchema, parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
+import { createSessionGrantConnectedAccounts } from './sessionGrantConnectedAccounts';
+
+/** The accounts a person lent to one piece of their work on this Machine, each by its service. */
+export type LentConnectedAccounts = ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
+
+/**
+ * Work that runs for a person whose sign-in isn't here answers with exactly the lent accounts it was asked for, or says
+ * why it can't. The accounts of this Machine's owner are never a substitute.
+ */
+export type ReadLentConnectedAccounts = (connectedServices: ConnectedServiceBindingsV2) =>
+  | Readonly<{ ok: true; accounts: LentConnectedAccounts }>
+  | Readonly<{ ok: false; code: string; message: string }>;
+
+export class LentConnectedAccountsRefusedError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = 'LentConnectedAccountsRefusedError';
+  }
+}
+
+function refuse(code: RequesterSessionRuntimeRefusalCode, message: string) {
+  return { ok: false as const, code, message };
+}
+
+/** Exactly the asked accounts. A pool, a Team credential or an account that wasn't lent is refused by its name. */
+export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connectedServices: ConnectedServiceBindingsV2): ReturnType<ReadLentConnectedAccounts> {
+  const accounts = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
+  for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
+    const grant = lent.get(selection.serviceId);
+    if (selection.kind !== 'profile' || grant?.account.accountId !== selection.profileId) {
+      const unlent = "wasn't lent to this Session, so its Runs can't use it";
+      // The Session itself may work on a Team credential; only its Runs can't yet.
+      const cause = selection.kind === 'profile' ? `The AI account "${selection.profileId}" (${selection.serviceId}) ${unlent}`
+        : selection.kind === 'group' ? `The account pool "${selection.groupId}" (${selection.serviceId}) ${unlent}`
+          : `Runs of this Session can't use the Team credential "${selection.resourceId}" (${selection.serviceId}) here yet`;
+      return refuse('connected_account_not_lent', `${cause}. Choose an account the Session was started with.`);
+    }
+    accounts.set(selection.serviceId, grant);
+  }
+  return { ok: true, accounts };
+}
+
+/**
+ * The lent accounts of a running Session: what its start opened, kept in memory while it runs. They open only with the
+ * Session's key, which this Machine doesn't keep. After a restart of this daemon the person stops the Session and
+ * continues it, unless its signed start says that nothing was lent.
+ */
+export function createSessionLentConnectedAccountsReader(tracked: TrackedSession): ReadLentConnectedAccounts {
+  return connectedServices => {
+    const start = tracked.scopedSessionRequester?.start;
+    const lent = tracked.lentConnectedAccounts ?? (start && !start.binding.sessionCredentialGrants ? new Map() : undefined);
+    return lent ? selectLentConnectedAccounts(lent, connectedServices)
+      : refuse('lent_accounts_session_restart_required', 'Happier restarted on this computer. Stop this Session and send a message to continue it; then its Runs work again.');
+  };
+}
+
+/** The incumbent account owners on top of the lent accounts. Throws the typed refusal. */
+export async function openLentConnectedAccounts(input: Readonly<{
+  read: ReadLentConnectedAccounts;
+  connectedServices: unknown;
+  reloadController: Parameters<typeof createSessionGrantConnectedAccounts>[0]['reloadController'];
+}>) {
+  const connectedServices = ConnectedServicesBindingsIngressSchema.parse(input.connectedServices) ?? { v: 2, bindingsByServiceId: {} };
+  const lent = input.read(connectedServices);
+  if (!lent.ok) throw new LentConnectedAccountsRefusedError(lent.code, lent.message);
+  return createSessionGrantConnectedAccounts({ grants: lent.accounts, registry: {}, reloadController: input.reloadController });
+}

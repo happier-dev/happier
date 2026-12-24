@@ -10348,6 +10348,8 @@ localTailscale: {
         requester_session_custody_unavailable: "このマシンでこのセッションへのアクセスを復元できませんでした。セッションを再開してもう一度お試しください。",
         requester_session_bootstrap_mismatch: "このマシンは別のリクエストのアクセスを復元しました。セッションを再開してもう一度開始してください。",
         requester_session_bootstrap_not_current: "このマシンでのこのセッションへのアクセスは最新ではありません。セッションを再開して更新してください。",
+        connected_account_not_lent: "このセッションの Run で使えるのは、開始時に選んだ自分の AI アカウントだけです。チームの認証情報やアカウントプールは使えません。そのアカウントの中から選ぶか、別のアカウントで新しいセッションを開始してください。",
+        lent_accounts_session_restart_required: "このコンピューターで Happier が再起動しました。このセッションを停止し、メッセージを送って続けてください。その後、Run が再び使えます。",
         context_source_unavailable: "親セッションのコンテキストを利用できなかったため、新しいセッションを開始できませんでした。",
         database_transaction_timeout: "このセッションの作成中にサーバーがタイムアウトしました。もう一度開始してください。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "このステップを開始するには、このマシンで Happier を再読み込みする必要があります",

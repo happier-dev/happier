@@ -64,6 +64,7 @@ import type {
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { PLUGIN_MANIFEST as PI_PLUGIN_MANIFEST } from '@happier-dev/plugins-pi/manifest';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import {
     resolveConnectedAccountRequestAuthCapabilityPath,
@@ -2057,6 +2058,11 @@ describe('startDaemonSessionControlRuntime', () => {
             registry: { contributes, resolveConnectedAccountPurposeBindingOwner: () => ownerAccounts,
                 acquireAgentCatalogEntry: async () => ({ connectedAccountEnvironmentUses: CODEX_KEY_ENVIRONMENT_USES }) },
             source: 'active', release: async () => {} }));
+        // The lent key goes through the account's real plugin.
+        const accountPlugins = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.voice.openai'] } });
+        const acquireAccountPlugins = vi.spyOn(pluginReloadController, 'acquireRuntimeRegistry').mockImplementation(async () => ({
+            registry: accountPlugins.registry, source: 'active', release: async () => {} }));
+        onTestFinished(async () => { acquireAccountPlugins.mockRestore(); await accountPlugins.dispose(); });
         const attribution = { serverId: 'server', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
         const spawnOptions = { directory: '/repo', backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const },
             connectedServices: named };
@@ -2110,26 +2116,36 @@ describe('startDaemonSessionControlRuntime', () => {
                     .filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')));
                 return { result, signIns: [...new Set(signIns)], text: JSON.stringify([result, written]) };
             };
-            const refused = { ok: false, errorMessage: expect.stringContaining('requester_account_material_unavailable') };
+            const refusedAs = (code: string, named: string) => ({ signIns: [],
+                result: { ok: false, failureCause: { code }, errorMessage: expect.stringContaining(named) } });
 
-            const byName = await startRun('guest-named', named);
-            expect.soft(byName).toMatchObject({ result: refused, signIns: [] });
-            expect.soft(byName.text).not.toContain('owner-key');
-
-            // Right after the restart the Session names its lent account again; the Run on it still needs the guest's own sign-in.
+            // Right after the restart the Session names its lent account again, but this Machine can't open an encrypted Session's grants.
             const restarted = await readApplied({ runnerPid: process.pid, sessionId: 'parent', agentId: 'codex' });
             expect.soft(restarted).toEqual({ status: 'applied', connectedServices: named });
-            const afterRestart = await startRun('guest-after-restart', 'connectedServices' in restarted ? restarted.connectedServices : undefined);
-            expect.soft(afterRestart).toMatchObject({ result: refused, signIns: [] });
+            const afterRestart = await startRun('guest-run', 'connectedServices' in restarted ? restarted.connectedServices : undefined);
+            expect.soft(afterRestart).toMatchObject(refusedAs('lent_accounts_session_restart_required', 'Stop this Session'));
             expect.soft(afterRestart.text).not.toContain('owner-key');
 
-            registry.registerTarget({ pid: process.pid, sessionId: 'parent', agentId: 'codex', spawnTrackingKey: guest.trackingKey,
-                connectedServicesBindingsRaw: named, connectedServiceSelectionsEnv: {} });
-            const applied = await readApplied({ runnerPid: process.pid, sessionId: 'parent', agentId: 'codex' });
-            expect.soft(applied).toEqual({ status: 'applied', connectedServices: named });
-            const inherited = await startRun('guest-inherited', named);
-            expect.soft(inherited).toMatchObject({ result: refused, signIns: [] });
-            expect.soft(inherited.text).not.toContain('owner-key');
+            // Continued, the Session has what its guest lent, and the same Run works on it.
+            guest.lentConnectedAccounts = new Map([['happier.voice.openai/openai', { account, content: { kind: 'connectedService',
+                authenticationModeId: 'api-key', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', payload: { v: 1, values: { token: 'lent-key' } } } }]]);
+            const continued = await startRun('guest-run', named);
+            expect.soft(continued).toMatchObject({ result: { ok: true }, signIns: [] });
+            expect.soft(continued.text).toContain('lent-key');
+            expect.soft(continued.text).not.toContain('owner-key');
+            // Its next turn keeps the account, and nobody here renews or switches it.
+            expect.soft(await routes.checkConnectedServicesGenerationForExecutionRun?.({ runId: 'guest-run', runnerPid: process.pid } as never))
+                .toEqual({ ok: true, current: true });
+            expect.soft(registry.getRunTargetByRunKey('guest-run')).toBeNull();
+
+            // The owner has an account by this name too. It is never the substitute.
+            const other = await startRun('guest-other', { v: 2, bindingsByServiceId: {
+                'happier.voice.openai/openai': { source: 'connected', selection: 'profile', profileId: 'private' } } });
+            expect.soft(other).toMatchObject(refusedAs('connected_account_not_lent', '"private"'));
+            guest.lentConnectedAccounts = new Map();
+            const nothingLent = await startRun('guest-nothing-lent', named);
+            expect.soft(nothingLent).toMatchObject(refusedAs('connected_account_not_lent', '"work"'));
+            expect.soft([other.text, nothingLent.text].join()).not.toContain('owner-key');
 
             signIns.length = 0;
             await expect.soft(switchAccount({ sessionId: 'parent', agentId: 'codex', bindings: named }, new AbortController().signal))

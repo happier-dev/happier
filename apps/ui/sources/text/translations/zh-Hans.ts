@@ -9728,6 +9728,8 @@ export const zhHans: TranslationStructure = {
         requester_session_custody_unavailable: "无法在这台机器上恢复你对此会话的访问权限。请恢复会话以重试。",
         requester_session_bootstrap_mismatch: "这台机器恢复的是另一个请求的访问权限。请恢复会话以重新开始。",
         requester_session_bootstrap_not_current: "你在这台机器上对此会话的访问权限已失效。请恢复会话以更新它。",
+        connected_account_not_lent: "此会话中的运行只能使用你启动会话时选择的自己的 AI 账户，不能使用团队凭据或账户池。请选择其中一个账户，或使用其他账户启动新会话。",
+        lent_accounts_session_restart_required: "Happier 已在这台电脑上重新启动。请停止此会话，然后发送一条消息以继续。之后其中的运行即可恢复正常。",
         context_source_unavailable: "主会话的上下文不可用，无法启动新会话。",
         database_transaction_timeout: "服务器在创建此会话时超时。请尝试重新启动会话。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在这台机器上重新加载 Happier，才能开始此步骤",

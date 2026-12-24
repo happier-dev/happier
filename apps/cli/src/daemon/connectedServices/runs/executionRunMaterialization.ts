@@ -39,6 +39,7 @@ import { applyConnectedServiceRuntimeAuthFailureSourceBinding, readConnectedServ
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { readRetainedRunStateForConnectedServices, type RetainedRunStateReadFailure } from './runnerIdentity';
+import { LentConnectedAccountsRefusedError, type ReadLentConnectedAccounts } from '../sessionGrants/lentConnectedAccounts';
 import { readRequesterHomeWithinActionLifetime } from '../../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceCredentialRevisionV1Schema, type ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -82,6 +83,7 @@ import {
  */
 
 type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
+    lentConnectedAccounts?: ReadLentConnectedAccounts;
     requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'] }> & Pick<
     Parameters<typeof resolveConnectedServiceAuthForSpawn>[0],
     | 'agentId'
@@ -96,6 +98,8 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
 > & Readonly<{ activateQualifiedPurposeBindings: (
     snapshot: AgentSpawnQualifiedPurposeBindingSnapshot,
     requesterContext?: RequesterSessionRuntimeContext | null,
+    /** The owner that materializes this Run's lent accounts reads the purposes activated on it. */
+    lentAccountsOwner?: ConnectedAccountPurposeBindingOwner,
 ) => Promise<Readonly<{ subjectId: string; dispose(): void | Promise<void> }>> }>;
 
 type CapturedExecutionRunRunnerIdentity = Readonly<{
@@ -103,6 +107,11 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
     identity: object;
     parentSessionId: string | null;
     requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
+    /**
+     * Present whenever the Run's person has no sign-in here, also when they lent nothing: then these are its only accounts.
+     * Such a Run has no refresh or switch target, because the account's own computer renews it.
+     */
+    lentConnectedAccounts?: ReadLentConnectedAccounts;
     isCurrent(): boolean;
 }>;
 
@@ -234,6 +243,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
     purposeBindingOwner: Readonly<{
         activatePurposeBindings(input: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0],
             context: Readonly<{ parentSessionId: string | null; signal?: AbortSignal;
+                lentConnectedAccounts?: Readonly<{ read: ReadLentConnectedAccounts; connectedServices: unknown; owner?: ConnectedAccountPurposeBindingOwner }>;
                 requesterSessionRuntimeContext?: RequesterSessionRuntimeContext | null;
                 requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'] }>): RunPurposeBindingActivation | Promise<RunPurposeBindingActivation>;
     }>;
@@ -251,6 +261,8 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
 
 export type ExecutionRunConnectedServicesBridge = Readonly<{
     materialize: ConnectedServiceRunMaterializationHandler;
+    /** A Run on lent accounts keeps them until it ends. Null for a Run whose accounts can change, which its target answers. */
+    readLentRunCurrent: (input: Readonly<{ runId: string; runnerPid: number }>) => boolean | null;
     release: ConnectedServiceRunReleaseHandler;
     recoverRejectedStart: ConnectedServiceRunRejectedStartHandler;
     refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler;
@@ -280,6 +292,7 @@ type RunReleaseEntry = {
     modelId: string | null;
     selections: ReadonlyMap<string, ConnectedServiceChildSelection> | null;
     isCurrent(): boolean;
+    lent: boolean;
     activationId: string;
     /**
      * A failed daemon-replacement adoption may retain only exact root-cleanup
@@ -591,6 +604,8 @@ export function createExecutionRunConnectedServicesBridge(
                             ? { directMaterialOrigins: purposeSnapshot.directMaterialOrigins }
                             : {}),
                     }, { parentSessionId: input.runner.parentSessionId, requesterSessionBootstrap: input.runner.requesterSessionBootstrap,
+                        ...(input.runner.lentConnectedAccounts ? { lentConnectedAccounts: {
+                            read: input.runner.lentConnectedAccounts, connectedServices: input.connectedServicesBindings } } : {}),
                         requesterSessionRuntimeContext: input.requesterSessionRuntimeContext,
                         ...(input.signal ? { signal: input.signal } : {}) });
                 purposeBindingLease = activation.lease;
@@ -654,6 +669,7 @@ export function createExecutionRunConnectedServicesBridge(
                 modelId: input.modelId ?? null,
                 selections: readConnectedServiceChildSelectionsFromEnv(input.env),
                 isCurrent: subjectIsCurrent,
+                lent: input.runner.lentConnectedAccounts !== undefined,
                 activationId: input.activationId,
                 authorityActive: true,
                 runKey: input.runKey,
@@ -774,6 +790,7 @@ export function createExecutionRunConnectedServicesBridge(
                         modelId: null,
                         selections: null,
                         isCurrent: () => false,
+                        lent: false,
                         activationId: registration.activationId ?? randomUUID(),
                         authorityActive: false,
                         runKey: registration.runKey,
@@ -861,8 +878,8 @@ export function createExecutionRunConnectedServicesBridge(
                     cleanupOnFailure: null,
                     cleanupOnExit,
                 });
-                entry.targetsMayBeRegistered = true;
-                await deps.registerRunTargets({
+                entry.targetsMayBeRegistered = !entry.lent;
+                if (!entry.lent) await deps.registerRunTargets({
                     runKey: registration.runKey,
                     runnerPid: input.runnerPid,
                     agentId: registrationAgentId,
@@ -1023,6 +1040,7 @@ export function createExecutionRunConnectedServicesBridge(
                         signal,
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
+                        ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts } : {}),
                         agentId,
                         connectedServicesBindingsRaw: input.connectedServices,
                         materializationKey: runKey,
@@ -1038,7 +1056,7 @@ export function createExecutionRunConnectedServicesBridge(
                                 contributions: contributionLease.contributions,
                                 catalogEntry: contributionLease.catalogEntry,
                             }),
-                        activateQualifiedPurposeBindings: async (snapshot, requesterContext) => {
+                        activateQualifiedPurposeBindings: async (snapshot, requesterContext, lentAccountsOwner) => {
                             const activation = await deps.purposeBindingOwner.activatePurposeBindings({
                                 subject: {
                                     kind: 'execution_run',
@@ -1056,6 +1074,9 @@ export function createExecutionRunConnectedServicesBridge(
                                     ? { directMaterialOrigins: snapshot.directMaterialOrigins }
                                     : {}),
                             }, { parentSessionId: runner.parentSessionId, requesterSessionBootstrap: runner.requesterSessionBootstrap,
+                                ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: {
+                                    read: runner.lentConnectedAccounts, connectedServices: input.connectedServices,
+                                    ...(lentAccountsOwner ? { owner: lentAccountsOwner } : {}) } } : {}),
                                 requesterSessionRuntimeContext: requesterContext,
                                 ...(signal ? { signal } : {}) });
                             return {
@@ -1078,6 +1099,11 @@ export function createExecutionRunConnectedServicesBridge(
                             runId: input.runId, agentId, error: sanitizeConnectedServiceDiagnosticError(error) });
                         return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable,
                             errorMessage: 'Requester Agent credential isolation unavailable' };
+                    }
+                    if (error instanceof LentConnectedAccountsRefusedError) {
+                        logger.warn('[DAEMON RUN] Execution-run lent account refused', { runId: input.runId, agentId, errorCode: error.code });
+                        return { ...blocked(error.message), failureCause: { code: error.code, phase: 'authentication',
+                            failureReason: 'authentication_required', retryable: false } };
                     }
                     const currentnessCode = ConnectedServiceRunCurrentnessErrorCodeSchema.safeParse(
                         error && typeof error === 'object' && 'code' in error ? error.code
@@ -1231,9 +1257,10 @@ export function createExecutionRunConnectedServicesBridge(
                         sessionDirectory: input.cwd,
                         materializedRoot,
                     };
-                    // A home alone has no account to refresh or switch.
-                    if (!input.requesterHome) entry.targetsMayBeRegistered = true;
-                    if (!input.requesterHome) await deps.registerRunTargets({
+                    // A home alone has no account to refresh or switch, and a lent one is renewed by its own person's computer.
+                    const ownsTarget = !input.requesterHome && !entry.lent;
+                    if (ownsTarget) entry.targetsMayBeRegistered = true;
+                    if (ownsTarget) await deps.registerRunTargets({
                         runKey,
                         runnerPid: input.runnerPid,
                         agentId,
@@ -1301,6 +1328,11 @@ export function createExecutionRunConnectedServicesBridge(
                 }
             }
         });
+    };
+
+    const readLentRunCurrent: ExecutionRunConnectedServicesBridge['readLentRunCurrent'] = ({ runId, runnerPid }) => {
+        const entry = retainedCleanupByRunKey.get(runId);
+        return entry?.lent ? entry.runnerPid === runnerPid && entry.authorityActive && !entry.retiring && entry.isCurrent() : null;
     };
 
     const refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler = async (raw) => {
@@ -1527,6 +1559,7 @@ export function createExecutionRunConnectedServicesBridge(
                     modelId: null,
                     selections: null,
                     isCurrent: () => false,
+                    lent: false,
                     activationId: parsed.data.activationId,
                     authorityActive: false,
                     runKey: parsed.data.runKey,
@@ -1622,6 +1655,7 @@ export function createExecutionRunConnectedServicesBridge(
 
     return {
         materialize,
+        readLentRunCurrent,
         release,
         recoverRejectedStart,
         recoverRuntimeFailure,

@@ -5526,7 +5526,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
           undefined, undefined, tracked.trackingKey);
       }
-      return { result: await request, launched, homeCalls, ownerReads, accountTargets };
+      return { result: await request, launched, homeCalls, ownerReads, accountTargets,
+        lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts };
     } finally {
       runner?.emit('exit', 0, null);
       storage.runnerWrapperPid = 0;
@@ -5546,9 +5547,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
   });
 
+
   it("keeps another person's Session running when the Machine owner's Account has no account by that name", async () => {
-    const { result, accountTargets } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', runs: true });
+    const { result, accountTargets, lentAccounts } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', runs: true });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    // The Session keeps what it was lent, so that its Runs work on the same account.
+    expect(lentAccounts?.get('happier.agent.claude/anthropic')).toMatchObject({ account: { accountId: 'member-work' },
+      content: { payload: { values: { token: memberKey } } } });
     const stopped: string[] = [];
     // The daemon compares its owner's connected accounts with the Sessions that use them after every start.
     await applyConnectedServiceProjectionCredentialUpdate({
