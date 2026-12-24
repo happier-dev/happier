@@ -75,7 +75,9 @@ export function createDaemonSpawnAttemptRegistry(params: Readonly<{
       const current = records.get(normalizedSpawnNonce);
       if (current?.terminal) return;
       records.set(normalizedSpawnNonce, {
-        result,
+        result: current?.result.type === 'success' && current.result.initialTitleAccepted
+          ? { ...result, initialTitleAccepted: true }
+          : result,
         terminal: false,
         expiresAtMs: current?.expiresAtMs ?? nowMs + ttlMs,
       });
@@ -89,7 +91,9 @@ export function createDaemonSpawnAttemptRegistry(params: Readonly<{
       if (!current || current.terminal) return;
       records.set(normalizedSpawnNonce, {
         ...current,
-        result,
+        result: result.type === 'success' && current.result.type === 'success' && current.result.initialTitleAccepted
+          ? { ...result, initialTitleAccepted: true }
+          : result,
         terminal: true,
         expiresAtMs: nowMs + ttlMs,
       });
@@ -105,6 +109,7 @@ export function createDaemonSpawnAttemptRegistry(params: Readonly<{
         ...(sessionId ? { sessionId } : { sessionIdStatus: 'pending' as const }),
         spawnNonce: normalizedSpawnNonce,
         runnerAcceptance: 'same_request_runner',
+        ...(record.result.initialTitleAccepted ? { initialTitleAccepted: true } : {}),
       };
     },
     resolve: (spawnNonce) => {
@@ -121,7 +126,11 @@ export function createDaemonSpawnAttemptRegistry(params: Readonly<{
       }
       const sessionId = normalizeSessionId(record.result.sessionId);
       return sessionId
-        ? { status: 'success', sessionId }
+        ? {
+          status: 'success',
+          sessionId,
+          ...(record.result.initialTitleAccepted ? { initialTitleAccepted: true } : {}),
+        }
         : { status: 'pending' };
     },
   };

@@ -26,6 +26,7 @@ import {
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
 } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY } from '@/agent/runtime/sessionAttachPaths';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 
 type JsonRpcMessage = Readonly<{
@@ -326,6 +327,7 @@ export function sanitizeCodexAppServerEnv(processEnv: NodeJS.ProcessEnv): NodeJS
         [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: undefined,
         [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]: undefined,
         [HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR]: undefined,
+        [HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]: undefined,
     };
 }
 

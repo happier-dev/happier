@@ -13,7 +13,7 @@
 import type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from './spawnSession.js';
 
 export type SpawnSessionNonceResolution =
-  | { status: 'success'; sessionId: string }
+  | { status: 'success'; sessionId: string; initialTitleAccepted?: true }
   | {
       status: 'error';
       errorCode: SpawnSessionErrorCode;
@@ -25,7 +25,7 @@ export type SpawnSessionNonceResolution =
   | { status: 'unsupported' };
 
 export type SettleSpawnSessionNonceResult =
-  | { status: 'success'; sessionId: string }
+  | Extract<SpawnSessionNonceResolution, { status: 'success' }>
   | {
       status: 'error';
       errorCode: SpawnSessionErrorCode;
@@ -146,6 +146,7 @@ export async function settleSpawnSessionNonce(params: Readonly<{
         return {
           status: 'success',
           sessionId,
+          ...(resolution.initialTitleAccepted === true ? { initialTitleAccepted: true } : {}),
         };
       }
       // A success without an id is a malformed resolver response; keep polling.
