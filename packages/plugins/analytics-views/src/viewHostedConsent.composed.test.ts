@@ -74,7 +74,7 @@ async function createConsentFixture(options: {
                 expect(action).toEqual(DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1);
                 expect(input).toEqual(connectionRef);
                 const result = DatabaseConnectionSavedSecretReadResultV1Schema.parse({
-                    engine: options.engine ?? 'postgresql', secretId: login.resourceId, teamReadSecretRef: 'team-read-login',
+                    engine: options.engine ?? 'postgresql', secretId: login.resourceId, teamReadSecretRef: 'team-read-login', teamIds: [],
                 });
                 return new Proxy(result, { getOwnPropertyDescriptor(target, key) {
                     if (key === 'teamReadSecretRef') teamReadSecretRefReads += 1;
