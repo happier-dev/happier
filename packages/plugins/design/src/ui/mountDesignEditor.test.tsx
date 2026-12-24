@@ -2571,7 +2571,7 @@ describe('hosted Studio parity', () => {
             input.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
-        expect(receivedDrafts).toEqual([expect.stringContaining('Start a Team, Design Work work, revision 2): Raise contrast.')]);
+        expect(receivedDrafts).toEqual([expect.stringContaining('Feedback on "Pricing", Start a Team: Raise contrast.')]);
     });
 
     it.each(['shared', 'private'] as const)('handles mounted phone feedback (%s)', async flow => {
@@ -2725,7 +2725,7 @@ describe('hosted Studio parity', () => {
         expect(executeAction).toHaveBeenLastCalledWith(SESSION_INPUT_HANDOFF_ACTION_ID_V1, expect.objectContaining({
             sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: 'home', sessionId: 'design-session' }] } },
             delivery: 'send',
-            input: { text: expect.stringMatching(/^Feedback on .+Raise contrast\.$/u) },
+            input: expect.objectContaining({ text: expect.stringMatching(/^Feedback on .+Raise contrast\.$/u) }),
         }), expect.anything());
         await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
         expect(field.value).toBe('Raise contrast.');

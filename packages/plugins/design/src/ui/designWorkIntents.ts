@@ -1,4 +1,4 @@
-import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
@@ -11,6 +11,7 @@ import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
 import { designViewportSize } from './editor/designWorkProjection.js';
+import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
 import type { DesignSocialDraft } from './designStudioRoutes.js';
@@ -155,11 +156,38 @@ export function designToggledViewports(
   return [...work.viewports, { id: presetId, name, width, height }];
 }
 
+/** The design a new Session draft is about, shown there as one removable chip; ids stay out of the person's text. */
+export function designUiContext(input: Readonly<{
+  title: string; reference: JsonValue; revision?: number | DesignRepoSaveBasis; detail: JsonValue;
+}>) {
+  const name = input.title.trim() || say('plugin.design.name', 'Design');
+  const revision = input.revision === undefined ? undefined : typeof input.revision === 'number'
+    ? say('plugins.design.ui.revision3', 'revision {bodyVersion}', { bodyVersion: input.revision })
+    : say('plugins.design.ui.checkout', 'checkout {manifestHash}', { manifestHash: input.revision.manifestHash });
+  return {
+    navigation: { area: 'design', screen: 'work', presentation: 'screen' as const, ...(revision ? { title: `${name} · ${revision}` } : {}) },
+    entity: { kind: 'design-work', label: name, reference: input.reference },
+    detail: input.detail,
+    commands: [],
+  };
+}
+
+/** The layers a message is about, as the attachment the Agent reads with it. */
+export function designSelectionAttachment(value: Readonly<Record<string, JsonValue>>) {
+  return { attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value: {
+    value,
+    key: computeCanonicalDomainSeparatedDigest('design.selection.attachment.v1', [JSON.stringify(value)]),
+    presentation: { label: say('plugins.design.text.designSelection', 'Design selection'), icon: 'preview' as const },
+  } };
+}
+
+type NewSessionSeed = Pick<Extract<NonNullable<SessionInputHandoffInputV1['defaults']>['destination'], { kind: 'new' }>['seed'], 'currentUiContext'>;
+
 /** Redesign and Draw use the same source-owned destination and delivery defaults. */
-export function designHandoffDefaults(redesignSessionId?: string) {
-  const destination: { kind: 'existing'; session: string } | { kind: 'new'; seed: Record<string, never> } = redesignSessionId
+export function designHandoffDefaults(redesignSessionId?: string, seed: NewSessionSeed = {}) {
+  const destination: { kind: 'existing'; session: string } | { kind: 'new'; seed: NewSessionSeed } = redesignSessionId
     ? { kind: 'existing', session: redesignSessionId }
-    : { kind: 'new', seed: {} };
+    : { kind: 'new', seed };
   return { destination, delivery: 'compose' } satisfies NonNullable<SessionInputHandoffInputV1['defaults']>;
 }
 
@@ -175,6 +203,7 @@ export function designMarkupHandoff(
   input: Readonly<{
     title: string;
     artifactId?: string;
+    reference: JsonValue;
     note: string;
     strokes: readonly DesignMarkupStroke[];
     image: DesignMarkupImage;
@@ -194,12 +223,13 @@ export function designMarkupHandoff(
       `${left},${top} ${Math.round(Math.max(...xs)) - left}×${Math.round(Math.max(...ys)) - top}`,
     ];
   });
-  const work = input.artifactId
-    ? `"${input.title}" (Design Work ${input.artifactId})`
-    : `"${input.title}"`;
+  // A picture and an attachment can't share one handoff, so a running Session still reads the ids in the text.
+  const existing = input.redesignSessionId !== undefined && input.redesignSessionId !== '';
+  const work = !existing ? `"${input.title}"`
+    : `"${input.title}"${input.artifactId ? ` (Design Work ${input.artifactId})` : ''}, revision ${typeof input.image.revision === 'number' ? input.image.revision : JSON.stringify(input.image.revision)}`;
   const text = [
-    `Feedback on ${work}, revision ${typeof input.image.revision === 'number' ? input.image.revision : JSON.stringify(input.image.revision)}: ${input.note.trim() || 'see the marked areas.'}`,
-    `Frames: ${input.image.frames.map(frame => `${frame.title} (${frame.frameId}, revision ${frame.frameRevision})`).join('; ')}.`,
+    `Feedback on ${work}: ${input.note.trim() || 'see the marked areas.'}`,
+    `Frames: ${input.image.frames.map(frame => existing ? `${frame.title} (${frame.frameId}, revision ${frame.frameRevision})` : frame.title).join('; ')}.`,
     ...(regions.length
       ? [
           `Marked areas (x,y width×height in design pixels): ${regions.join('; ')}.`,
@@ -212,7 +242,10 @@ export function designMarkupHandoff(
       v: 1,
       sessionChoice: { kind: 'configured' },
       delivery: 'configured',
-      defaults: designHandoffDefaults(input.redesignSessionId),
+      defaults: designHandoffDefaults(input.redesignSessionId, { currentUiContext: designUiContext({
+        title: input.title, reference: input.reference, revision: input.image.revision,
+        detail: { revision: input.image.revision, frames: input.image.frames.map(({ frameId, frameRevision }) => ({ frameId, frameRevision })) },
+      }) }),
       input: { text, mediaSource: { kind: 'suppliedImage', pngBase64: input.image.pngBase64,
         name: `${input.title} — ${input.image.frames.map(frame => frame.title).join(', ')} — revision ${typeof input.image.revision === 'number' ? input.image.revision : input.image.revision.manifestHash}.png` } },
       idempotencyKey: `design-markup:${globalThis.crypto.randomUUID()}`,

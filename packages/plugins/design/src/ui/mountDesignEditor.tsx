@@ -10,7 +10,7 @@ import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { DesignLintResultV1Schema, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
@@ -27,7 +27,6 @@ import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
-import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
@@ -112,7 +111,7 @@ import { errorMessage, failureText, refusalText, presentDesignActionFailure, pre
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
-  designFormatRows, designMarkupHandoff, designPanelFrames, designPanelStartInput,
+  designFormatRows, designMarkupHandoff, designPanelFrames, designSelectionAttachment, designUiContext, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
 import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
@@ -1173,21 +1172,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const contextDetail = { ...saved?.basis, ...(projectKey ? { projectKey } : {}), ...detail,
       ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
     };
-    const revisionLabel = artifact ? say('plugins.design.ui.revision3', 'revision {bodyVersion}', { bodyVersion: artifact.revision.bodyVersion }) : repo ? say('plugins.design.ui.checkout', 'checkout {manifestHash}', { manifestHash: repo.basis.manifestHash }) : '';
+    const revision = pinWork ? undefined : artifact ? artifact.revision.bodyVersion : repo?.basis;
     const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', ...(pinWork ? { record: refinementRecord } : {}), seed: {
       prompt,
-      ...(selected ? { attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value: {
-        value: selected,
-        key: computeCanonicalDomainSeparatedDigest('design.selection.attachment.v1', [JSON.stringify(selected)]),
-        presentation: { label: say('plugins.design.text.designSelection', 'Design selection'), icon: 'preview' },
-      } }] } : {}),
-      currentUiContext: {
-        navigation: { area: 'design', screen: 'work', presentation: 'screen' as const,
-          ...(!pinWork ? { title: `${title.trim() || say('plugin.design.name', 'Design')} · ${revisionLabel}` } : {}) },
-        entity: { kind: 'design-work', label: title.trim() || say('plugin.design.name', 'Design'), reference: workRef },
-        detail: contextDetail,
-        commands: [],
-      },
+      ...(selected ? { attachments: [designSelectionAttachment(selected)] } : {}),
+      currentUiContext: designUiContext({ title, reference: workRef, ...(revision === undefined ? {} : { revision }), detail: contextDetail }),
     } };
     return pinWork ? input.hostApi?.openSideChat(request, { signal: observationSignal }) : input.hostApi?.openSideChat(request);
   }
@@ -2823,7 +2812,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const settings = await input.executeAction(DESIGN_ACTION_IDS.settings, {}, options);
     input.signal.throwIfAborted();
     const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
-    const handoff = designMarkupHandoff({ title: image.title, artifactId: recordId, note, strokes, image, redesignSessionId });
+    const handoff = designMarkupHandoff({ title: image.title, artifactId: recordId, reference: workRef, note, strokes, image, redesignSessionId });
     let result: DesignHandoff;
     try {
       result = readDesignHandoff(await input.executeAction(handoff.actionId, handoff.input, options));

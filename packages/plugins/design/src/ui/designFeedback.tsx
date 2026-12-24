@@ -16,6 +16,7 @@ import { DesignIcon } from './editor/designIcons.js';
 import { designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { failureText, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
+import { designSelectionAttachment, designUiContext } from './designWorkIntents.js';
 import { say } from './designText.js';
 
 type ExecuteAction = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
@@ -42,8 +43,12 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
     v: 1,
     ...(sessionId
       ? { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } }, delivery: 'send' }
-      : { sessionChoice: { kind: 'new' }, newSession: { kind: 'new', seed: {} }, delivery: 'compose' }),
-    input: { text: `Feedback on "${title}" (${location}, Design Work ${target.ref.artifactId}, revision ${target.baseRevision.bodyVersion}): ${note}` },
+      : { sessionChoice: { kind: 'new' }, newSession: { kind: 'new', seed: { currentUiContext: designUiContext({
+          title, reference: target.ref, revision: target.baseRevision.bodyVersion, detail: { target } }) } }, delivery: 'compose' }),
+    input: { text: `Feedback on "${title}", ${location}: ${note}`,
+      ...(sessionId ? { attachments: [designSelectionAttachment({ ref: target.ref, expectedRevision: target.baseRevision, frameId: target.frameId,
+        expectedFrameRevision: target.frameRevision, nodeIds: [target.nodeId],
+        ...(target.viewportId ? { viewportId: target.viewportId } : {}), ...(target.modeId ? { modeId: target.modeId } : {}) })] } : {}) },
     idempotencyKey: `design-feedback:${globalThis.crypto.randomUUID()}`,
   }, options));
 }

@@ -1,4 +1,5 @@
 import { readDesignHandoff } from './designMessages.js';
+import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { describe, expect, it } from 'vitest';
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
@@ -86,6 +87,7 @@ describe('Draw → Send', () => {
     const { actionId, input } = designMarkupHandoff({
       title: 'Launch card',
       artifactId: 'work-1',
+      reference: { kind: 'artifact', serverId: 'home', artifactId: 'work-1' },
       note: ' Make the headline bigger ',
       redesignSessionId: 'preferred-redesign',
       image: { pngBase64: 'iVBORw0KGgo=', title: 'Launch card', revision: 7,
@@ -112,6 +114,21 @@ describe('Draw → Send', () => {
         mediaSource: { kind: 'suppliedImage', pngBase64: 'iVBORw0KGgo=', name: expect.stringContaining('revision 7') },
       },
     });
+  });
+
+  it('opens a new Session draft whose text names the design and frames in words and carries their ids beside it', () => {
+    const { input } = designMarkupHandoff({
+      title: 'Launch card', artifactId: 'work-1', reference: { kind: 'artifact', serverId: 'home', artifactId: 'work-1' },
+      note: 'Make it bigger', strokes: [],
+      image: { pngBase64: 'iVBORw0KGgo=', title: 'Launch card', revision: 7, frames: [{ frameId: 'hero', title: 'Hero', frameRevision: 3 }] },
+    });
+    const handoff = SessionInputHandoffInputV1Schema.parse(input);
+    expect(handoff.input.text).toBe('Feedback on "Launch card": Make it bigger\nFrames: Hero.');
+    expect(handoff.defaults?.destination).toMatchObject({ kind: 'new', seed: { currentUiContext: {
+      navigation: { title: 'Launch card · revision 7' },
+      entity: { kind: 'design-work', label: 'Launch card', reference: { artifactId: 'work-1' } },
+      detail: { revision: 7, frames: [{ frameId: 'hero', frameRevision: 3 }] },
+    } } });
   });
 });
 

@@ -136,17 +136,16 @@ describe('Draw → Send', () => {
         await act(async () => drawHandoff()!.click());
         await vi.waitFor(() => expect(requests).toHaveLength(1));
         expect(SessionInputHandoffInputV1Schema.safeParse(requests[0]).success).toBe(true);
-        expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'new', seed: {} }, delivery: 'compose' },
-          input: { text: expect.stringContaining('work-markup'), mediaSource: { kind: 'suppliedImage', pngBase64, name: expect.stringContaining('Pricing review') } } });
-        expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining('7') } });
+        expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'new', seed: { currentUiContext: { entity: { reference: { artifactId: 'work-markup' } },
+          detail: { revision: 7, frames: expect.arrayContaining([expect.objectContaining({ frameId: first.frameId }), expect.objectContaining({ frameId: second.frameId })]) } } } }, delivery: 'compose' },
+          input: { mediaSource: { kind: 'suppliedImage', pngBase64, name: expect.stringContaining('Pricing review') } } });
+        expect(requests[0]).not.toMatchObject({ input: { text: expect.stringContaining('work-markup') } });
         expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
         expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('Choose a writable Session.');
         expect(drawn).toHaveLength(1);
         const compiled = decodeURIComponent(drawn[0]!.src);
         expect(compiled.match(/foreignObject/g)?.length).toBeGreaterThanOrEqual(4);
-        expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining(first.frameId) } });
-        expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining(second.frameId) } });
         expect(compiled).toContain('stroke-linecap="round"');
         expect(compiled).not.toContain('Connect a machine');
         const captured = new DOMParser().parseFromString(compiled.slice(compiled.indexOf(',') + 1), 'image/svg+xml').documentElement;

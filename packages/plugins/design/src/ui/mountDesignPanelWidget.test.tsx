@@ -1392,7 +1392,8 @@ describe('Design Panel journeys from the mounted card', () => {
         const sent = native.sends[0] as { session: unknown; input: { text?: string } };
         expect(sent.session).toEqual(targetSession);
         expect(sent.input.text).toContain(note);
-        expect(sent.input.text).toContain(`Design Work ${source.ref.artifactId}, revision ${source.revision.bodyVersion}`);
+        expect(sent.input.text).not.toContain(source.ref.artifactId);
+        expect(sent.input).toMatchObject({ attachments: [{ value: { value: { ref: source.ref, expectedRevision: source.revision } } }] });
         expect(page.element.textContent).toContain('Delivered to this session');
         expect(started).toEqual([]);
     });
