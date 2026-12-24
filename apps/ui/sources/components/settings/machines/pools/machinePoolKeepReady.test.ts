@@ -1,0 +1,20 @@
+import { describe, expect, it } from 'vitest';
+
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createMachineFixture } from '@/dev/testkit';
+
+import { missingKeepReadyStarts } from './machinePoolKeepReady';
+
+describe('missingKeepReadyStarts', () => {
+    it('counts a stopped computer but not a restricted one, which takes no new work', () => {
+        const preset = createPlainManagedMachinePresetFixture({ id: 'preset-home', homeId: 'home', revision: 1, name: 'Cloud box',
+            owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} } });
+        const saved = { presetId: 'preset-home', priorityTier: 0, enabled: true, maximumMachines: 5, sessionsPerMachine: 1,
+            machines: [{ machineId: 'stopped', state: 'offline' as const }, { machineId: 'restricted', state: 'offline' as const }] };
+        const { machines: _machines, ...member } = saved;
+        const starts = missingKeepReadyStarts([{ ...member, keepReadyMachines: 3 }], [saved], new Map([['preset-home', preset]]),
+            [createMachineFixture({ id: 'stopped', accessClass: 'full' }), createMachineFixture({ id: 'restricted', accessClass: 'restricted' })]);
+        expect(starts.map(({ count }) => count)).toEqual([2]);
+    });
+});

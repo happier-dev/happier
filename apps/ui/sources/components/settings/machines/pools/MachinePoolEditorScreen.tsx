@@ -569,7 +569,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             return;
         }
         const members = normalizeMachinePoolEditorMembers(draft.members);
-        const starts = missingKeepReadyStarts(members, existing?.pool.members ?? [], presets);
+        const starts = missingKeepReadyStarts(members, existing?.pool.members ?? [], presets, machines);
         // A save replaces any earlier proposal, including a delete whose approval was rejected.
         // Its post-delete focus target must not survive into this pool's own approval return.
         pendingDeleteFocusTargetRef.current = null;
@@ -598,7 +598,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
             else setError(t('machinePools.saveFailed'));
         } finally { if (lifetimeCurrentRef.current) setSaving(false); }
-    }, [binding, draft, existing, formDisabled, isNew, navigation, presets, props.poolId, props.serverId, router]);
+    }, [binding, draft, existing, formDisabled, isNew, machines, navigation, presets, props.poolId, props.serverId, router]);
     const remove = React.useCallback(async () => {
         if (!existing || formDisabled) return;
         pendingDeleteFocusTargetRef.current = null;

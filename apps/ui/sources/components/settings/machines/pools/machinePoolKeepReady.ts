@@ -4,6 +4,7 @@ import { isMachinePoolPresetMemberV1, type MachinePoolMemberInputV1, type Machin
 import { randomUUID } from '@/platform/randomUUID';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { OpenedManagedMachinePresetCreationV1, OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { getPreferredLanguage, t } from '@/text';
@@ -30,14 +31,18 @@ export function describeKeepReadyCost(preset: Pick<PoolPreset, 'funding' | 'revi
 
 export type KeepReadyStart = Readonly<{ preset: PoolPreset; count: number; keepReady: number }>;
 
-/** The computers a raised number still lacks. A stopped one counts: the next Session starts it, and then it stays on. */
+/**
+ * The computers a raised number still lacks. A stopped one counts: the next Session starts it, and then it stays on.
+ * A restricted one doesn't: it takes no new work, so the Home doesn't keep it ready either.
+ */
 export function missingKeepReadyStarts(members: readonly MachinePoolMemberInputV1[], saved: readonly MachinePoolMemberV1[],
-    presets: ReadonlyMap<string, PoolPreset>): readonly KeepReadyStart[] {
+    presets: ReadonlyMap<string, PoolPreset>, machines: readonly Pick<Machine, 'id' | 'accessClass'>[]): readonly KeepReadyStart[] {
+    const restricted = new Set(machines.flatMap(machine => machine.accessClass === 'restricted' ? [machine.id] : []));
     return members.flatMap(member => {
         if (!isMachinePoolPresetMemberV1(member) || !member.enabled || !member.keepReadyMachines) return [];
         const before = saved.find(row => isMachinePoolPresetMemberV1(row) && row.presetId === member.presetId);
         const known = before && isMachinePoolPresetMemberV1(before) ? before : undefined;
-        const count = member.keepReadyMachines - (known?.machines.length ?? 0);
+        const count = member.keepReadyMachines - (known?.machines.filter(({ machineId }) => !restricted.has(machineId)).length ?? 0);
         const preset = presets.get(member.presetId);
         return preset && count > 0 && member.keepReadyMachines > (known?.keepReadyMachines ?? 0)
             ? [{ preset, count, keepReady: member.keepReadyMachines }] : [];
