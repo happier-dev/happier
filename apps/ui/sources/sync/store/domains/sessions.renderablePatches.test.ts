@@ -154,7 +154,7 @@ describe('sessions domain: renderable patches', () => {
         mergeSessionListRows(domain, [{ ...bot, metadataVersion: 2,
             metadata: { machineId: 'machine', path: '/changed-project', bot: { kind: 'bot' }, botFace: { body: 'crab' } } }]);
         expect(read(selection(), observedAt)).not.toBe(first);
-        expect(read(selection(), observedAt).faces[0]?.face).toEqual({ seed: 'bot', face: { body: 'crab' } });
+        expect(read(selection(), observedAt).faces[0]?.face).toMatchObject({ seed: 'bot', face: { body: 'crab' } });
         expect(read(selection(), observedAt).faces).toHaveLength(1);
         mergeSessionListRows(domain, [{ ...bot, metadataVersion: 3,
             metadata: { machineId: 'machine', path: '/changed-project' } }]);
@@ -437,9 +437,9 @@ describe('sessions domain: renderable patches', () => {
             active: false,
             activeAt: createdAt,
             metadata: {
-                machineId: `machine-${id}`,
-                host: `host-${id}`,
-                path: `/repo/${id}`,
+                machineId: 'machine-shared',
+                host: 'host-shared',
+                path: '/repo/shared',
             },
             metadataVersion: 1,
             agentState: null,

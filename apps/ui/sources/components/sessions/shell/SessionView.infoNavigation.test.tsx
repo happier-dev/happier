@@ -30,7 +30,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('@/agents/backendCatalog/getResolvedBackendCatalogEntries', () => ({
     getResolvedBackendCatalogEntries: () => [],
 }));
-vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
+vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/agents/backendCatalog/useDaemonMergedProjectionInputs')>()),
     useDaemonMergedProjectionInputs: () => ({ inputs: null }),
 }));
 // The remote source mirror intentionally omits build-generated app artifact bytes.
@@ -125,13 +126,7 @@ vi.mock('expo-linear-gradient', () => ({
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: 'Ionicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
-    initialWindowMetrics: {
-        frame: { x: 0, y: 0, width: 0, height: 0 },
-        insets: { top: 0, bottom: 0, left: 0, right: 0 },
-    },
-    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(),
     useFocusEffect: () => {},
@@ -189,7 +184,7 @@ vi.mock('@/components/sessions/agentInput', () => ({
     AgentInput: () => null,
 }));
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
-    SessionHeaderActionMenu: () => null,
+    SessionHeaderActionMenu: (props: { beforeMenu?: React.ReactNode }) => props.beforeMenu ?? null,
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
     ChatList: () => null,
@@ -341,6 +336,7 @@ async function restoreHome(serverUrl: string) {
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 // The real UI graph is collection work; each case measures its own mounted behavior.
 await loadSyncSingletonForTests();
+await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
 const { SessionView } = await import('./SessionView');
 
 describe('SessionView info navigation', () => {

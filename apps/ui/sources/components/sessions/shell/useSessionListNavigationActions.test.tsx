@@ -3,6 +3,7 @@ import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessi
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -61,6 +62,7 @@ await loadSyncSingletonForTests();
 describe('useSessionListNavigationActions', () => {
     beforeEach(async () => {
         await loadSyncSingletonForTests();
+        await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
         await homes.reset();
         routerPushSpy.mockReset();
         openUniversalSearchSpy.mockClear();
@@ -74,7 +76,7 @@ describe('useSessionListNavigationActions', () => {
         storage.getState().activateProjectAccountRowsScope({ serverId: serverIdA, accountId: 'account-a' });
         storage.getState().applySettingsLocal({ rememberLastProjectSessionSelections: true, mobileWorkspaceExperienceV1: 'cockpit' });
         storage.getState().applyMachines([createMachineFixture({ id: 'machine_target' })], true, { sourceServerId: serverIdA });
-        storage.setState({ sessions: {} });
+        storage.setState({ sessions: {}, profileScope: { serverId: serverIdA, accountId: 'account-a' } });
         replacePersistentUiStateForTest(projectLastMobileSurfaceState, {});
         replacePersistentUiStateForTest(projectLastActiveRootPathState, {});
         replacePersistentUiStateForTest(projectLastActiveWorktreeIdState, {});
@@ -132,11 +134,13 @@ describe('useSessionListNavigationActions', () => {
         { navigationRefused: false, managed: false },
         { navigationRefused: true, managed: false },
         { navigationRefused: true, managed: true },
-    ])('retains remembered configuration durably (navigation refused: $navigationRefused, managed: $managed)', async ({ navigationRefused, managed }) => {
+    ])('seeds the draft with the remembered configuration (navigation refused: $navigationRefused, managed: $managed)', async ({ navigationRefused, managed }) => {
         if (navigationRefused) routerPushSpy.mockImplementation(() => { throw new Error('Navigation unavailable'); });
         storage.setState({ sessions: {
             seed_sess: createSessionFixture({
                 id: 'seed_sess',
+                serverId: serverIdA,
+                access: createSessionAccessFixture('owner'),
                 seq: 1,
                 createdAt: 1,
                 updatedAt: 1,
@@ -181,7 +185,7 @@ describe('useSessionListNavigationActions', () => {
         await act(async () => {
             expect(storage.getState().settings.rememberLastProjectSessionSelections).toBe(true);
             expect(storage.getState().sessions.seed_sess?.metadata?.profileId).toBe('profile-1');
-            hook.getCurrent().handleCreateSessionFromWorkspaceScope(managed
+            await hook.getCurrent().handleCreateSessionFromWorkspaceScope(managed
                 ? { kind: 'managed', serverId: serverIdA, machineId: 'machine_target' }
                 : { serverId: serverIdA, machineId: 'machine_target', rootPath: '/repo' },
             { seedSessionId: 'seed_sess' });
@@ -189,7 +193,6 @@ describe('useSessionListNavigationActions', () => {
 
         const pushArg = routerPushSpy.mock.calls[0]?.[0];
         expect(pushArg.params.dataId).toBeUndefined();
-        resetSessionDraftRepositoryForTests();
         const draft = readNewSessionDraftFromRepository({ scope: { serverId: serverIdA, accountId: 'account-a' }, draftId: pushArg.params.draftId });
         expect(draft).toEqual(expect.objectContaining({
             input: '',
@@ -225,14 +228,13 @@ describe('useSessionListNavigationActions', () => {
         await hook.unmount();
     });
 
-    it('retains a durable no-folder Machine draft when navigation fails', async () => {
+    it('keeps the no-folder Machine draft when navigation fails', async () => {
         routerPushSpy.mockImplementation(() => { throw new Error('Navigation unavailable'); });
         const { useSessionListNavigationActions } = await import('./useSessionListNavigationActions');
         const hook = await renderHook(() => useSessionListNavigationActions(), { wrapper: SearchWrapper });
         try {
-            expect(() => act(() => hook.getCurrent().handleCreateSessionFromWorkspaceScope({ kind: 'managed', serverId: serverIdA, machineId: 'machine_target' }))).not.toThrow();
+            await act(async () => { await hook.getCurrent().handleCreateSessionFromWorkspaceScope({ kind: 'managed', serverId: serverIdA, machineId: 'machine_target' }); });
             const route = routerPushSpy.mock.calls[0]?.[0];
-            resetSessionDraftRepositoryForTests();
             expect(readNewSessionDraftFromRepository({ scope: { serverId: serverIdA, accountId: 'account-a' }, draftId: route.params.draftId }))
                 .toMatchObject({ selectedMachineId: 'machine_target', directoryKind: 'managed', selectedPath: null, targetServerId: serverIdA });
         } finally { await hook.unmount(); }

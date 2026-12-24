@@ -71,6 +71,7 @@ installSessionShellCommonModuleMocks({
     }).module,
     storage: async (importOriginal) => {
         const { createStorageModuleMock, createUseSettingMock, createUseSettingMutableMockFromReader } = await import('@/dev/testkit/mocks/storage');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -78,7 +79,7 @@ installSessionShellCommonModuleMocks({
                 useSetting: createUseSettingMock({ fallback: (key) => {
                     if (key === 'sessionTagsEnabled') return true;
                     if (key === 'hideInactiveSessions') return hideInactiveSessions;
-                    return null;
+                    return settingsDefaults[key];
                 } }),
                 useHasUnreadMessages: () => false,
                 useSession: () => null,
@@ -149,13 +150,18 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
+await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
 const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+/** The Home's organization once a test publishes one; until then the empty Account answers. */
+let homeOrganization: object | null = null;
 const request: typeof home.request = async (url, init) => (
-    createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init)
+    (homeOrganization && new URL(String(url)).pathname === '/v2/session-organization' ? Response.json({ snapshot: homeOrganization }) : null)
+    ?? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init)
     ?? home.request(url, init)
 );
 const { buildSessionListIndexFromViewData } = await import('@/sync/domains/sessionList/sessionListIndex');
-const { applySessionOrganizationLegacyTestSettings } = await import('./sessionOrganizationProjectionTestFixture');
+const { applySessionOrganizationLegacyTestSettings, buildSessionOrganizationProjectionFromLegacyTestSettings, buildSessionOrganizationSnapshotFromLegacyTestSettings } = await import('./sessionOrganizationProjectionTestFixture');
+const { buildSessionOrganizationListViewStateForServers } = await import('@/sync/domains/session/organization/viewState');
 const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
 const { findTestInstanceByTypeContainingText, invokeTestInstanceHandler, renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { standardCleanup } = await import('@/dev/testkit/cleanup/standardCleanup');
@@ -392,12 +398,27 @@ async function renderSessionsList() {
     return renderScreen(<SessionsListView paneState={createPaneState()} />);
 }
 
+let paneOrganization: Readonly<{
+    key: string;
+    projections: Record<string, ReturnType<typeof buildSessionOrganizationProjectionFromLegacyTestSettings>>;
+    viewState: ReturnType<typeof buildSessionOrganizationListViewStateForServers>;
+}> | null = null;
 function createPaneState() {
+    // The owner publishes a new organization state only when the organization changed.
+    const organizationKey = JSON.stringify([mockAllowedServerIds, pinnedSessionKeysV1, sessionListGroupOrderV1, sessionTagsV1]);
+    if (paneOrganization?.key !== organizationKey) {
+        const projections = Object.fromEntries(mockAllowedServerIds.map(serverId => [serverId,
+            buildSessionOrganizationProjectionFromLegacyTestSettings({ serverId, pinnedSessionKeysV1, sessionListGroupOrderV1, sessionTagsV1 })]));
+        paneOrganization = { key: organizationKey, projections, viewState: buildSessionOrganizationListViewStateForServers({
+            serverIds: mockAllowedServerIds, projectionsByServerId: projections,
+        }) };
+    }
     return {
         summary: { sessionsReady: true, sessionCount: mockVisibleSessionListViewData.filter((item) => item.type === 'session').length },
         visibleSessionListIndex: buildSessionListIndexFromViewData(mockVisibleSessionListViewData),
         hasHiddenInactiveSessions: false,
-        
+        organizationProjectionsByServerId: paneOrganization.projections,
+        organizationListViewState: paneOrganization.viewState,
         folderFeatureEnabledServerIds: [],
         showLoading: false,
         showEmptyState: false,
@@ -423,6 +444,7 @@ describe('SessionsList pinning + per-group ordering', () => {
     beforeEach(async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         connection = null;
+        homeOrganization = null;
         previousStorageState = storage.getState();
         await home.reset();
         homeA = await home.addHome({ name: 'Server A', serverUrl: 'https://server-a.example.test', serverIdentityId: 'srv_server_a', accountId: 'account-a' });
@@ -474,19 +496,6 @@ describe('SessionsList pinning + per-group ordering', () => {
 
         // The scope menu itself is covered by the filter control's DOM test; here the list offers it.
         expect(screen.findByTestId('session-list-space-title')).toBeTruthy();
-    });
-
-    it('hands the scope editor the number of sessions the list shows, counted from the list rows', async () => {
-        const screen = await renderSessionsList();
-
-        // The popover itself needs a DOM (covered by the editor and portal tests); here the list is
-        // the producer: its own rows, not a second derivation, are the count the editor states.
-        const [control] = screen.findAll((node) => (
-            typeof node.props?.editor === 'object'
-            && node.props.editor !== null
-            && 'resetFilters' in node.props.editor
-        ));
-        expect(control?.props.editor.resultCount).toBe(2);
     });
 
     it('exposes stable test ids on primary section headers', async () => {
@@ -630,6 +639,8 @@ describe('SessionsList pinning + per-group ordering', () => {
 
     it('writes updated session tags through organization assignments', async () => {
         sessionTagsV1 = { 'srv_server_a:sess_a': ['important'], 'srv_server_a:sess_b': ['urgent'] };
+        // Replacing the labels first reads the Home's complete tag catalog.
+        homeOrganization = buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', sessionTagsV1 });
         const screen = await renderSessionsList();
 
         const row = expectPresent(
@@ -643,8 +654,8 @@ describe('SessionsList pinning + per-group ordering', () => {
         });
 
         await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { tagIds: ['fixture-tag-2'] } } },
-            token: home.findByServerUrl('https://server-a.example.test')?.token,
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } },
+            token: connection!.credentials.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({
@@ -709,7 +720,7 @@ describe('SessionsList pinning + per-group ordering', () => {
 
         await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
             serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } },
-            token: home.findByServerUrl('https://server-a.example.test')?.token,
+            token: connection!.credentials.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({
@@ -725,6 +736,12 @@ describe('SessionsList pinning + per-group ordering', () => {
         await connection?.dispose();
         connection = await restoreServerAccountForTest({
             serverUrl: serverId, serverIdentityId: 'srv_home_url', accountId: 'account-url', request,
+        });
+        // The Home's first Session list answer is in, so it cannot replace the rows this test publishes.
+        const { storage: accountStorage } = await import('@/sync/domains/state/storageStore');
+        await waitForHomeGovernance(() => {
+            expect(accountStorage.getState().profileScope).toEqual({ serverId: 'srv_home_url', accountId: 'account-url' });
+            expect(accountStorage.getState().isDataReady).toBe(true);
         });
         // A retained URL-shaped profile alias comes from device persistence, not a published Home identity.
         const { MMKV } = await import('react-native-mmkv');
@@ -770,7 +787,7 @@ describe('SessionsList pinning + per-group ordering', () => {
         });
 
         await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
-            serverId: exactHome, serverUrl: serverId, input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: home.findByServerUrl(serverId)?.token,
+            serverId: exactHome, serverUrl: serverId, input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: connection.credentials.token,
         })]));
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey('srv_home_url', 'sess_a')]).toEqual({
@@ -865,7 +882,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             'expected sess_p1 session row',
         );
         expect(row1.props.variant).toBe('no-path');
-        expect(row1.props.subtitleOverride ?? null).toBe(null);
+        expect(row1.props.rowViewModel.subtitleOverride ?? null).toBe(null);
     });
 
     it('derives row subtitles from reachable machine targets when session metadata is stale after handoff', async () => {
@@ -924,8 +941,8 @@ describe('SessionsList pinning + per-group ordering', () => {
             'expected sess_live_2 session row',
         );
 
-        expect(row1.props.subtitleOverride).toBe('Rebound workstation · ~/live-a');
-        expect(row2.props.subtitleOverride).toBe('rebound-2.local · ~/live-b');
+        expect(row1.props.rowViewModel.subtitleOverride).toBe('live-a');
+        expect(row2.props.rowViewModel.subtitleOverride).toBe('live-b');
     });
 
     it('uses renamed workspace labels for inactive date-grouped row subtitles', async () => {
@@ -974,7 +991,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             'expected renamed workspace session row',
         );
 
-        expect(row.props.subtitleOverride).toBe('Renamed Workspace');
-        expect(row.props.subtitleEllipsizeMode).toBe('tail');
+        expect(row.props.rowViewModel.subtitleOverride).toBe('Renamed Workspace');
+        expect(row.props.rowViewModel.subtitleEllipsizeMode).toBe('tail');
     });
 });

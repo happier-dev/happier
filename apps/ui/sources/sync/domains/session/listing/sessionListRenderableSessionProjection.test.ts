@@ -226,7 +226,7 @@ describe('buildSessionFromListRenderable', () => {
         const base = createSessionFixture({ serverId: 'home', active: true, activeAt: nowMs,
             metadata: { path: '/held', host: 'machine', work: { statusReason: 'Held private explanation' } } });
         const row = buildSessionListRenderableFromSession({ ...base, seq: base.seq + 1,
-            metadata: { path: '/current', host: 'machine', name: 'Current title' } });
+            metadata: { path: '/current', host: 'machine', name: 'Current title', work: { statusReason: 'Current explanation' } } });
         let unrelatedReads = 0;
         // A real data getter detects whole-Metadata enumeration; no domain logic is replaced.
         Object.defineProperty(base.metadata, 'unconsumedProjectionPayload', { enumerable: true,
@@ -235,7 +235,7 @@ describe('buildSessionFromListRenderable', () => {
             const source = createSessionListPresentationSource(row, { baseSession: base, serverId: 'home' });
             const attention = buildSessionActivityAttention({ session: row, presentationSource: source, nowMs });
             expect(attention.title).toBe('Current title');
-            expect(attention.awareness.statusReason).toBe('Held private explanation');
+            expect(attention.awareness.statusReason).toBe('Current explanation');
         }
         expect(unrelatedReads).toBe(0);
     });
