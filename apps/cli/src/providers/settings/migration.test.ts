@@ -11,6 +11,7 @@ import { resetAccountSettingsV2EtagCacheForTests } from '@/settings/accountSetti
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
@@ -303,16 +304,18 @@ describe('migrateProviderSettings', () => {
         mode: 'plain', version: 1, settingsVersion: version, signingKeyFingerprint: null, contentKeyFingerprint: null,
         updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
       } };
-      if (String(url).endsWith('/saved-secrets/resources/materials')) return { status: 200, data: { resources: [
-        'secret-a', 'secret-private', ...(retainedMaterialAvailable ? ['secret-profile-only'] : []),
-      ].map(resourceId => ({
-        resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-        storedContent: { t: 'plain', v: { v: 1, name: 'Retained credential', kind: 'apiKey', value: 'retained-private' } },
-        entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
-          ownerAccountId: 'account-a', name: 'Retained credential', kind: 'apiKey', encryptionMode: 'plain',
-          revision: resourceId === 'secret-a' ? 3 : 6, materialStatus: 'ready',
-          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-      })) } };
+      if (path.endsWith('/saved-secrets/resources') || path.endsWith('/saved-secrets/resources/materials')) {
+        const resources = ['secret-a', 'secret-private', ...(retainedMaterialAvailable ? ['secret-profile-only'] : [])].map(resourceId => ({
+          resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+          storedContent: { t: 'plain', v: { v: 1, name: 'Retained credential', kind: 'apiKey', value: 'retained-private' } },
+          entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
+            ownerAccountId: 'account-a', name: 'Retained credential', kind: 'apiKey', encryptionMode: 'plain',
+            revision: resourceId === 'secret-a' ? 3 : 6, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }));
+        // Listing returns no stored content; only the materials read does.
+        return { status: 200, data: { resources: path.endsWith('/materials') ? resources : resources.map(resource => resource.entry) } };
+      }
       return baselineGet(url, options);
     });
     const mutations: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
@@ -324,17 +327,21 @@ describe('migrateProviderSettings', () => {
       version += 1;
       return { status: 200, data: { resourceId: mutation.resourceId, settingsVersion: version } };
     });
+    // The admitted runtime keeps this Account's Home connection open, so reads follow what it reports.
+    const channel = await createRequesterCurrentnessSocketHarness();
     const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
       manifest: createPluginManifestV2Fixture({ id: 'example.provider-migration',
         contributes: { providers: [credentialSourceContribution()] } }),
       files: { 'daemon.mjs': 'export function activate() {}' },
-    }] });
+    }],
+    // The fixture's plugins come from this computer; the Account's own plugin list is not part of this case.
+    runtimeOptions: { accountStorageDependencies: { readCredentials: async () => null, resolveBaseUrl: () => 'https://account.example.test' } } });
     try {
       const preparation = prepareLegacyProfileMigrationSource({ credentials: capturedCredentials, expectedSettingsVersion: 7,
         acquireRegistryLease: () => runtime.controller.acquireRuntimeRegistry() });
       if (!retainedMaterialAvailable) {
         await expect(preparation).rejects.toMatchObject({ name: 'SavedSecretOperationAdmissionError',
-          reason: 'reference_forbidden', reference: profileOnlyReference });
+          reason: 'reference_unavailable', reference: profileOnlyReference });
         expect(mutations).toEqual([]);
         expect(version).toBe(7);
         expect(retainedProfile.secretBindings).toEqual({ MASKED_TOKEN: null, OTHER_TOKEN: profileOnlyReference });
@@ -353,7 +360,7 @@ describe('migrateProviderSettings', () => {
       expect(JSON.stringify(result)).not.toContain('private-literal');
       expect(raw.unknown).toEqual({ keep: true });
       expect(retainedProfile.secretBindings).toEqual({ MASKED_TOKEN: null, OTHER_TOKEN: profileOnlyReference });
-    } finally { await runtime.dispose(); }
+    } finally { await runtime.dispose(); await channel.close(); }
   });
   it('preserves disabled ordinary builtin preferences while converting a different private Provider profile', async () => {
     const providerRow = ProfileRecordV1Schema.parse({ v: 1, id: 'deepseek', enabled: true,
@@ -455,7 +462,7 @@ describe('migrateProviderSettings', () => {
       expectedReferenceGuardRevision: 9, profileCensus: [{ id: profile.id, revision: 2 }],
       mutations: [{ id: profile.id, operation: 'update', expectedRevision: 2, content: { t: 'plain', v: {
         id: profile.id, enabled: false, promptStack: profile.promptStack, secretBindings: { OTHER_TOKEN: retainedPrivateSecretRef },
-        definition: { kind: 'inline', profile: { v: 2, id: profile.id } },
+        definition: { kind: 'inline', profile: { v: 3, id: profile.id } },
       } }, referencedSavedSecretIds: [retainedPrivateSecretRef], savedSecretRevisions: [{ resourceId: 'secret-private', expectedRevision: 6 }] }],
       providerMutation: { expectedRevision: 1, referencedSavedSecretIds: [sharedSecretRef],
         savedSecretRevisions: [{ resourceId: 'secret-a', expectedRevision: 3 }],
@@ -538,7 +545,7 @@ describe('migrateProviderSettings', () => {
       expectedReferenceGuardRevision: 9, expectedProfileTransferRevision: transferActive ? 4 : 'absent', profileCensus: [{ id: 'deepseek', revision: 2 }],
       mutations: [{ id: 'deepseek', operation: 'update', expectedRevision: 2, content: { t: 'plain', v: {
         id: 'deepseek', enabled: true, promptStack: profile.promptStack, secretBindings: { OTHER_TOKEN: retainedPrivateSecretRef },
-        definition: { kind: 'inline', profile: { v: 2, id: 'deepseek', name: 'Personal routing', extraEnvironmentVariables: [] } },
+        definition: { kind: 'inline', profile: { v: 3, id: 'deepseek', name: 'Personal routing', extraEnvironmentVariables: [] } },
       } }, referencedSavedSecretIds: [retainedPrivateSecretRef], savedSecretRevisions: [{ resourceId: 'secret-private', expectedRevision: 6 }] }],
       providerMutation: { expectedRevision: 1, content: { t: 'plain', v: { connections: [{ id: 'pc-deepseek' }] } },
         referencedSavedSecretIds: [sharedSecretRef], savedSecretRevisions: [{ resourceId: 'secret-a', expectedRevision: 3 }] },
@@ -1003,7 +1010,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
         const migrated = await migrateProviderSettings({
           credentials: accountCreds,
           acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
-          deriveContext: () => ({ migratedAt: 20, pendingCustomProfileIds: [], candidates: [] }),
+          deriveContext: () => context('pc-boot'),
         });
         expect(migrated.version).toBe(1);
         expect(account.providerInitCount).toBe(1);
@@ -1126,7 +1133,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
         const migrated = await migrateProviderSettings({
           credentials: e2eeCreds,
           acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
-          deriveContext: () => ({ migratedAt: 20, pendingCustomProfileIds: [], candidates: [] }),
+          deriveContext: () => context('pc-boot'),
         });
         expect(migrated.version).toBe(1);
         expect(account.settingsGetCount).toBe(1);
@@ -1231,7 +1238,7 @@ describe('migrateProviderSettings boot account settings cost contract (real HTTP
         const alphaResult = await migrateProviderSettings({
           credentials: alphaCreds,
           acquireRegistryLease: async () => ({ registry: {}, release: async () => undefined }),
-          deriveContext: () => ({ migratedAt: 20, pendingCustomProfileIds: [], candidates: [] }),
+          deriveContext: () => context('pc-boot'),
         });
         // Alpha's committed server transaction remains truthful.
         expect(alphaResult.version).toBe(1);

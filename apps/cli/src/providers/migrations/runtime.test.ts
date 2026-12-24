@@ -164,13 +164,16 @@ describe('public legacy Profile conflict confirmation', () => {
       if (path.endsWith('/profiles/transfer')) return { status: 200, data: { status: 'absent' } };
       if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed', rows: [], complete: true,
         nextCursor: null, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } } };
-      if (path.endsWith('/saved-secrets/resources/materials')) return { status: 200, data: { resources:
-        ['review-source-key', 'review-winner-key'].map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+      if (path.endsWith('/saved-secrets/resources') || path.endsWith('/saved-secrets/resources/materials')) {
+        const resources = ['review-source-key', 'review-winner-key'].map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
           storedContent: { t: 'plain', v: { v: 1, name: 'Review credential', kind: 'apiKey', value: 'fixture-private-value' } },
           entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
             ownerAccountId: 'conflict-review-account', name: 'Review credential', kind: 'apiKey', encryptionMode: 'plain',
             revision: 2, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-        })) } };
+        }));
+        // Listing returns no stored content; only the materials read does.
+        return { status: 200, data: { resources: path.endsWith('/materials') ? resources : resources.map(resource => resource.entry) } };
+      }
       throw new Error(`Unexpected public conflict confirmation Account read: ${path}`);
     });
     const commits: ReturnType<typeof ProfileProviderConversionMutationV1Schema.parse>[] = [];
@@ -245,7 +248,7 @@ describe('public legacy Profile conflict confirmation', () => {
     expect(catalog.migration?.pendingConflicts ?? []).toEqual([]);
     expect(catalog.accountGrants).toEqual(address === '8.8.8.8' ? [{
       v: 1, connectionId: winnerId, confirmedAt: 20,
-      connectionSecurityFingerprint: expect.stringMatching(/^connection-security:v1:/),
+      connectionSecurityFingerprint: expect.stringMatching(/^connection-security:v2:/),
     }] : []);
     // Enabling this Profile is not an intent to select a global default model.
     expect(raw.providerDefaultModelSelectionsByAgentTargetKeyV1).toEqual({});

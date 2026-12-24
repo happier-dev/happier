@@ -86,7 +86,7 @@ describe('authorizeLegacyProfileMigrationContext', () => {
         v: 1,
         connectionId: 'pc_deepseek',
         confirmedAt: 20,
-        connectionSecurityFingerprint: expect.stringMatching(/^connection-security:v1:/),
+        connectionSecurityFingerprint: expect.stringMatching(/^connection-security:v2:/),
       },
     });
   });
