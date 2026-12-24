@@ -137,6 +137,7 @@ export function DiscussionReplySendToSession(
       ) : (
         <ToolbarButton
           testID={`${testID}:send`}
+          style={styles.send}
           label={
             props.sessionName
               ? t('session.collaboration.discussion.secondOpinion.sendTo', {
@@ -175,6 +176,11 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: theme.space.s8,
+  },
+  // A Session is named by its first message, which can be longer than the column.
+  send: {
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   hint: {
     ...Typography.variant('meta'),

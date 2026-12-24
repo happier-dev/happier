@@ -84,16 +84,19 @@ export function createExecutionRunStartContentChip(params: Readonly<{
                     params.onIntent?.();
                     ctx.toggleCollapsedPopover?.(params.key);
                 }}
-                style={ctx.chipStyle}
+                style={(pressed) => [ctx.chipStyle(pressed), SHRINK]}
             >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 6 }, SHRINK]}>
                     {normalizeNodeForView(<Icon name={params.icon} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
-                    {ctx.showLabel && !params.iconOnly ? <Text numberOfLines={1} style={ctx.textStyle}>{params.label}</Text> : null}
+                    {ctx.showLabel && !params.iconOnly ? <Text numberOfLines={1} style={[ctx.textStyle, SHRINK]}>{params.label}</Text> : null}
                 </View>
             </AgentInputRailChip>
         ),
     };
 }
+
+/** A long name ends in an ellipsis inside the composer instead of running under Start. */
+const SHRINK = { flexShrink: 1, minWidth: 0, maxWidth: '100%' } as const;
 
 const REMOVE_TARGET_STYLE = () => ({ width: AGENT_INPUT_CHIP_REMOVE_TARGET_WIDTH_PX, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' }) as const;
 

@@ -36,6 +36,7 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
+import { WorkflowRoundAnswers, readWorkflowRoundAnswers } from './WorkflowRoundAnswers';
 import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText } from '../presentation/workflowResultReading';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
@@ -205,6 +206,10 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
         () => (!authored?.success && contract?.kind === 'json' ? readWorkflowPlanResult(value) : null),
         [authored, contract, value],
     );
+    const roundAnswers = React.useMemo(
+        () => (contract === undefined && !authored?.success ? readWorkflowRoundAnswers(value) : null),
+        [authored, contract, value],
+    );
     const isPlainMarkdown = !authored?.success && !plan && typeof value === 'string' && (contract === undefined || contract.kind === 'text');
     const titles = React.useMemo(
         () => (contract?.kind === 'json'
@@ -216,8 +221,8 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     // one row per item. Raw serialization is only ever behind Copy. Values carry the reading role so they grow
     // with the text size beside their labels; an inherited size does not scale on web.
     const rows = React.useMemo(
-        () => (authored?.success || plan || isPlainMarkdown ? null : readWorkflowResultRows(value, titles, blockKind)),
-        [authored, blockKind, isPlainMarkdown, plan, titles, value],
+        () => (authored?.success || plan || roundAnswers || isPlainMarkdown ? null : readWorkflowResultRows(value, titles, blockKind)),
+        [authored, blockKind, isPlainMarkdown, plan, roundAnswers, titles, value],
     );
     // A producer's nested records (ids, hashes, timestamps) wait behind Technical details, one exact value per line,
     // never joined into the page as one paragraph (DESIGN-REVIEW-DEPLOY-2 Move receipt).
@@ -238,6 +243,7 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
         return reading(<SectionContentRow><WorkflowAuthoredInputReading document={authored.data.document} testID={`${prefix}-value`} /></SectionContentRow>);
     }
     if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
+    if (roundAnswers) return reading(<WorkflowRoundAnswers answers={roundAnswers} testIDPrefix={prefix} />);
     // A plain answer is the agent's Markdown: it reads here as it reads in the conversation below it.
     if (isPlainMarkdown) {
         return reading(<SectionContentRow><MarkdownView testID={`${prefix}-value`} markdown={value} /></SectionContentRow>);

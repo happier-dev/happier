@@ -6408,6 +6408,25 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
+  it('reads a finished round of opinions as each answer under its name', async () => {
+    const outcome = (sessionId: string, kind: 'answer' | 'pass' | 'failed', result?: string) => ({
+      runId: 'run-1', invocationRecordId: `answer-${sessionId}`, kind, ...(result === undefined ? {} : { result }),
+      participant: { kind: 'session' as const, session: { serverId: 'server-1', sessionId } },
+    });
+    const screen = await finished({
+      definition: createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [{ kind: 'action', id: 'notes',
+        actionId: 'workflow.discussion.round.project', input: { collections: { kind: 'literal', value: ['opinions'] } } }] }),
+      result: { allPassed: false, hasNext: true, nextParticipants: [], outcomeReferences: [
+        outcome('one', 'answer', 'Refunds should run at 03:00.'), outcome('two', 'pass'), outcome('three', 'failed')] },
+    });
+    expect(screen.findByTestId('workflow-run-report-fields-answer-0')).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text).toContain('Refunds should run at 03:00.');
+    expect(text).not.toContain('Has Next');
+    expect(screen.findByTestId('workflow-run-report-fields-answer-2')).not.toBeNull();
+    await screen.unmount();
+  });
+
   it.each(['step', 'code'] as const)('reads authored %s field titles in a finished Run Report and offers stored JSON', async (kind) => {
     const schema = { type: 'object' as const, properties: {
       headline: { type: 'string' as const, title: 'Published headline' },

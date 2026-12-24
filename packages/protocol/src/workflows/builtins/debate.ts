@@ -11,7 +11,7 @@ export const DEBATE_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {}, inputs: [
     { name: 'question', presentation: { title: { key: 'workflows.builtins.patternInputs.question', fallback: 'Question' } }, valueType: 'string', required: true },
     { name: 'participants', presentation: { title: { key: 'workflows.builtins.patternInputs.participants', fallback: 'Participants' } }, valueType: 'json', multiple: true, uniqueItems: true, inputType: { hostType: 'agentParticipant' }, required: true },
-    { name: 'rounds', presentation: { title: { key: 'workflows.builtins.patternInputs.rounds', fallback: 'Rounds' } }, valueType: 'number', required: true },
+    { name: 'rounds', presentation: { title: { key: 'workflows.builtins.patternInputs.rounds', fallback: 'Rounds' } }, valueType: 'number', required: false, default: 2 },
     { name: 'digestAuthor', presentation: { title: { key: 'workflows.builtins.patternInputs.digestAuthor', fallback: 'Who summarizes each round' } }, valueType: 'json', required: false, inputType: { hostType: 'agentParticipant' } },
     { name: 'previousRoundContext', presentation: { title: { key: 'workflows.builtins.patternInputs.previousRoundContext', fallback: 'Previous round' } }, valueType: 'json', required: false, default: null },
   ], blocks: [{ kind: 'loop', id: 'rounds', name: 'Debate the question',
