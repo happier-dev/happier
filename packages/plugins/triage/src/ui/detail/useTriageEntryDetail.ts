@@ -89,6 +89,8 @@ export function keepLoadedLinkedSessionPagesV1<State extends TriageEntryDetailSt
   if (!sameTriageEntryRefV1(retained.input.observation.entryRef, next.input.observation.entryRef)
     || retained.input.instance.instance.sourceInstanceId !== next.input.instance.instance.sourceInstanceId) return next;
   if (retained.linkedSessions.length <= next.linkedSessions.length) return next;
+  // A complete first page is the whole list: a Session it no longer names was unlinked.
+  if (next.linkedSessionsNextCursor === undefined && next.linkedSessionsAttention !== true) return next;
   const fresh = new Set(next.linkedSessions.map((session) => session.sessionId));
   const linkedSessions = Object.freeze([
     ...next.linkedSessions,

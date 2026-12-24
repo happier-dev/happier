@@ -156,6 +156,7 @@ let evicted = false;
 let sourceAvailable = true;
 let exactTitle = ENTRY_TITLE;
 let exactReads = 0;
+let detailReads = 0;
 let lastExactRoutingToken: string | undefined;
 let lastExactSourceInstanceId: string | undefined;
 let exactNeedsReview = true;
@@ -205,6 +206,7 @@ async function executeAction(action: string, input?: JsonValue): Promise<JsonVal
         return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
     }
     if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+        detailReads += 1;
         // No configured connection answers this read in this fixture. The
         // aggregate header does not come from it, which is exactly the split
         // this case measures.
@@ -713,6 +715,21 @@ describe('the selected entry once the window stops holding it', () => {
         await expect(shell.getByRole('button', { name: exactTitle })).resolves.toBeDefined();
         expect(store.project({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: exactTitle })?.rows).toHaveLength(1);
         expect(JSON.stringify(publishedContext)).toContain(exactTitle);
+    });
+    // The host draws the details pane outside the page, so the open detail hears its own row or nothing at all.
+    it('reads the open entry\'s linked Sessions again when only its version changed elsewhere', async () => {
+        const { shell, ephemeralSharedScope } = await mountShell(true);
+        await openTheRow(shell);
+        const store = readTriageListWindowReadOwner(shell.context.hostApi, ephemeralSharedScope)!;
+        const observation = store.getRow(triageEntryRowKey(ENTRY_REF))!.observations[0]!;
+        if (observation.outcome.kind !== 'present') throw new Error('Fixture entry must be present');
+        const present = observation.outcome;
+        const readsBefore = detailReads;
+        expect(readsBefore).toBeGreaterThan(0);
+        await act(async () => { store.publishObservation({ ...observation, entryRef: ENTRY_REF,
+            observedAtMs: observation.observedAtMs + 1,
+            outcome: { ...present, snapshot: { ...present.snapshot, version: 7 } } }); });
+        await vi.waitFor(() => expect(detailReads).toBe(readsBefore + 1));
     });
     it('settles a native exact reread that changes the selected row group without rereading its publication', async () => {
         const { shell, ephemeralSharedScope } = await mountShell(true);

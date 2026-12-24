@@ -90,7 +90,7 @@ export function TriageTaskStory(
     ['notes', (
       <Step
         testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:notes`}
-        title={text('plugins.triage.tasks.body', 'Notes')}
+        title={task.form === null ? text('plugins.triage.tasks.body', 'Notes') : editLabel}
         trailing={
           task.edit === null || task.form !== null ? undefined : (
             <IconButton icon={<Icon name="edit" tone="secondary" size="small" />} accessibilityLabel={editLabel} disabled={task.edit.disabled} onPress={task.edit.open} />

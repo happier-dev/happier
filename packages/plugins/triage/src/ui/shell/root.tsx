@@ -440,16 +440,21 @@ const NOOP_UNSUBSCRIBE = () => undefined;
 const NOOP_SUBSCRIBE = () => NOOP_UNSUBSCRIBE;
 const READ_EMPTY_BLOCKERS = () => 'null';
 
-const TriageEntryPublicationContext = React.createContext<Readonly<{
+type TriageEntryPublicationV1 = Readonly<{
   store: TriageListWindowStoreV1 | null;
   readItem: (key: string) => TriageListItemV1 | undefined;
   projectPin: (row: TriageListRowV1) => TriageListDisplayRowV1;
-}> | null>(null);
+}>;
+
+const TriageEntryPublicationContext = React.createContext<TriageEntryPublicationV1 | null>(null);
 
 const TriageHeaderPublicationContext = React.createContext<((key: string, row: TriageListRowV1 | null) => ReturnType<typeof renderTriageDetailHeaderV1>) | null>(null);
 
 function useTriagePublishedEntry(key: string | null): TriageListRowV1 | null {
-  const store = React.useContext(TriageEntryPublicationContext)?.store;
+  return useTriageStoreEntry(React.useContext(TriageEntryPublicationContext)?.store, key);
+}
+
+function useTriageStoreEntry(store: TriageListWindowStoreV1 | null | undefined, key: string | null): TriageListRowV1 | null {
   const subscribe = React.useCallback((listener: () => void) => key === null || store == null
     ? NOOP_UNSUBSCRIBE : store.subscribeRow(key, listener), [key, store]);
   const read = React.useCallback(() => key === null ? null : store?.getRow(key) ?? null, [key, store]);
@@ -480,9 +485,10 @@ function useTriagePublishedDetailHeader(key: string | null): ReturnType<typeof r
   return key === null ? undefined : readHeader?.(key, row);
 }
 
-function TriagePublishedDetail(props: React.ComponentProps<typeof TriageDetailRegion>): React.ReactElement {
-  const publication = React.useContext(TriageEntryPublicationContext);
-  const canonical = useTriagePublishedEntry(triageEntryRowKey(props.row.entryRef));
+/** The host draws its details pane outside this page, where no context of the page reaches: the publication is passed in. */
+function TriagePublishedDetail({ publication, ...props }: React.ComponentProps<typeof TriageDetailRegion>
+  & Readonly<{ publication: TriageEntryPublicationV1 }>): React.ReactElement {
+  const canonical = useTriageStoreEntry(publication.store, triageEntryRowKey(props.row.entryRef));
   const row = canonical === null ? props.row
     : props.row.selected.kind === 'selected'
       && (props.row.selected.reason === 'override'
@@ -491,8 +497,8 @@ function TriagePublishedDetail(props: React.ComponentProps<typeof TriageDetailRe
     ? { ...canonical, selected: props.row.selected } : canonical;
   return <TriageDetailRegion {...props} row={row}
     lastKnown={canonical === null ? props.lastKnown : false}
-    rows={publication?.store?.getSnapshot().window?.rows ?? props.rows}
-    pin={publication === null ? props.pin : { ...props.pin, row: publication.projectPin(row) }} />;
+    rows={publication.store?.getSnapshot().window?.rows ?? props.rows}
+    pin={{ ...props.pin, row: publication.projectPin(row) }} />;
 }
 
 /** Two admission failures the reader would be shown identically. */
@@ -2780,9 +2786,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     },
     [detailRow, pinHandlers, pinsByEntry, text],
   );
+  const entryPublication = React.useMemo(() => ({
+    store: window.readOwner,
+    readItem: listPublication.getItem,
+    projectPin: (row: TriageListRowV1) => projectTriageWindowRow(row, pinsByEntry, { text }),
+  }), [window.readOwner, listPublication, pinsByEntry, text]);
   const detailContent = (headerHosted: boolean, pushed: boolean): React.ReactNode => openEntry === null ? null : (
     detailRow !== null ? (
       <TriagePublishedDetail
+        publication={entryPublication}
         exactRead={exactRead}
         manageSources={manageSourcesFromDetail}
         sourceBinding={selectedSourceSummary ?? undefined}
@@ -2901,11 +2913,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return renderTriageDetailHeaderV1({ header: selectedHeader, text, locale: surfaceContext.locale, nowMs: Date.now(),
       ...(pinRow === null ? {} : { pin: { row: pinRow, handlers: pinHandlers } }) });
   }, [draftCrumbSlot, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
-  const entryPublication = React.useMemo(() => ({
-    store: window.readOwner,
-    readItem: listPublication.getItem,
-    projectPin: (row: TriageListRowV1) => projectTriageWindowRow(row, pinsByEntry, { text }),
-  }), [window.readOwner, listPublication, pinsByEntry, text]);
   const readPublishedHeader = React.useCallback((key: string, row: TriageListRowV1 | null) => {
     if (row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
     const selected = selectedWindowRow?.selected;
