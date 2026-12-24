@@ -26,14 +26,33 @@ import { createOnChildExited } from '@/daemon/sessions/onChildExited';
 import type { TrackedSession } from '@/daemon/types';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { createLifecycleParams } from './lifecycle.testkit';
 import { runSessionLoopLifecycle } from './lifecycle';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
-it('finishes the admitted requester turn, then exits and retires its credential after a refused reconnect', async () => {
+const startTimer = globalThis.setTimeout;
+
+it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in ends between turns'] as const)('finishes the admitted requester turn, then exits and retires its credential (%s)', async kind => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-requester-revocation-'));
-    const environment = createEnvKeyScope(['HAPPIER_HOME_DIR']);
-    environment.patch({ HAPPIER_HOME_DIR: directory });
+    const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]);
+    // Longer than one timer can wait, so the wait has to go on after the first one.
+    const accessEndsAtMs = Date.now() + 30 * 24 * 3_600_000;
+    environment.patch({ HAPPIER_HOME_DIR: directory, [HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]: kind === 'refused reconnect' ? undefined
+        : String(accessEndsAtMs) });
+    const longWaits: (() => void)[] = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number, ...args: unknown[]) => {
+        if ((delay ?? 0) < 24 * 3_600_000) return startTimer(callback, delay, ...args);
+        longWaits.push(callback);
+        return startTimer(() => undefined, 0);
+    }) as typeof setTimeout);
+    /** The clock moves on and the wait that is running comes back. */
+    const passTo = (nowMs: number) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: nowMs });
+        const due = longWaits.splice(0);
+        expect(due).toHaveLength(1);
+        due[0]!();
+    };
     reloadConfiguration();
     const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
     const registry = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () =>
@@ -88,7 +107,8 @@ it('finishes the admitted requester turn, then exits and retires its credential 
     let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
     let finished = false;
     const running = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
-        opts: { ...base.opts, credentials }, runtimeMetadata: { ...base.runtimeMetadata, happyHomeDir: directory },
+        // The native Agent here opens once, without a prompt plan that would open it again.
+        resolveFreshSessionSystemPrompt: async () => '', opts: { ...base.opts, credentials }, runtimeMetadata: { ...base.runtimeMetadata, happyHomeDir: directory },
         permissionModeState: { ...base.permissionModeState, messageQueue: queue },
         config: { ...base.config, startRuntimeBeforeFirstPrompt: true },
         deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources,
@@ -102,16 +122,29 @@ it('finishes the admitted requester turn, then exits and retires its credential 
         await vi.waitFor(() => expect(turnId).not.toBe(''));
         connection.emit('state', { phase: 'offline' });
         expect(disposed).toBe(false);
-        connection.emit('state', { phase: 'auth_failed' });
+        if (kind === 'refused reconnect') connection.emit('state', { phase: 'auth_failed' });
+        if (kind === 'lent sign-in ends in the turn') { passTo(accessEndsAtMs - 25 * 24 * 3_600_000); passTo(accessEndsAtMs); }
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(finished).toBe(false);
         expect(disposed).toBe(false);
         await expect(access(custody.path)).resolves.toBeUndefined();
         emit({ kind: 'turn-complete', turnId });
+        if (kind === 'lent sign-in ends between turns') {
+            const first = turnId;
+            queue.push({ text: 'Go on', localId: 'next-input', userMessageSeq: 2 }, { permissionMode: 'default' });
+            await vi.waitFor(() => expect(turnId).not.toBe(first));
+            expect(finished).toBe(false);
+            emit({ kind: 'turn-complete', turnId });
+            // The Session stands still: the loop waits for the next message.
+            await vi.waitFor(() => expect(Reflect.get(queue, 'waiter')).not.toBeNull());
+            expect(finished).toBe(false);
+            passTo(accessEndsAtMs);
+        }
         await vi.waitFor(() => expect(finished).toBe(true));
         await running;
         expect(disposed).toBe(true);
         expect(base.session.close).toHaveBeenCalled();
+        if (kind !== 'refused reconnect') return;
         // The daemon receives the runner's clean OS exit only after the host
         // loop settles. It owns private-file retirement and replacement custody.
         const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
@@ -134,6 +167,7 @@ it('finishes the admitted requester turn, then exits and retires its credential 
         await context.dispose();
         registry.release();
         restoreHttp();
+        vi.useRealTimers();
         vi.restoreAllMocks();
         environment.restore();
         reloadConfiguration();

@@ -1,15 +1,14 @@
 import { z } from "zod/mini";
 import {
     RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
-    SessionRefreshImportV1Schema,
+    SessionLentAccountsResponseV1Schema,
     SessionSecretGrantRequestV1Schema,
     SessionSecretGrantResultV1Schema,
 } from "@happier-dev/protocol/deployments/machineSessionSecretGrantV1";
 
 import {
     accessSessionSecretGrantsInTx,
-    listSessionRefreshImportsInTx,
-    settleSessionRefreshImportInTx,
+    readSessionLentAccountsInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
@@ -29,9 +28,6 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         if (request.validationError || request.params.sessionId !== request.body.sessionId) {
             return reply.code(400).send({ ok: false, error: "grant_invalid" });
         }
-        if (request.body.operation === "refresh") {
-            return reply.code(403).send({ ok: false, error: "machine_unavailable" });
-        }
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
         const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
@@ -47,22 +43,13 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         return reply.code(value.ok ? 200 : value.error === "grant_invalid" ? 400
             : value.error === "machine_unavailable" ? 403 : 404).send(value);
     });
-}
-
-/** Mounted alongside the trusted Account importer once write-back is available. */
-export function registerSessionSecretGrantRefreshImportRoutes(app: Fastify) {
-    app.get("/v1/account/machine-secret-grant-refreshes", {
+    app.get("/v1/sessions/:sessionId/machine-secret-grants/lent", {
         preHandler: app.authenticate,
-        schema: { response: { 200: z.strictObject({ imports: z.array(SessionRefreshImportV1Schema) }) } },
-    }, async (request, reply) => reply.send({
-        imports: await inReadSnapshot(tx => listSessionRefreshImportsInTx(tx, request.userId)),
-    }));
-    app.post("/v1/account/machine-secret-grant-refreshes/settle", {
-        preHandler: app.authenticate, attachValidation: true,
-        schema: { body: SessionRefreshImportV1Schema, response: { 200: z.strictObject({ settled: z.boolean() }),
-            400: z.strictObject({ settled: z.literal(false) }) } },
+        schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
+            response: { 200: SessionLentAccountsResponseV1Schema, 403: z.union([result, AccountRouteAuthenticationForbiddenResponseSchema]) } },
     }, async (request, reply) => {
-        if (request.validationError) return reply.code(400).send({ settled: false });
-        return reply.send({ settled: await inTx(tx => settleSessionRefreshImportInTx(tx, request.userId, request.body)) });
+        if (!isNonMachinePresentUserSignIn(request)) return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+        return { lent: await inReadSnapshot(tx => readSessionLentAccountsInTx(tx,
+            { accountId: request.userId, sessionId: request.params.sessionId })) };
     });
 }

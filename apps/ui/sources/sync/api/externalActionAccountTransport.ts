@@ -1149,7 +1149,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true });
                     const contentRoot = ownerMaterial.contentRoot;
                     if (!contentRoot) return failure('requester_account_material_unavailable');
-                    const projection = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(root.machineId, spawnInput) });
+                    const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, spawnInput),
+                        // Every pool is one account by now. The person's own devices read here which accounts to lend again.
+                        ...(root.sessionCredentialGrants && spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}) } });
                     if (!projection.ok) return failure('invalid_parameters');
                     const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: async dataKey =>
                         sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes }) });

@@ -83,7 +83,7 @@ import { notifyDaemonConnectedServiceRuntimeAuthFailure, notifyDaemonConnectedSe
 import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
-import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import type {
   PermissionModeQueuedPrompt,
@@ -843,6 +843,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const transcriptEvent = report.projection?.transcriptEvent;
         if (transcriptEvent && isRecord(report.result) && report.result.status === 'scoped_access_ended') {
           await params.session.enqueueSessionEventCommitted(transcriptEvent);
+          endAfterCurrentTurn();
         } else if (projection.requiresFallback && report.statusMessage) {
           await params.session.enqueueSessionEventCommitted({ type: 'message', message: report.statusMessage });
         }
@@ -1223,15 +1224,27 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const runtimeForInFlightSteer: { current: RuntimeTurnOperations | null } = { current: runtimeForPromptLoop };
   let shouldExit = false;
   let requesterAccessLost = false;
+  // Ends intake; the admitted turn keeps its own lifetime.
+  const endAfterCurrentTurn = (): void => {
+    requesterAccessLost = true;
+    shouldExit = true;
+    params.permissionModeState.messageQueue.close();
+  };
+  // The next start of the Session gets the sign-ins it was lent anew; this process keeps the ones it started with.
+  const lentAccessEndsAtMs = Number(environment[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]);
+  let lentAccessTimer: NodeJS.Timeout | undefined;
+  const awaitLentAccessEnd = (): void => {
+    const remainingMs = lentAccessEndsAtMs - Date.now();
+    if (remainingMs <= 0) return endAfterCurrentTurn();
+    lentAccessTimer = setTimeout(awaitLentAccessEnd, Math.min(2_147_483_647, remainingMs));
+  };
+  if (lentAccessEndsAtMs) awaitLentAccessEnd();
   // A requester bearer belongs on this host only while its runner is useful.
-  // A refused reconnect ends intake; the admitted turn keeps its own lifetime.
   const requesterSession = params.opts.credentials?.requesterSessionCredentialScope?.requesterSession;
   const unsubscribeRequesterConnection = requesterSession?.sessionId === params.session.sessionId
     ? params.session.subscribeToSessionConnectionState(state => {
         if (state.phase !== 'auth_failed') return;
-        requesterAccessLost = true;
-        shouldExit = true;
-        params.permissionModeState.messageQueue.close();
+        endAfterCurrentTurn();
       })
     : undefined;
   let abortController = new AbortController();
@@ -1460,6 +1473,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const cleanupOnce = (): Promise<void> => {
     cleanupPromise ??= (async () => {
       unsubscribeRequesterConnection?.();
+      clearTimeout(lentAccessTimer);
       if (closeFailedSession) params.session.prepareForClose();
       unsubscribeRuntimeEventsOnce();
       await drainRuntimeTranscriptProjections();

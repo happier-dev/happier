@@ -1,3 +1,5 @@
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -5358,7 +5360,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // Or they pick their Team's shared Anthropic account: the material their own device opened.
   const teamKey = 'sk-ant-team-shared-work';
   async function launchWithPickedAccount(input: Readonly<{ sessionCredentialGrants: boolean; grant: 'served' | 'missing' | 'withheld';
-    pick?: 'account' | 'team direct' | 'team brokered'; runs?: true }>) {
+    pick?: 'account' | 'team direct' | 'team brokered'; runs?: true; subscriptionEndsAtMs?: number }>) {
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
     const machineId = 'df38-machine';
@@ -5409,12 +5411,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
       seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey)),
       open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), dataKey),
     };
+    const pickedService = input.subscriptionEndsAtMs === undefined ? 'anthropic' : 'claude-subscription';
     const grant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId },
       subject: { v: 1, kind: 'session', sessionId, machineId, installationId: identity.installationId,
-        credential: { kind: 'connectedService', service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'member-work' } },
+        credential: { kind: 'connectedService', service: { pluginId: 'happier.agent.claude', localId: pickedService }, accountId: 'member-work' } },
       installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
-      content: { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
-        payload: { v: 1, values: { token: memberKey } } }, randomBytes });
+      content: { kind: 'connectedService', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        ...(input.subscriptionEndsAtMs === undefined ? { authenticationModeId: 'api-key', payload: { v: 1, values: { token: memberKey } } }
+          : { authenticationModeId: 'oauth', payload: { v: 1, values: { accessToken: memberKey, expiresAtMs: String(input.subscriptionEndsAtMs) } } }) }, randomBytes });
 
     // A Team pick names the shared member account and the purpose the Claude Agent declares for its
     // Anthropic service, derived by the daemon's own launch projection from this plugin registry.
@@ -5501,12 +5505,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
       const request = executeSpawnSessionRequest({ ...prepared, credentials: installed, freshCallerDemand: new AbortController().signal,
         connectedServiceRuntimeRegistry: accountTargets, deviceLocalSecretStorage,
+        connectedAccountRequestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), connectedAccountRequestAuthHttpPort: 18_765,
         sessionHost: { prestart: unusedHost, addSession: unusedHost, setIdleWarmth: unusedHost,
           readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
         // The Machine owner's own Anthropic sign-in on this computer.
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
-          connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': teamPick ? teamSelection
+          connectedServices: { v: 2, bindingsByServiceId: { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
             : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
           ...(teamPick ? { teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'connected_service_purpose' as const, purpose: declaredOrigin.purpose },
             resourceId: team.resourceId, expectedResourceRevision: team.resourceRevision, deliveryMode, teamId: team.teamId }] } : {}),
@@ -5547,6 +5552,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
   });
 
+  it("tells another person's Session when the sign-in it was lent ends", async () => {
+    const subscriptionEndsAtMs = Date.now() + 3_600_000;
+    const lent = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', subscriptionEndsAtMs });
+    expect(lent.launched?.[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY], JSON.stringify(lent.result)).toBe(String(subscriptionEndsAtMs));
+    const key = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served' });
+    expect(key.launched).toBeDefined();
+    expect(key.launched).not.toHaveProperty(HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY);
+  });
 
   it("keeps another person's Session running when the Machine owner's Account has no account by that name", async () => {
     const { result, accountTargets, lentAccounts } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', runs: true });

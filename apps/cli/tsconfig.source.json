@@ -140,7 +140,6 @@
     "src/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit.ts",
     "src/daemon/connectedServices/refresh/serviceRefreshers.ts",
     "src/daemon/connectedServices/requestAuth/openCodeManagedPrompt.test-support.ts",
-    "src/daemon/connectedServices/sessionGrants/sessionConnectedServiceRefresh.ts",
     "src/daemon/connectedServices/stateSharing/connectedServiceStateSharingLock.ts",
     "src/daemon/connectedServices/switchContinuityContext.ts",
     "src/daemon/devices/simulator/capture/logs.slowViewer.testkit.ts",

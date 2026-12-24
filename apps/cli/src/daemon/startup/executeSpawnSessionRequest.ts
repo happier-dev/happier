@@ -89,6 +89,7 @@ import {
 import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
 import { projectAccountPluginCensusLaunchError, withAccountPluginProjectScopes } from '@/plugins/projection/registry/builtIn/enablement';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import type { LentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { resolveProjectFilesForManagedLaunch } from './projectFilesLaunchSelection';
@@ -1992,6 +1993,10 @@ export async function executeSpawnSessionRequest(
                 launchResourceScope.register(runnerAgentSessionBootstrap.cleanupBootstrapFile);
             }
             const { spawnEnvironment, extraEnv, extraEnvForChild, trackedSpawnOptions, terminalRequest } = childEnvironment;
+            if (sessionGrantConnectedAccounts?.accessByServiceId.size) {
+                extraEnvForChild[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY] = String(Math.min(
+                    ...[...sessionGrantConnectedAccounts.accessByServiceId.values()].map(({ expiresAtMs }) => expiresAtMs)));
+            }
             if (sessionTarget?.placement.controllerWorkspace) {
                 extraEnvForChild[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify(sessionTarget.placement);
             } else if (sessionTarget && effectiveOptionsForSpawn.managedTargetPlacement) {

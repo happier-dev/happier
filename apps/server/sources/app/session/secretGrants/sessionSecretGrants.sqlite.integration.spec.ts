@@ -10,6 +10,7 @@ import {
     type SessionSecretGrantMachineBodyV1,
     type SessionSecretGrantRequestV1,
 } from "@happier-dev/protocol/deployments/machineSessionSecretGrantV1";
+import { AUTH_TOKEN_KIND_AUTHORITIES } from "@happier-dev/protocol/auth/authToken";
 import type { MachineSessionSecretGrantV1 } from "@happier-dev/protocol/deployments/machineSecretGrantV1";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
@@ -19,6 +20,7 @@ import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines
 import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { mutateQualifiedConnectedServiceCredential } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
@@ -35,8 +37,7 @@ import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.
 
 import {
     accessSessionSecretGrantsInTx,
-    listSessionRefreshImportsInTx,
-    settleSessionRefreshImportInTx,
+    readSessionLentAccountsInTx,
 } from "./sessionSecretGrants";
 
 
@@ -123,8 +124,28 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         }
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
             actorAccountId: f.custodian.id, machineId: f.machine.id,
-            principal: { kind: "account", accountId: f.account.id }, level: "view", accessClass,
+            principal: { kind: "account", accountId: f.account.id }, level: "view", accessClass: "full",
         }))).toMatchObject({ kind: "saved" });
+        // Homes don't offer the Restricted choice yet, so the row is lowered directly.
+        if (accessClass === "restricted") await db.machineGrant.updateMany({
+            where: { machineId: f.machine.id, accountId: f.account.id }, data: { accessClass } });
+    }
+
+    async function pairInstallation(f: Awaited<ReturnType<typeof fixture>>, installationXWingSeed: Uint8Array = randomBytes(32)) {
+        const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
+        const homeId = await getOrCreateServerIdentityId();
+        const recoverySecret = randomBytes(32);
+        const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
+            .toString("base64url");
+        const installationBinding = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId, accountId: f.custodian.id, machineId: f.machine.id, installationId: "installation-r",
+                installationEd25519Pk: Buffer.from(f.machine.installationPublicKey!).toString("base64url"),
+                installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
+            recoverySecret, accountMlDsa65Pk, randomBytes,
+        });
+        await db.machine.update({ where: { id: f.machine.id }, data: {
+            installationBinding, installationXWingPublicKey: Buffer.from(installationXWingPublicKey) } });
+        return { homeId, accountId: f.account.id };
     }
 
     async function seedGrant(grant: MachineSessionSecretGrantV1) {
@@ -144,19 +165,8 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const target = f.target(f.sessionA.id);
         const installationXWingSeed = randomBytes(32);
         const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
-        const issuer = { homeId: await getOrCreateServerIdentityId(), accountId: f.account.id };
-        const recoverySecret = randomBytes(32);
-        const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
-            .toString("base64url");
-        const installationBinding = await signMachineInstallationBindingV1({
-            payload: { v: 1, homeId: issuer.homeId, accountId: f.custodian.id, machineId: target.machineId, installationId: target.installationId,
-                installationEd25519Pk: Buffer.from(f.machine.installationPublicKey!).toString("base64url"),
-                installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
-            recoverySecret, accountMlDsa65Pk, randomBytes,
-        });
-        await db.machine.update({ where: { id: target.machineId }, data: {
-            accessClass: "restricted", installationBinding, installationXWingPublicKey: Buffer.from(installationXWingPublicKey),
-        } });
+        const issuer = await pairInstallation(f, installationXWingSeed);
+        await db.machine.update({ where: { id: target.machineId }, data: { accessClass: "restricted" } });
         if (placement === "shared") {
             await db.userRelationship.createMany({ data: [
                 { fromUserId: f.custodian.id, toUserId: f.account.id, status: "friend" },
@@ -222,24 +232,17 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         await seedGrant(saved);
         await seedGrant(connected);
         const read = () => f.access(f.signed({ operation: "read", ...target }));
-        const refresh = () => f.access(f.signed({ operation: "refresh", ...target,
-            grant: f.connectedGrant(f.sessionA.id, "sealed-oauth-refreshed"), accountRefreshEnvelope: "account-envelope" }));
         expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([saved, connected]) });
 
         // The sharer lowers the person's grant mid-Session.
         await shareMachine(f, "restricted");
         expect(await read()).toEqual({ ok: true, grants: [saved] });
-        expect(await refresh()).toEqual({ ok: false, error: "machine_unavailable" });
-        expect(await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(connected) },
-            select: { contentEnvelope: true, accountRefreshEnvelope: true } }))
-            .toEqual({ contentEnvelope: connected.sealedContent, accountRefreshEnvelope: null });
 
         // The Machine's owner makes the Machine itself Restricted.
         await shareMachine(f, "full");
         expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([saved, connected]) });
         await db.machine.update({ where: { id: f.machine.id }, data: { accessClass: "restricted" } });
         expect(await read()).toEqual({ ok: true, grants: [saved] });
-        expect(await refresh()).toEqual({ ok: false, error: "machine_unavailable" });
     });
 
     it("refuses issuance without an authenticated Session-start issuer", async () => {
@@ -294,32 +297,90 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await read()).toEqual({ ok: true, grants: [connectedGrant] });
     });
 
-    it("lets the Machine replace its own refreshed grant and hands the Account copy to the trusted importer", async () => {
-        const f = await fixture();
-        await seedGrant(f.savedSecretGrant(f.sessionA.id));
-        await seedGrant(f.connectedGrant(f.sessionA.id));
-        const refreshed = f.connectedGrant(f.sessionA.id, "sealed-oauth-refreshed");
-        expect(await f.access(f.signed({ operation: "refresh", ...f.target(f.sessionA.id), grant: refreshed,
-            accountRefreshEnvelope: "account-envelope-1" }))).toMatchObject({ ok: true });
-        const read = await f.access(f.signed({ operation: "read", ...f.target(f.sessionA.id) }));
-        expect(read.ok && read.grants.map(grant => grant.sealedContent)).toContain("sealed-oauth-refreshed");
+    it("lets only the Session's owner renew a sign-in this Session already has", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await f.connectAccount();
+        await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const held = f.connectedGrant(f.sessionA.id);
+        const renewed = { ...held, sealedContent: "sealed-oauth-renewed" };
+        const token = (accountId: string, kind: "account" | "terminal") =>
+            auth.createToken(accountId, undefined, { kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind], signIn: "new" });
+        const owner = await token(f.account.id, "account");
+        const stored = async () => (await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(held) } }))?.contentEnvelope;
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const renew = async (grants: MachineSessionSecretGrantV1[], bearer = owner) => {
+                const response = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { operation: "set", ...target, grants } });
+                return SessionSecretGrantResultV1Schema.parse(response.json());
+            };
+            const refused = { ok: false, error: "machine_unavailable" };
+            // Nothing to renew yet: only the signed start gives a Session its first sign-in.
+            expect(await renew([renewed])).toEqual(refused);
+            await seedGrant(held);
+            const apiToken = await auth.createApiToken({ accountId: f.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(f.account.id, "Automation") });
+            const byApiToken = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                headers: { authorization: `Bearer ${apiToken.token}` }, payload: { operation: "set", ...target, grants: [renewed] } });
+            expect(byApiToken.statusCode, byApiToken.body).toBe(403);
+            expect(await renew([renewed], await token(f.account.id, "terminal"))).toEqual(refused);
+            expect(await renew([renewed], await token(f.custodian.id, "account")))
+                .toEqual({ ok: false, error: "session_unavailable" });
+            // Another account, and anything beside the held one, needs a signed start.
+            const another = { ...renewed, credential: { ...f.connectedGrant(f.sessionA.id).credential, accountId: "acct-2" } } as MachineSessionSecretGrantV1;
+            expect(await renew([another])).toEqual(refused);
+            expect(await renew([renewed, f.savedSecretGrant(f.sessionA.id)])).toEqual(refused);
+            expect(await stored()).toBe(held.sealedContent);
 
-        // Refresh applies only to an existing connected-service grant of this exact Session.
-        expect(await f.access(f.signed({ operation: "refresh", ...f.target(f.sessionB.id),
-            grant: f.connectedGrant(f.sessionB.id), accountRefreshEnvelope: "x" }))).toEqual({ ok: false, error: "grant_missing" });
-        expect(await f.access(f.signed({ operation: "refresh", ...f.target(f.sessionA.id),
-            grant: f.savedSecretGrant(f.sessionA.id), accountRefreshEnvelope: "x" }))).toEqual({ ok: false, error: "grant_invalid" });
+            expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
+            expect(await stored()).toBe(renewed.sealedContent);
 
-        const imports = await inTx(tx => listSessionRefreshImportsInTx(tx, f.account.id));
-        expect(imports).toEqual([{ subject: expect.objectContaining({ sessionId: f.sessionA.id }), accountRefreshEnvelope: "account-envelope-1" }]);
-        // Settlement is a compare-and-clear: a newer refresh is never dropped by an older import.
-        expect(await inTx(tx => settleSessionRefreshImportInTx(tx, f.account.id, { ...imports[0]!, accountRefreshEnvelope: "stale" })))
-            .toBe(false);
-        expect(await inTx(tx => settleSessionRefreshImportInTx(tx, f.account.id, imports[0]!))).toBe(true);
-        expect(await inTx(tx => listSessionRefreshImportsInTx(tx, f.account.id))).toEqual([]);
+            // Either side Restricted, then access gone.
+            await shareMachine(f, "restricted");
+            expect(await renew([held])).toEqual(refused);
+            await shareMachine(f, "full");
+            await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
+            expect(await renew([held])).toEqual(refused);
+            expect(await stored()).toBe(renewed.sealedContent);
+        }, { authentication: "real" });
     });
 
-    it("refuses a correctly signed read and refresh after the Session placement is removed", async () => {
+    it("tells only the Session's owner which sign-ins their Session has and where to seal them again", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await f.connectAccount();
+        await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const lent = (accountId = f.account.id) => inTx(tx => readSessionLentAccountsInTx(tx, { accountId, sessionId: target.sessionId }));
+        expect(await lent()).toBeNull();
+
+        const held = f.connectedGrant(f.sessionA.id);
+        await seedGrant(held);
+        await seedGrant(f.savedSecretGrant(f.sessionA.id));
+        const { sealedContent: _sealed, ...subject } = held;
+        const answer = await lent();
+        expect(answer).toEqual({ subjects: [subject], custodianAccountId: f.custodian.id,
+            homeId: await getOrCreateServerIdentityId(), installation: expect.objectContaining({ installationId: target.installationId,
+                accessClass: "full", installationXWingPublicKey: expect.any(String), installationBinding: expect.anything() }) });
+        expect(await lent(f.custodian.id)).toBeNull();
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const get = async (accountId: string, kind: "account" | "terminal") => app.inject({ method: "GET",
+                url: `/v1/sessions/${target.sessionId}/machine-secret-grants/lent`, headers: { authorization: `Bearer ${
+                    await auth.createToken(accountId, undefined, { kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind], signIn: "new" })}` } });
+            expect((await get(f.account.id, "account")).json()).toEqual({ lent: answer });
+            expect((await get(f.custodian.id, "account")).json()).toEqual({ lent: null });
+            expect((await get(f.account.id, "terminal")).statusCode).toBe(403);
+        }, { authentication: "real" });
+
+        await shareMachine(f, "restricted");
+        expect(await lent()).toBeNull();
+        await shareMachine(f, "full");
+        await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
+        expect(await lent()).toBeNull();
+    });
+
+    it("refuses a correctly signed read after the Session placement is removed", async () => {
         const f = await fixture();
         const target = f.target(f.sessionA.id);
         const grant = f.connectedGrant(f.sessionA.id);
@@ -328,11 +389,6 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
 
         expect(await f.access(f.signed({ operation: "read", ...target })))
             .toEqual({ ok: false, error: "machine_unavailable" });
-        expect(await f.access(f.signed({ operation: "refresh", ...target, grant: { ...grant, sealedContent: "replacement" },
-            accountRefreshEnvelope: "write-back" }))).toEqual({ ok: false, error: "machine_unavailable" });
-        expect(await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(grant) },
-            select: { contentEnvelope: true, accountRefreshEnvelope: true } }))
-            .toEqual({ contentEnvelope: grant.sealedContent, accountRefreshEnvelope: null });
     });
 
     it("deletes a Session's grants when it is archived or deleted and a Machine's when it is revoked", async () => {

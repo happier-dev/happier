@@ -118,7 +118,7 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
     const declaration = contribution?.descriptor.authentication.modes.find(
       mode => mode.id === content.authenticationModeId,
     )?.accessOnlyExport;
-    if (!declaration || content.accountRefreshSignature) continue;
+    if (!declaration) continue;
     const expiresAtMs = readConnectedAccountAccessOnlyExpiryMsV1(declaration, content.payload);
     if (expiresAtMs === null) continue;
     access.set(serviceId, Object.freeze({

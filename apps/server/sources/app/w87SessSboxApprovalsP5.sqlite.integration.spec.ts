@@ -141,7 +141,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
                 sealedContent: `new-sealed-${i}`,
             });
         }
-        // Seed initial rows + a refresh envelope that MUST be cleared to null, plus an untouched row on another session.
+        // Seed initial rows, plus an untouched row on another session.
         for (const grant of initialGrants) {
             const c = grant.credential;
             await db.machineSecretGrant.create({
@@ -151,7 +151,6 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
                     resourceId: c.kind === "savedSecret" ? c.resourceId : undefined,
                     resourceRevision: c.kind === "savedSecret" ? c.resourceRevision : undefined,
                     contentEnvelope: grant.sealedContent,
-                    accountRefreshEnvelope: "stale-refresh-envelope",
                 },
             });
         }
@@ -165,7 +164,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
                 subjectKey: machineSecretGrantStorageKey(untouchedGrant),
                 kind: "session", sessionId: untouchedGrant.sessionId, machineId: untouchedGrant.machineId, installationId: untouchedGrant.installationId,
                 resourceId: "res-w87-0", resourceRevision: 1,
-                contentEnvelope: "untouched-sealed", accountRefreshEnvelope: "keep-untouched-refresh",
+                contentEnvelope: "untouched-sealed",
             },
         });
 
@@ -200,19 +199,17 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
         }
         console.log("W87_BENCH_W4=" + JSON.stringify({ medianMs: median(times), updateSqlCount: lastUpdateCount, n: N, samples: times.map(t => Number(t.toFixed(2))) }));
 
-        // Behavioral parity: all 12 rows updated with exact contentEnvelope & accountRefreshEnvelope === null
+        // Behavioral parity: all 12 rows updated with exact contentEnvelope
         const rows = await db.machineSecretGrant.findMany({ where: { sessionId: session.id } });
         expect(rows).toHaveLength(N);
         for (let i = 0; i < N; i++) {
             const key = machineSecretGrantStorageKey(updatedGrants[i]!);
             const row = rows.find(r => r.subjectKey === key);
             expect(row?.contentEnvelope).toBe(`new-sealed-r4-${i}`);
-            expect(row?.accountRefreshEnvelope).toBeNull();
         }
         // Untouched session row remains completely unchanged
         const untouchedRow = await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(untouchedGrant) } });
         expect(untouchedRow?.contentEnvelope).toBe("untouched-sealed");
-        expect(untouchedRow?.accountRefreshEnvelope).toBe("keep-untouched-refresh");
 
         // Negative/single-row parity: single-row update works identically
         const singleRes = await inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: account.id, presentUserIssuer: true }, {

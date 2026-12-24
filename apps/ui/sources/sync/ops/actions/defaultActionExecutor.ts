@@ -232,6 +232,7 @@ import { AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions
 import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { endSessionStopHold } from './endSessionStopHold';
+import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, projectSessionMessageTarget, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -3680,10 +3681,12 @@ function deferActionPort<T>(create: () => T): () => T {
             error: t('sessionInfo.failedToUnarchiveSession'), details: restored };
         }
         // The person can't know a folder that another person's Machine made for their Session; Resume needs only the Machine.
-        const { machineId, stopHold } = projectSessionMessageTarget({ session, target: machineTarget });
+        const messageTarget = projectSessionMessageTarget({ session, target: machineTarget });
+        const { machineId, stopHold } = messageTarget;
         if (intent === 'resume' && !tabId && !destination && machineId) {
           // That Machine runs the Session without the person's sign-in, so the request waits for it at the Home.
           const openAtHome = async () => {
+            await renewLentConnectedAccountsInContext(accountContext, messageTarget, signal);
             const waiting = await enqueueSessionOpenRequest({ accountLifetime: accountContext.accountLifetime, sessionId });
             if (waiting.ok && resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
               metadata: readSessionOwnerMetadataView(session) }) === 'person') endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });

@@ -46,6 +46,8 @@ import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1
 import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -1003,7 +1005,9 @@ describe('captured Account Action response decoding', () => {
             expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
                 material: { type: 'legacy', secret: requesterSecret,
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } }))
-                .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' } } });
+                .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
+                    // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
+                    ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}) } });
             expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }))
                 // The person publishes on the Machine's accepted receipt, so every scoped start asks for it.
@@ -1223,6 +1227,73 @@ describe('captured Account Action response decoding', () => {
         expect(Object.keys(guest.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
         expect(guest.credentials?.accountXWingPublicKey).toBe(accountXWingPublicKey);
         expect(dispatched, JSON.stringify(dispatched)).toEqual({ ok: true, result });
+    });
+
+    it.each(['full', 'full after a new recovery key', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
+        'a computer the start doesn’t name', 'another Session’s start', 'a start without accounts', 'no readable start', 'an unsealed start',
+        'a Session key from elsewhere'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
+        const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
+        const requesterSecret = new Uint8Array(32).fill(71);
+        const renews = kind === 'full' || kind === 'full after a new recovery key';
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createRotatedRecoveryAccountFixture } = await import('@/dev/testkit/fixtures/rotatedRecoveryAccount');
+        const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
+        const replaced = kind === 'full after a new recovery key' ? await createRotatedRecoveryAccountFixture({ homeId: binding.serverIdentityId,
+            accountId: binding.accountId, previousSecret: requesterSecret, currentSecret: new Uint8Array(32).fill(77) }) : undefined;
+        const captured = await captureEncryptedActionHome(requesterSecret, replaced ? 1 : null, replaced ? {
+            contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(77)), recoveryLocator: replaced.locator,
+            signingKeyFingerprint: replaced.currentness.signingKeyFingerprint, fingerprint: replaced.currentness.rotatedContentKeyFingerprint } : undefined);
+        if (replaced) homes.answer(serverId, `POST ${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`, { body: replaced.historyResponse });
+        await installOwnCodexAccount(captured);
+        const homeId = binding.serverIdentityId;
+        const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+        const sessionId = 'session-with-lent-account';
+        const target = { machineId: 'machine-1', installationId: 'full-installation' };
+        const subject = { v: 1 as const, kind: 'session' as const, sessionId, ...target,
+            credential: { kind: 'connectedService' as const, service: ownCodex.service,
+                accountId: kind === 'an account the start doesn’t name' ? 'other-account' : 'own-account' } };
+        const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
+        homes.answer(serverId, `GET ${path}/lent`, { body: { lent: kind === 'nothing lent' ? null : { homeId, custodianAccountId: 'custodian',
+            subjects: [subject], installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
+                installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
+                installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } });
+        homes.answer(serverId, `POST ${path}`, { body: { ok: true, grants: [] } });
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const sessionDataKey = new Uint8Array(32).fill(76);
+        const { SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId: kind === 'another Session’s start' ? 'another-session' : sessionId,
+            workspace: { machineId: kind === 'a computer the start doesn’t name' ? 'machine-2' : target.machineId },
+            ...(kind === 'a start without accounts' ? {} : { connectedServices: { connectedServices: ownCodex.selection } }) });
+        const sealedStart = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'dataKey', machineKey: sessionDataKey }, ownerMetadata, randomBytes: getRandomBytes });
+        const dataEncryptionKey = encodeBase64(kind === 'a Session key from elsewhere'
+            ? sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret)).publicKey,
+                purpose: 'session', dataKey: sessionDataKey, randomBytes: getRandomBytes })
+            : sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session',
+                dataKey: sessionDataKey, randomBytes: getRandomBytes }));
+        homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false }),
+            encryptionMode: 'e2ee', metadata: 'sealed', agentState: null,
+            ownerMetadata: sealedStart, dataEncryptionKey } } });
+        await renewLentConnectedAccountsInContext(captured, { sessionId, encryptionMode: 'e2ee', start: kind === 'no readable start' ? null
+            : { kind: 'owner', ownerMetadata, ownerMetadataEnvelope: kind === 'an unsealed start' ? { t: 'plain', v: ownerMetadata } : sealedStart } });
+        const renewals = homes.requestsFor(path).filter(({ method }) => method === 'POST');
+        if (!renews) {
+            expect(renewals).toEqual([]);
+            expect(homes.requests.filter(({ path: read }) => read.startsWith('/v4/connect/')).map(({ path: read }) => read)).toEqual([]);
+            return;
+        }
+        const renewal = SessionSecretGrantRequestV1Schema.parse(renewals[0]?.input);
+        if (renewal.operation !== 'set') throw new Error('Expected a renewal');
+        expect(renewal).toMatchObject({ sessionId, ...target, grants: [subject] });
+        expect(JSON.stringify(renewal)).not.toContain('own-access');
+        const open = (sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant: renewal.grants[0]!, sessionCipher,
+            ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) });
+        // The Session's own key is the second lock: the computer that runs the Session has it.
+        await expect(open(null)).resolves.toBeNull();
+        await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toMatchObject({ kind: 'connectedService',
+            credentialRevision: ownCodex.revision, payload: { values: { accessToken: 'own-access' } } });
     });
 
     it.each(['Full', 'Restricted', 'Full with supplied policy', 'Full with rotated-only custody',

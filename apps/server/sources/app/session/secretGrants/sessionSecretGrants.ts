@@ -1,16 +1,16 @@
 import {
     MachineSessionSecretGrantV1Schema,
-    type MachineSessionSecretGrantSubjectV1,
     type MachineSessionSecretGrantV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
     computeSessionSecretGrantRequestDigestV1,
-    type SessionRefreshImportV1,
+    type SessionLentAccountsV1,
     type SessionSecretGrantRequestV1,
     type SessionSecretGrantResultV1,
     type SessionSecretGrantWithheldV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
@@ -19,11 +19,14 @@ import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/rou
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
+import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { eventRouter } from '@/app/events/eventRouter';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
@@ -79,7 +82,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             intent: issued.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
         });
     }
-    const publicationProof = request.operation !== 'read' && request.operation !== 'refresh' ? actor.restrictedSpawnPublicationProof : undefined;
+    const publicationProof = request.operation !== 'read' ? actor.restrictedSpawnPublicationProof : undefined;
     const session = await tx.session.findUnique({ where: { id: request.sessionId }, select: { id: true, accountId: true, archivedAt: true,
         ...(publicationProof ? { tag: true, encryptionMode: true, runtimeMachineTarget: true } : {}) } });
     if (!session || session.accountId !== actorAccountId || session.archivedAt) return failure('session_unavailable');
@@ -130,9 +133,16 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 credentialGrants = signedPublication && binding.sessionCredentialGrants === true;
             }
         }
-        // On a Full Machine only the signed Session birth may receive grants, and a CLI sign-in never publishes without it.
-        if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication) return failure('machine_unavailable');
-        // On another person's Machine only a start the Home signed as Full on both sides takes more than Saved Secrets.
+        const stored = new Set((await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, select: { subjectKey: true } }))
+            .map(row => row.subjectKey));
+        // The person's own device renews a sign-in this Session already has: nothing is added, and both sides are still Full.
+        const renews = !signedPublication && actor.presentUserIssuer && issued.length > 0
+            && issued.every(grant => grant.credential.kind === 'connectedService' && stored.has(machineSecretGrantStorageKey(grant)))
+            && !readRestrictedTargetForAccountCustody(await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId }), machine?.accessClass);
+        credentialGrants ||= renews;
+        // On a Full Machine only the signed Session birth may receive new grants, and a CLI sign-in never publishes without it.
+        if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication && !renews) return failure('machine_unavailable');
+        // On another person's Machine only a start the Home signed as Full on both sides, or its renewal, takes more than Saved Secrets.
         if (!credentialGrants && issued.some(grant => grant.credential.kind !== 'savedSecret')) return failure('grant_invalid');
         if (request.operation === 'pick') {
             // Another person's Machine sends the birth, so the member's own request records their direct Team picks.
@@ -170,15 +180,6 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             for (const grant of issued) {
                 latestBySubjectKey.set(machineSecretGrantStorageKey(grant), grant);
             }
-            const subjectKeys = [...latestBySubjectKey.keys()];
-            const existingKeys = new Set<string>();
-            for (const chunk of portableQueryChunks({ values: subjectKeys, bindingsPerValue: 1, fixedBindings: 0 })) {
-                const existing = await tx.machineSecretGrant.findMany({
-                    where: { subjectKey: { in: [...chunk] } },
-                    select: { subjectKey: true },
-                });
-                for (const row of existing) existingKeys.add(row.subjectKey);
-            }
             const toCreate: Array<{
                 subjectKey: string;
                 kind: string;
@@ -196,7 +197,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             }> = [];
             const toUpdate: Array<Readonly<{ subjectKey: string; contentEnvelope: string }>> = [];
             for (const [subjectKey, grant] of latestBySubjectKey) {
-                if (existingKeys.has(subjectKey)) {
+                if (stored.has(subjectKey)) {
                     toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
                 } else {
                     const { credential } = grant;
@@ -223,7 +224,6 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 const table = identifier('MachineSecretGrant');
                 const subjectKeyCol = identifier('subjectKey');
                 const contentEnvelopeCol = identifier('contentEnvelope');
-                const accountRefreshEnvelopeCol = identifier('accountRefreshEnvelope');
                 for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 3, fixedBindings: 0 })) {
                     const contentCases = sql.join(
                         chunk.map(({ subjectKey, contentEnvelope }) => sql.sql`WHEN ${subjectKey} THEN ${contentEnvelope}`),
@@ -232,8 +232,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     const subjectKeyList = sql.join(chunk.map(({ subjectKey }) => sql.sql`${subjectKey}`));
                     await tx.$executeRaw(sql.sql`
                         UPDATE ${table}
-                        SET ${contentEnvelopeCol} = CASE ${subjectKeyCol} ${contentCases} ELSE ${contentEnvelopeCol} END,
-                            ${accountRefreshEnvelopeCol} = NULL
+                        SET ${contentEnvelopeCol} = CASE ${subjectKeyCol} ${contentCases} ELSE ${contentEnvelopeCol} END
                         WHERE ${subjectKeyCol} IN (${subjectKeyList})
                     `);
                 }
@@ -241,7 +240,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 for (const item of toUpdate) {
                     await tx.machineSecretGrant.update({
                         where: { subjectKey: item.subjectKey },
-                        data: { contentEnvelope: item.contentEnvelope, accountRefreshEnvelope: null },
+                        data: { contentEnvelope: item.contentEnvelope },
                         select: { subjectKey: true },
                     });
                 }
@@ -253,7 +252,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         return { ok: true, grants: issued };
     }
     // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
-    const installationAccountId = request.operation === 'read' ? actor.installedReaderAccountId ?? actorAccountId : actorAccountId;
+    const installationAccountId = actor.installedReaderAccountId ?? actorAccountId;
     const machine = await tx.machine.findUnique({ where: { id: request.machineId }, select: {
         accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true, accessClass: true } });
     if (!machine || machine.accountId !== installationAccountId || machine.revokedAt || machine.replacedByMachineId
@@ -271,56 +270,55 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const credentialGrants = machine.accountId === actorAccountId || !readRestrictedTargetForAccountCustody(
         await resolveEffectiveMachineAccessClassInTx(tx, { machineId: request.machineId, actorAccountId }), machine.accessClass);
 
-    if (request.operation === 'read') {
-        const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target,
-            ...(credentialGrants ? {} : { resourceId: { not: null } }) }, orderBy: { subjectKey: 'asc' } });
-        const grants: MachineSessionSecretGrantV1[] = [];
-        const withheld: SessionSecretGrantWithheldV1[] = [];
-        for (const grant of rows.flatMap(row => storedSessionGrant(row) ?? [])) {
-            if (grant.credential.kind === 'teamCredential') {
-                // The Session owner's retained check, never the Machine reader's.
-                const { teamId, resourceId, resourceRevision } = grant.credential;
-                const current = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,
-                    accountId: actorAccountId, teamId, resourceId, resourceRevision });
-                if (!current.ok) {
-                    const { sealedContent: _sealed, ...subject } = grant;
-                    withheld.push({ subject, reason: current.reason });
-                    continue;
-                }
+    const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target,
+        ...(credentialGrants ? {} : { resourceId: { not: null } }) }, orderBy: { subjectKey: 'asc' } });
+    const grants: MachineSessionSecretGrantV1[] = [];
+    const withheld: SessionSecretGrantWithheldV1[] = [];
+    for (const grant of rows.flatMap(row => storedSessionGrant(row) ?? [])) {
+        if (grant.credential.kind === 'teamCredential') {
+            // The Session owner's retained check, never the Machine reader's.
+            const { teamId, resourceId, resourceRevision } = grant.credential;
+            const current = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,
+                accountId: actorAccountId, teamId, resourceId, resourceRevision });
+            if (!current.ok) {
+                const { sealedContent: _sealed, ...subject } = grant;
+                withheld.push({ subject, reason: current.reason });
+                continue;
             }
-            grants.push(grant);
         }
-        return { ok: true, grants, ...(withheld.length > 0 ? { withheld } : {}) };
+        grants.push(grant);
     }
-
-    const grant = MachineSessionSecretGrantV1Schema.safeParse(request.grant);
-    if (!grant.success || !exactTarget(grant.data) || grant.data.credential.kind !== 'connectedService') return failure('grant_invalid');
-    if (!credentialGrants) return failure('machine_unavailable');
-    // Refresh write-back (R6): the Machine replaces only its own Session grant and leaves
-    // the Account copy to the trusted-device importer; it never writes Account storage.
-    const updated = await tx.machineSecretGrant.updateMany({ where: { subjectKey: machineSecretGrantStorageKey(grant.data), ...target },
-        data: { contentEnvelope: grant.data.sealedContent, accountRefreshEnvelope: request.accountRefreshEnvelope } });
-    return updated.count === 1 ? { ok: true, grants: [grant.data] } : failure('grant_missing');
+    return { ok: true, grants, ...(withheld.length > 0 ? { withheld } : {}) };
 }
 
-/** Pending refreshed credentials of this Account's Sessions, for the trusted-device importer only. */
-export async function listSessionRefreshImportsInTx(tx: Tx, accountId: string): Promise<SessionRefreshImportV1[]> {
-    const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', accountRefreshEnvelope: { not: null },
-        session: { accountId } }, orderBy: { subjectKey: 'asc' } });
-    return rows.flatMap(row => {
+/** What the Session's own person may seal again for it on another person's Machine; the renewing `set` decides once more. */
+export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ accountId: string; sessionId: string }>): Promise<SessionLentAccountsV1 | null> {
+    const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', connectedAccountId: { not: null },
+        session: { id: input.sessionId, accountId: input.accountId, archivedAt: null } }, orderBy: { subjectKey: 'asc' } });
+    const subjects = rows.flatMap(row => {
         const grant = storedSessionGrant(row);
-        if (!grant || row.accountRefreshEnvelope === null) return [];
+        if (!grant) return [];
         const { sealedContent: _sealed, ...subject } = grant;
-        return [{ subject, accountRefreshEnvelope: row.accountRefreshEnvelope }];
+        return [subject];
     });
-}
-
-/** Compare-and-clear after import, so a newer refresh is never dropped by an older import. */
-export async function settleSessionRefreshImportInTx(tx: Tx, accountId: string, imported: SessionRefreshImportV1): Promise<boolean> {
-    const subject: MachineSessionSecretGrantSubjectV1 = imported.subject;
-    const cleared = await tx.machineSecretGrant.updateMany({ where: { subjectKey: machineSecretGrantStorageKey(subject),
-        accountRefreshEnvelope: imported.accountRefreshEnvelope, session: { accountId } }, data: { accountRefreshEnvelope: null } });
-    return cleared.count === 1;
+    const target = subjects[0];
+    if (!target) return null;
+    const { machineId, installationId } = target;
+    const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accountId: true, accessClass: true, revokedAt: true,
+        replacedByMachineId: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
+    const recipient = machine && projectMachineInstallationRecipient(machine);
+    if (!machine || !recipient || !machine.installationPublicKey || machine.installationId !== installationId
+        || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
+        || readRestrictedTargetForAccountCustody(await resolveEffectiveMachineAccessClassInTx(tx,
+            { machineId, actorAccountId: input.accountId }), machine.accessClass)) return null;
+    const custodianRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [machine.accountId])).get(machine.accountId);
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (!homeId) return null;
+    return { homeId, custodianAccountId: machine.accountId,
+        subjects: subjects.filter(subject => subject.machineId === machineId && subject.installationId === installationId),
+        installation: { installationId, accessClass: machine.accessClass,
+            installationPublicKey: encodeBase64(machine.installationPublicKey, 'base64url'), ...recipient,
+            ...(custodianRecipient ? { custodianRecipient } : {}) } };
 }
 
 /** Archive or delete retires the Session's placement; idle and runtime exit do not (R5). */

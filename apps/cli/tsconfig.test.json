@@ -2265,7 +2265,6 @@
     "src/daemon/connectedServices/sessionAuthSwitch/sessionConnectedServiceAuthHotApply.test.ts",
     "src/daemon/connectedServices/sessionAuthSwitch/sharedStateContinuity.test.ts",
     "src/daemon/connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth.test.ts",
-    "src/daemon/connectedServices/sessionGrants/sessionConnectedServiceRefresh.test.ts",
     "src/daemon/connectedServices/sessionRuntimeAuthRefresh.test.ts",
     "src/daemon/connectedServices/shared/resolveConnectedServiceGroupMemberByProviderAccountId.perf.test.ts",
     "src/daemon/connectedServices/shouldResolveConnectedServiceAuthForSpawn.test.ts",

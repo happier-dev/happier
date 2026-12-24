@@ -13,7 +13,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -22,6 +22,7 @@ import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pen
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { storage } from '@/sync/domains/state/storage';
+import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import type { readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
@@ -47,7 +48,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   const machineId = target?.machineId
     ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
   return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
-    stopped: session.active === false,
+    stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION],
     stopHold: metadata ? readSessionExplicitStopV1FromMetadata(metadata) : null,
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
@@ -258,6 +259,11 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         return waiting;
       };
+      // The Machine runs the Session without the person's sign-in, so this device brings what they lent it up to date first.
+      const waitForLentStart = async (resumeWhenAvailable?: true) => {
+        if (target.stopped && asksForStart) await renewLentConnectedAccountsInContext(account, target, signal);
+        return await waitAtHome(resumeWhenAvailable);
+      };
       const queueApprovalResult = async () => {
         const queued = await waitAtHome();
         if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId) return queued;
@@ -274,7 +280,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         // Home owns exact placement and activation for guest Start and ordinary
         // offline enqueue. Managed sleep and immediate input keep their Action routes.
         if (takesFiles && machineId) return await waitWithFiles(machineId, pendingDuringStart || asksForStart ? true : undefined);
-        return await waitAtHome(pendingDuringStart || (pendingWhileOffline || pendingWithoutSignIn) && asksForStart ? true : undefined);
+        if (pendingWithoutSignIn) return await waitForLentStart(pendingDuringStart || asksForStart ? true : undefined);
+        return await waitAtHome(pendingDuringStart || pendingWhileOffline && asksForStart ? true : undefined);
       }
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
@@ -398,7 +405,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
         if (!isApprovalResult && canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
-          return await waitAtHome(asksForStart ? true : undefined);
+          return await waitForLentStart(asksForStart ? true : undefined);
         }
       }
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS

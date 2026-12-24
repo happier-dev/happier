@@ -387,7 +387,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
             expect(extractReturningClause(stmt)).not.toContain("contentEnvelope");
         }
 
-        // 2b. Mixed update (2 existing + 2 new) -> 1 SELECT + 1 createMany + 2 narrowed UPDATEs
+        // 2b. Mixed update (2 existing + 2 new) -> 1 SELECT + 1 createMany + 1 batched UPDATE
         observedStatements.length = 0;
         const mixedRes = await inTx((tx) => accessSessionSecretGrantsInTx(
             tx,
@@ -408,7 +408,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
         expect(mixedRes).toMatchObject({ ok: true });
 
         const mixedStatements = observedStatements.filter((s) => s.includes("MachineSecretGrant"));
-        expect(mixedStatements).toHaveLength(4);
+        expect(mixedStatements).toHaveLength(3);
         for (const stmt of mixedStatements) {
             expect(extractReturningClause(stmt)).not.toContain("contentEnvelope");
         }

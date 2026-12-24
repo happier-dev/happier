@@ -120,6 +120,35 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let serverId = '';
 let webLocks: ReturnType<typeof installWebLockManagerMock> | undefined;
 
+/** Signs the person in to an encrypted Account and gives them this Session as its Home stores it there. */
+async function sealSessionForEncryptedAccount(initialRow: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>, keys: nacl.BoxKeyPair) {
+  await connection?.dispose();
+  const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), encryption: {
+    publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey),
+  } };
+  const serverUrl = 'https://encrypted-intent.test';
+  serverId = await homes.addHome({ name: 'Encrypted intent', serverUrl, serverIdentityId: 'srv_encrypted_intent', accountId: 'alice', credentials,
+    accountEncryptionMode: 'e2ee', currentAccount: true });
+  homes.answer(serverId, '/v1/account/encryption/currentness', { body: createDataKeyAccountEncryptionCurrentnessFixture({
+    publicKey: keys.publicKey, machineKey: keys.secretKey,
+  }) });
+  connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', credentials,
+    request: readBatchRequest, configureSocket: configureSessionSocket });
+  storage.getState().activateProfileScope({ serverId: connection.serverId, accountId: 'alice' });
+  await storage.getState().activateSettingsScope({ serverId: connection.serverId, accountId: 'alice' });
+  const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
+  encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+  const dataKey = new Uint8Array(32).fill(9);
+  await encryption.initializeSessions(new Map([[initialRow.id, dataKey]]));
+  if (typeof initialRow.metadata !== 'string' || initialRow.ownerMetadata?.t !== 'plain') throw new Error('Invalid encrypted intent fixture');
+  return SessionCurrentProjectionRecordV1Schema.parse({ ...initialRow, encryptionMode: 'e2ee',
+    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
+    metadata: await encryption.getSessionEncryption(initialRow.id)!.encryptRaw(JSON.parse(initialRow.metadata)),
+    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: keys.secretKey },
+      ownerMetadata: { ...initialRow.ownerMetadata.v, sessionId: initialRow.id }, randomBytes: nacl.randomBytes }),
+  });
+}
+
 function installSession(id: string, partialMetadata: Partial<NonNullable<ReturnType<typeof createSessionFixture>['metadata']>>, ownerServerId = serverId, layout: 0 | 1 = 0,
   initialRow?: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>) {
   const metadata = { path: '/repo', host: 'tester.local', ...partialMetadata };
@@ -332,31 +361,7 @@ describe('default Action executor mode and catalog contracts', () => {
     let initialRow = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata,
       metadataVersion: 8, agentStateVersion: 3 });
     if (mode === 'e2ee') {
-      await connection?.dispose();
-      const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), encryption: {
-        publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey),
-      } };
-      const serverUrl = 'https://encrypted-intent.test';
-      serverId = await homes.addHome({ name: 'Encrypted intent', serverUrl, accountId: 'alice', credentials,
-        accountEncryptionMode: 'e2ee', currentAccount: true });
-      homes.answer(serverId, '/v1/account/encryption/currentness', { body: createDataKeyAccountEncryptionCurrentnessFixture({
-        publicKey: keys.publicKey, machineKey: keys.secretKey,
-      }) });
-      connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', credentials,
-        request: readBatchRequest, configureSocket: configureSessionSocket });
-      storage.getState().activateProfileScope({ serverId: connection.serverId, accountId: 'alice' });
-      await storage.getState().activateSettingsScope({ serverId: connection.serverId, accountId: 'alice' });
-      const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
-      encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-      const dataKey = new Uint8Array(32).fill(9);
-      await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
-      if (typeof initialRow.metadata !== 'string' || initialRow.ownerMetadata?.t !== 'plain') throw new Error('Invalid encrypted intent fixture');
-      initialRow = SessionCurrentProjectionRecordV1Schema.parse({ ...initialRow, encryptionMode: 'e2ee',
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })),
-        metadata: await encryption.getSessionEncryption(sessionId)!.encryptRaw(JSON.parse(initialRow.metadata)),
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: keys.secretKey },
-          ownerMetadata: initialRow.ownerMetadata.v, randomBytes: nacl.randomBytes }),
-      });
+      initialRow = await sealSessionForEncryptedAccount(initialRow, keys);
     }
     const read = installSession(sessionId, metadata, serverId, 1, initialRow);
     const expectedMetadataRevision = read().metadataVersion;
@@ -725,6 +730,43 @@ describe('default Action executor mode and catalog contracts', () => {
     if (queued) expect(waitingInputs[0]).not.toHaveProperty('resumeWhenAvailable');
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
+  });
+  it.each(['message', 'message without a start', 'resume', 'Home that can\'t say'] as const)('seals the sign-ins of a stopped Session on another person\'s Machine again before it starts (%s)', async kind => {
+    const sessionId = 'encrypted-session-elsewhere';
+    const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+      source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } };
+    const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false,
+      metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }),
+      nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(37)));
+    installSession(sessionId, metadata, serverId, 1, row);
+    storage.setState({ sessions: {} });
+    await answerSessionSendInputSchema();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
+        accessState: 'ready', sessionStart: 'scoped' } } })]);
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
+      ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'full',
+      revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null } }] } });
+    const { capabilities } = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: { ...capabilities,
+      session: { ...capabilities.session, pendingInput: { protocolVersion: 3 } } } }) } });
+    const calls: string[] = [];
+    homes.answer(serverId, `GET /v1/sessions/${sessionId}/machine-secret-grants/lent`, { select: () => {
+      calls.push('lent');
+      return kind === 'Home that can\'t say' ? { status: 500, body: { error: 'internal' } } : { body: { lent: null } };
+    } });
+    homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: () => {
+      calls.push('waits');
+      return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'next' } } };
+    } });
+    const result = kind === 'resume'
+      ? await createDefaultActionExecutor().execute('session.open', { sessionId, serverId, intent: 'resume' }, context())
+      : await createDefaultActionExecutor().execute('session.message.send', { sessionId, message: 'Go on', localId: 'next', reply: 'none',
+        requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(calls).toEqual(kind === 'message without a start' ? ['waits'] : ['lent', 'waits']);
   });
   it.each(['enqueue', 'send_now'] as const)('notices that the Home withdrew a stopped Session\'s Machine (%s)', async kind => {
     const sessionId = `withdrawn-machine-${kind.replace('_', '-')}`;

@@ -6,6 +6,8 @@ import type { ConnectedAccountServiceKey, ConnectedServiceBindingSelectionV1, Co
 import type { ConnectedServiceResolvedSelection } from './materialization/materializer';
 
 export const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
+/** When the first of the sign-ins lent to another person's Session ends. */
+export const HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS';
 export const HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY =
   'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON';
 export const HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY =
@@ -222,6 +224,7 @@ export function stripInheritedConnectedServiceEnvironment(
   const inheritedKeys = new Set<string>([
     ...readConnectedServiceMaterializedEnvKeysFromEnv(env),
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+    HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY,
   ]);
