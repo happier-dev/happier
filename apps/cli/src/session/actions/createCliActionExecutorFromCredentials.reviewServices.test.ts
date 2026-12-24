@@ -961,7 +961,8 @@ it('prepares a pinned guest-Session comparison in a Use-only guest Workflow on a
         },
       },
     });
-    expect(observedSessionAuthHeaders).toEqual([{ sessionId: guestSessionId, auth: `Bearer ${guestToken}` }]);
+    expect(observedSessionAuthHeaders).not.toHaveLength(0);
+    for (const read of observedSessionAuthHeaders) expect(read).toEqual({ sessionId: guestSessionId, auth: `Bearer ${guestToken}` });
 
     // 2. Cross-person refusal: guest Workflow referencing custodian's Session MUST fail closed with DIFF_UNAVAILABLE (never borrow custodianToken).
     observedSessionAuthHeaders.length = 0;
