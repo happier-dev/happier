@@ -12,6 +12,7 @@ export function CommitOnBlurField(
     accessibilityLabel: string;
     multiline?: boolean;
     minLines?: number;
+    growWithText?: boolean;
     editable?: boolean;
     placeholder?: string;
     testID?: string;
@@ -50,6 +51,7 @@ export function CommitOnBlurField(
       accessibilityLabel={props.accessibilityLabel}
       multiline={props.multiline}
       minLines={props.minLines}
+      growWithText={props.growWithText}
       editable={props.editable}
       placeholder={props.placeholder}
       presentation={props.presentation}

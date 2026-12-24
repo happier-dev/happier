@@ -30,6 +30,6 @@ export function CrewEditField(props: CrewEditFieldProps) {
     </View> : null;
     return <View>
         <Text variant="label">{label}</Text>
-        <CommitOnBlurField {...field} onCommit={onCommit} accessibilityLabel={label} presentation={props.monospace ? 'document' : 'field'} />
+        <CommitOnBlurField {...field} onCommit={onCommit} accessibilityLabel={label} presentation="field" growWithText={props.multiline} />
     </View>;
 }
