@@ -474,7 +474,6 @@ export function createCliConnectedServiceAction(params: Readonly<{
             const storageRead = resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
               authorizationHeaders: headers, signal });
             const settingsRead = (async () => {
-              await assertReadCurrent();
               const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
               await assertReadCurrent();
               return AccountSettingsV2GetResponseSchema.parse(fetched);
