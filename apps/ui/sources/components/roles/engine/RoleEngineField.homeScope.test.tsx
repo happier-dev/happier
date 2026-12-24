@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
     getAppliedActiveServerSnapshot,
@@ -13,6 +15,7 @@ import {
 import { resolveRoleEngineTargetKey, useRoleEnginePresentation } from '../catalog/useRoleEnginePresentation';
 import { useRoleRailItems } from '../rail/useRoleRailItems';
 import { RolesRailDetailView } from '../rail/RolesRailDetail';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { RoleEngineField } from './RoleEngineField';
 import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
@@ -21,7 +24,7 @@ import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalog
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { NewSessionEngineOptionDetail } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -37,9 +40,16 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 });
 
 const engine = { agentTargetKey: 'backend:focused-review:configured:focused-review', modelId: 'stored-model', effort: 'high' } as const;
+/** The picker's detail reads the signed-in Account's limits. */
+function SignedIn({ children }: React.PropsWithChildren) {
+    return <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>;
+}
 let previousState = storage.getState();
 let previousSnapshot = getAppliedActiveServerSnapshot();
 let previousAvailable = isAppliedActiveServerRuntimeAvailable();
+
+// The picker asks the app's one sync owner for the inventories it draws.
+beforeAll(async () => { await loadSyncSingletonForTests(); });
 
 beforeEach(() => {
     resetAcpCatalogEngineForTests();
@@ -79,12 +89,12 @@ afterEach(() => {
 
 describe('role engine exact Home qualification', () => {
     it('opens engine choices from the same current private catalog as role labels', async () => {
-        const screen = await renderScreen(<RoleEngineField engine={undefined} label="engine" onChange={() => {}} testID="engine-field" />);
+        const screen = await renderScreen(<RoleEngineField engine={undefined} label="engine" onChange={() => {}} testID="engine-field" />, { wrapper: SignedIn });
         await screen.pressByTestIdAsync('engine-field');
         expect(screen.findAll(node => node.props?.options?.some?.((option: { label: string }) => option.label === 'Focused Review')).length).toBeGreaterThan(0);
     });
     it('settles an incomplete private catalog as unavailable rather than indefinitely loading', async () => {
-        const screen = await renderScreen(<RoleEngineField engine={undefined} label="engine" onChange={() => {}} testID="engine-field" />);
+        const screen = await renderScreen(<RoleEngineField engine={undefined} label="engine" onChange={() => {}} testID="engine-field" />, { wrapper: SignedIn });
         await screen.pressByTestIdAsync('engine-field');
         await act(async () => {
             applyAcpCatalogSnapshot({ serverId: 'focused-home', accountId: 'focused-account' }, {
@@ -97,7 +107,7 @@ describe('role engine exact Home qualification', () => {
     it.each(['another-home', null])('does not disclose focused Account engine identity for target %s', async (serverId) => {
         const hook = await renderHook(() => useRoleEnginePresentation(serverId));
 
-        expect(hook.getCurrent()(engine)).toEqual({ label: 'stored-model · high', choiceLabel: 'stored-model · high', icon: null, unavailable: true, pending: false });
+        expect(hook.getCurrent()(engine)).toEqual({ label: joinHappierFacts('stored-model', 'high'), choiceLabel: joinHappierFacts('stored-model', 'high'), icon: null, unavailable: true, pending: false });
         expect(hook.getCurrent()(undefined)).toEqual({ label: null, choiceLabel: null, icon: null, unavailable: false, pending: false });
     });
 
@@ -150,27 +160,27 @@ describe('role engine exact Home qualification', () => {
         if (catalog?.status !== 'ready') throw new Error('Expected the seeded ready catalog');
         const settings = await renderHook(() => useRoleEnginePresentation());
         const session = await renderHook(() => useRoleEnginePresentation('focused-home'));
-        expect(settings.getCurrent()(engine).label).toBe('Focused Review · stored-model · high');
+        expect(settings.getCurrent()(engine).label).toBe(joinHappierFacts('Focused Review', 'stored-model', 'high'));
         // Beside the agent's own mark, the line starts at the model.
-        expect(settings.getCurrent()(engine).choiceLabel).toBe('stored-model · high');
+        expect(settings.getCurrent()(engine).choiceLabel).toBe(joinHappierFacts('stored-model', 'high'));
         expect(session.getCurrent()(engine).unavailable).toBe(false);
 
         await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
 
-        expect(session.getCurrent()(engine)).toEqual({ label: 'stored-model · high', choiceLabel: 'stored-model · high', icon: null, unavailable: true, pending: false });
+        expect(session.getCurrent()(engine)).toEqual({ label: joinHappierFacts('stored-model', 'high'), choiceLabel: joinHappierFacts('stored-model', 'high'), icon: null, unavailable: true, pending: false });
         expect(settings.getCurrent()(engine).unavailable).toBe(false);
 
         await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
         // Retirement withdraws catalog freshness (53135463ad0); the returning
         // runtime's catalog producer supplies a fresh snapshot before naming it.
         await act(async () => { applyAcpCatalogSnapshot(scope, catalog, true); });
-        expect(session.getCurrent()(engine).label).toBe('Focused Review · stored-model · high');
+        expect(session.getCurrent()(engine).label).toBe(joinHappierFacts('Focused Review', 'stored-model', 'high'));
         expect(session.getCurrent()(engine).unavailable).toBe(false);
 
         await act(async () => {
             publishAppliedActiveServerSnapshot({ serverId: 'another-home', serverUrl: 'https://another-home.test', generation: 2 });
         });
-        expect(session.getCurrent()(engine)).toEqual({ label: 'stored-model · high', choiceLabel: 'stored-model · high', icon: null, unavailable: true, pending: false });
+        expect(session.getCurrent()(engine)).toEqual({ label: joinHappierFacts('stored-model', 'high'), choiceLabel: joinHappierFacts('stored-model', 'high'), icon: null, unavailable: true, pending: false });
         await act(async () => {
             publishAppliedActiveServerSnapshot({ serverId: 'focused-home', serverUrl: 'https://focused-home.test', generation: 3 });
         });
@@ -203,13 +213,13 @@ describe('role engine exact Home qualification', () => {
         await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
 
         const accountEngine = settings.getCurrent()(declaration.selection.engine);
-        expect(accountEngine.label).toBe('Focused Review · stored-model · high');
+        expect(accountEngine.label).toBe(joinHappierFacts('Focused Review', 'stored-model', 'high'));
         // A configured definition declares Custom ACP, never a backing Agent inferred from its command.
         expect(React.isValidElement<{ entry: { identity: unknown } }>(accountEngine.icon)
             ? accountEngine.icon.props.entry.identity : null).toEqual(CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1);
         expect(rail.getCurrent().find(item => item.roleId === 'reviewer')).toMatchObject({
             agentTargetKey: capturedEngine.agentTargetKey,
-            engineLabel: 'Codex · gpt-6-luna',
+            engineLabel: joinHappierFacts('Codex', 'gpt-6-luna'),
         });
         expect(declaration.selection.engine).toEqual(engine);
     });
@@ -226,7 +236,7 @@ describe('role engine exact Home qualification', () => {
         }));
 
         expect(hook.getCurrent()).toEqual([expect.objectContaining({
-            roleId: 'session:review', name: 'Session review', engineLabel: 'session-model · high',
+            roleId: 'session:review', name: 'Session review', engineLabel: joinHappierFacts('session-model', 'high'),
         })]);
         expect(hook.getCurrent()[0]?.engineIcon).toBeUndefined();
     });
@@ -261,7 +271,7 @@ describe('role engine exact Home qualification', () => {
                 onSelectionChange: (next: { modelId: string; sessionModeId: null; configOverrides: Readonly<Record<string, string>> }) => void;
             }>;
         }>;
-        const detailScreen = await renderScreen(options.find(option => option.label === 'Focused Review')!.renderDetailContent({ onRequestClose: () => {} }));
+        const detailScreen = await renderScreen(options.find(option => option.label === 'Focused Review')!.renderDetailContent({ onRequestClose: () => {} }), { wrapper: SignedIn });
         const detail = detailScreen.tree.root.findByType(NewSessionEngineOptionDetail);
 
         // The role's stored effort is the effort the picker shows as chosen.
@@ -286,13 +296,13 @@ describe('role engine exact Home qualification', () => {
         const options = screen.findAll(node => Array.isArray(node.props?.options)
             && node.props.options.some((option: { label: string }) => option.label === 'Focused Review'))[0]!.props.options;
         const detailScreen = await renderScreen(options.find((option: { label: string }) => option.label === 'Focused Review')
-            .renderDetailContent({ onRequestClose() {} }));
+            .renderDetailContent({ onRequestClose() {} }), { wrapper: SignedIn });
         const detail = detailScreen.tree.root.findByType(NewSessionEngineOptionDetail);
         expect(detail.props).toMatchObject({ selectedMachineId: 'workflow-machine', cwd: '/workflow/repo' });
     });
 
     it('uses the incumbent recent Machine and directory preferences for neutral Account role editing', async () => {
-        const machine = createMachineFixture({ id: 'recent-machine', activeAt: Date.now() });
+        const machine = createAnsweredMachineFixture({ id: 'recent-machine', activeAt: Date.now() });
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'focused-home': [machine] } });
         storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: machine.id, path: '/recent/repo' }] });
         const screen = await renderScreen(<RoleEngineField engine={engine} label="engine" onChange={() => {}} testID="engine-field" />);
@@ -300,7 +310,7 @@ describe('role engine exact Home qualification', () => {
         const options = screen.findAll(node => Array.isArray(node.props?.options)
             && node.props.options.some((option: { label: string }) => option.label === 'Focused Review'))[0]!.props.options;
         const detailScreen = await renderScreen(options.find((option: { label: string }) => option.label === 'Focused Review')
-            .renderDetailContent({ onRequestClose() {} }));
+            .renderDetailContent({ onRequestClose() {} }), { wrapper: SignedIn });
         const detail = detailScreen.tree.root.findByType(NewSessionEngineOptionDetail);
         expect(detail.props).toMatchObject({ selectedMachineId: machine.id, cwd: '/recent/repo' });
     });
