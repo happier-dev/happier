@@ -114,7 +114,7 @@ describe('Session-owned Run MCP binding', () => {
       accountSettingsSnapshot,
       machineId: 'machine', directory: '/child', env: {},
       executionRun: { managedMcp: { kind: 'requester', operationContext }, runId: 'child-run', workDepth: 4, cwd: '/child', signal: lifetime.signal,
-        isCurrent: () => true, getPermissionMode: () => 'read-only', readActiveTurnAdmissionWitness: () => witness,
+        isCurrent: () => true, getPermissionMode: () => 'read-only' as const, readActiveTurnAdmissionWitness: () => witness,
         readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence } });
     if (!binding.sessionMcpContext) throw new Error('Missing Session MCP context');
     const connection = await connectSessionMcpClient(binding.sessionMcpContext);
@@ -315,7 +315,7 @@ describe('Session-owned Run MCP binding', () => {
       sessionList: createRestrictedCurrentSessionListActionDependency({ credentials, sessionId,
         serverId: home.serverId, serverHttpBaseUrl: home.serverUrl, material: { mode: 'plain' } }),
       executionRun: { managedMcp: { kind: 'withheld' }, runId: 'restricted-run', workDepth: 1, cwd: '/restricted', signal: lifetime.signal,
-        isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'read-only',
+        isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'read-only' as const,
         readActiveTurnAdmissionWitness: () => witness, readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence },
     });
     expect(binding.mcpServers).not.toHaveProperty('owner-records');
@@ -368,7 +368,7 @@ describe('Session-owned Run MCP binding', () => {
       machineId: 'machine', directory: '/run/catalog', env: {},
       executionRun: { managedMcp: operationContext ? { kind: 'requester', operationContext } : { kind: 'withheld' },
         runId: 'run-catalog', workDepth: 1, cwd: '/run/catalog', signal: lifetime.signal,
-        isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'default',
+        isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'default' as const,
         readActiveTurnAdmissionWitness: () => witness,
         readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence },
     });
@@ -597,7 +597,7 @@ describe('Session-owned Run MCP binding', () => {
         }) },
         runId: 'run-a', workDepth: 4, cwd: '/run/a', signal: lifetime.signal,
         isCurrent: () => !lifetime.signal.aborted,
-        getPermissionMode: () => 'default',
+        getPermissionMode: () => 'default' as const,
         readActiveTurnAdmissionWitness: () => witness,
         readCurrentRunOccurrence: registry.reader.readCurrentRunOccurrence,
       },
