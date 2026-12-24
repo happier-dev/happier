@@ -18,6 +18,7 @@ import { formatWorkflowDefinitionRefV1, WorkflowDefinitionV1Schema } from '@happ
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -571,12 +572,12 @@ describe('the computers a step uses in a Run another person started', () => {
       origin: { kind: 'direct', actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester },
         persona: { serverId: 'home', sessionId: 'shared' }, origin: null } },
       definition: { version: 1, defaults: {}, inputs: [{ name: 'computer', valueType: 'json', required: true }], blocks } });
-    return { reached, refused: store.list().filter(row => row.lifecycle === 'failed').map(row => row.reason) };
+    return { reached, refused: store.list().filter(row => row.lifecycle === 'failed').map(row => row.reasonMessage) };
   }
 
   it.each([
-    { requester: 'guest', computer: 'laptop', reached: ['studio'], refused: ['machine_reach_denied'], who: 'refuses the one a guest brings along' },
-    { requester: 'guest', computer: ' laptop ', reached: ['studio'], refused: ['machine_reach_denied'], who: 'refuses it with spaces around its id too' },
+    { requester: 'guest', computer: 'laptop', reached: ['studio'], refused: [OTHER_PERSON_MACHINE_REACH_ERROR_V1], who: 'refuses the one a guest brings along' },
+    { requester: 'guest', computer: ' laptop ', reached: ['studio'], refused: [OTHER_PERSON_MACHINE_REACH_ERROR_V1], who: 'refuses it with spaces around its id too' },
     { requester: 'guest', computer: 'machine', reached: ['studio', 'machine'], refused: [], who: 'takes the Run\u2019s own from a guest' },
     { requester: 'guest', computer: 'studio', reached: ['studio', 'studio'], refused: [], who: 'takes one the owner named too from a guest' },
     { requester: 'owner', computer: 'laptop', reached: ['studio', 'laptop'], refused: [], who: 'takes any from the owner' },

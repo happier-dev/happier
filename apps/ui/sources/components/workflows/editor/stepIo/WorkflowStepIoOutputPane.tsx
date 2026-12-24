@@ -211,7 +211,7 @@ export function WorkflowStepIoOutputPane(
   });
   // A reason the Run already knows in words reads as those words; only an unknown code is shown as it was recorded.
   const knownReason = run.state === 'ready' && run.reason?.code
-    ? describeKnownWorkflowRunFailure(run.reason.code)?.message ?? null : null;
+    ? describeKnownWorkflowRunFailure(run.reason.code, run.reason.message)?.message ?? null : null;
   // An occurrence that ended other than by finishing or failing (stopped, skipped, superseded) is said through its
   // lifecycle; its recorded code is a technical fact, and only a failure shows an unknown code as recorded.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined

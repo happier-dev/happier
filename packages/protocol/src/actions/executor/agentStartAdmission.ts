@@ -71,7 +71,7 @@ function withRequesterMachineReach(context: ActionExecutorContext): ActionExecut
 }
 
 function readReachRefusalErrorV1(context: ActionExecutorContext, refusal: AgentStartRefusalV1): string {
-    return refusal.code === 'machine_reach_denied' && context.actionCaller?.kind !== 'workflowRun' && isUnapprovedWorkForAnotherPersonV1(context)
+    return refusal.code === 'machine_reach_denied' && refusal.rule?.kind === 'own_machine' && isUnapprovedWorkForAnotherPersonV1(context)
         ? OTHER_PERSON_MACHINE_REACH_ERROR_V1 : refusal.code;
 }
 

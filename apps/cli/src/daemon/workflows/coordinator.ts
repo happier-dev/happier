@@ -3420,7 +3420,8 @@ async function executeActionBlock(
         || prepared.result.failureCause?.errorCode === 'machine_unavailable';
       return await fail(offline ? 'machine_unavailable' : prepared.result.errorCode, 'failed', true,
         undefined, prepared.result.failureCause,
-        offline ? "The target Machine was offline; Retry when it's back." : undefined);
+        offline ? "The target Machine was offline; Retry when it's back."
+          : prepared.result.error === prepared.result.errorCode ? undefined : prepared.result.error);
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);
     assertWorkflowAbortSignal(context);

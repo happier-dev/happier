@@ -107,11 +107,15 @@ export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | u
   return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
 }
 
+const OTHER_PERSON_ACCOUNT_ERROR_V1 = 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, lists from services they connected, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough.';
+const OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1 = 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own hosting account is used.';
+const OTHER_PERSON_COMMIT_NAME_ERROR_V1 = 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own name is used.';
+
 /** Another person's work never reaches what belongs to the executing Account outside this Session. Nobody is asked: only its owner can send this. */
 export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, lists from services they connected, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough.',
+    error: OTHER_PERSON_ACCOUNT_ERROR_V1,
   } : null;
 }
 
@@ -119,18 +123,24 @@ export function readAccountChangeRefusalV1(context: RequesterContext | undefined
 export function readHostingAccountRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own hosting account is used.',
+    error: OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1,
   } : null;
 }
 
 /** Why another person's turn reaches no computer beside the Session's own; the owner's approval of that Action does. */
 export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = 'Happier uses only the computer this Session runs on for you. Another computer, cloud computer or deployment here belongs to the Session owner. Ask them to send this request, or to approve it.';
 
+/** Whether a failure says why another person's work stops here and whom to ask. Its code alone doesn't, so a view shows this sentence. */
+export function isOtherPersonRefusalErrorV1(error: unknown): error is string {
+  return error === OTHER_PERSON_ACCOUNT_ERROR_V1 || error === OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1
+    || error === OTHER_PERSON_COMMIT_NAME_ERROR_V1 || error === OTHER_PERSON_MACHINE_REACH_ERROR_V1;
+}
+
 /** A commit for another person would carry the executing Account's name, unless theirs comes with the Action (`nameRequesterCommitV1`). */
 export function readCommitNameRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own name is used.',
+    error: OTHER_PERSON_COMMIT_NAME_ERROR_V1,
   } : null;
 }
 
