@@ -24,7 +24,8 @@ const { projectUiSessionAwareness } = await import('@/sync/domains/session/aware
 const { presentSessionAwarenessV1 } = await import('@/utils/sessions/sessionUtils');
 
 describe('hidden transcript Session activity', () => {
-    it('keeps delayed background work visible with paused motion and resumes on a fresh observation', async () => {
+    // The Home reports going online and offline, not a beat in between, so silence alone never dates an online Session.
+    it('keeps background work visible and moving through quiet minutes while the Session stays online', async () => {
         const account = await restoreServerAccountForTest({ serverUrl: 'https://transcript-background.test', accountId: 'account-a' });
         const previousLocalSettings = storage.getState().localSettings;
         vi.useFakeTimers();
@@ -47,10 +48,6 @@ describe('hidden transcript Session activity', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
             expect(screen.findByTestId('transcript-session-activity-status')).not.toBeNull();
             expect(screen.getTextContent()).toContain(presentSessionAwarenessV1(projectUiSessionAwareness(shell, Date.now())).statusText);
-            expect(animatedHosts()).toHaveLength(0);
-            await act(async () => { storage.getState().applySessions([{ ...shell,
-                activeAt: Date.now(), runtimeActivityObservedAt: Date.now(), runtimeActivityRevision: 2,
-            }]); });
             expect(animatedHosts().length).toBeGreaterThan(0);
         } finally {
             await screen?.unmount();

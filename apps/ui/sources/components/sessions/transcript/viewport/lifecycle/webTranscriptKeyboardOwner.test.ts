@@ -60,7 +60,12 @@ describe('webTranscriptKeyboardOwner', () => {
             element.setAttribute('role', 'textbox');
             return element;
         }],
-        ['dialog', () => document.createElement('dialog')],
+        ['dialog', () => {
+            // A closed dialog isn't shown, so nothing in it can hold the focus.
+            const element = document.createElement('dialog');
+            element.open = true;
+            return element;
+        }],
         ['menu', () => {
             const element = document.createElement('div');
             element.setAttribute('role', 'menu');

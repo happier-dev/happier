@@ -210,7 +210,8 @@ describe('W67-WEB-A13-FLAMES P0-W66-1 transcript grouping & webTranscriptScrollM
             expect(afterWrite!.scrollTop).toBe(900);
             expect(afterWrite!.scrollHeight).toBe(4500);
 
-            // 3. Outside scope, reads live DOM again.
+            // 3. Outside the scope, the next frame reads the live DOM again.
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
             scrollTopVal = 1200;
             const live = resolveWebTranscriptScrollMetrics({ root, scrollElement: scroller, win: window });
             expect(live!.scrollTop).toBe(1200);

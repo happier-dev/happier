@@ -557,8 +557,8 @@ describe('KeepOrLetGoSheet', () => {
             const withPlans = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
             await vi.waitFor(() => expect(withPlans.getTextContent()).toContain('3 of 50 pins used'));
             expect(planReads()).toBe(1);
-            // Each plan reader keeps one demand subscription and one data subscription on the active Home.
-            expect(subscriptions.mock.calls.length - baseline).toBe(2);
+            // One plan reader follows which Home is active, whether its plan was withdrawn, and the plan itself.
+            expect(subscriptions.mock.calls.length - baseline).toBe(3);
             await withPlans.unmount();
         } finally {
             subscriptions.mockRestore();

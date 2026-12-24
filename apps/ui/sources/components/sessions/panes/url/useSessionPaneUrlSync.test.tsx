@@ -65,7 +65,7 @@ describe('phone pane URL synchronization with the real hook and provider', () =>
             expect(navigation.openHref('/session/pane-trap/details?serverId=home-a&right=agents')).toBe(true);
             const active = workspace.tabs[workspace.groups[workspace.focusedGroupId].activeTabId];
             expect(active.id).toBe('phone-session');
-            expect(active.target).toMatchObject({ kind: 'session', params: { mobileSurface: 'tabs' } });
+            expect(active.target).toMatchObject({ kind: 'session', params: { workspacePathname: '/session/pane-trap/details' } });
             const href = new URL(hrefForDestinationRef([], active.target)!, 'https://pane.test');
             expect(href.pathname).toBe('/session/pane-trap/details');
             expect(href.searchParams.get('serverId')).toBe('home-a');

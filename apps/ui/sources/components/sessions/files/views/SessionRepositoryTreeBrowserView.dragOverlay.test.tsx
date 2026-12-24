@@ -13,7 +13,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit, type FileViewRpcRequest } from './sessionFilesViewTestkit';
 
 const machineRpcSpy = vi.hoisted(() => vi.fn(async (params: FileViewRpcRequest) => {
-    if (params.method === 'daemon.filesystem.listDirectory') return { ok: true, path: '/repo', entries: [], truncated: false };
+    if (params.method === 'listDirectory') return { success: true, entries: [], truncated: false };
     return { success: true, exists: false };
 }));
 let SessionRepositoryTreeBrowserView: typeof import('./SessionRepositoryTreeBrowserView').SessionRepositoryTreeBrowserView;
@@ -117,7 +117,7 @@ describe('SessionRepositoryTreeBrowserView (drag overlay)', () => {
         await flushHookEffects();
 
         expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
-            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { path: '/repo/src/release/a.txt' },
+            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { rootPath: '/repo', path: '/repo/src/release/a.txt' },
         }));
     });
 
@@ -160,7 +160,7 @@ describe('SessionRepositoryTreeBrowserView (drag overlay)', () => {
         await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
         await flushHookEffects();
         expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
-            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { path: `/repo/requested/session-subdir/${relativePath}` },
+            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { rootPath: '/repo', path: `/repo/requested/session-subdir/${relativePath}` },
         }));
     });
 

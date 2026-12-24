@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { t } from '@/text';
 import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixture';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
@@ -51,6 +52,7 @@ describe('SessionItem locked-session identity', () => {
         const { SessionItem } = await import('./SessionItem');
         const session = createSessionFixture({
             id: 'session-locked-row',
+            metadata: { path: '/Users/tester/project', host: 'tester.local', name: 'Fix the parser' },
             encryptionMode: 'e2ee',
             encryptedContentAvailability: 'encrypted_access_pending',
         });
@@ -70,8 +72,8 @@ describe('SessionItem locked-session identity', () => {
         // Encryption pending is not a reason to forget a name this device already holds:
         // the list row and the detail header must call the same Session the same thing.
         const row = screen.findByTestId('session-list-item-session-locked-row');
-        expect(row?.props.accessibilityLabel).toContain('project');
-        expect(row?.props.accessibilityLabel).not.toContain('session.access.lockedTitleFallback');
+        expect(row?.props.accessibilityLabel).toContain('Fix the parser');
+        expect(row?.props.accessibilityLabel).not.toContain(t('session.access.lockedTitleFallback'));
     });
 
     it('shows its title as loading, never as encrypted, while nobody has read its content', async () => {
@@ -82,7 +84,7 @@ describe('SessionItem locked-session identity', () => {
 
         expect(screen.findByTestId('session-list-title-loading-session-unread-row')).toBeTruthy();
         expect(screen.findByTestId('session-list-item-session-unread-row')?.props.accessibilityLabel)
-            .not.toContain('session.access.lockedTitleFallback');
+            .not.toContain(t('session.access.lockedTitleFallback'));
     });
 
     it('falls back to the locked name only when no safe cached name exists', async () => {
@@ -107,6 +109,6 @@ describe('SessionItem locked-session identity', () => {
         const screen = await renderScreen(<SessionItem session={session} rowViewModel={rowViewModel} />);
 
         expect(screen.findByTestId('session-list-item-session-nameless-row')?.props.accessibilityLabel)
-            .toContain('session.access.lockedTitleFallback');
+            .toContain(t('session.access.lockedTitleFallback'));
     });
 });

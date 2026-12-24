@@ -47,7 +47,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     };
     return createServerScopedMachineRpcBoundaryMock(rpc as typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc').machineRpcWithServerScope);
 });
-const { renderHook, renderScreen: renderUnmeasuredScreen, standardCleanup, createSessionFixture, createMachineFixture } = await import('@/dev/testkit');
+const { renderHook, renderScreen: renderUnmeasuredScreen, standardCleanup, createSessionFixture, createAnsweredMachineFixture } = await import('@/dev/testkit');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { useSessionCapturedScmComparison } = await import('./useSessionCapturedScmComparison');
 const { useFileChangesScope } = await import('@/components/workspaces/files/file/changes/useFileChangesScope');
@@ -99,7 +99,7 @@ async function mount(comparison: SessionScmReviewComparison, active = true, pagi
     const sessionId = `capture-${comparison.kind}`;
     const serverId = await homes.addHome({ name: sessionId, serverUrl: `https://${sessionId}.example.test`, accountId: 'captured-account' });
     scopes.push({ serverId, accountId: 'captured-account' });
-    const machine = createMachineFixture({ id: `machine:${sessionId}`, activeAt: Date.now(),
+    const machine = createAnsweredMachineFixture({ id: `machine:${sessionId}`, activeAt: Date.now(),
         operationProtocolCapabilities: pagingSupported ? { scmComparisonIndexPaging: { protocolVersions: [1] } } : undefined });
     const session = createSessionFixture({ id: sessionId, serverId, active: true,
         metadata: { path: '/repo/exact', host: 'tester.local', machineId: machine.id, flavor: 'codex' } });
@@ -409,7 +409,8 @@ describe('Files reads the canonical captured comparison through authenticated RP
         expect(screen.findByType(CapturedComparisonFilesView).props.comparison.inventory.files.map((file: { path: string }) => file.path))
             .toEqual(['src/changed.ts', 'src/second.ts']);
         expect(screen.findByType(CapturedComparisonFilesView).props.page).toEqual({ totalFiles: 3, nextCursor: 2 });
-        expect(comparisonCalls().slice(reads)).toEqual([]);
+        // The pane reads the checkout's live status again; the retained comparison is not read a second time.
+        expect(comparisonCalls().slice(reads).filter(call => call.method !== RPC_METHODS.SCM_STATUS_SNAPSHOT)).toEqual([]);
         // An explicit destination remains authoritative over the retained default.
         await screen.update(destination({ comparison: { kind: 'turnCheckpoint', turnId: 'explicit-turn' }, view: 'files' }));
         expect(screen.findByType(ScmComparisonScopePicker).props.current).toMatchObject({ kind: 'turnCheckpoint', turnId: 'explicit-turn' });
@@ -524,7 +525,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
             keyboardSingleKeyShortcutsEnabled: true, keyboardShortcutOverridesV1: {}, keyboardShortcutDisabledCommandIdsV1: [] } });
         function Review() {
             const [record, setRecord] = React.useState<import('@happier-dev/protocol/scm/reviewedMarks').ScmReviewedMarksRecord | null>(null);
-            return <CapturedComparisonFilesView comparison={comparison} sessionId={sessionId}
+            return <CapturedComparisonFilesView comparison={comparison} sessionId={sessionId} page={{ totalFiles: 2, nextCursor: null }}
                 workspaceScope={{ serverId, machineId: `machine:${sessionId}`, rootPath: '/repo/exact' }}
                 marks={{ record, pending: false, unavailableReason: null, setReviewed: () => {}, clear: () => {},
                     setReviewedKeys: (selected, reviewed) => { void port.setReviewedKeys(selected, reviewed).then(result => {
@@ -977,8 +978,8 @@ describe('Files reads the canonical captured comparison through authenticated RP
         await vi.waitFor(() => expect(screen.findByTestId('captured-comparison-files')).toBeTruthy());
         await vi.waitFor(() => expect(screen.findByTestId('scm-comparison-start-review')?.props.disabled).toBe(false));
         const machine = getStorage().getState().machineListByServerId[serverId]![0]!;
-        await act(async () => getStorage().setState({ machines: { [machine.id]: { ...machine, active: false, activeAt: 1 } },
-            machineListByServerId: { [serverId]: [{ ...machine, active: false, activeAt: 1 }] } }));
+        const offline = createAnsweredMachineFixture({ ...machine, active: false, activeAt: 1 });
+        await act(async () => getStorage().setState({ machines: { [machine.id]: offline }, machineListByServerId: { [serverId]: [offline] } }));
         const review = screen.findByTestId('scm-comparison-start-review');
         expect(review?.props.disabled).toBe(true);
         expect(review?.props.accessibilityHint).toEqual(expect.any(String));
@@ -997,7 +998,8 @@ describe('Files reads the canonical captured comparison through authenticated RP
             .toMatchObject({ disabled: true, subtitle: expect.any(String) });
         await act(async () => menu.props.onSelect('start-review'));
         expect(Modal.show).not.toHaveBeenCalled();
-        await act(async () => getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } }));
+        const online = createAnsweredMachineFixture({ ...machine, active: true, activeAt: Date.now() });
+        await act(async () => getStorage().setState({ machines: { [machine.id]: online }, machineListByServerId: { [serverId]: [online] } }));
         expect(screen.findAllByType((await import('@/components/ui/forms/dropdown/DropdownMenu')).DropdownMenu)
             .find((node) => node.props.testID === 'scm-comparison-phone-actions')!.props.items
             .find((item: { id: string }) => item.id === 'start-review').disabled).toBe(false);
