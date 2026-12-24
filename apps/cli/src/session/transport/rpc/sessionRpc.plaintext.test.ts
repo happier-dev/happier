@@ -222,7 +222,7 @@ describe('execution-run caller authority at the Socket.IO boundary', () => {
     nextRpcAck = { ok: true, result: { streamId: 'voice-stream' } };
     const request = {
       token: 'account-token', sessionId: 'voice-session', mode: 'plain' as const, ctx: null,
-      authorityCeiling: 'account_automation' as const,
+      authorityCeiling: 'account_automation' as const, localActionContext: undefined,
       request: { runId: 'voice-run', message: 'Agent-authored turn' },
     };
     await expect(startExecutionRunStream(request)).resolves.toMatchObject({ ok: true, data: { streamId: 'voice-stream' } });

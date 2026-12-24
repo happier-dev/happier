@@ -321,7 +321,7 @@ describe('execution.run.start correlation freedom', () => {
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => ({ ...createTestExecutionRunHostRuntime({
       onWaitForTurnCompletion: () => { turnOpen = true; return turn; }, onCancel: () => endTurn(), onDispose: () => endTurn(),
     }), steerInput: steer }));
-    const from = (requestRef: string) => ({ surface: 'rpc' as const, actionRequestAttributionV1: named(requestRef),
+    const from = (requestRef: string) => ({ surface: 'rpc' as const, runtimeAccountId: 'owner', actionRequestAttributionV1: named(requestRef),
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' } });
     const named = (requestRef: string, accountId = 'owner') => ({ requestRef, requester: { serverId: 'home', accountId },
       persona: { serverId: 'home', sessionId: 'shared-session' }, origin: null });

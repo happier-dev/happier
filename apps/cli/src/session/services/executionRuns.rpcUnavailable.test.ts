@@ -16,7 +16,7 @@ it.each(['throw', 'response'] as const)('reports unavailable run hosts through s
             new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), 'notSent'));
         else callSessionRpc.mockResolvedValueOnce({ ok: false, error: 'RPC method not available',
             errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
-        const result = await operation({ token: 'token', sessionId: 'unavailable-host', mode: 'plain', ctx: null, request: { runId: 'run' } });
+        const result = await operation({ token: 'token', sessionId: 'unavailable-host', mode: 'plain', ctx: null, localActionContext: undefined, request: { runId: 'run' } });
         expect(result).toMatchObject({ ok: false, code: 'execution_run_target_unavailable' });
         expect(callSessionRpc).toHaveBeenCalledTimes(1);
     }

@@ -1713,6 +1713,7 @@ describe('effectful execution-run controls', () => {
         });
 
         await expect(send({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',
@@ -1773,6 +1774,7 @@ describe('effectful execution-run controls', () => {
         ['execution.run.stream.cancel', cancelExecutionRunStream],
     ] as const)('keeps %s under execution-run lifecycle ownership', async (method, invoke) => {
         await invoke({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'e2ee',

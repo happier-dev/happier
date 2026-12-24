@@ -1096,7 +1096,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       expect(firstTurn, JSON.stringify(current)).toMatchObject({ state: 'completed' });
       expect(current).toMatchObject({ status: 'running', turnInFlight: false });
     }, { timeout: 10_000 });
-    expect(await retainedOwner.send(retained.runId, { message: 'retained-snapshot-turn-2', localInputId: 'retained-followup' }))
+    expect(await retainedOwner.send(retained.runId, { message: 'retained-snapshot-turn-2', localInputId: 'retained-followup', requestedBy: 'not_named' }))
       .toMatchObject({ ok: true });
     expect(await retainedOwner.waitForInputTurn(retained.runId, 'retained-followup')).toMatchObject({ turn: { state: 'completed' } });
     expect(await readFile(join(home, 'native-inputs.jsonl'), 'utf8')).toContain('retained-snapshot-turn-2');
@@ -1191,7 +1191,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     // Control of the incumbent Run must use its admitted profile, not attempt
     // a new executable acquisition from the replacement's empty catalog.
     const incumbentAction = await composition.manager?.applyAction(
-      ExecutionRunStartResponseSchema.parse(inherited).runId, { actionId: 'snapshot.unsupported', input: {} },
+      ExecutionRunStartResponseSchema.parse(inherited).runId, { actionId: 'snapshot.unsupported', input: {} }, { requestedBy: 'not_named' },
     ).catch(error => ({ ok: false, errorCode: error.code }));
     expect(incumbentAction).toMatchObject({ ok: false, errorCode: 'execution_run_action_not_supported' });
     const parentSnapshot = [...snapshots].reverse().find(snapshot => snapshot.agent?.binding.agentId === parentBinding.agentId);

@@ -734,7 +734,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       metadata: JSON.stringify(createTestMetadata({ machineId: 'another-machine' })) }));
     callSessionRpc.mockResolvedValue({ ok: true });
     const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null }, sessionId: 'session',
-      mode: 'plain', ctx: null, serverId: 'home' });
+      mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test' });
     const runtimeAccountContext: ActionExecutorContext = { surface: 'agent', serverId: 'home', runtimeAccountId: 'owner', defaultSessionId: 'session',
       actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
       actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester }, persona: { serverId: 'home', sessionId: 'session' }, origin: null },

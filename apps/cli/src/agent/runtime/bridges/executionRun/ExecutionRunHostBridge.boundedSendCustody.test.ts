@@ -98,7 +98,7 @@ describe('ExecutionRunHostBridge bounded send custody', () => {
     const send = bridge.send(runId, {
       message: 'Use the updated direction.',
       delivery: 'steer_if_supported',
-      actionRequestAttributionV1: attribution,
+      requestedBy: attribution,
     });
     void send.finally(() => {
       settled = true;
