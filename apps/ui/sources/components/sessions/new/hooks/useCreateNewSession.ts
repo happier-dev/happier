@@ -2069,8 +2069,12 @@ export function useCreateNewSession(params: Readonly<{
             const inheritsStartAgent = startDefaultsSupplyAgent(current);
             // This history stores local Machine IDs, so its Account Settings
             // scope must be the Home where those IDs were selected.
-            // A private folder is never a recent folder: only a chosen one is remembered.
-            if (!launchesWithoutFolder && areServerProfileIdentifiersEquivalent(
+            // A private folder is never a recent folder: only a chosen one is remembered. A remote workspace's folder
+            // is on its server, so it isn't a folder of the computer that reaches it either.
+            const chosenPlacement = current.authoringDraft?.sessionPlacement;
+            const filesSource = chosenPlacement?.kind === 'in_place' ? chosenPlacement : chosenPlacement?.projectFilesSource;
+            const usesRemoteWorkspaceFolder = Boolean(filesSource && 'workspace' in filesSource);
+            if (!launchesWithoutFolder && !usesRemoteWorkspaceFolder && areServerProfileIdentifiersEquivalent(
                 storage.getState().settingsScope?.serverId,
                 resolvedTargetServerId,
             )) {

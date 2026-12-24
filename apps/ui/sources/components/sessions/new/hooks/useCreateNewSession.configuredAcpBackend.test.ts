@@ -7,7 +7,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
-import { buildNewSessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildNewSessionAuthoringDraft, buildNewSessionAuthoringDraftFromTempData } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { createNewSessionPromptStore } from './screenModel/newSessionPromptStore';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import type { useCreateNewSession } from './useCreateNewSession';
@@ -159,6 +159,30 @@ describe('useCreateNewSession configured ACP backend spawning', () => {
         ]));
         expect(readLastUsedBackendSelection(harness.storage.getState().settingsScope).lastUsedBackendTarget).toEqual(writePersistedBackendTargetRefV2(configuredTarget));
         expectNoSpawn();
+    });
+
+    it.each(['in_place', 'copy'] as const)("does not remember a remote workspace's folder as a folder of the computer (%s)", async (mode) => {
+        const workspace = {
+            v: 2, kind: 'managed', serverId: 'server-a', workspaceId: 'site', managedId: 'attachment-1',
+            controller: { machineId: 'm1', installationId: 'install-1' }, rootPath: '/tmp',
+        } as const;
+        const recentMachinePaths = [{ machineId: 'm1', path: '/old/a' }];
+        const harness = await mount({
+            recentMachinePaths,
+            authoringDraft: {
+                ...buildNewSessionAuthoringDraftFromTempData({ prompt: '' }),
+                sessionPlacement: mode === 'in_place' ? { kind: 'in_place', workspace } : {
+                    kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                    projectFilesSource: { kind: 'managed', workspace }, projectFiles: { kind: 'copy_once' },
+                },
+            },
+        });
+        harness.storage.getState().applyAuthoringMemory({ recentMachinePaths });
+        await harness.create();
+        // The remembered Agent is written right after the folder would be.
+        await vi.waitFor(() => expect(readLastUsedBackendSelection(harness.storage.getState().settingsScope).lastUsedBackendTarget)
+            .toEqual(writePersistedBackendTargetRefV2(configuredTarget)));
+        expect(harness.storage.getState().authoringMemory.recentMachinePaths).toEqual(recentMachinePaths);
     });
 
     it('fails closed without private spawning for an unresolved plugin backend target', async () => {
