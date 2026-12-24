@@ -284,9 +284,6 @@ export async function handleResumeCommand(
       return { kind: 'background' as const, rawSession };
     }
 
-    if (rowModel.archivedAt !== null) {
-      throw new Error('Session is archived and cannot be resumed.');
-    }
     const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
     const inheritedTerminal = deps?.terminalRuntime;
     const inheritedHerdrMatchesSavedPane = inheritedTerminal?.mode === 'herdr'
@@ -354,12 +351,12 @@ export async function handleResumeCommand(
   if (!plan) return;
   const { rawSession } = plan;
 
+  // The person's own Resume takes an archived Session back out first, by the same Action as the app's Unarchive.
+  if (rawSession.archivedAt != null && !await runSessionAction(credentials, 'session.unarchive', { sessionId: rawSession.id })) return;
+
   if (plan.kind === 'background') {
     // The Session's own Machine reopens it, also when it belongs to someone else: the Action carries this person's authority there.
-    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
-    const result = normalizeActionExecuteResult(await createCliActionExecutorFromCredentials({ credentials, externalActionClient: true })
-      .execute('session.open', { sessionId: rawSession.id, intent: 'resume' }, { surface: 'cli', defaultSessionId: null }));
-    if (!result.ok) throw new Error(formatCliActionFailureText(result.errorMessage ?? result.errorCode, result, { actionId: 'session.open' }));
+    if (!await runSessionAction(credentials, 'session.open', { sessionId: rawSession.id, intent: 'resume' })) return;
     console.log(`Session is running in the background: ${rawSession.id}`);
     return;
   }
@@ -472,6 +469,28 @@ export async function handleResumeCommand(
   } finally {
     await attach.cleanup().catch(() => {});
   }
+}
+
+/** False when the Action waits for this person's approval, which it has then said. */
+async function runSessionAction(
+  credentials: StoredCredentials,
+  actionId: 'session.open' | 'session.unarchive',
+  input: Readonly<{ sessionId: string; intent?: 'resume' }>,
+): Promise<boolean> {
+  const [{ createCliActionExecutorFromCredentials }, { createCliActionApprovalPresenter }, { tryHandleApprovalRequestCreated }] = await Promise.all([
+    import('@/session/actions/createCliActionExecutorFromCredentials'),
+    import('@/cli/actions/createCliActionApprovalPresenter'),
+    import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated'),
+  ]);
+  const result = normalizeActionExecuteResult(await createCliActionExecutorFromCredentials({
+    credentials,
+    externalActionClient: true,
+    onApprovalRequested: createCliActionApprovalPresenter({
+      actionId, json: false, envelopeKind: 'resume', credentialToken: credentials.token, getInput: () => input,
+    }),
+  }).execute(actionId, input, { surface: 'cli', defaultSessionId: null }));
+  if (!result.ok) throw new Error(formatCliActionFailureText(result.errorMessage ?? result.errorCode, result, { actionId }));
+  return !await tryHandleApprovalRequestCreated({ envelopeKind: 'resume', json: false, result: result.data });
 }
 
 export async function handleResumeCliCommand(

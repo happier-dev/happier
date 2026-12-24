@@ -37,7 +37,7 @@ A session is resumable only when all of these are true:
 
 - the session is a normal Happier-managed session
 - it is currently **inactive**
-- it is **not archived**
+- it is **not archived** (in development builds, `happier resume` takes it out of the archive for you)
 - Happier has a valid provider resume id stored in session metadata
 - the selected backend/provider supports resume for that session
 - your current settings do not disable that backend
@@ -145,12 +145,12 @@ You can pass a full session id or an unambiguous prefix.
 If the session is running and attachable, Happier uses the same attachment as `happier attach <session-id>`. Otherwise, for a stopped session, Happier:
 
 1. resolves the session
-2. validates that it is inactive, not archived, and vendor-resumable
+2. validates that it is inactive and vendor-resumable, and takes an archived session out of the archive (development builds; released versions refuse it)
 3. restores the session’s working directory
 4. resumes the provider session
 5. reconnects that provider session to the same Happier session
 
-An active session that cannot be attached fails with a clear error; Happier does not start another Agent as a fallback. Archived sessions and stopped sessions without the required resume information also fail.
+An active session that cannot be attached fails with a clear error; Happier does not start another Agent as a fallback. Stopped sessions without the required resume information also fail. If you turned Unarchive off or set it to ask in your Action settings, that choice applies here too: the session stays archived until you approve.
 
 ### Resume in the background
 
@@ -170,7 +170,7 @@ Pass a full session ID or an unambiguous prefix. The session’s machine must ha
 </Callout>
 
 The development resume flow keeps the same session and private working folder after a daemon
-restart. Unarchive an archived session before resuming; archiving retains its files.
+restart. Archiving retains its files; `happier resume` unarchives the session first.
 
 In the 0.3 development build, a session can keep running while its daemon is offline.
 If Archive reports that Stop is pending, the archive is saved and the daemon ends the
@@ -250,7 +250,7 @@ Development builds preserve the Claude account directory saved by the session's 
 If a session does not resume, check:
 
 - is the session inactive rather than already running?
-- is it archived?
+- is it archived? Unarchive it in the app; `happier resume` in development builds does this itself
 - does it belong to the provider/backend you think it does?
 - are you on the correct Happier server/account profile?
 - for Codex, is the selected resume path available (App Server by default, or ACP when explicitly selected)?

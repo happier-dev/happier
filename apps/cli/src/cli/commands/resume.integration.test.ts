@@ -258,4 +258,52 @@ describe('happier resume --background (integration)', () => {
       await home.stop();
     }
   });
+
+  const present = { sub: 'account-integration-1', session: 'sign-in-1', tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+  const signedIn = { readCredentialsFn: async () => ({ credentialProvenance: 'stored_session' as const, encryption: null,
+    token: `e30.${Buffer.from(JSON.stringify(present)).toString('base64url')}.sig` }) };
+  const archivedHome = (sessionId: string, unarchive?: Readonly<Record<string, unknown>>) => startSessionCommandHome(mockIo, {
+    sessionId, mode: 'plain', archived: true, metadata: { claudeSessionId: 'vendor-session' },
+    ...(unarchive ? { actions: { 'session.unarchive': { enabledPlacements: [], disabledSurfaces: [], disabledPlacements: [],
+      approvalRequiredSurfaces: [], toolExposureModes: {}, ...unarchive } } } : {}),
+    answer: () => ({ ok: false, errorCode: 'FORBIDDEN', error: 'Forbidden' }) });
+
+  it('takes an archived Session out of the archive and starts it here', async () => {
+    const home = await archivedHome('sess_archived_here');
+    try {
+      const { handleResumeCommand } = await import('./resume');
+      const launched = vi.fn(async () => { expect(home.archived).toBe(false); });
+      await handleResumeCommand(['sess_archived_here'], { ...signedIn, resolveAgentHandlerFn: async () => launched, chdirFn: () => {} });
+      expect(launched).toHaveBeenCalledTimes(1);
+    } finally { await home.stop(); }
+  });
+
+  it('takes an archived Session out of the archive before its Machine reopens it', async () => {
+    const home = await archivedHome('sess_archived_background');
+    try {
+      const { handleResumeCommand } = await import('./resume');
+      await expect(handleResumeCommand(['--background', 'sess_archived_background'], signedIn)).rejects.toThrow(/credential_scope_denied/u);
+      expect(home.archived).toBe(false);
+      expect(home.actionRequests.map((asked) => asked.path)).toEqual(['/v1/actions/session.open']);
+    } finally { await home.stop(); }
+  });
+
+  // Ask writes an approval for the Inbox, which this Home does not keep.
+  it.each([
+    { saved: 'Off', setting: { disabledSurfaces: ['cli'] }, says: /disabled_by_settings/u },
+    { saved: 'Ask', setting: { approvalRequiredSurfaces: ['cli'] }, says: /artifact_create_failed/u },
+  ])('leaves an archived Session alone when this person saved $saved for unarchiving', async ({ setting, says }) => {
+    const home = await archivedHome('sess_archived_kept', setting);
+    try {
+      const { handleResumeCommand } = await import('./resume');
+      const launched = vi.fn(async () => {});
+      const outcome = await handleResumeCommand(['sess_archived_kept'], { ...signedIn, resolveAgentHandlerFn: async () => launched, chdirFn: () => {} })
+        .then(() => 'returned', (error: unknown) => String(error));
+      expect(outcome).toMatch(says);
+      expect(home.archived).toBe(true);
+      expect(home.actionRequests).toEqual([]);
+      expect(launched).not.toHaveBeenCalled();
+    } finally { await home.stop(); }
+  });
 });

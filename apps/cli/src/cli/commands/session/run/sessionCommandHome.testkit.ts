@@ -33,6 +33,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   sessionId: string;
   mode?: 'e2ee' | 'plain';
   active?: boolean;
+  archived?: boolean;
   /** Another person's Account that owns the Session's Machine; the signed-in person is its guest. */
   machineOwner?: string;
   actions?: Readonly<Record<string, unknown>>;
@@ -58,6 +59,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     actionRequests: [] as Readonly<{ path: string; request: unknown }>[],
     credentialReads: 0,
     active: options.active ?? false,
+    archived: options.archived ?? false,
     settings: (encrypted ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'account_settings', material: { type: 'dataKey', machineKey },
@@ -88,6 +90,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
 
   const session = () => ({
     id: options.sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: home.active, activeAt: 0,
+    ...(home.archived ? { archivedAt: 3 } : {}),
     metadataVersion: 0, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
     ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey, machineId: SESSION_MACHINE_ID, share: null,
   });
@@ -109,6 +112,9 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine: { ...machine,
         // A request to someone else's Machine is sealed for its installation.
         ...(options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
+      case `POST /v2/sessions/${options.sessionId}/unarchive`:
+        home.archived = false;
+        return { success: true, archivedAt: null };
       case 'POST /v2/sessions/lookup-by-tags': return { sessions: [] };
       // List rows leave the documents out; only the Session's own read carries them.
       case 'GET /v2/sessions': return { sessions: [{ ...session(), documents: 'omitted', metadataAudience: 'owner',
