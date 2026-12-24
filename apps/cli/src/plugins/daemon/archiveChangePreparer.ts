@@ -246,6 +246,7 @@ export function createDaemonArchivePluginChangePreparer(params: Readonly<{
 
       return Object.freeze({
         pluginId: staged.candidate.manifest.id,
+        alreadyInstalled: existingAtPreparation?.install.trust !== undefined,
         review,
         reviewReason: context?.installedUpdate ? 'authorityExpansion' : 'firstInstall',
         ...(context?.installedUpdate && existingAtPreparation

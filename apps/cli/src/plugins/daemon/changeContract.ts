@@ -239,6 +239,8 @@ export type PluginChangeStatusResult =
 
 export type PreparedDaemonPluginChangeCandidate = Readonly<{
   pluginId: string;
+  /** Read from the installed record: a trusted installation of this plugin is on this computer. Absent means it is new. */
+  alreadyInstalled?: boolean;
   review?: PluginInstallationReview;
   reviewReason?: 'firstInstall' | 'authorityExpansion';
   currentVersion?: string;
@@ -261,6 +263,8 @@ export type PreparedDaemonPluginChangeCandidate = Readonly<{
 export type PreparedPluginDevelopmentCandidate = Readonly<{
   kind: 'preparedDevelopmentCandidate';
   pluginId: string;
+  /** Read from the installed record: a trusted installation of this plugin is on this computer. Absent means it is new. */
+  alreadyInstalled?: boolean;
   sourceAuthority: Extract<PluginRuntimeSourceAuthority, DevelopmentPluginSourceCustody>;
   manifest: CanonicalPluginManifest;
   preparedActivationGraph: PreparedPluginDevelopmentActivationGraph;

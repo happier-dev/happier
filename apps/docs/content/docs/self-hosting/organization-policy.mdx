@@ -204,7 +204,7 @@ Use `"policy": "disabled"` without `urls` to disable Iroh relay use there. These
 
 ## Correct or remove a policy
 
-If no policy source exists, Happier uses its normal build defaults and user choices. If the effective source cannot be read or validated, Happier shows a policy diagnostic and blocks governed actions such as first-run installation and Account-service or Home selection.
+If no policy source exists, Happier uses its normal build defaults and user choices. If the effective source cannot be read or validated, Happier shows a policy diagnostic and blocks governed actions such as first-run installation, adding a new plugin, and Account-service or Home selection. Plugins that are already installed keep working and can be updated or turned on.
 
 The diagnostic identifies the policy field and issue without displaying rejected values. Correct the file's syntax or field value, or remove the file if the machine should no longer have policy, then restart the affected processes. A locked-selection error means the file loaded successfully and the requested change conflicts with a lock; use the displayed organization support link for that change.
 

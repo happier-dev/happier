@@ -543,6 +543,7 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
 
       return Object.freeze({
         pluginId: staged.candidate.manifest.id,
+        alreadyInstalled: existingAtPreparation?.install.trust !== undefined,
         review,
         reviewReason: installedUpdate ? 'authorityExpansion' : 'firstInstall',
         ...(existingAtPreparation ? { currentVersion: existingAtPreparation.install.manifestVersion } : {}),

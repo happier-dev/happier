@@ -167,11 +167,15 @@ const REMOVING_CHANGE_KINDS: ReadonlySet<PluginChangeRequest['kind']> = new Set(
 
 function organizationPolicyRefusal(
   policy: OrganizationPolicyLoadResult,
-  pluginId: string,
+  prepared: PreparedDaemonPluginChange,
   kind: PluginChangeRequest['kind'],
 ): Extract<PluginChangeApplyResult, { kind: 'failed' }> | null {
-  const decision = evaluateOrganizationPolicyPluginChange(policy, pluginId, REMOVING_CHANGE_KINDS.has(kind) ? 'remove' : 'use');
+  const decision = evaluateOrganizationPolicyPluginChange(policy, prepared.pluginId,
+    REMOVING_CHANGE_KINDS.has(kind) ? 'remove' : prepared.alreadyInstalled ? 'use' : 'add');
   if (decision.ok) return null;
+  if (decision.code === 'organization_policy_invalid') return { kind: 'failed', code: decision.code,
+    message: "Happier can't read this Machine's organization policy (policy.json), and it may block this plugin, so new plugins wait. "
+      + "Plugins that are already installed can still be updated and turned on. Ask the Machine's administrator to fix that file and restart Happier." };
   return { kind: 'failed', code: decision.code, message: decision.code === 'organization_policy_plugin_blocked'
     ? `${decision.organization} blocks this plugin on this computer.`
     : `${decision.organization} requires this plugin on this computer.` };
@@ -476,7 +480,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
         }
 
         // Every way in ends here, once the candidate names its plugin.
-        const refusal = organizationPolicyRefusal(params.organizationPolicy ?? configuration.organizationPolicy, prepared.pluginId, request.kind);
+        const refusal = organizationPolicyRefusal(params.organizationPolicy ?? configuration.organizationPolicy, prepared, request.kind);
         if (refusal) {
           await cleanupPrepared(prepared);
           return refusal;

@@ -424,6 +424,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
         const candidate: PreparedPluginDevelopmentCandidate = Object.freeze({
           kind: 'preparedDevelopmentCandidate' as const,
           pluginId: projected.manifest.id,
+          alreadyInstalled: existing?.install.trust !== undefined,
           sourceAuthority,
           manifest: projected.manifest,
           preparedActivationGraph: evaluated.graph,
@@ -537,6 +538,8 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
 
       return Object.freeze({
         pluginId: stateRequest.pluginId,
+        // These bring nothing in: the registry turns on only a bundled or trusted installed plugin.
+        alreadyInstalled: true,
         requiresReview: false,
         async apply(_decision, control) {
           if (stateRequest.kind === 'disable' || stateRequest.kind === 'uninstall' || stateRequest.kind === 'uninstallAndDeleteData') {
@@ -788,6 +791,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
 
     const candidate: PreparedDaemonPluginChangeCandidate = Object.freeze({
       pluginId: manifest.id,
+      alreadyInstalled: existingAtPreparation?.install.trust !== undefined,
       ...(review ? { review } : {}),
       reviewReason: context?.installedUpdate ? 'authorityExpansion' : 'firstInstall',
       ...(context?.installedUpdate && existingAtPreparation

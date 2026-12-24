@@ -84,7 +84,10 @@ describe('organization policy v1', () => {
     expect(change(result, 'example.other', 'use')).toEqual({ ok: true });
     expect(change(result, 'example.other', 'remove')).toEqual({ ok: true });
     expect(change({ status: 'absent' }, 'example.leak', 'use')).toEqual({ ok: true });
-    // A file nobody can read holds no choice of the administrator, so it stops no plugin.
+    expect(change(result, 'example.leak', 'add')).toEqual({ ok: false, code: 'organization_policy_plugin_blocked', ...managed });
+    expect(change(result, 'example.other', 'add')).toEqual({ ok: true });
+    // An unreadable file may block the very plugin somebody adds. What is already here goes on.
+    expect(change(read({ schemaVersion: 9 }), 'example.other', 'add')).toEqual({ ok: false, code: 'organization_policy_invalid' });
     expect(change(read({ schemaVersion: 9 }), 'example.other', 'use')).toEqual({ ok: true });
     expect(change(read({ schemaVersion: 9 }), 'example.other', 'remove')).toEqual({ ok: true });
 

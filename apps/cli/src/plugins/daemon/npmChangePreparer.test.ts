@@ -481,6 +481,52 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       expect(sources).toHaveBeenCalledTimes(2);
     } finally { await app.close(); await service.shutdown(); }
   });
+  it("lets only new plugins wait while the company's policy file can't be read", async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-unreadable-policy-'));
+    roots.push(happyHomeDir);
+    const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
+    const pluginId = 'acme.npm-candidate';
+    const installedPolicy = configuration.organizationPolicy;
+    const unreadable = () => Object.assign(configuration, { organizationPolicy: parseOrganizationPolicyV1('{ "schemaVersion": 4,') });
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) };
+    const prepareNpm = createDaemonNpmPluginChangePreparer({ happyHomeDir, runtimeLifecycle, createClient: () => fixture.client });
+    const preparePath = createDaemonPathPluginChangePreparer({ happyHomeDir, runtimeLifecycle,
+      readManagedResources: async () => ({ resources: [], reviewed: true }) });
+    const changeService = createDaemonPluginChangeService({ prepare: async (request, signal) =>
+      request.kind === 'installNpm' || request.kind === 'installMarketplace' ? prepareNpm(request) : preparePath(request, signal) });
+    const add = async () => {
+      const requested = await changeService.requestPluginChange({ kind: 'installNpm', packageName: fixture.packageName,
+        selector: fixture.version, registryOrigin: 'https://registry.npmjs.org' });
+      return requested.kind === 'reviewRequired' && requested.reviewKind === 'installation'
+        ? await changeService.decidePluginChange({ pendingChangeId: requested.pendingChangeId, decision: 'installAndTrust' }) : requested;
+    };
+    const row = async () => (await readInstalledPluginCatalog({ happyHomeDir })).find(entry => entry.pluginId === pluginId);
+    try {
+      unreadable();
+      await expect(add()).resolves.toMatchObject({ kind: 'failed', code: 'organization_policy_invalid', message: expect.stringContaining('policy.json') });
+      // Naming it as if it were here changes nothing: the installed record decides.
+      await expect(changeService.requestPluginChange({ kind: 'enable', pluginId })).resolves.toMatchObject({ kind: 'failed' });
+      expect(await row()).toBeUndefined();
+
+      Object.assign(configuration, { organizationPolicy: installedPolicy });
+      await expect(add()).resolves.toMatchObject({ kind: 'committed' });
+      unreadable();
+      await expect(add()).resolves.toMatchObject({ kind: 'committed' });
+      for (const kind of ['disable', 'enable'] as const) {
+        await expect(changeService.requestPluginChange({ kind, pluginId })).resolves.toMatchObject({ kind: 'committed' });
+      }
+      expect(await row()).toMatchObject({ enabled: true });
+
+      // Once its trust is withdrawn it comes in like a new one.
+      await expect(changeService.requestPluginChange({ kind: 'forgetTrust', pluginId })).resolves.toMatchObject({ kind: 'committed' });
+      await expect(add()).resolves.toMatchObject({ kind: 'failed', code: 'organization_policy_invalid' });
+      await expect(changeService.requestPluginChange({ kind: 'uninstall', pluginId })).resolves.toMatchObject({ kind: 'committed' });
+    } finally {
+      Object.assign(configuration, { organizationPolicy: installedPolicy });
+      await changeService.shutdown();
+    }
+  });
+
   it("keeps the plugin a company requires on the computer and drops it once the company blocks it", async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-organization-plugins-'));
     roots.push(happyHomeDir);
