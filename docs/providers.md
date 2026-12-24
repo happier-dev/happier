@@ -2883,8 +2883,10 @@ the final consumer and its in-flight requests must settle before idle stop.
 
 A managed CLIProxyAPI child checks readiness at startup. While idle it relies
 on the process exit signal. A refused or broken connection marks that exact
-child unavailable. If a child stalls during a request, stopping the turn
-cancels the request and marks the outage. The next request starts a replacement
+child unavailable. A cancelled request, from a stopped turn or an ended Run,
+only asks the child whether it still answers its health check, because other
+Sessions and Runs may be streaming through it. A child that doesn't answer is
+marked unavailable. The next request starts a replacement
 through the usual startup path and surfaces any startup failure. Inference
 requests retain the caller's deadline and cancellation, and a failed request
 is never replayed.

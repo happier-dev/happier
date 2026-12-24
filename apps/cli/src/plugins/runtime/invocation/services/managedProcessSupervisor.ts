@@ -2724,9 +2724,21 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             snapshot: () => snapshot,
             ...(observesRequestOutages ? {
                 reportRequestOutage(reason: import('./managedProviderRequestOutage').ManagedProviderRequestOutage) {
-                    if (snapshot.state !== 'healthy' || isStopping() || !isGenerationUsable()) return false;
-                    lifecycleProbeController.abort();
-                    setUnhealthy(reason);
+                    const accepts = () => snapshot.state === 'healthy' && !isStopping() && isGenerationUsable();
+                    if (!accepts()) return false;
+                    const markUnavailable = () => {
+                        lifecycleProbeController.abort();
+                        setUnhealthy(reason);
+                    };
+                    if (reason === 'plugin_managed_server_request_cancelled') {
+                        // Every ended Run and stopped turn cancels its request. Others may be
+                        // streaming through this child, so only a child that no longer answers is replaced.
+                        void checkHealth(undefined).catch(() => false).then(answers => {
+                            if (!answers && accepts()) markUnavailable();
+                        });
+                        return false;
+                    }
+                    markUnavailable();
                     return true;
                 },
             } : {}),

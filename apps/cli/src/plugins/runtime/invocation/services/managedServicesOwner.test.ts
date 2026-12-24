@@ -2353,10 +2353,12 @@ describe('managed-services SVC09 owner', () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-gateway-idle-exit-'));
         const process = createLifecycleProcess(4_615);
         const healthRequests: string[] = [];
+        let childStalled = false;
         const harness = createLifecycleHarness([process, createLifecycleProcess(4_616)], 'daemon', {
             sharedGatewayAccessDirectory: directory,
             fetch: async () => new Response(null, { status: 200 }),
         }, async url => {
+            if (childStalled) return new Response(null, { status: 503 });
             if (String(url).endsWith('/healthz')) healthRequests.push(String(url));
             return new Response(null, { status: 200 });
         });
@@ -2407,12 +2409,21 @@ describe('managed-services SVC09 owner', () => {
             });
             if (outage === 'exit') {
                 await process.dispose();
+            } else if (outage === 'plugin_managed_server_request_cancelled') {
+                // A stopped request only asks the child whether it still answers.
+                expect(projection.reportRequestOutage({ bindingProof, reason: outage })).toBe(false);
+                await vi.waitFor(() => expect(healthRequests).toHaveLength(1));
+                healthRequests.length = 0;
+                expect(first.snapshot().state).toBe('healthy');
+                childStalled = true;
+                projection.reportRequestOutage({ bindingProof, reason: outage });
             } else {
                 expect(projection.reportRequestOutage({ bindingProof: '0'.repeat(64), reason: outage })).toBe(false);
                 expect(projection.reportRequestOutage({ bindingProof, reason: outage })).toBe(true);
                 expect(projection.reportRequestOutage({ bindingProof, reason: outage })).toBe(false);
             }
             await observed.promise;
+            childStalled = false;
             expect(outages).toEqual([outage === 'exit' ? 'plugin_managed_server_process_exited' : outage]);
             expect(harness.exec.spawn).toHaveBeenCalledTimes(1);
 
@@ -2428,6 +2439,68 @@ describe('managed-services SVC09 owner', () => {
             await second.dispose();
         } finally {
             vi.useRealTimers();
+            await harness.owner.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('keeps a Session answer streaming when a Run on the same gateway ends in the middle of its own request', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-gateway-shared-stream-'));
+        const answer = new TransformStream<Uint8Array, Uint8Array>();
+        const writer = answer.writable.getWriter();
+        const runRequested = deferred<void>();
+        const harness = createLifecycleHarness([createLifecycleProcess(4_617)], 'daemon', {
+            sharedGatewayAccessDirectory: directory,
+            // The gateway's HTTP port is the system boundary.
+            fetch: async (url, init) => {
+                if (String(url).endsWith('/v1/session')) return new Response(answer.readable, { status: 200 });
+                if (!String(url).endsWith('/v1/run')) return new Response(null, { status: 200 });
+                runRequested.resolve();
+                return await new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+                });
+            },
+        }, async () => new Response(null, { status: 200 }));
+        const spec: ManagedServiceSpec = { ...lifecycleSpec({ id: 'shared-stream', port: 4_366 }),
+            healthCheck: { kind: 'http', target: { kind: 'servicePath', path: '/healthz' } },
+            requestAuth: { kind: 'connectedAccountConsumerAccessPath', injectEnvironmentKey: 'CONSUMER_ACCESS_PATH' },
+            clientAccess: { kind: 'hostBearer', injectEnvironmentKey: 'MANAGEMENT_TOKEN', headerName: 'authorization', scheme: 'Bearer' } };
+        const supervise = (consumerId: string) => harness.owner.bindScope(
+            lifecycleScope({ occurrenceId: 'shared-stream', sessionId: consumerId, operationId: consumerId }), harness.exec, {
+                managedProvider: { realm: 'managedProviderStart', providerLocalId: 'gateway', isCurrent: () => true,
+                    isPhysicalOccurrenceCurrent: () => true,
+                    sharedGateway: { homeId: 'home', accountId: 'account', connectionId: 'connection', machineId: 'machine', consumerId } },
+                requestAuth: { realm: 'managedProviderStart', capabilityPath: join(directory, consumerId), isCurrent: () => true,
+                    ...gatewayRequestAuthUses() },
+            },
+        ).supervise(spec);
+        try {
+            const session = await supervise('session');
+            await session.waitUntilHealthy();
+            const run = await supervise('run');
+            const streaming = await session.request({ pathAndQuery: '/v1/session', method: 'POST' });
+            const reader = streaming.body!.getReader();
+            void writer.write(Buffer.from('first '));
+            expect(Buffer.from((await reader.read()).value!).toString()).toBe('first ');
+
+            const ended = new AbortController();
+            const refused = run.request({ pathAndQuery: '/v1/run', method: 'POST', signal: ended.signal });
+            const settled = expect(refused).rejects.toBeDefined();
+            await runRequested.promise;
+            ended.abort();
+            await settled;
+            await run.dispose();
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            expect(session.snapshot().state).toBe('healthy');
+            void writer.write(Buffer.from('second'));
+            expect(Buffer.from((await reader.read()).value!).toString()).toBe('second');
+            const next = await supervise('session-next');
+            expect(next.snapshot().state).toBe('healthy');
+            expect(harness.exec.spawn).toHaveBeenCalledOnce();
+            await writer.close();
+            await next.dispose();
+            await session.dispose();
+        } finally {
             await harness.owner.dispose();
             await rm(directory, { recursive: true, force: true });
         }
