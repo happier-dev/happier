@@ -179,7 +179,6 @@ it.each([BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1])(
 it.each([
   ['execution.run.start', { intent: 'scm_commit_message', runClass: 'bounded', ioMode: 'request_response' }],
   ['execution.run.start', { intent: 'task', intentInput: { taskId: 'voice_cleanup' }, runClass: 'bounded', ioMode: 'request_response' }],
-  ['connectedServices.quota.refresh', {}],
   ['session.usageLimit.checkNow', { sessionId: 'limited-session', operation: 'switch_account_now' }],
   ['session.spawn_new', { multiProviderPoolId: 'pool' }],
   ['session.agent.transition', { sessionId: 'limited-session' }],
@@ -199,6 +198,7 @@ it.each([
 
 it.each([
   ['session.usageLimit.checkNow', { sessionId: 'limited-session' }],
+  ['connectedServices.quota.refresh', {}],
 ] as const)('lets an Agent or connected assistant look at limits with %s without a question', (actionId, input) => {
   for (const surface of ['agent', 'mcp'] as const) {
     const args = { actionId, input, spec: getActionSpec(actionId), context: { surface, authority: 'account_automation' } as const };
